@@ -2041,10 +2041,18 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         },
       ]);
 
-      // tool_call invokes optional tools, preserves image content, blocks disabled/meta tools, and returns schema on bad args.
+      // tool_call invokes optional tools, resolves OpenBot dot/underscore aliases, preserves image content, blocks disabled/meta tools, and returns schema on bad args.
       expect(
         (yield* proxying.call("tool_call", { name: "schedule_task", arguments: {} })).result
           ?.structuredContent,
+      ).toEqual({ ok: true });
+      expect(
+        (yield* proxying.call("tool_call", { name: "openbot.schedule_task", arguments: {} })).result
+          ?.structuredContent,
+      ).toEqual({ ok: true });
+      expect(
+        (yield* proxying.call("tool_call", { name: "openbot__schedule_task", arguments: {} }))
+          .result?.structuredContent,
       ).toEqual({ ok: true });
       // Antigravity models copy agy's display-only toolSummary into the proxied arguments.
       expect(

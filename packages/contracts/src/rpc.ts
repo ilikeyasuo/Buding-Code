@@ -512,6 +512,8 @@ import {
   OpenBotChatRef,
   OpenBotUnreadChange,
   OpenBotUnreadMarker,
+  OpenBotConversationSearchInput,
+  OpenBotConversationSearchResult,
   OpenBotMessageChange,
   OpenBotMessageState,
   OpenBotBotRef,
@@ -609,6 +611,12 @@ import {
   OpenBotAgentExtrasResult,
   OpenBotAgentExtrasSnapshot,
 } from "./openbotAgentExtras.ts";
+import { OpenBotAskUiAction, OpenBotAskUiResult, OpenBotAskUiSnapshot } from "./openbotAskUi.ts";
+import {
+  OpenBotAgentTaskAction,
+  OpenBotAgentTaskResult,
+  OpenBotAgentTasksSnapshot,
+} from "./openbotAgentTasks.ts";
 import {
   OpenBotMcpAccessAction,
   OpenBotMcpAccessResult,
@@ -630,6 +638,11 @@ import {
   OpenBotAdminPoliciesResult,
   OpenBotAdminPoliciesSnapshot,
 } from "./openbotAdminPolicies.ts";
+import {
+  OpenBotBrowserProfilesAction,
+  OpenBotBrowserProfilesResult,
+  OpenBotBrowserProfilesSnapshot,
+} from "./openbotBrowserProfiles.ts";
 import {
   RemoteDesktopAction,
   RemoteDesktopActionResult,
@@ -921,6 +934,11 @@ export const WS_METHODS = {
   openbotWidgetsAction: "openbot.widgets.action",
   openbotAgentExtras: "openbot.agentExtras",
   openbotAgentExtrasAction: "openbot.agentExtras.action",
+  openbotAskUi: "openbot.askUi",
+  openbotAskUiAction: "openbot.askUi.action",
+  openbotAgentTasks: "openbot.agentTasks",
+  openbotAgentTaskAction: "openbot.agentTasks.action",
+  openbotConversationSearch: "openbot.conversationSearch",
   openbotMcpAccess: "openbot.mcpAccess",
   openbotMcpAccessAction: "openbot.mcpAccess.action",
   openbotClientComputer: "openbot.clientComputer",
@@ -930,6 +948,8 @@ export const WS_METHODS = {
   openbotLibraryAction: "openbot.library.action",
   openbotAdminPolicies: "openbot.adminPolicies.snapshot",
   openbotAdminPoliciesAction: "openbot.adminPolicies.action",
+  openbotBrowserProfiles: "openbot.browserProfiles.snapshot",
+  openbotBrowserProfilesAction: "openbot.browserProfiles.action",
   remoteDesktopSnapshot: "remoteDesktop.snapshot",
   remoteDesktopAction: "remoteDesktop.action",
   deviceManagementSnapshot: "deviceManagement.snapshot",
@@ -3273,6 +3293,33 @@ const WsOpenBotAgentExtrasActionRpc = Rpc.make(WS_METHODS.openbotAgentExtrasActi
   success: OpenBotAgentExtrasResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotAskUiRpc = Rpc.make(WS_METHODS.openbotAskUi, {
+  payload: Schema.Struct({}),
+  success: OpenBotAskUiSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotAskUiActionRpc = Rpc.make(WS_METHODS.openbotAskUiAction, {
+  payload: OpenBotAskUiAction,
+  success: OpenBotAskUiResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotAgentTasksRpc = Rpc.make(WS_METHODS.openbotAgentTasks, {
+  payload: Schema.Struct({}),
+  success: OpenBotAgentTasksSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotAgentTaskActionRpc = Rpc.make(WS_METHODS.openbotAgentTaskAction, {
+  payload: OpenBotAgentTaskAction,
+  success: OpenBotAgentTaskResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotConversationSearchRpc = Rpc.make(WS_METHODS.openbotConversationSearch, {
+  payload: OpenBotConversationSearchInput,
+  success: OpenBotConversationSearchResult,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotMcpAccessRpc = Rpc.make(WS_METHODS.openbotMcpAccess, {
   payload: Schema.Struct({}),
   success: OpenBotMcpAccessState,
@@ -3320,6 +3367,17 @@ const WsOpenBotAdminPoliciesRpc = Rpc.make(WS_METHODS.openbotAdminPolicies, {
 const WsOpenBotAdminPoliciesActionRpc = Rpc.make(WS_METHODS.openbotAdminPoliciesAction, {
   payload: OpenBotAdminPoliciesAction,
   success: OpenBotAdminPoliciesResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotBrowserProfilesRpc = Rpc.make(WS_METHODS.openbotBrowserProfiles, {
+  payload: Schema.Struct({}),
+  success: OpenBotBrowserProfilesSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotBrowserProfilesActionRpc = Rpc.make(WS_METHODS.openbotBrowserProfilesAction, {
+  payload: OpenBotBrowserProfilesAction,
+  success: OpenBotBrowserProfilesResult,
   error: OpenBotChannelRpcError,
 });
 const RemoteDesktopRpcError = Schema.Union([RemoteDesktopError, EnvironmentAuthorizationError]);
@@ -3765,6 +3823,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotWidgetsActionRpc,
   WsOpenBotAgentExtrasRpc,
   WsOpenBotAgentExtrasActionRpc,
+  WsOpenBotAskUiRpc,
+  WsOpenBotAskUiActionRpc,
+  WsOpenBotAgentTasksRpc,
+  WsOpenBotAgentTaskActionRpc,
+  WsOpenBotConversationSearchRpc,
   WsOpenBotMcpAccessRpc,
   WsOpenBotMcpAccessActionRpc,
   WsOpenBotClientComputerRpc,
@@ -3774,6 +3837,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotLibraryActionRpc,
   WsOpenBotAdminPoliciesRpc,
   WsOpenBotAdminPoliciesActionRpc,
+  WsOpenBotBrowserProfilesRpc,
+  WsOpenBotBrowserProfilesActionRpc,
   WsRemoteDesktopSnapshotRpc,
   WsRemoteDesktopActionRpc,
   WsDeviceManagementSnapshotRpc,

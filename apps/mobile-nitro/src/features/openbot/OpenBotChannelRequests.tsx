@@ -10,7 +10,7 @@ import {
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { channelTaskInlineInstruction } from "@t3tools/shared/openbotChannelPresentation";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useEffect, useMemo, useState } from "react";
@@ -27,6 +27,7 @@ import { PendingApprovalCard, PendingUserInputCard } from "../thread/RequestCard
 
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
 import { BotEmailConfirmCard } from "./BotEmailConfirmCard.tsx";
+import { BotAskUiCard } from "./BotAskUiCard.tsx";
 import { BotVaultApprovalCard } from "./BotVaultApprovalCard.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -79,6 +80,12 @@ export function OpenBotChannelRequests(props: {
         />
       ) : null}
       <BrowserTakeoverCard target={{ environmentId, threads, members: props.members }} />
+      <BotAskUiCard
+        environmentId={environmentId}
+        channelId={channelId ?? null}
+        threadIds={threads.map((thread) => thread.threadId)}
+        agentIds={props.members.map((bot) => bot.id)}
+      />
       <BotVaultApprovalCard environmentId={environmentId} />
       <BotEmailConfirmCard environmentId={environmentId} />
       {request && member ? (
@@ -231,11 +238,16 @@ function RetryingTaskCardsList({
                 </Text>
               ) : null}
             </View>
-            {task.instruction ? (
-              <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
-                {expandChatTagReferences(task.instruction)}
-              </Text>
-            ) : null}
+            {(() => {
+              const instructionText = task.instruction
+                ? channelTaskInlineInstruction(task.instruction, task.ownerAgentId, ownerName)
+                : "";
+              return instructionText ? (
+                <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
+                  {instructionText}
+                </Text>
+              ) : null;
+            })()}
             {task.error ? (
               <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
                 {task.error}

@@ -86,6 +86,19 @@ export interface BotChatMessage {
   readonly text: string;
   readonly createdAt: string;
   readonly completed: boolean;
+  readonly runId?: string | null;
+}
+
+const SOFT_DELETED_PLACEHOLDERS = new Set(["[deleted]", "[message deleted]"]);
+
+export interface BotDmSearchHit {
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly messageId: string;
+  readonly turnId?: string;
+  readonly author: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
 }
 
 export class ChannelThreads extends Context.Service<
@@ -126,6 +139,7 @@ export class ChannelThreads extends Context.Service<
       {
         title: string;
         messages: readonly BotChatMessage[];
+        activeRunId?: string | null;
       } | null,
       ChannelThreadError
     >;
@@ -163,6 +177,7 @@ export class ChannelThreads extends Context.Service<
     readonly reviewChat: (
       threadId: ThreadId,
       projectId: string,
+      deletedMessageIds?: ReadonlySet<string>,
     ) => Effect.Effect<readonly ConversationMessage[] | null, ChannelThreadError>;
     readonly resumeLimitedChat: (
       run: { readonly threadId: ThreadId; readonly id: string },
@@ -207,6 +222,17 @@ export class ChannelThreads extends Context.Service<
       readonly threadId: string;
       readonly text: string;
     }) => Effect.Effect<"accepted" | "rejected" | "uncertain", ChannelThreadError>;
+    readonly startCodeScreenAsk?: (input: {
+      readonly prompt: string;
+      readonly botProjectIds: ReadonlySet<string>;
+      readonly attachments: ReadonlyArray<ChatAttachment>;
+    }) => Effect.Effect<{ readonly threadId: string; readonly turnId: string }, ChannelThreadError>;
+    readonly searchBotDms?: (input: {
+      readonly projectId: string;
+      readonly query: string;
+      readonly limit?: number;
+      readonly deletedMessageIds?: ReadonlySet<string>;
+    }) => Effect.Effect<ReadonlyArray<BotDmSearchHit>, ChannelThreadError>;
   }
 >()("t3/openbot/ChannelThreads") {}
 
@@ -425,10 +451,53 @@ const make = Effect.gen(function* () {
             createdAt: DateTime.formatIso(item.createdAt),
             text: text.length ? text : item.attachments.map((file) => file.name).join(", "),
             completed: item.runId != null && completed.has(item.runId),
+            runId: item.runId ?? null,
           });
         }
       }
-      return { title: shell.title, messages };
+      return { title: shell.title, messages, activeRunId: shell.activeRunId ?? null };
+    }),
+    searchBotDms: Effect.fn("ChannelThreads.searchBotDms")(function* (input) {
+      const needle = input.query.trim().toLowerCase();
+      if (needle.length === 0) return [];
+      const cap = Math.max(1, Math.min(input.limit ?? 100, 250));
+      const choices = yield* threads
+        .listProjectThreads({ projectId: ProjectId.make(input.projectId), includeSubagents: false })
+        .pipe(Effect.mapError(failed("Could not list bot conversations.")));
+      const dmThreads = choices
+        .filter(
+          (row) =>
+            !isOpenBotWorkThreadId(row.id) &&
+            !row.id.startsWith("inbox-") &&
+            !row.id.startsWith("routine-") &&
+            !row.lineage.workflowStep,
+        )
+        .slice(0, 50);
+      const hits: BotDmSearchHit[] = [];
+      for (const row of dmThreads) {
+        const records = yield* threads
+          .getThreadRecords(row.id, ["messages"], { recentMessageLimit: 200 })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!records) continue;
+        for (const item of records.messages) {
+          if (item.streaming || item.role === "system") continue;
+          if (input.deletedMessageIds?.has(item.id)) continue;
+          const trimmed = item.text.trim();
+          if (!trimmed || SOFT_DELETED_PLACEHOLDERS.has(trimmed.toLowerCase())) continue;
+          if (!trimmed.toLowerCase().includes(needle)) continue;
+          hits.push({
+            threadId: row.id,
+            threadTitle: row.title,
+            messageId: item.id,
+            ...(item.runId ? { turnId: item.runId } : {}),
+            author: item.role,
+            text: trimmed,
+            createdAt: DateTime.formatIso(item.createdAt),
+          });
+        }
+      }
+      hits.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return hits.slice(0, cap);
     }),
     botChatProject: Effect.fn("ChannelThreads.botChatProject")(function* (threadId) {
       if (isOpenBotWorkThreadId(threadId)) return null;
@@ -437,61 +506,66 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
       return shell && shell.deletedAt == null && shell.archivedAt == null ? shell.projectId : null;
     }),
-    reviewChat: Effect.fn("ChannelThreads.reviewChat")(function* (threadId, projectId) {
-      if (isOpenBotWorkThreadId(threadId)) return null;
-      const shell = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
-      if (
-        !shell ||
-        shell.projectId != projectId ||
-        shell.deletedAt != null ||
-        shell.archivedAt != null ||
-        shell.activeRunId
-      )
-        return null;
-      const page = yield* threads
-        .getTimelinePage(threadId, {
-          view: "messages",
-          limit: 200,
-          beforePosition: Number.POSITIVE_INFINITY,
-        })
-        .pipe(Effect.mapError(failed("Could not read recent messages.")));
-      const ids = page.items.flatMap(({ sourceThreadId, item }) =>
-        sourceThreadId == threadId &&
-        (item.type == "user_message" ||
-          (item.type == "assistant_message" &&
-            item.phase != "commentary" &&
-            item.status == "completed"))
-          ? [item.messageId]
-          : [],
-      );
-      if (!ids.length) return [];
-      const records = yield* threads
-        .getThreadRecords(threadId, ["messages"], { messageIds: ids })
-        .pipe(Effect.mapError(failed("Could not read recent messages.")));
-      const byId = new Map(records.messages.map((item) => [item.id, item]));
-      const messages: ConversationMessage[] = [];
-      for (const id of ids) {
-        const item = byId.get(id);
+    reviewChat: Effect.fn("ChannelThreads.reviewChat")(
+      function* (threadId, projectId, deletedMessageIds) {
+        if (isOpenBotWorkThreadId(threadId)) return null;
+        const shell = yield* threads
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
         if (
-          !item ||
-          item.streaming ||
-          item.role == "system" ||
-          (item.role == "user" && item.createdBy != "user")
+          !shell ||
+          shell.projectId != projectId ||
+          shell.deletedAt != null ||
+          shell.archivedAt != null ||
+          shell.activeRunId
         )
-          continue;
-        messages.push({
-          id,
-          turnId: item.runId ?? undefined,
-          author: item.role,
-          createdAt: DateTime.formatIso(item.createdAt),
-          status: "completed",
-          text: item.text,
-        });
-      }
-      return messages;
-    }),
+          return null;
+        const page = yield* threads
+          .getTimelinePage(threadId, {
+            view: "messages",
+            limit: 200,
+            beforePosition: Number.POSITIVE_INFINITY,
+          })
+          .pipe(Effect.mapError(failed("Could not read recent messages.")));
+        const ids = page.items.flatMap(({ sourceThreadId, item }) =>
+          sourceThreadId == threadId &&
+          (item.type == "user_message" ||
+            (item.type == "assistant_message" &&
+              item.phase != "commentary" &&
+              item.status == "completed"))
+            ? [item.messageId]
+            : [],
+        );
+        if (!ids.length) return [];
+        const records = yield* threads
+          .getThreadRecords(threadId, ["messages"], { messageIds: ids })
+          .pipe(Effect.mapError(failed("Could not read recent messages.")));
+        const byId = new Map(records.messages.map((item) => [item.id, item]));
+        const messages: ConversationMessage[] = [];
+        for (const id of ids) {
+          if (deletedMessageIds?.has(id)) continue;
+          const item = byId.get(id);
+          if (
+            !item ||
+            item.streaming ||
+            item.role == "system" ||
+            (item.role == "user" && item.createdBy != "user")
+          )
+            continue;
+          if ("deletedAt" in item && (item as { deletedAt?: unknown }).deletedAt != null) continue;
+          if (SOFT_DELETED_PLACEHOLDERS.has(item.text.trim().toLowerCase())) continue;
+          messages.push({
+            id,
+            turnId: item.runId ?? undefined,
+            author: item.role,
+            createdAt: DateTime.formatIso(item.createdAt),
+            status: "completed",
+            text: item.text,
+          });
+        }
+        return messages;
+      },
+    ),
     resumeLimitedChat: Effect.fn("ChannelThreads.resumeLimitedChat")(function* (run, limits) {
       if (isOpenBotWorkThreadId(run.threadId)) return;
       const shell = yield* threads
@@ -799,12 +873,12 @@ const make = Effect.gen(function* () {
           followRestart: true,
         })
         .pipe(Effect.mapError(failed("Could not stop the bot's turn")));
-      if (interrupted?.type === "already_terminal") {
+      if (interrupted?.type === "already_terminal" && activeWaits.has(turn.turnId)) {
         const latestShell = yield* shellOf(turn.threadId);
         const ownsLatestRun =
           latestShell.latestRunId === turn.turnId || latestShell.latestRunId === interrupted.run.id;
         let isWakeContinuation = false;
-        if (!ownsLatestRun && activeWaits.has(turn.turnId)) {
+        if (!ownsLatestRun) {
           if (latestShell.latestRunBackgroundWake === true) {
             isWakeContinuation = true;
           } else if (latestShell.latestRunId !== null) {
@@ -908,6 +982,33 @@ const make = Effect.gen(function* () {
           }),
           Effect.mapError(failed("Could not steer the bot's turn")),
         );
+    }),
+    startCodeScreenAsk: Effect.fn("ChannelThreads.startCodeScreenAsk")(function* (input) {
+      const shells = yield* threads
+        .listActiveShellIndex()
+        .pipe(Effect.mapError(failed("Could not list code threads")));
+      const target = shells.find((shell) => !input.botProjectIds.has(shell.projectId));
+      if (!target) {
+        return yield* new ChannelThreadError({
+          reason: "Open a Code thread first before sending a Screen Ask to Code.",
+        });
+      }
+      const key = `screen-ask:code:${yield* random.uuidV4()}`;
+      const id = yield* idOf(key);
+      const sent = yield* threads
+        .sendToThread({
+          projectId: target.projectId,
+          commandId: CommandId.make(id),
+          threadId: target.id,
+          messageId: MessageId.make(id),
+          text: input.prompt,
+          attachments: [...input.attachments],
+          mode: "queue",
+          createdBy: "user",
+          creationSource: "server",
+        })
+        .pipe(Effect.mapError(failed("Could not send Screen Ask to the Code thread")));
+      return { threadId: target.id, turnId: sent.run.id };
     }),
   });
 });

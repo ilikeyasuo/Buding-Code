@@ -280,7 +280,7 @@ const escapeTaskMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\
 
 /**
  * Formats a task instruction shown right after its owner's name, stripping a redundant leading
- * mention of that owner while keeping the expanded mention if the instruction had nothing else.
+ * mention or handoff prefix of that owner while keeping the expanded mention if nothing follows.
  */
 export function channelTaskInstructionPreview(
   instruction: string,
@@ -300,16 +300,40 @@ export function channelTaskInstructionPreview(
   }
   const trimmedOwner = ownerName.trim();
   if (trimmedOwner.length > 0) {
-    const plainMatch = new RegExp(
-      `^@${escapeTaskMentionRegExp(trimmedOwner)}(?:[\\s,，:：]+|$)`,
-      "iu",
-    ).exec(trimmedStart);
+    const escapedOwner = escapeTaskMentionRegExp(trimmedOwner);
+    const plainMatch = new RegExp(`^@${escapedOwner}(?:[\\s,，:：]+|$)`, "iu").exec(trimmedStart);
     if (plainMatch) {
       const rest = expandChatTagReferences(trimmedStart.slice(plainMatch[0].length)).trim();
       return rest.length > 0 ? rest : expandedFull;
     }
+    const handoffMatch = new RegExp(`^${escapedOwner}[:：]\\s*`, "iu").exec(trimmedStart);
+    if (handoffMatch) {
+      const rest = expandChatTagReferences(trimmedStart.slice(handoffMatch[0].length)).trim();
+      return rest.length > 0 ? rest : expandedFull;
+    }
   }
   return expandedFull;
+}
+
+/**
+ * Returns the instruction preview for a row that already shows the owner's name inline,
+ * returning an empty string when the entire instruction was just a bare `@owner` mention.
+ */
+export function channelTaskInlineInstruction(
+  instruction: string,
+  ownerAgentId: string | null,
+  ownerName: string,
+): string {
+  const preview = channelTaskInstructionPreview(instruction, ownerAgentId, ownerName);
+  const trimmedOwner = ownerName.trim();
+  if (
+    ownerAgentId !== null &&
+    trimmedOwner.length > 0 &&
+    preview.toLocaleLowerCase() === `@${trimmedOwner.toLocaleLowerCase()}`
+  ) {
+    return "";
+  }
+  return preview;
 }
 
 /** One id per channel message for read-aloud, shared by its button and a reply read on its own. */

@@ -9,6 +9,7 @@ import type {
   OpenBotDashboardCard,
   OpenBotDashboardPage,
   OpenBotDashboardPageAction,
+  OpenBotDashboardPageIcon,
   OpenBotDashboardPageSummary,
 } from "@t3tools/contracts";
 import {
@@ -264,7 +265,18 @@ function Pages({
   const [loadedPage, setLoadedPage] = useState<OpenBotDashboardPage | null>(null);
   const [readingPageId, setReadingPageId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [pagePasswords, setPagePasswords] = useState<Record<string, string>>({});
   const readSeq = useRef(0);
+  const pageIconChoices: readonly OpenBotDashboardPageIcon[] = [
+    "chart",
+    "globe",
+    "brain",
+    "star",
+    "shield",
+    "workflow",
+    "code",
+    "book",
+  ];
 
   if (AsyncResult.isFailure(snapshot)) {
     return (
@@ -555,6 +567,103 @@ function Pages({
                       onPress={() => handleDelete(page)}
                     />
                   </View>
+
+                  {canEdit ? (
+                    <View className="gap-2 border-t border-border/50 pt-2">
+                      <View className="gap-1">
+                        <Text className="text-xs font-medium text-foreground-muted">
+                          <T>Page icon</T>
+                        </Text>
+                        <View className="flex-row flex-wrap gap-1.5">
+                          <Button
+                            size="compact"
+                            tone={!page.icon ? "primary" : "secondary"}
+                            disabled={busyKey !== null}
+                            label={gt`None`}
+                            onPress={() =>
+                              void dispatch(`icon:${page.id}`, {
+                                _tag: "setIcon",
+                                pageId: page.id,
+                                icon: null,
+                              })
+                            }
+                          />
+                          {pageIconChoices.map((icon) => (
+                            <Button
+                              key={icon}
+                              size="compact"
+                              tone={page.icon === icon ? "primary" : "secondary"}
+                              disabled={busyKey !== null}
+                              label={icon}
+                              onPress={() =>
+                                void dispatch(`icon:${page.id}`, {
+                                  _tag: "setIcon",
+                                  pageId: page.id,
+                                  icon,
+                                })
+                              }
+                            />
+                          ))}
+                        </View>
+                      </View>
+                      <View className="gap-1.5">
+                        <Text className="text-xs font-medium text-foreground-muted">
+                          {page.protected ? (
+                            <T>Password protection (enabled)</T>
+                          ) : (
+                            <T>Password protection</T>
+                          )}
+                        </Text>
+                        <View className="flex-row items-center gap-1.5">
+                          <TextInput
+                            className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+                            value={pagePasswords[page.id] ?? ""}
+                            onChangeText={(text) =>
+                              setPagePasswords((prev) => ({ ...prev, [page.id]: text }))
+                            }
+                            secureTextEntry
+                            placeholder={gt`Set page password`}
+                          />
+                          <Button
+                            size="compact"
+                            tone="secondary"
+                            disabled={busyKey !== null || !(pagePasswords[page.id] ?? "").trim()}
+                            label={gt`Set`}
+                            onPress={() => {
+                              const pw = (pagePasswords[page.id] ?? "").trim();
+                              if (!pw) return;
+                              void dispatch(`protect:${page.id}`, {
+                                _tag: "setProtection",
+                                pageId: page.id,
+                                password: pw,
+                                expectedUpdatedAt: page.updatedAt,
+                                expectedPublishedAt: page.publishedAt ?? null,
+                              }).then((ok) => {
+                                if (ok) setPagePasswords((prev) => ({ ...prev, [page.id]: "" }));
+                              });
+                            }}
+                          />
+                          {page.protected ? (
+                            <Button
+                              size="compact"
+                              tone="danger"
+                              disabled={busyKey !== null}
+                              label={gt`Remove`}
+                              onPress={() =>
+                                void dispatch(`unprotect:${page.id}`, {
+                                  _tag: "setProtection",
+                                  pageId: page.id,
+                                  password: null,
+                                  expectedUpdatedAt: page.updatedAt,
+                                  expectedPublishedAt: page.publishedAt ?? null,
+                                })
+                              }
+                            />
+                          ) : null}
+                        </View>
+                      </View>
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
             </View>

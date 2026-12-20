@@ -2,7 +2,9 @@ import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import {
   ChatAttachmentId,
+  MessageId,
   isOwnOpenBotMessage,
+  type AssistantCitation,
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
@@ -35,6 +37,7 @@ import {
   UserMessageMedia,
 } from "../thread/MessageAttachments.tsx";
 import { ReadAloudButton } from "../voice/ReadAloud.tsx";
+import { openQuoteAssistantMessageSheet } from "../thread/AssistantCitationSheet.tsx";
 import { MessageMarkdown } from "../thread/MessageMarkdown.tsx";
 import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars.tsx";
 
@@ -42,6 +45,7 @@ const MEDIA_WIDTH = 260;
 
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
+  readonly onCite?: (entry: OpenBotChannelMessage, citation: AssistantCitation) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
   readonly onJumpToMessage?: (messageId: string) => void;
 }
@@ -424,7 +428,7 @@ function MessageRow(props: {
 }) {
   const m = useMessages();
   const theme = useTheme();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const { entry, continued } = props;
   const environmentId: EnvironmentId = props.threadRef.environmentId;
   const message = entry.message;
@@ -443,6 +447,9 @@ function MessageRow(props: {
     ...(props.archived
       ? []
       : [{ id: "reply", title: m(msg("Reply")), systemImage: "arrowshape.turn.up.left" }]),
+    ...(!props.archived && text.trim().length > 0 && props.actions.onCite
+      ? [{ id: "quote", title: m(msg("Quote passage")), systemImage: "text.quote" }]
+      : []),
     ...(text.length > 0 ? [{ id: "copy", title: m(msg("Copy")), systemImage: "doc.on.doc" }] : []),
     ...(props.archived || streaming || (!own && !props.canAdmin)
       ? []
@@ -457,7 +464,15 @@ function MessageRow(props: {
   ];
   const onSelect = (id: string) => {
     if (id === "reply") props.actions.onReply(entry);
-    else if (id === "copy") copyText(text);
+    else if (id === "quote") {
+      openQuoteAssistantMessageSheet({
+        environmentId,
+        threadId: props.threadRef.threadId,
+        messageId: MessageId.make(entry.id),
+        markdown: text,
+        onCite: (citation) => props.actions.onCite?.(entry, citation),
+      });
+    } else if (id === "copy") copyText(text);
     else if (id === "delete") props.actions.onDelete(entry);
   };
   const time = formatMessageTimestamp(message.createdAt);

@@ -11,7 +11,6 @@ import type {
   OpenBotAgentExtrasSnapshot,
   OpenBotCustomWidget,
   OpenBotCustomWidgetAccent,
-  OpenBotCustomWidgetBody,
   OpenBotCustomWidgetLayout,
   OpenBotCustomWidgetRefreshMinutes,
 } from "@t3tools/contracts";
@@ -20,6 +19,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { LayoutGridIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
+import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -27,6 +27,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { CustomWidgetBodyPreview } from "../sidebar/CustomWidgetCard";
 import { SecretInput } from "./SecretInput";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -76,139 +77,6 @@ const WIDGET_ACCENT_CLASSES: Record<
     stroke: "stroke-muted-foreground",
   },
 };
-
-function sparklinePoints(values: readonly number[], width: number, height: number): string {
-  if (values.length < 2) return "";
-  let min = values[0]!;
-  let max = values[0]!;
-  for (const value of values) {
-    if (value < min) min = value;
-    if (value > max) max = value;
-  }
-  const span = max - min;
-  const padY = 3;
-  const usableHeight = Math.max(1, height - padY * 2);
-  const stepX = width / (values.length - 1);
-  return values
-    .map((value, index) => {
-      const x = Number((index * stepX).toFixed(1));
-      const normalized = span === 0 ? 0.5 : (value - min) / span;
-      const y = Number((height - padY - normalized * usableHeight).toFixed(1));
-      return `${x},${y}`;
-    })
-    .join(" ");
-}
-
-function WidgetBodyPreview({
-  body,
-  accent,
-}: {
-  readonly body: OpenBotCustomWidgetBody;
-  readonly accent: OpenBotCustomWidgetAccent;
-}) {
-  const accentStyle = WIDGET_ACCENT_CLASSES[accent];
-
-  if (body.layout === "number") {
-    const points = body.trend?.points ?? [];
-    return (
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0 space-y-0.5">
-          <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-            {body.value}
-          </div>
-          {body.caption ? <p className="text-xs text-muted-foreground">{body.caption}</p> : null}
-        </div>
-        {points.length >= 2 ? (
-          <svg viewBox="0 0 120 28" className="h-7 w-28 shrink-0" aria-hidden="true">
-            <polyline
-              fill="none"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className={accentStyle.stroke}
-              points={sparklinePoints(points, 120, 28)}
-            />
-          </svg>
-        ) : null}
-      </div>
-    );
-  }
-
-  if (body.layout === "progress") {
-    const percent = body.max > 0 ? Math.max(0, Math.min(100, (body.value / body.max) * 100)) : 0;
-    const roundedPercent = Math.round(percent);
-    return (
-      <div className="space-y-1.5">
-        <div className="flex items-baseline justify-between gap-2 text-xs">
-          <span className="font-medium text-foreground tabular-nums">
-            {body.value} / {body.max}
-          </span>
-          <span className="text-muted-foreground tabular-nums">{roundedPercent}%</span>
-        </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-          <div
-            className={`h-full rounded-full ${accentStyle.bar}`}
-            style={{ width: `${percent}%` }}
-          />
-        </div>
-        {body.caption ? <p className="text-xs text-muted-foreground">{body.caption}</p> : null}
-      </div>
-    );
-  }
-
-  if (body.layout === "text") {
-    return (
-      <p className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-foreground">
-        {body.text}
-      </p>
-    );
-  }
-
-  if (body.layout === "list") {
-    if (body.items.length === 0) {
-      return (
-        <p className="text-xs text-muted-foreground">
-          <T>No items yet</T>
-        </p>
-      );
-    }
-    const visibleItems = body.items.slice(0, 5);
-    const remainingCount = body.items.length - visibleItems.length;
-    const keyCounts = new Map<string, number>();
-    const keyedItems = visibleItems.map((item) => {
-      const base = `${item.label}:${item.value}`;
-      const count = (keyCounts.get(base) ?? 0) + 1;
-      keyCounts.set(base, count);
-      return { key: count === 1 ? base : `${base}#${count}`, item };
-    });
-    return (
-      <div className="space-y-1">
-        {keyedItems.map(({ key, item }) => (
-          <div
-            key={key}
-            className="flex items-baseline justify-between gap-3 border-b border-border/40 pb-1 text-xs last:border-b-0 last:pb-0"
-          >
-            <span className="min-w-0 truncate text-muted-foreground">{item.label}</span>
-            <span className="shrink-0 font-medium text-foreground tabular-nums">{item.value}</span>
-          </div>
-        ))}
-        {remainingCount > 0 ? (
-          <p className="text-xs text-muted-foreground">
-            <T>
-              +<Var>{remainingCount}</Var> more
-            </T>
-          </p>
-        ) : null}
-      </div>
-    );
-  }
-
-  return (
-    <p className="text-xs text-muted-foreground">
-      <T>Custom design widget</T>
-    </p>
-  );
-}
 
 export function OpenBotAgentExtrasSettings({
   environmentId,
@@ -299,6 +167,30 @@ export function OpenBotAgentExtrasSettings({
     showFailureToast(gt`Could not update API reference setting`, res);
   };
 
+  const syncClientReadRepliesAloud = (
+    res: AtomCommandResult<OpenBotAgentExtrasResult, unknown>,
+  ) => {
+    if (res._tag !== "Success") return;
+    if (res.value._tag !== "snapshot" && res.value._tag !== "geminiLiveSession") return;
+    const nextReadReplies = res.value.snapshot.voiceAudio.readRepliesAloud;
+    const current = getClientSettings().readAloud;
+    const nextProvider =
+      nextReadReplies &&
+      current.provider === "off" &&
+      typeof window !== "undefined" &&
+      "speechSynthesis" in window
+        ? "system"
+        : current.provider;
+    if (current.readReplies === nextReadReplies && current.provider === nextProvider) return;
+    updateClientSettings({
+      readAloud: {
+        ...current,
+        readReplies: nextReadReplies,
+        provider: nextProvider,
+      },
+    });
+  };
+
   const handleToggleSpokenReplies = async (spokenReplies: boolean) => {
     setExtrasBusy(true);
     const res = await runExtrasAction({
@@ -307,6 +199,7 @@ export function OpenBotAgentExtrasSettings({
     });
     setExtrasBusy(false);
     applySnapshotResult(res);
+    syncClientReadRepliesAloud(res);
     showFailureToast(gt`Could not update spoken replies setting`, res);
   };
 
@@ -318,6 +211,7 @@ export function OpenBotAgentExtrasSettings({
     });
     setExtrasBusy(false);
     applySnapshotResult(res);
+    syncClientReadRepliesAloud(res);
     showFailureToast(gt`Could not update read replies aloud setting`, res);
   };
 
@@ -864,7 +758,13 @@ export function OpenBotAgentExtrasSettings({
                     </div>
 
                     <div className="rounded-md bg-muted/25 px-3 py-2.5">
-                      <WidgetBodyPreview body={widget.body} accent={widget.accent} />
+                      <CustomWidgetBodyPreview
+                        environmentId={environmentId}
+                        widgetId={widget.id}
+                        widgetName={widget.name}
+                        body={widget.body}
+                        accent={widget.accent}
+                      />
                     </div>
                   </div>
                 );

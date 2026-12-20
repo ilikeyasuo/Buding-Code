@@ -63,6 +63,7 @@ import {
   deviceHubReadiness,
 } from "~/components/device/DeviceSetup";
 import { isElectron } from "../../env";
+import { OpenBotBrowserProfilesSettings } from "./OpenBotBrowserProfilesSettings";
 
 import { Badge } from "../ui/badge";
 import {
@@ -1691,6 +1692,7 @@ export function BrowserSettingsPanel() {
       <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
         <AgentBrowserAccessSetting />
       </SettingsSection>
+      <OpenBotBrowserProfilesSettings />
       <SettingsSection id="browser" title={gt`Browsing`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserProfilesSetting disabled={desktopOnly} />

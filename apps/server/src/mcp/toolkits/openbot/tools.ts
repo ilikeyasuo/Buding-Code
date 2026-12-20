@@ -208,7 +208,7 @@ const ListChannelsTool = Tool.make("openbot_list_channels", {
 })
   .annotate(Tool.Title, "List OpenBot channels")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const SendToChannelTool = Tool.make("openbot_send_to_channel", {
   description:
@@ -259,7 +259,7 @@ const CreateChannelTool = Tool.make("openbot_create_channel", {
   ],
 })
   .annotate(Tool.Title, "Create OpenBot channel")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const UpdateChannelTool = Tool.make("openbot_update_channel", {
   description:
@@ -289,7 +289,7 @@ const UpdateChannelTool = Tool.make("openbot_update_channel", {
   ],
 })
   .annotate(Tool.Title, "Update OpenBot channel")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const CreateAgentTool = Tool.make("openbot_create_agent", {
   description:
@@ -330,7 +330,15 @@ const ListAgentsTool = Tool.make("openbot_list_agents", {
   parameters: Schema.Struct({ query: Schema.optional(TrimmedNonEmptyString) }),
   success: Schema.Struct({
     agents: Schema.Array(
-      Schema.Struct({ id: Schema.String, name: Schema.String, title: Schema.String }),
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        title: Schema.String,
+        status: Schema.optionalKey(Schema.Literals(["idle", "busy"])),
+        queuedMessages: Schema.optionalKey(Schema.Int),
+        waitingFor: Schema.optionalKey(Schema.Int),
+        openWaits: Schema.optionalKey(Schema.Int),
+      }),
     ),
   }),
   failure: OrchestratorMcpFailure,
@@ -341,7 +349,7 @@ const ListAgentsTool = Tool.make("openbot_list_agents", {
   ],
 })
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const messageToolOptions = {
   success: Schema.Struct({
@@ -405,7 +413,7 @@ const SendMessageTool = Tool.make("openbot_send_message", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
   ],
-}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const RememberTool = Tool.make("openbot_remember", {
   description: `Stage a durable memory for yourself after a successful turn, up to ${OPENBOT_BOT_MEMORY_MAX_LENGTH} characters. Pass memoryId to correct or merge an existing memory. Use inclusion "essential" only for cross-task facts needed in almost every chat; use "searchable" for other facts.`,
@@ -801,32 +809,27 @@ const VaultLookupLoginTool = Tool.make("vault_lookup_login", {
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-const VaultTwoStepCodeTool = Tool.make("vault_two_step_code", {
-  description:
-    "Generate a live 6-digit TOTP two-step verification code for an authorized loginId returned by vault_lookup_login.",
-  parameters: Schema.Struct({
-    loginId: TrimmedNonEmptyString,
-    origin: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
-  }),
-  success: Schema.Struct({ code: Schema.NullOr(Schema.String) }),
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-  ],
-})
-  .annotate(Tool.Title, "Generate 2FA code")
-  .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
 const ScreenCaptureTool = Tool.make("openbot_screen_capture", {
   description:
-    "Capture a screenshot of the host desktop when Computer Use and Screen Capture are enabled in Settings → Bots.",
-  parameters: NoUpdateInput,
+    "Capture a screenshot of the host screen, window, or region when Computer Use and Screen Capture are enabled.",
+  parameters: Schema.Struct({
+    target: Schema.optional(Schema.Literals(["screen", "window", "region"])),
+    displayId: Schema.optional(TrimmedNonEmptyString),
+    windowId: Schema.optional(TrimmedNonEmptyString),
+    region: Schema.optional(
+      Schema.Struct({
+        x: Schema.Number,
+        y: Schema.Number,
+        width: Schema.Number,
+        height: Schema.Number,
+      }),
+    ),
+  }),
   success: Schema.Struct({
     path: Schema.String,
     mimeType: Schema.String,
+    width: Schema.optional(Schema.Int),
+    height: Schema.optional(Schema.Int),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -1387,6 +1390,13 @@ const UpdateBotProfileTool = Tool.make("update_bot_profile", {
     name: Schema.optional(TrimmedNonEmptyString),
     title: Schema.optional(Schema.String),
     duties: Schema.optional(Schema.String),
+    description: Schema.optional(Schema.String),
+    avatarSeed: Schema.optional(TrimmedNonEmptyString),
+    avatarHue: Schema.optional(Schema.NullOr(Schema.Int)),
+    model: Schema.optional(TrimmedNonEmptyString),
+    access: Schema.optional(Schema.Literals(["workspace", "full"])),
+    computerUse: Schema.optional(Schema.Boolean),
+    notifications: Schema.optional(Schema.Boolean),
     addFolders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     removeFolders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
@@ -1457,11 +1467,15 @@ const SidebarLayoutTool = Tool.make("sidebar_layout", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const CommitCoAuthorTool = Tool.make("commit_co_author", {
-  description: "Return the formatted git Co-Authored-By trailer for a bot (defaults to yourself).",
+  description:
+    "Read or toggle the host-wide git Co-Authored-By trailer setting (pass `enabled` to switch it with owner approval).",
   parameters: Schema.Struct({
+    enabled: Schema.optional(Schema.Boolean),
     botId: Schema.optional(TrimmedNonEmptyString),
   }),
   success: Schema.Struct({
+    status: Schema.optional(Schema.Literals(["unchanged", "changed"])),
+    enabled: Schema.Boolean,
     botId: Schema.String,
     name: Schema.String,
     trailer: Schema.String,
@@ -1473,8 +1487,7 @@ const CommitCoAuthorTool = Tool.make("commit_co_author", {
     ThreadManagementService.ThreadManagementService,
   ],
 })
-  .annotate(Tool.Title, "Format git co-author trailer")
-  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Title, "Manage git co-author setting")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const BackgroundProcessStartTool = Tool.make("background_process_start", {
@@ -1550,19 +1563,24 @@ const BackgroundProcessLogsTool = Tool.make("background_process_logs", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const HostedSitePublishTool = Tool.make("hosted_site_publish", {
-  description: "Publish static files to an OpenBot hosted site under a URL slug.",
+  description:
+    "Publish static files (inline or from a workspace sourcePath) to an OpenBot hosted site.",
   parameters: Schema.Struct({
     slug: TrimmedNonEmptyString,
     title: TrimmedNonEmptyString,
     description: Schema.optional(Schema.String),
     visibility: Schema.optional(Schema.Literals(["public", "org", "private"])),
-    files: Schema.Array(
-      Schema.Struct({
-        path: TrimmedNonEmptyString,
-        content: Schema.String,
-        contentType: Schema.optional(Schema.String),
-      }),
-    ).check(Schema.isMinLength(1)),
+    sourcePath: Schema.optional(TrimmedNonEmptyString),
+    spaFallback: Schema.optional(Schema.Boolean),
+    files: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          path: TrimmedNonEmptyString,
+          content: Schema.String,
+          contentType: Schema.optional(Schema.String),
+        }),
+      ).check(Schema.isMinLength(1)),
+    ),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -1595,19 +1613,23 @@ const HostedSiteListTool = Tool.make("hosted_site_list", {
 
 const HostedSiteReplaceTool = Tool.make("hosted_site_replace", {
   description:
-    "Replace all files (and optionally update title, description, or visibility) of an existing OpenBot hosted site by slug.",
+    "Replace files (inline or from a workspace sourcePath) of an existing OpenBot hosted site by slug.",
   parameters: Schema.Struct({
     slug: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     description: Schema.optional(Schema.String),
     visibility: Schema.optional(Schema.Literals(["public", "org", "private"])),
-    files: Schema.Array(
-      Schema.Struct({
-        path: TrimmedNonEmptyString,
-        content: Schema.String,
-        contentType: Schema.optional(Schema.String),
-      }),
-    ).check(Schema.isMinLength(1)),
+    sourcePath: Schema.optional(TrimmedNonEmptyString),
+    spaFallback: Schema.optional(Schema.Boolean),
+    files: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          path: TrimmedNonEmptyString,
+          content: Schema.String,
+          contentType: Schema.optional(Schema.String),
+        }),
+      ).check(Schema.isMinLength(1)),
+    ),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -1732,12 +1754,24 @@ const BrowserProfileTool = Tool.make("browser_profile", {
 
 const LibraryFoldersTool = Tool.make("library_folders", {
   description:
-    "Manage user library folders: list folders, add or remove a folder, or list files safely inside a registered folder.",
+    "Manage OpenBot virtual Library folders (never host disk paths): list, create/add, rename, move, delete/remove, place files, or list_files.",
   parameters: Schema.Struct({
-    action: Schema.Literals(["list", "add", "remove", "list_files"]),
-    path: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
+    action: Schema.Literals([
+      "list",
+      "create",
+      "add",
+      "rename",
+      "move",
+      "delete",
+      "remove",
+      "place",
+      "list_files",
+    ]),
     name: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
     folderId: Schema.optional(TrimmedNonEmptyString),
+    parentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    fileIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    path: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
     subpath: Schema.optional(Schema.String.check(Schema.isMaxLength(1024))),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
   }),
@@ -1749,7 +1783,7 @@ const LibraryFoldersTool = Tool.make("library_folders", {
     ThreadManagementService.ThreadManagementService,
   ],
 })
-  .annotate(Tool.Title, "Manage library folders")
+  .annotate(Tool.Title, "Manage virtual library folders")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ReadImageTool = Tool.make("openbot_read_image", {
@@ -1972,7 +2006,6 @@ export const OpenBotBotToolkit = Toolkit.make(
   ClientComputerActionTool,
   ApiReferenceTool,
   VaultLookupLoginTool,
-  VaultTwoStepCodeTool,
   SubmitSecretTool,
   FillCardTool,
   RequestApiKeyTool,

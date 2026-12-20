@@ -1,9 +1,13 @@
 import {
+  OPENBOT_AVATAR_HUES,
   OPENBOT_LOCAL_MEMBER_ID,
   OPENBOT_MEMORY_REVIEW_INTERVALS,
   OPENBOT_SKILL_LEARNING_MODES,
   OPENBOT_TRANSFER_PART_BYTES,
   OpenBotBotError,
+  type McpServerConfig,
+  type OpenBotAvatarHue,
+  type OpenBotBackupModels,
   type OpenBotBotCreateInput,
   type OpenBotInstructionsSaveInput,
   type OpenBotTransferAction,
@@ -16,8 +20,16 @@ import {
   type ChannelMessage,
   type ConversationMessage,
   isMessageReaction,
+  isReasoningEffort,
+  redactSecrets,
   type RoutineSchedule,
+  WORKFLOW_UNLINKED_CONNECTION,
+  WorkflowInputs,
   unzipSync,
+  workflowGraphFormat,
+  workflowGraphPlaceholders,
+  workflowIdFields,
+  workflowIdFollowsTrigger,
   zipSync,
 } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -33,10 +45,13 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { resolvePicture, writePicture } from "./ChannelPictures.ts";
 import type { OpenBotChannels } from "./OpenBotChannels.ts";
 
-const MANIFEST_NAME = "openbot-instance.json";
+const MANIFEST_NAME = "openbot-transfer.json";
+const LEGACY_MANIFEST_NAME = "openbot-instance.json";
 const SERVER_PREFERENCES_NAME = "server-preferences.json";
+const SHARED_FOLDER = "shared";
 const FORMAT_NAME = "openbot-instance-transfer";
 const FORMAT_VERSION = 1;
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
@@ -48,17 +63,97 @@ const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".t
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
+const isAvatarHue = (value: unknown): value is OpenBotAvatarHue =>
+  typeof value === "number" && (OPENBOT_AVATAR_HUES as readonly number[]).includes(value);
+
+const isBusyMessageMode = (value: unknown): value is "queue" | "steer" =>
+  value === "queue" || value === "steer";
+
+const isTaskLimit = (value: unknown): value is 1 | 2 | 3 | 4 =>
+  value === 1 || value === 2 || value === 3 || value === 4;
+
+const normalizeMissedPolicy = (value: unknown): "run-once" | "skip" | undefined => {
+  if (value === "skip") return "skip";
+  if (value === "run-once" || value === "run") return "run-once";
+  return undefined;
+};
+
+const SENSITIVE_KEY_RE = /(secret|token|key|password|passwd|auth|cookie|credential)/iu;
+
+const redactRecordValues = (record: Record<string, string>): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(record)) {
+    out[k] = SENSITIVE_KEY_RE.test(k) ? "[REDACTED]" : redactSecrets(v);
+  }
+  return out;
+};
+
+const redactUrlCredentials = (rawUrl: string): string => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username) parsed.username = "REDACTED";
+    if (parsed.password) parsed.password = "REDACTED";
+    for (const [key, value] of Array.from(parsed.searchParams.entries())) {
+      if (SENSITIVE_KEY_RE.test(key) || redactSecrets(value) !== value) {
+        parsed.searchParams.set(key, "REDACTED");
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return redactSecrets(rawUrl);
+  }
+};
+
 interface ManifestMemory {
   readonly text: string;
   readonly inclusion: "essential" | "searchable";
 }
 
 interface ManifestRoutine {
+  readonly key?: string | undefined;
   readonly name: string;
   readonly instruction: string;
   readonly active: boolean;
   readonly timezone: string;
   readonly schedule: RoutineSchedule;
+  readonly limitPolicy?: "wait" | "skip" | undefined;
+  readonly missedPolicy?: "run-once" | "skip" | undefined;
+  readonly runIn?: "chat" | "thread" | undefined;
+  readonly checkScript?: string | undefined;
+}
+
+interface ManifestWebhookRoutine {
+  readonly key?: string | undefined;
+  readonly name: string;
+  readonly instruction: string;
+  readonly active: boolean;
+  readonly timezone: string;
+  readonly trigger: unknown;
+  readonly limitPolicy?: "wait" | "skip" | undefined;
+  readonly missedPolicy?: "run-once" | "skip" | undefined;
+  readonly runIn?: "chat" | "thread" | undefined;
+}
+
+interface ManifestRoutineFlow {
+  readonly routineKey: string;
+  readonly fromAgentKey: string;
+  readonly toAgentKey: string;
+  readonly instruction: string;
+}
+
+interface ManifestSharedSkill {
+  readonly slug: string;
+  readonly name: string;
+  readonly path: string;
+  readonly files: ReadonlyArray<string>;
+}
+
+interface ManifestChannelFile {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly size: number;
+  readonly archivePath: string;
 }
 
 interface ManifestAgent {
@@ -66,8 +161,23 @@ interface ManifestAgent {
   readonly name: string;
   readonly title: string;
   readonly instructions: string;
+  readonly avatarSeed?: string | undefined;
+  readonly avatarHue?: OpenBotAvatarHue | null | undefined;
+  readonly avatar?: string | null | undefined;
+  readonly provider?: string | undefined;
+  readonly model?: string | undefined;
+  readonly reasoningEffort?: string | undefined;
+  readonly notifications?: boolean | undefined;
+  readonly busyMessageMode?: "queue" | "steer" | undefined;
+  readonly taskLimit?: 1 | 2 | 3 | 4 | null | undefined;
+  readonly access?: "workspace" | "full" | undefined;
+  readonly additionalFolders?: ReadonlyArray<string> | undefined;
+  readonly excludedFolders?: ReadonlyArray<string> | undefined;
+  readonly backupModels?: OpenBotBackupModels | null | undefined;
+  readonly skills?: ReadonlyArray<string> | undefined;
   readonly memories: ReadonlyArray<ManifestMemory>;
   readonly routines: ReadonlyArray<ManifestRoutine>;
+  readonly webhookRoutines?: ReadonlyArray<ManifestWebhookRoutine> | undefined;
   readonly filePrefix: string | null;
   readonly fileCount: number;
   readonly fileBytes: number;
@@ -82,15 +192,95 @@ interface ManifestChannel {
   readonly instructions: string;
   readonly memberKeys: ReadonlyArray<string>;
   readonly leadKey: string | null;
+  readonly isolated?: boolean | undefined;
+  readonly folders?: ReadonlyArray<string> | undefined;
+  readonly icon?: unknown;
+  readonly image?: string | null | undefined;
+  readonly archived?: boolean | undefined;
   readonly memories: ReadonlyArray<string>;
   readonly routines: ReadonlyArray<ManifestRoutine>;
+  readonly webhookRoutines?: ReadonlyArray<ManifestWebhookRoutine> | undefined;
   readonly messagesFile?: string | null | undefined;
   readonly messageCount?: number | undefined;
+  readonly files?: ReadonlyArray<ManifestChannelFile> | undefined;
 }
 
 interface ManifestWorkflow {
   readonly title: string;
   readonly graph: unknown;
+  readonly format?: number | undefined;
+  readonly relink?: boolean | undefined;
+}
+
+function remapTransferWorkflowGraph(
+  rawGraph: unknown,
+  idMaps: {
+    readonly agent?: ReadonlyMap<string, string>;
+    readonly channel?: ReadonlyMap<string, string>;
+  },
+  unlinkConnections: boolean,
+): { readonly graph: unknown; readonly unlinked: boolean } {
+  if (!rawGraph || typeof rawGraph !== "object" || Array.isArray(rawGraph)) {
+    return { graph: rawGraph, unlinked: false };
+  }
+  const graph = rawGraph as {
+    readonly nodes?: ReadonlyArray<{
+      readonly id: string;
+      readonly kind: string;
+      readonly at: { readonly x: number; readonly y: number };
+      readonly fields?: Record<string, unknown>;
+    }>;
+    readonly edges?: ReadonlyArray<unknown>;
+    readonly strokes?: ReadonlyArray<unknown>;
+  };
+  if (!Array.isArray(graph.nodes)) {
+    return { graph: rawGraph, unlinked: false };
+  }
+  let unlinked = false;
+  const remappedNodes = graph.nodes.map((node) => {
+    const rawFields =
+      node.fields && typeof node.fields === "object" && !Array.isArray(node.fields)
+        ? { ...node.fields }
+        : {};
+    const fieldsMeta = workflowIdFields(node.kind as Parameters<typeof workflowIdFields>[0]);
+    const hasConnection = fieldsMeta.some(
+      (field) =>
+        field.id === "connection" &&
+        typeof rawFields[field.name] === "string" &&
+        (rawFields[field.name] as string).trim().length > 0 &&
+        !workflowIdFollowsTrigger(field, rawFields[field.name] as string),
+    );
+    for (const field of fieldsMeta) {
+      const value = rawFields[field.name];
+      if (typeof value !== "string" || value.trim().length === 0) continue;
+      if (workflowIdFollowsTrigger(field, value)) continue;
+      if (field.id === "agent" && idMaps.agent) {
+        rawFields[field.name] = idMaps.agent.get(value) ?? "";
+      } else if (field.id === "channel" && idMaps.channel) {
+        rawFields[field.name] = idMaps.channel.get(value) ?? "";
+      } else if (field.id === "file") {
+        rawFields[field.name] = "";
+      } else if (unlinkConnections && hasConnection) {
+        if (field.id === "connection") {
+          rawFields[field.name] = WORKFLOW_UNLINKED_CONNECTION;
+          unlinked = true;
+        } else if (field.id === "place") {
+          rawFields[field.name] = "";
+        }
+      }
+    }
+    if (unlinkConnections && hasConnection && typeof rawFields.roles === "string") {
+      rawFields.roles = "";
+    }
+    return { ...node, fields: rawFields };
+  });
+  return {
+    graph: {
+      ...graph,
+      nodes: remappedNodes,
+    },
+    unlinked,
+  };
 }
 
 interface ManifestSidebarFolder {
@@ -109,9 +299,14 @@ interface InstanceManifest {
   readonly agents: ReadonlyArray<ManifestAgent>;
   readonly channels: ReadonlyArray<ManifestChannel>;
   readonly workflows: ReadonlyArray<ManifestWorkflow>;
+  readonly shared?: string | null | undefined;
+  readonly sharedSkills?: ReadonlyArray<ManifestSharedSkill> | undefined;
   readonly settings: {
     readonly sidebarFolders: ReadonlyArray<ManifestSidebarFolder>;
+    readonly mcpServers?: ReadonlyArray<Record<string, unknown>> | undefined;
+    readonly routineFlows?: ReadonlyArray<ManifestRoutineFlow> | undefined;
   } | null;
+  readonly serverPreferences?: ExportedServerPreferences | null | undefined;
   readonly serverPreferencesFile?: string | null | undefined;
 }
 
@@ -1081,10 +1276,13 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     }
 
     const archiveEntries: Record<string, Uint8Array> = {};
-    const manifestAgents: ManifestAgent[] = [];
+    const manifestAgents: Array<Record<string, unknown>> = [];
+    const signedInProviders = new Set<string>();
+    const routineKeyByAgentAndId = new Map<string, string>();
 
     for (const bot of chosenBots) {
       const key = agentKeyById.get(bot.id)!;
+      const profile = channels.bots.profile(bot.id);
       const instructions = yield* actions.readInstructions(bot.id).pipe(
         Effect.map((r) => r.text),
         Effect.orElseSucceed(() => ""),
@@ -1095,13 +1293,57 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           text: m.text,
           inclusion: m.inclusion,
         }));
-      const routines: ManifestRoutine[] = channels.agentRoutines.list(bot.id).map((r) => ({
-        name: r.name,
-        instruction: r.instruction,
-        active: r.active,
-        timezone: r.timezone,
-        schedule: r.trigger.schedule,
-      }));
+      const usedRoutineKeys = new Set<string>();
+      const allRoutineRecords = channels.agentRoutines.listRecords(bot.id);
+      const routines: ManifestRoutine[] = [];
+      const webhookRoutines: ManifestWebhookRoutine[] = [];
+      for (const record of allRoutineRecords) {
+        const rKey = slugKey(record.name, usedRoutineKeys);
+        routineKeyByAgentAndId.set(`${bot.id}:${record.id}`, rKey);
+        if (record.trigger.kind === "schedule") {
+          routines.push({
+            key: rKey,
+            name: record.name,
+            instruction: record.instruction,
+            active: record.active,
+            timezone: record.timezone,
+            schedule: record.trigger.schedule,
+            ...(record.limitPolicy ? { limitPolicy: record.limitPolicy } : {}),
+            ...(record.missedPolicy ? { missedPolicy: record.missedPolicy } : {}),
+            ...(record.runIn ? { runIn: record.runIn } : {}),
+            ...(record.checkScript ? { checkScript: record.checkScript } : {}),
+          });
+        } else {
+          webhookRoutines.push({
+            key: rKey,
+            name: record.name,
+            instruction: record.instruction,
+            active: record.active,
+            timezone: record.timezone,
+            trigger: record.trigger,
+            ...(record.limitPolicy ? { limitPolicy: record.limitPolicy } : {}),
+            ...(record.missedPolicy ? { missedPolicy: record.missedPolicy } : {}),
+            ...(record.runIn ? { runIn: record.runIn } : {}),
+          });
+        }
+      }
+
+      let avatarArchivePath: string | null = null;
+      const resolvedAvatar = resolvePicture(config.attachmentsDir, bot.avatarUrl);
+      if (resolvedAvatar) {
+        const avatarBytes = yield* fs
+          .readFile(resolvedAvatar.path)
+          .pipe(Effect.orElseSucceed(() => null as Uint8Array | null));
+        if (
+          avatarBytes &&
+          avatarBytes.byteLength > 0 &&
+          avatarBytes.byteLength <= MAX_SINGLE_FILE_BYTES
+        ) {
+          const ext = path.extname(resolvedAvatar.path) || ".png";
+          avatarArchivePath = `agents/${key}/avatar${ext}`;
+          archiveEntries[avatarArchivePath] = avatarBytes;
+        }
+      }
 
       let fileCount = 0;
       let fileBytes = 0;
@@ -1131,25 +1373,96 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         }
       }
 
+      const installedSkills = yield* channels.skills.market.listInstalled(bot.id).pipe(
+        Effect.map((list) =>
+          list.filter((item) => item.origin === "local").map((item) => item.skillId),
+        ),
+        Effect.orElseSucceed(() => [] as string[]),
+      );
+
+      const rawInstanceId = profile?.modelSelection?.instanceId;
+      const providerId = rawInstanceId === "claudeAgent" ? "claude" : (rawInstanceId ?? "claude");
+      signedInProviders.add(providerId);
+      const modelId = profile?.modelSelection?.model ?? "default";
+      const rawEffort = profile?.modelSelection?.options?.find(
+        (opt) => opt.id === "reasoningEffort" || opt.id === "effort",
+      )?.value;
+      const effort = typeof rawEffort === "string" ? rawEffort : "medium";
+
       manifestAgents.push({
         key,
         name: bot.name,
         title: bot.title,
+        description: instructions,
         instructions,
-        memories,
-        routines,
+        avatarSeed: bot.avatarSeed ?? key,
+        avatarHue: bot.avatarHue,
+        avatar: avatarArchivePath,
+        provider: providerId,
+        model: modelId,
+        reasoningEffort: isReasoningEffort(effort) ? effort : "medium",
+        notifications: true,
+        ...(bot.busyMessageMode ? { busyMessageMode: bot.busyMessageMode } : {}),
+        ...(bot.taskLimit !== undefined && bot.taskLimit !== null
+          ? { taskLimit: bot.taskLimit }
+          : {}),
+        ...(bot.access ? { access: bot.access } : {}),
+        ...(bot.additionalFolders?.length ? { additionalFolders: [...bot.additionalFolders] } : {}),
+        ...(bot.excludedFolders?.length ? { excludedFolders: [...bot.excludedFolders] } : {}),
+        ...(bot.backupModels ? { backupModels: bot.backupModels } : {}),
+        skills: installedSkills,
+        files: filePrefix,
         filePrefix,
         fileCount,
         fileBytes,
-        ...(historyFile !== null ? { historyFile, historyThreadCount } : {}),
+        routines,
+        ...(webhookRoutines.length > 0 ? { webhookRoutines } : {}),
+        memories,
+        ...(historyFile !== null ? { history: historyFile, historyFile, historyThreadCount } : {}),
       });
+    }
+
+    const sharedSkills: ManifestSharedSkill[] = [];
+    const localSkillsList = yield* channels.skills.library
+      .list()
+      .pipe(Effect.orElseSucceed(() => []));
+    for (const skill of localSkillsList) {
+      const slug = skill.slug || skill.id;
+      if (!slug || !isSafeRelPath(slug)) continue;
+      const skillDir = path.join(config.stateDir, "openbot-local-skills", skill.id);
+      const walked = yield* walkWorkspace(skillDir);
+      if (walked.files.length === 0) continue;
+      const basePath = `shared-skills/${slug}`;
+      const relFiles: string[] = [];
+      for (const file of walked.files) {
+        archiveEntries[`${basePath}/${file.rel}`] = file.bytes;
+        relFiles.push(file.rel);
+      }
+      sharedSkills.push({
+        slug,
+        name: skill.name,
+        path: basePath,
+        files: relFiles,
+      });
+    }
+
+    let sharedFolder: typeof SHARED_FOLDER | null = null;
+    if (input.includeFiles) {
+      const sharedDir = path.join(config.stateDir, "openbot-shared");
+      const walkedShared = yield* walkWorkspace(sharedDir);
+      if (walkedShared.files.length > 0) {
+        sharedFolder = SHARED_FOLDER;
+        for (const file of walkedShared.files) {
+          archiveEntries[`${SHARED_FOLDER}/${file.rel}`] = file.bytes;
+        }
+      }
     }
 
     const shouldExportChannelMessages =
       input.includeChannels && input.includeChannelMessages !== false;
     const usedChannelKeys = new Set<string>();
     const channelKeyById = new Map<string, string>();
-    const manifestChannels: ManifestChannel[] = [];
+    const manifestChannels: Array<Record<string, unknown>> = [];
     if (input.includeChannels) {
       for (const summary of channels.service.store.list(viewer.id || OPENBOT_LOCAL_MEMBER_ID)) {
         if (summary.archived) continue;
@@ -1164,16 +1477,52 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           ? (agentKeyById.get(channel.leadAgentId) ?? null)
           : null;
         const chMemories = channels.service.listMemories(channel.id).map((m) => m.text);
-        const chRoutines: ManifestRoutine[] = channels.routines.list(channel.id).map((r) => ({
-          name: r.name,
-          instruction: r.instruction,
-          active: r.active,
-          timezone: r.timezone,
-          schedule: r.trigger.schedule,
-        }));
+        const usedChRoutineKeys = new Set<string>();
+        const chRoutines: ManifestRoutine[] = [];
+        const chWebhookRoutines: ManifestWebhookRoutine[] = [];
+        for (const r of channels.routines.records.listRecords(channel.id)) {
+          const rKey = slugKey(r.name, usedChRoutineKeys);
+          if (r.trigger.kind === "schedule") {
+            chRoutines.push({
+              key: rKey,
+              name: r.name,
+              instruction: r.instruction,
+              active: r.active,
+              timezone: r.timezone,
+              schedule: r.trigger.schedule,
+              ...(r.limitPolicy ? { limitPolicy: r.limitPolicy } : {}),
+              ...(r.missedPolicy ? { missedPolicy: r.missedPolicy } : {}),
+            });
+          } else {
+            chWebhookRoutines.push({
+              key: rKey,
+              name: r.name,
+              instruction: r.instruction,
+              active: r.active,
+              timezone: r.timezone,
+              trigger: r.trigger,
+              ...(r.limitPolicy ? { limitPolicy: r.limitPolicy } : {}),
+              ...(r.missedPolicy ? { missedPolicy: r.missedPolicy } : {}),
+            });
+          }
+        }
+
+        let imageArchivePath: string | null = null;
+        const resolvedImg = resolvePicture(config.attachmentsDir, channel.imageUrl);
+        if (resolvedImg) {
+          const imgBytes = yield* fs
+            .readFile(resolvedImg.path)
+            .pipe(Effect.orElseSucceed(() => null as Uint8Array | null));
+          if (imgBytes && imgBytes.byteLength > 0 && imgBytes.byteLength <= MAX_SINGLE_FILE_BYTES) {
+            const ext = path.extname(resolvedImg.path) || ".png";
+            imageArchivePath = `channels/${key}/image${ext}`;
+            archiveEntries[imageArchivePath] = imgBytes;
+          }
+        }
 
         let messagesFile: string | null = null;
         let messageCount = 0;
+        const channelFiles: ManifestChannelFile[] = [];
         if (shouldExportChannelMessages) {
           const serializedMessages = exportChannelMessagesForArchive(
             channels,
@@ -1187,6 +1536,33 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               encodeJsonUnknown(serializedMessages),
             );
           }
+          const seenAttachmentIds = new Set<string>();
+          for (const msg of channels.service.store.messages(channel.id)) {
+            for (const att of msg.message.attachments ?? []) {
+              if (seenAttachmentIds.has(att.id)) continue;
+              seenAttachmentIds.add(att.id);
+              const resolved = yield* channels.mailbox
+                .resolveAttachment(att.id)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (!resolved) continue;
+              const bytes = yield* fs
+                .readFile(resolved.path)
+                .pipe(Effect.orElseSucceed(() => null as Uint8Array | null));
+              if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_SINGLE_FILE_BYTES)
+                continue;
+              const safeName = path.basename(att.name || resolved.name || att.id);
+              const archivePath = `channels/${key}/files/${att.id}-${safeName}`;
+              if (!isSafeRelPath(archivePath)) continue;
+              archiveEntries[archivePath] = bytes;
+              channelFiles.push({
+                id: att.id,
+                name: att.name,
+                mimeType: att.mimeType,
+                size: bytes.byteLength,
+                archivePath,
+              });
+            }
+          }
         }
 
         manifestChannels.push({
@@ -1194,11 +1570,22 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           name: channel.name,
           title: channel.title,
           instructions: channel.instructions,
+          members: memberKeys,
           memberKeys,
+          lead: leadKey,
           leadKey,
+          isolated: channel.isolated === true,
+          ...(channel.folders?.length ? { folders: [...channel.folders] } : {}),
+          ...(channel.icon ? { icon: channel.icon } : {}),
+          image: imageArchivePath,
+          archived: channel.archived === true,
           memories: chMemories,
           routines: chRoutines,
-          ...(messagesFile !== null ? { messagesFile, messageCount } : {}),
+          ...(chWebhookRoutines.length > 0 ? { webhookRoutines: chWebhookRoutines } : {}),
+          ...(messagesFile !== null
+            ? { messages: [messagesFile], messagesFile, messageCount }
+            : {}),
+          ...(channelFiles.length > 0 ? { files: channelFiles } : {}),
         });
       }
     }
@@ -1206,63 +1593,200 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     const manifestWorkflows: ManifestWorkflow[] = [];
     if (input.includeWorkflows) {
       const list = yield* channels.workflows.runtime.list().pipe(Effect.orElseSucceed(() => []));
-      for (const summary of list) {
+      for (const summary of list.slice(0, 200)) {
         const detail = yield* channels.workflows.runtime
           .get(summary.id)
           .pipe(Effect.orElseSucceed(() => null));
-        if (detail) {
-          manifestWorkflows.push({
-            title: detail.summary.title,
-            graph: detail.graph,
-          });
+        if (!detail) continue;
+        if (detail.needsNewerApp) {
+          warnings.push(
+            `Skipped workflow "${detail.summary.title}" because it requires a newer app version.`,
+          );
+          continue;
         }
+        const remapped = remapTransferWorkflowGraph(
+          detail.graph,
+          { agent: agentKeyById, channel: channelKeyById },
+          true,
+        );
+        const format = workflowGraphFormat(detail.graph);
+        manifestWorkflows.push({
+          title: detail.summary.title.slice(0, 160),
+          graph: remapped.graph,
+          format,
+          ...(remapped.unlinked ? { relink: true } : {}),
+        });
       }
     }
 
     const sidebarSnapshot = exportSidebarLayout(channels, agentKeyById, channelKeyById);
-    const settingsBlock: InstanceManifest["settings"] = input.includeSettings
-      ? { sidebarFolders: sidebarSnapshot.sidebarFolders }
-      : null;
+    const routineFlows: ManifestRoutineFlow[] = [];
+    for (const bot of chosenBots) {
+      const fromKey = agentKeyById.get(bot.id);
+      if (!fromKey) continue;
+      const flowLinks = yield* channels.flows.runtime.canvas(bot.id).pipe(
+        Effect.map((canvas) => canvas.links.filter((link) => link.fromAgentId === bot.id)),
+        Effect.orElseSucceed(() => []),
+      );
+      for (const link of flowLinks) {
+        const toKey = agentKeyById.get(link.toAgentId);
+        const rKey = routineKeyByAgentAndId.get(`${bot.id}:${link.routineId}`);
+        if (!toKey || !rKey) continue;
+        routineFlows.push({
+          routineKey: rKey,
+          fromAgentKey: fromKey,
+          toAgentKey: toKey,
+          instruction: link.instruction,
+        });
+      }
+    }
 
-    let serverPreferencesFile: string | null = null;
-    if (input.includeServerPreferences === true) {
-      let openbotSkillLearning: ExportedServerPreferences["openbotSkillLearning"];
-      let openbotMemoryReviewInterval: ExportedServerPreferences["openbotMemoryReviewInterval"];
-      if (Option.isSome(serverSettingsOption)) {
-        const currentSettings = yield* serverSettingsOption.value.getSettings.pipe(
-          Effect.orElseSucceed(() => null),
-        );
-        if (currentSettings) {
-          openbotSkillLearning = currentSettings.openbotSkillLearning;
-          openbotMemoryReviewInterval = currentSettings.openbotMemoryReviewInterval;
+    const exportedMcpServers: Array<Record<string, unknown>> = [];
+    let openbotSkillLearning: ExportedServerPreferences["openbotSkillLearning"];
+    let openbotMemoryReviewInterval: ExportedServerPreferences["openbotMemoryReviewInterval"];
+    if (Option.isSome(serverSettingsOption)) {
+      const currentSettings = yield* serverSettingsOption.value.getSettings.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (currentSettings) {
+        openbotSkillLearning = currentSettings.openbotSkillLearning;
+        openbotMemoryReviewInterval = currentSettings.openbotMemoryReviewInterval;
+        if (input.includeSettings) {
+          const redactVariableList = (list: unknown): unknown =>
+            Array.isArray(list)
+              ? list.map((item) => {
+                  if (!isRecord(item) || typeof item.name !== "string") return item;
+                  const value = typeof item.value === "string" ? item.value : "";
+                  const isSensitive = item.sensitive === true || SENSITIVE_KEY_RE.test(item.name);
+                  return {
+                    ...item,
+                    value: isSensitive ? "[REDACTED]" : redactSecrets(value),
+                    ...(isSensitive ? { valueRedacted: true } : {}),
+                  };
+                })
+              : list;
+
+          for (const [serverName, rawServer] of Object.entries(currentSettings.mcpServers ?? {})) {
+            if (!isRecord(rawServer)) continue;
+            const copy: Record<string, unknown> = { name: serverName, ...rawServer };
+            if (isRecord(copy.transport)) {
+              const transportCopy: Record<string, unknown> = { ...copy.transport };
+              if (typeof transportCopy.url === "string") {
+                transportCopy.url = redactUrlCredentials(transportCopy.url);
+              }
+              if (
+                Array.isArray(transportCopy.args) &&
+                transportCopy.args.every((a) => typeof a === "string")
+              ) {
+                transportCopy.args = (transportCopy.args as string[]).map((arg) =>
+                  redactSecrets(arg),
+                );
+              }
+              if (Array.isArray(transportCopy.env)) {
+                transportCopy.env = redactVariableList(transportCopy.env);
+              }
+              if (Array.isArray(transportCopy.headers)) {
+                transportCopy.headers = redactVariableList(transportCopy.headers);
+              }
+              if (isRecord(transportCopy.oauth) && isRecord(transportCopy.oauth.clientSecret)) {
+                transportCopy.oauth = {
+                  ...transportCopy.oauth,
+                  clientSecret: {
+                    ...transportCopy.oauth.clientSecret,
+                    value: "[REDACTED]",
+                    valueRedacted: true,
+                  },
+                };
+              }
+              copy.transport = transportCopy;
+            }
+            if (typeof copy.url === "string") {
+              copy.url = redactUrlCredentials(copy.url);
+            }
+            if (Array.isArray(copy.args) && copy.args.every((a) => typeof a === "string")) {
+              copy.args = (copy.args as string[]).map((arg) => redactSecrets(arg));
+            }
+            if (isRecord(copy.env)) {
+              copy.env = redactRecordValues(
+                Object.fromEntries(
+                  Object.entries(copy.env).filter(
+                    (entry): entry is [string, string] => typeof entry[1] === "string",
+                  ),
+                ),
+              );
+            }
+            if (isRecord(copy.headers)) {
+              copy.headers = redactRecordValues(
+                Object.fromEntries(
+                  Object.entries(copy.headers).filter(
+                    (entry): entry is [string, string] => typeof entry[1] === "string",
+                  ),
+                ),
+              );
+            }
+            exportedMcpServers.push(copy);
+          }
         }
       }
+    }
+
+    const sidebarSections = sidebarSnapshot.sidebarFolders.map((folder) => ({
+      name: folder.name,
+      agentKeys: [...folder.agentKeys],
+      channelKeys: [...folder.channelKeys],
+      ...(folder.parentName ? { parent: folder.parentName } : {}),
+    }));
+
+    const settingsBlock =
+      input.includeSettings || manifestWorkflows.length > 0
+        ? {
+            mcpServers: input.includeSettings ? exportedMcpServers : [],
+            customProviders: [],
+            customAgents: [],
+            sidebarSections: input.includeSettings ? sidebarSections : [],
+            sidebarFolders: input.includeSettings ? sidebarSnapshot.sidebarFolders : [],
+            routineFlows: input.includeSettings ? routineFlows : [],
+            ...(manifestWorkflows.length > 0 ? { workflows: manifestWorkflows } : {}),
+          }
+        : null;
+
+    let serverPreferencesFile: string | null = null;
+    let inlineServerPrefs: ExportedServerPreferences | null = null;
+    if (input.includeServerPreferences === true) {
       const serverPrefs: ExportedServerPreferences = {
         ...(openbotSkillLearning !== undefined ? { openbotSkillLearning } : {}),
         ...(openbotMemoryReviewInterval !== undefined ? { openbotMemoryReviewInterval } : {}),
         sidebarFolders: sidebarSnapshot.sidebarFolders,
         sidebarOrder: sidebarSnapshot.sidebarOrder,
       };
+      inlineServerPrefs = serverPrefs;
       serverPreferencesFile = SERVER_PREFERENCES_NAME;
       archiveEntries[SERVER_PREFERENCES_NAME] = new TextEncoder().encode(
         encodeJsonUnknown(serverPrefs),
       );
     }
 
-    const manifest: InstanceManifest = {
+    const transferManifestFile = {
       format: FORMAT_NAME,
       version: FORMAT_VERSION,
+      source: { appVersion: "t3-code", exportedAt: nowIso },
       appVersion: "t3-code",
       exportedAt: nowIso,
       exporter: viewer.id || OPENBOT_LOCAL_MEMBER_ID,
       agents: manifestAgents,
+      settings: settingsBlock,
+      shared: sharedFolder,
+      signedIn: [...signedInProviders],
       channels: manifestChannels,
       workflows: manifestWorkflows,
-      settings: settingsBlock,
+      ...(sharedSkills.length > 0 ? { sharedSkills } : {}),
+      ...(inlineServerPrefs !== null ? { serverPreferences: inlineServerPrefs } : {}),
       ...(serverPreferencesFile !== null ? { serverPreferencesFile } : {}),
     };
 
-    archiveEntries[MANIFEST_NAME] = new TextEncoder().encode(encodeJsonUnknown(manifest));
+    archiveEntries[MANIFEST_NAME] = new TextEncoder().encode(
+      encodeJsonUnknown(transferManifestFile),
+    );
     const zipped = yield* Effect.try({
       try: () => zipSync(archiveEntries, { level: 6 }),
       catch: () => failed("Could not compress OpenBot instance archive."),
@@ -1275,7 +1799,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     const stamp = nowIso.slice(0, 10);
     return {
       bytes: zipped,
-      fileName: `openbot-instance-${stamp}.zip`,
+      fileName: `openbot-transfer-${stamp}.zip`,
       warnings,
     };
   });
@@ -1288,28 +1812,389 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       try: () => unzipSync(bytes),
       catch: () => failed("Could not read ZIP archive."),
     });
-    const manifestRaw = unzipped[MANIFEST_NAME];
+    const manifestRaw = unzipped[MANIFEST_NAME] ?? unzipped[LEGACY_MANIFEST_NAME];
     if (!manifestRaw) {
-      return yield* failed("Archive is missing openbot-instance.json.");
+      return yield* failed(
+        `Archive is missing ${MANIFEST_NAME} (or legacy ${LEGACY_MANIFEST_NAME}).`,
+      );
     }
     const parsed = yield* Effect.try({
-      try: () =>
-        parseJsonUnknown(new TextDecoder().decode(manifestRaw)) as Partial<InstanceManifest>,
-      catch: () => failed("Could not parse openbot-instance.json."),
+      try: () => parseJsonUnknown(new TextDecoder().decode(manifestRaw)) as Record<string, unknown>,
+      catch: () => failed("Could not parse transfer manifest."),
     });
     if (parsed.format !== FORMAT_NAME || parsed.version !== FORMAT_VERSION) {
       return yield* failed("Unsupported OpenBot instance archive format.");
     }
+
+    const sourceObj = isRecord(parsed.source) ? parsed.source : null;
+    const appVersion =
+      typeof sourceObj?.appVersion === "string"
+        ? sourceObj.appVersion
+        : typeof parsed.appVersion === "string"
+          ? parsed.appVersion
+          : "openbot";
+    const exportedAt =
+      typeof sourceObj?.exportedAt === "string"
+        ? sourceObj.exportedAt
+        : typeof parsed.exportedAt === "string"
+          ? parsed.exportedAt
+          : "";
+
+    const rawAgents = Array.isArray(parsed.agents) ? parsed.agents : [];
+    const agents: ManifestAgent[] = [];
+    for (const raw of rawAgents) {
+      if (!isRecord(raw) || typeof raw.key !== "string" || typeof raw.name !== "string") continue;
+      const instructions =
+        typeof raw.instructions === "string"
+          ? raw.instructions
+          : typeof raw.description === "string"
+            ? raw.description
+            : "";
+      const filePrefix =
+        typeof raw.filePrefix === "string"
+          ? raw.filePrefix
+          : typeof raw.files === "string"
+            ? raw.files
+            : null;
+      const historyFile =
+        typeof raw.historyFile === "string"
+          ? raw.historyFile
+          : typeof raw.history === "string"
+            ? raw.history
+            : null;
+      let fileCount = typeof raw.fileCount === "number" ? raw.fileCount : 0;
+      let fileBytes = typeof raw.fileBytes === "number" ? raw.fileBytes : 0;
+      if (filePrefix && fileCount === 0) {
+        const prefix = `${filePrefix}/`;
+        for (const [entryName, entryBytes] of Object.entries(unzipped)) {
+          if (entryName.startsWith(prefix)) {
+            fileCount += 1;
+            fileBytes += entryBytes.byteLength;
+          }
+        }
+      }
+      const memories: ManifestMemory[] = Array.isArray(raw.memories)
+        ? raw.memories
+            .filter((m): m is Record<string, unknown> => isRecord(m) && typeof m.text === "string")
+            .map((m) => ({
+              text: String(m.text),
+              inclusion:
+                m.inclusion === "essential" ? ("essential" as const) : ("searchable" as const),
+            }))
+        : [];
+      const routines: ManifestRoutine[] = Array.isArray(raw.routines)
+        ? raw.routines
+            .filter(
+              (r): r is Record<string, unknown> =>
+                isRecord(r) && typeof r.name === "string" && typeof r.instruction === "string",
+            )
+            .map((r) => ({
+              ...(typeof r.key === "string" ? { key: r.key } : {}),
+              name: String(r.name),
+              instruction: String(r.instruction),
+              active: r.active !== false,
+              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              schedule: r.schedule as RoutineSchedule,
+              ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
+                ? { limitPolicy: r.limitPolicy }
+                : {}),
+              ...(normalizeMissedPolicy(r.missedPolicy)
+                ? { missedPolicy: normalizeMissedPolicy(r.missedPolicy) }
+                : {}),
+              ...(r.runIn === "chat" || r.runIn === "thread" ? { runIn: r.runIn } : {}),
+              ...(typeof r.checkScript === "string" ? { checkScript: r.checkScript } : {}),
+            }))
+        : [];
+      const webhookRoutines: ManifestWebhookRoutine[] = Array.isArray(raw.webhookRoutines)
+        ? raw.webhookRoutines
+            .filter(
+              (r): r is Record<string, unknown> =>
+                isRecord(r) && typeof r.name === "string" && typeof r.instruction === "string",
+            )
+            .map((r) => ({
+              ...(typeof r.key === "string" ? { key: r.key } : {}),
+              name: String(r.name),
+              instruction: String(r.instruction),
+              active: r.active !== false,
+              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              trigger: r.trigger,
+              ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
+                ? { limitPolicy: r.limitPolicy }
+                : {}),
+              ...(normalizeMissedPolicy(r.missedPolicy)
+                ? { missedPolicy: normalizeMissedPolicy(r.missedPolicy) }
+                : {}),
+              ...(r.runIn === "chat" || r.runIn === "thread" ? { runIn: r.runIn } : {}),
+            }))
+        : [];
+
+      const normalizedAccess =
+        raw.access === "workspace"
+          ? ("workspace" as const)
+          : raw.access === "full" || raw.access === "device"
+            ? ("full" as const)
+            : undefined;
+      agents.push({
+        key: raw.key,
+        name: raw.name,
+        title: typeof raw.title === "string" ? raw.title : "",
+        instructions,
+        ...(typeof raw.avatarSeed === "string" ? { avatarSeed: raw.avatarSeed } : {}),
+        ...(raw.avatarHue === null || isAvatarHue(raw.avatarHue)
+          ? { avatarHue: raw.avatarHue as OpenBotAvatarHue | null }
+          : {}),
+        ...(typeof raw.avatar === "string" ? { avatar: raw.avatar } : {}),
+        ...(typeof raw.provider === "string" ? { provider: raw.provider } : {}),
+        ...(typeof raw.model === "string" ? { model: raw.model } : {}),
+        ...(typeof raw.reasoningEffort === "string"
+          ? { reasoningEffort: raw.reasoningEffort }
+          : {}),
+        ...(typeof raw.notifications === "boolean" ? { notifications: raw.notifications } : {}),
+        ...(isBusyMessageMode(raw.busyMessageMode) ? { busyMessageMode: raw.busyMessageMode } : {}),
+        ...(isTaskLimit(raw.taskLimit) ? { taskLimit: raw.taskLimit } : {}),
+        ...(normalizedAccess !== undefined ? { access: normalizedAccess } : {}),
+        ...(Array.isArray(raw.additionalFolders)
+          ? {
+              additionalFolders: raw.additionalFolders.filter(
+                (f): f is string => typeof f === "string" && f.length > 0,
+              ),
+            }
+          : {}),
+        ...(Array.isArray(raw.excludedFolders)
+          ? {
+              excludedFolders: raw.excludedFolders.filter(
+                (f): f is string => typeof f === "string" && f.length > 0,
+              ),
+            }
+          : {}),
+        ...(isRecord(raw.backupModels)
+          ? { backupModels: raw.backupModels as unknown as OpenBotBackupModels }
+          : {}),
+        ...(Array.isArray(raw.skills)
+          ? { skills: raw.skills.filter((s): s is string => typeof s === "string" && s.length > 0) }
+          : {}),
+        memories,
+        routines,
+        ...(webhookRoutines.length > 0 ? { webhookRoutines } : {}),
+        filePrefix,
+        fileCount,
+        fileBytes,
+        ...(historyFile !== null ? { historyFile } : {}),
+        ...(typeof raw.historyThreadCount === "number"
+          ? { historyThreadCount: raw.historyThreadCount }
+          : {}),
+      });
+    }
+
+    const rawChannels = Array.isArray(parsed.channels) ? parsed.channels : [];
+    const channelsList: ManifestChannel[] = [];
+    for (const raw of rawChannels) {
+      if (!isRecord(raw) || typeof raw.key !== "string" || typeof raw.name !== "string") continue;
+      const memberKeys = Array.isArray(raw.memberKeys)
+        ? raw.memberKeys.filter((k): k is string => typeof k === "string")
+        : Array.isArray(raw.members)
+          ? raw.members.filter((k): k is string => typeof k === "string")
+          : [];
+      const leadKey =
+        typeof raw.leadKey === "string"
+          ? raw.leadKey
+          : typeof raw.lead === "string"
+            ? raw.lead
+            : null;
+      const messagesFile =
+        typeof raw.messagesFile === "string"
+          ? raw.messagesFile
+          : Array.isArray(raw.messages) && typeof raw.messages[0] === "string"
+            ? raw.messages[0]
+            : typeof raw.messages === "string"
+              ? raw.messages
+              : null;
+      const routines: ManifestRoutine[] = Array.isArray(raw.routines)
+        ? raw.routines
+            .filter(
+              (r): r is Record<string, unknown> =>
+                isRecord(r) && typeof r.name === "string" && typeof r.instruction === "string",
+            )
+            .map((r) => ({
+              ...(typeof r.key === "string" ? { key: r.key } : {}),
+              name: String(r.name),
+              instruction: String(r.instruction),
+              active: r.active !== false,
+              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              schedule: r.schedule as RoutineSchedule,
+              ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
+                ? { limitPolicy: r.limitPolicy }
+                : {}),
+              ...(normalizeMissedPolicy(r.missedPolicy)
+                ? { missedPolicy: normalizeMissedPolicy(r.missedPolicy) }
+                : {}),
+            }))
+        : [];
+      const webhookRoutines: ManifestWebhookRoutine[] = Array.isArray(raw.webhookRoutines)
+        ? raw.webhookRoutines
+            .filter(
+              (r): r is Record<string, unknown> =>
+                isRecord(r) && typeof r.name === "string" && typeof r.instruction === "string",
+            )
+            .map((r) => ({
+              ...(typeof r.key === "string" ? { key: r.key } : {}),
+              name: String(r.name),
+              instruction: String(r.instruction),
+              active: r.active !== false,
+              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              trigger: r.trigger,
+            }))
+        : [];
+      const files: ManifestChannelFile[] = Array.isArray(raw.files)
+        ? raw.files
+            .filter(
+              (f): f is Record<string, unknown> =>
+                isRecord(f) &&
+                typeof f.id === "string" &&
+                typeof f.name === "string" &&
+                typeof f.archivePath === "string",
+            )
+            .map((f) => ({
+              id: String(f.id),
+              name: String(f.name),
+              mimeType: typeof f.mimeType === "string" ? f.mimeType : "application/octet-stream",
+              size: typeof f.size === "number" ? f.size : 0,
+              archivePath: String(f.archivePath),
+            }))
+        : [];
+
+      channelsList.push({
+        key: raw.key,
+        name: raw.name,
+        title: typeof raw.title === "string" ? raw.title : "",
+        instructions: typeof raw.instructions === "string" ? raw.instructions : "",
+        memberKeys,
+        leadKey,
+        ...(typeof raw.isolated === "boolean" ? { isolated: raw.isolated } : {}),
+        ...(Array.isArray(raw.folders)
+          ? {
+              folders: raw.folders.filter(
+                (f): f is string => typeof f === "string" && f.length > 0,
+              ),
+            }
+          : {}),
+        ...(raw.icon !== undefined ? { icon: raw.icon } : {}),
+        ...(typeof raw.image === "string" ? { image: raw.image } : {}),
+        ...(typeof raw.archived === "boolean" ? { archived: raw.archived } : {}),
+        memories: Array.isArray(raw.memories)
+          ? raw.memories.filter((m): m is string => typeof m === "string")
+          : [],
+        routines,
+        ...(webhookRoutines.length > 0 ? { webhookRoutines } : {}),
+        ...(messagesFile !== null ? { messagesFile } : {}),
+        ...(typeof raw.messageCount === "number" ? { messageCount: raw.messageCount } : {}),
+        ...(files.length > 0 ? { files } : {}),
+      });
+    }
+
+    const rawSettings = isRecord(parsed.settings) ? parsed.settings : null;
+    const rawWorkflows = Array.isArray(parsed.workflows)
+      ? parsed.workflows
+      : Array.isArray(rawSettings?.workflows)
+        ? rawSettings.workflows
+        : [];
+    const workflows: ManifestWorkflow[] = rawWorkflows
+      .filter((w): w is Record<string, unknown> => isRecord(w) && typeof w.title === "string")
+      .map((w) => ({ title: String(w.title), graph: w.graph }));
+
+    const parseSidebarList = (list: unknown): ManifestSidebarFolder[] => {
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter(
+          (item): item is Record<string, unknown> =>
+            isRecord(item) && typeof item.name === "string",
+        )
+        .map((item) => ({
+          name: String(item.name),
+          parentName:
+            typeof item.parentName === "string"
+              ? item.parentName
+              : typeof item.parent === "string"
+                ? item.parent
+                : null,
+          agentKeys: Array.isArray(item.agentKeys)
+            ? item.agentKeys.filter((k): k is string => typeof k === "string")
+            : [],
+          channelKeys: Array.isArray(item.channelKeys)
+            ? item.channelKeys.filter((k): k is string => typeof k === "string")
+            : [],
+        }));
+    };
+
+    const sidebarFolders = rawSettings
+      ? parseSidebarList(rawSettings.sidebarFolders ?? rawSettings.sidebarSections)
+      : [];
+    const mcpServers =
+      rawSettings && Array.isArray(rawSettings.mcpServers)
+        ? rawSettings.mcpServers.filter(isRecord)
+        : [];
+    const routineFlows: ManifestRoutineFlow[] =
+      rawSettings && Array.isArray(rawSettings.routineFlows)
+        ? rawSettings.routineFlows
+            .filter(
+              (f): f is Record<string, unknown> =>
+                isRecord(f) &&
+                typeof f.routineKey === "string" &&
+                typeof f.fromAgentKey === "string" &&
+                typeof f.toAgentKey === "string",
+            )
+            .map((f) => ({
+              routineKey: String(f.routineKey),
+              fromAgentKey: String(f.fromAgentKey),
+              toAgentKey: String(f.toAgentKey),
+              instruction: typeof f.instruction === "string" ? f.instruction : "",
+            }))
+        : [];
+
+    const sharedSkills: ManifestSharedSkill[] = Array.isArray(parsed.sharedSkills)
+      ? parsed.sharedSkills
+          .filter(
+            (s): s is Record<string, unknown> =>
+              isRecord(s) &&
+              typeof s.slug === "string" &&
+              typeof s.name === "string" &&
+              typeof s.path === "string",
+          )
+          .map((s) => ({
+            slug: String(s.slug),
+            name: String(s.name),
+            path: String(s.path),
+            files: Array.isArray(s.files)
+              ? s.files.filter((f): f is string => typeof f === "string")
+              : [],
+          }))
+      : [];
+
+    const inlineServerPrefs = isRecord(parsed.serverPreferences)
+      ? parseServerPreferencesFile(
+          new TextEncoder().encode(encodeJsonUnknown(parsed.serverPreferences)),
+        )
+      : null;
+
     const manifest: InstanceManifest = {
       format: FORMAT_NAME,
       version: FORMAT_VERSION,
-      appVersion: typeof parsed.appVersion === "string" ? parsed.appVersion : "openbot",
-      exportedAt: typeof parsed.exportedAt === "string" ? parsed.exportedAt : "",
+      appVersion,
+      exportedAt,
       exporter: typeof parsed.exporter === "string" ? parsed.exporter : null,
-      agents: Array.isArray(parsed.agents) ? parsed.agents : [],
-      channels: Array.isArray(parsed.channels) ? parsed.channels : [],
-      workflows: Array.isArray(parsed.workflows) ? parsed.workflows : [],
-      settings: parsed.settings ?? null,
+      agents,
+      channels: channelsList,
+      workflows,
+      shared: typeof parsed.shared === "string" ? parsed.shared : null,
+      ...(sharedSkills.length > 0 ? { sharedSkills } : {}),
+      settings: rawSettings
+        ? {
+            sidebarFolders,
+            ...(mcpServers.length > 0 ? { mcpServers } : {}),
+            ...(routineFlows.length > 0 ? { routineFlows } : {}),
+          }
+        : null,
+      ...(inlineServerPrefs !== null ? { serverPreferences: inlineServerPrefs } : {}),
       serverPreferencesFile:
         typeof parsed.serverPreferencesFile === "string" ? parsed.serverPreferencesFile : null,
     };
@@ -1340,10 +2225,63 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     const warnings: string[] = [];
     const createdAgentIdByKey = new Map<string, string>();
     const createdChannelIdByKey = new Map<string, string>();
+    const createdRoutineIdByAgentAndKey = new Map<string, string>();
+    const savePicture = writePicture(config.attachmentsDir);
     let importedWorkflows = 0;
     let importedChannelMessages = 0;
     let importedHistoryThreads = 0;
     let appliedServerPreferences = false;
+
+    // Restore shared skills before installing per-bot skills.
+    const sharedSkillByRef = new Map<string, { readonly id: string; readonly version: number }>();
+    const existingSkills = yield* channels.skills.library
+      .list()
+      .pipe(Effect.orElseSucceed(() => []));
+    for (const item of existingSkills) {
+      const ref = { id: item.id, version: item.version };
+      if (item.slug) sharedSkillByRef.set(item.slug, ref);
+      sharedSkillByRef.set(item.id, ref);
+    }
+    for (const sharedSkill of manifest.sharedSkills ?? []) {
+      if (sharedSkillByRef.has(sharedSkill.slug)) continue;
+      if (!isSafeRelPath(sharedSkill.path)) continue;
+      const prefix = `${sharedSkill.path.replace(/\/+$/u, "")}/`;
+      const bundleEntries: Record<string, Uint8Array> = {};
+      for (const [entryName, entryBytes] of Object.entries(files)) {
+        if (!entryName.startsWith(prefix)) continue;
+        const rel = entryName.slice(prefix.length);
+        if (!isSafeRelPath(rel)) continue;
+        bundleEntries[rel] = entryBytes;
+      }
+      if (Object.keys(bundleEntries).length === 0) continue;
+      const bundled = yield* Effect.try({
+        try: () => zipSync(bundleEntries, { level: 6 }),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!bundled) continue;
+      const createdSkill = yield* channels.skills.library
+        .createFromBundle(bundled)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (createdSkill) {
+        const ref = { id: createdSkill.id, version: createdSkill.version };
+        sharedSkillByRef.set(sharedSkill.slug, ref);
+        sharedSkillByRef.set(createdSkill.id, ref);
+      }
+    }
+
+    // Restore shared folder files if present.
+    if (manifest.shared && isSafeRelPath(manifest.shared)) {
+      const sharedPrefix = `${manifest.shared.replace(/\/+$/u, "")}/`;
+      const sharedTargetRoot = path.join(config.stateDir, "openbot-shared");
+      for (const [entryName, entryBytes] of Object.entries(files)) {
+        if (!entryName.startsWith(sharedPrefix)) continue;
+        const rel = entryName.slice(sharedPrefix.length);
+        if (!isSafeRelPath(rel)) continue;
+        const target = path.join(sharedTargetRoot, rel);
+        yield* fs.makeDirectory(path.dirname(target), { recursive: true }).pipe(Effect.ignore);
+        yield* fs.writeFile(target, entryBytes).pipe(Effect.ignore);
+      }
+    }
 
     for (const agent of manifest.agents) {
       if (!selectedAgentKeys.has(agent.key)) continue;
@@ -1367,6 +2305,45 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       const bot = created.bot;
       createdAgentIdByKey.set(agent.key, bot.id);
       importedAgents.push({ id: bot.id, name: bot.name });
+
+      // Restore avatar image and extended bot metadata (permissions, folders, backup models, hue/seed).
+      let restoredAvatarUrl: string | undefined;
+      if (agent.avatar && isSafeRelPath(agent.avatar) && files[agent.avatar]) {
+        const avatarBytes = files[agent.avatar]!;
+        const ext = path.extname(agent.avatar).toLowerCase();
+        const mimeType =
+          ext === ".jpg" || ext === ".jpeg"
+            ? ("image/jpeg" as const)
+            : ext === ".webp"
+              ? ("image/webp" as const)
+              : ("image/png" as const);
+        const savedAvatar = yield* savePicture(`bot-${bot.id}`, {
+          bytes: avatarBytes,
+          mimeType,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (savedAvatar) restoredAvatarUrl = savedAvatar.url;
+      }
+      const existingBot = channels.bots.get(bot.id);
+      if (existingBot) {
+        channels.bots.upsert({
+          ...existingBot,
+          ...(restoredAvatarUrl !== undefined ? { avatarUrl: restoredAvatarUrl } : {}),
+          ...(agent.avatarHue !== undefined ? { avatarHue: agent.avatarHue } : {}),
+          ...(agent.avatarSeed !== undefined ? { avatarSeed: agent.avatarSeed } : {}),
+          ...(agent.busyMessageMode !== undefined
+            ? { busyMessageMode: agent.busyMessageMode }
+            : {}),
+          ...(agent.taskLimit !== undefined ? { taskLimit: agent.taskLimit } : {}),
+          ...(agent.access !== undefined ? { access: agent.access } : {}),
+          ...(agent.additionalFolders !== undefined
+            ? { additionalFolders: [...agent.additionalFolders] }
+            : {}),
+          ...(agent.excludedFolders !== undefined
+            ? { excludedFolders: [...agent.excludedFolders] }
+            : {}),
+          ...(agent.backupModels !== undefined ? { backupModels: agent.backupModels } : {}),
+        });
+      }
 
       if (agent.instructions.trim().length > 0) {
         const current = yield* actions.readInstructions(bot.id).pipe(
@@ -1393,6 +2370,18 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         }
       }
 
+      for (const skillRef of agent.skills ?? []) {
+        const resolvedSkill = sharedSkillByRef.get(skillRef);
+        if (!resolvedSkill) continue;
+        yield* channels.skills.market
+          .installLocal({
+            agentId: bot.id,
+            skillId: resolvedSkill.id,
+            revision: resolvedSkill.version,
+          })
+          .pipe(Effect.ignore);
+      }
+
       for (const mem of agent.memories) {
         yield* Effect.try({
           try: () => channels.botMemories.createWithInclusion(bot.id, mem.text, mem.inclusion),
@@ -1401,7 +2390,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
 
       for (const routine of agent.routines) {
-        yield* Effect.try({
+        const createdRoutine = yield* Effect.try({
           try: () =>
             channels.agentRoutines.create({
               agentId: bot.id,
@@ -1410,9 +2399,38 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               schedule: routine.schedule,
               timezone: routine.timezone || input.timezone,
               active: routine.active,
+              ...(routine.limitPolicy ? { limitPolicy: routine.limitPolicy } : {}),
+              ...(routine.missedPolicy ? { missedPolicy: routine.missedPolicy } : {}),
+              ...(routine.runIn ? { runIn: routine.runIn } : {}),
+              ...(routine.checkScript ? { checkScript: routine.checkScript as never } : {}),
             }),
           catch: () => null,
-        }).pipe(Effect.ignore);
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (createdRoutine && routine.key) {
+          createdRoutineIdByAgentAndKey.set(`${agent.key}:${routine.key}`, createdRoutine.id);
+        }
+      }
+
+      for (const whRoutine of agent.webhookRoutines ?? []) {
+        if (!isRecord(whRoutine.trigger)) continue;
+        const routineId = yield* random.uuidV4();
+        const savedWh = yield* Effect.try({
+          try: () =>
+            channels.agentRoutines.saveRecord(bot.id, routineId, {
+              name: whRoutine.name,
+              instruction: whRoutine.instruction,
+              active: whRoutine.active,
+              timezone: whRoutine.timezone || input.timezone,
+              trigger: whRoutine.trigger as never,
+              ...(whRoutine.limitPolicy ? { limitPolicy: whRoutine.limitPolicy } : {}),
+              ...(whRoutine.missedPolicy ? { missedPolicy: whRoutine.missedPolicy } : {}),
+              ...(whRoutine.runIn ? { runIn: whRoutine.runIn } : {}),
+            }),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (savedWh && whRoutine.key) {
+          createdRoutineIdByAgentAndKey.set(`${agent.key}:${whRoutine.key}`, savedWh.id);
+        }
       }
     }
 
@@ -1568,6 +2586,8 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               instructions: ch.instructions,
               members,
               leadAgentId,
+              ...(ch.isolated !== undefined ? { isolated: ch.isolated } : {}),
+              ...(ch.icon !== undefined ? { icon: ch.icon as never } : {}),
             },
           },
           actor,
@@ -1588,6 +2608,47 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       createdChannelIdByKey.set(ch.key, newChannel.id);
       importedChannels.push({ id: newChannel.id, name: newChannel.name });
 
+      if (ch.folders?.length || (ch.image && isSafeRelPath(ch.image) && files[ch.image])) {
+        let restoredImageUrl: string | undefined;
+        if (ch.image && isSafeRelPath(ch.image) && files[ch.image]) {
+          const imgBytes = files[ch.image]!;
+          const ext = path.extname(ch.image).toLowerCase();
+          const mimeType =
+            ext === ".jpg" || ext === ".jpeg"
+              ? ("image/jpeg" as const)
+              : ext === ".webp"
+                ? ("image/webp" as const)
+                : ("image/png" as const);
+          const savedImg = yield* savePicture(newChannel.id, {
+            bytes: imgBytes,
+            mimeType,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (savedImg) restoredImageUrl = savedImg.url;
+        }
+        yield* Effect.try({
+          try: () => {
+            const currentCh = channels.service.store.get(newChannel.id);
+            channels.service.store.update({
+              ...currentCh,
+              ...(ch.folders?.length ? { folders: [...ch.folders] } : {}),
+              ...(restoredImageUrl !== undefined ? { imageUrl: restoredImageUrl } : {}),
+            });
+          },
+          catch: () => null,
+        }).pipe(Effect.ignore);
+      }
+
+      for (const chFile of ch.files ?? []) {
+        if (!isSafeRelPath(chFile.archivePath) || !files[chFile.archivePath]) continue;
+        const fileBytes = files[chFile.archivePath]!;
+        yield* channels.mailbox
+          .prepareImportedAttachments(
+            [],
+            [{ name: chFile.name, bytes: Buffer.from(fileBytes), mimeType: chFile.mimeType }],
+          )
+          .pipe(Effect.ignore);
+      }
+
       for (const memText of ch.memories) {
         yield* Effect.try({
           try: () => channels.service.createMemory({ channelId: newChannel.id, text: memText }),
@@ -1604,6 +2665,23 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               schedule: routine.schedule,
               timezone: routine.timezone || input.timezone,
               active: routine.active,
+              ...(routine.limitPolicy ? { limitPolicy: routine.limitPolicy } : {}),
+              ...(routine.missedPolicy ? { missedPolicy: routine.missedPolicy } : {}),
+            }),
+          catch: () => null,
+        }).pipe(Effect.ignore);
+      }
+      for (const whRoutine of ch.webhookRoutines ?? []) {
+        if (!isRecord(whRoutine.trigger)) continue;
+        const routineId = yield* random.uuidV4();
+        yield* Effect.try({
+          try: () =>
+            channels.routines.records.saveRecord(newChannel.id, routineId, {
+              name: whRoutine.name,
+              instruction: whRoutine.instruction,
+              active: whRoutine.active,
+              timezone: whRoutine.timezone || input.timezone,
+              trigger: whRoutine.trigger as never,
             }),
           catch: () => null,
         }).pipe(Effect.ignore);
@@ -1743,35 +2821,110 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     }
 
     if (input.includeWorkflows) {
-      for (const wf of manifest.workflows) {
+      for (const wf of manifest.workflows.slice(0, 200)) {
+        const placeholderConverted =
+          wf.graph && typeof wf.graph === "object" && !Array.isArray(wf.graph)
+            ? (() => {
+                const rawObj = wf.graph as Record<string, unknown>;
+                if (!Array.isArray(rawObj.nodes) || !Array.isArray(rawObj.edges)) return wf.graph;
+                const ph = workflowGraphPlaceholders(rawObj as never);
+                return { ...rawObj, nodes: ph.nodes, edges: ph.edges };
+              })()
+            : wf.graph;
+        const remapped = remapTransferWorkflowGraph(
+          placeholderConverted,
+          { agent: createdAgentIdByKey, channel: createdChannelIdByKey },
+          false,
+        );
+        const validated = yield* Effect.try({
+          try: () =>
+            WorkflowInputs.parseCreateWorkflow({
+              title: wf.title.slice(0, 160),
+              graph: remapped.graph,
+              paused: true,
+            }),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (!validated) {
+          warnings.push(`Skipped invalid workflow "${wf.title}" during import.`);
+          continue;
+        }
         const createdWf = yield* channels.workflows.runtime
-          .create({
-            title: wf.title,
-            graph: wf.graph as never,
-            paused: true,
-          })
+          .create(validated)
           .pipe(Effect.orElseSucceed(() => null));
         if (createdWf) {
           importedWorkflows += 1;
+          if (wf.relink) {
+            warnings.push(
+              `Imported workflow "${wf.title}" paused; reconnect its external triggers/outputs on this host.`,
+            );
+          }
         }
       }
     }
 
     let restoredSidebar = false;
-    if (input.includeSettings && manifest.settings && manifest.settings.sidebarFolders.length > 0) {
-      yield* restoreSidebarFolders(
-        manifest.settings.sidebarFolders,
-        createdAgentIdByKey,
-        createdChannelIdByKey,
-      );
-      restoredSidebar = true;
+    if (input.includeSettings && manifest.settings) {
+      if (manifest.settings.sidebarFolders.length > 0) {
+        yield* restoreSidebarFolders(
+          manifest.settings.sidebarFolders,
+          createdAgentIdByKey,
+          createdChannelIdByKey,
+        );
+        restoredSidebar = true;
+      }
+
+      if (
+        manifest.settings.mcpServers &&
+        manifest.settings.mcpServers.length > 0 &&
+        Option.isSome(serverSettingsOption)
+      ) {
+        const currentSettings = yield* serverSettingsOption.value.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (currentSettings) {
+          const nextServers: Record<string, McpServerConfig> = {
+            ...currentSettings.mcpServers,
+          };
+          let addedAny = false;
+          for (const rawServer of manifest.settings.mcpServers) {
+            const name = typeof rawServer.name === "string" ? rawServer.name.trim() : "";
+            if (!name || name in nextServers) continue;
+            const { name: _omit, ...rest } = rawServer;
+            nextServers[name] = rest as unknown as McpServerConfig;
+            addedAny = true;
+          }
+          if (addedAny) {
+            yield* serverSettingsOption.value
+              .updateSettings({ mcpServers: nextServers })
+              .pipe(Effect.ignore);
+          }
+        }
+      }
+
+      for (const flow of manifest.settings.routineFlows ?? []) {
+        const fromAgentId = createdAgentIdByKey.get(flow.fromAgentKey);
+        const toAgentId = createdAgentIdByKey.get(flow.toAgentKey);
+        const routineId = createdRoutineIdByAgentAndKey.get(
+          `${flow.fromAgentKey}:${flow.routineKey}`,
+        );
+        if (!fromAgentId || !toAgentId || !routineId) continue;
+        yield* channels.flows.runtime
+          .connect({
+            routineId,
+            fromAgentId,
+            toAgentId,
+            instruction: flow.instruction,
+          })
+          .pipe(Effect.ignore);
+      }
     }
 
     if (input.includeServerPreferences) {
       const prefsPath = manifest.serverPreferencesFile ?? SERVER_PREFERENCES_NAME;
-      const serverPrefs = isSafeRelPath(prefsPath)
-        ? parseServerPreferencesFile(files[prefsPath])
-        : null;
+      const serverPrefs =
+        manifest.serverPreferences ??
+        (isSafeRelPath(prefsPath) ? parseServerPreferencesFile(files[prefsPath]) : null);
       if (serverPrefs) {
         let anyApplied = false;
         if (
@@ -2112,7 +3265,9 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
 
             const prefsPath = manifest.serverPreferencesFile ?? SERVER_PREFERENCES_NAME;
             const hasServerPreferences =
-              isSafeRelPath(prefsPath) && parseServerPreferencesFile(unzipped[prefsPath]) !== null;
+              manifest.serverPreferences != null ||
+              (isSafeRelPath(prefsPath) &&
+                parseServerPreferencesFile(unzipped[prefsPath]) !== null);
 
             const token = yield* random.uuidV4();
             previewsByToken.set(token, { owner, manifest, files: unzipped });

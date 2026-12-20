@@ -134,6 +134,11 @@ function AdminPoliciesContent({
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotAdminPolicies({ environmentId, input: {} }),
   );
+  const browserProfiles =
+    AsyncResult.getOrElse(
+      useAtomValue(serverEnvironment.openbotBrowserProfiles({ environmentId, input: {} })),
+      () => null,
+    )?.profiles ?? [];
   const canManage = useAtomValue(
     serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
   );
@@ -646,17 +651,36 @@ function AdminPoliciesContent({
 
                 {isExpanded ? (
                   <View layout={{ gap: 6, paddingTop: 4 }}>
-                    <TextInput
-                      defaultValue={metaDraft.browserProfileId}
-                      placeholder={m(msg("Browser Profile ID (inherit default)"))}
-                      onTextChanged={(event) =>
-                        setAgentMetaDrafts((prev) => ({
-                          ...prev,
-                          [agent.id]: { ...metaDraft, browserProfileId: event.text },
-                        }))
-                      }
-                      layout={{ minHeight: 34 }}
-                    />
+                    <Text fontSize={11} color={theme.secondary}>
+                      {m(msg("Browser profile"))}
+                    </Text>
+                    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      {[
+                        { value: "", label: m(msg("Inherit default")) },
+                        { value: "shared", label: m(msg("Shared")) },
+                        { value: "agent", label: m(msg("Dedicated per bot")) },
+                        ...browserProfiles.map((profile) => ({
+                          value: profile.id,
+                          label: profile.name,
+                        })),
+                      ].map((option) => (
+                        <Button
+                          key={option.value || "__inherit"}
+                          compact
+                          tone={
+                            metaDraft.browserProfileId === option.value ? "primary" : "secondary"
+                          }
+                          disabled={!canManage || busy}
+                          label={option.label}
+                          onPress={() =>
+                            setAgentMetaDrafts((prev) => ({
+                              ...prev,
+                              [agent.id]: { ...metaDraft, browserProfileId: option.value },
+                            }))
+                          }
+                        />
+                      ))}
+                    </View>
                     <TextInput
                       defaultValue={metaDraft.voiceId}
                       placeholder={m(msg("Voice ID (inherit default)"))}

@@ -198,8 +198,17 @@ export {
 export { INPUT_LIMITS } from "./packages/contracts/src/input-limits";
 export { localSkillTools } from "./src/main/local-skill-tools";
 export { runLocalSkillTool, LOCAL_SKILL_TOOL_DEFINITIONS } from "./src/backend/agent/skill-tools";
-export { ManagedSkillService, SKILL_CREATOR_SKILL_SLUG } from "./src/main/managed-skill-service";
+export {
+  DATA_SKILL_SLUG,
+  MANAGED_SKILL_SLUGS,
+  ManagedSkillService,
+  SKILL_CREATOR_SKILL_SLUG,
+} from "./src/main/managed-skill-service";
 export { default as skillCreatorMarkdown } from "./resources/managed-skills/openbot-skill-creator/SKILL.md";
+export { default as dataSkillMarkdown } from "./resources/managed-skills/openbot-data/SKILL.md";
+export { default as siteHostingSkillMarkdown } from "./resources/managed-skills/openbot-site-hosting/SKILL.md";
+export { default as grokBotImportSkillMarkdown } from "./resources/agent-import/grok-bot/SKILL.md";
+export { default as hermesAgentImportSkillMarkdown } from "./resources/agent-import/hermes-agent/SKILL.md";
 export {
   AgentNotificationLevelStore,
   OWNER_NOTIFICATION_KEY,
@@ -339,6 +348,58 @@ export { createCrmPreferenceStore, crmSettingsStore } from "./src/main/crm-prefe
 export { CRM_TOOL_DEFINITIONS, CRM_TOOL_NAMES, handleCrmTool } from "./src/backend/agent/crm-tool";
 
 export { createGitHubRest, workflowGitHubDirectory } from "./src/main/github-rest";
+export {
+  GITHUB_REQUEST_TIMEOUT_MS,
+  GitHubDeviceFlowError,
+  githubUnreachable,
+  pollGitHubDeviceToken,
+  refreshGitHubToken,
+  requestGitHubDeviceCode,
+  type GitHubDeviceCode,
+  type GitHubTokenSet,
+} from "./src/main/github-device-flow";
+export {
+  memberCanUseWorkflow,
+  memberSeesWorkflow,
+  workflowChangeNeedsAdmin,
+} from "./src/backend/workflows/workflow-access";
+export {
+  BROWSER_PROFILE_HUES,
+  BROWSER_PROXY_SCHEMES,
+  WORKFLOW_STEP_NAME_FIELD,
+  WORKFLOW_UNLINKED_CONNECTION,
+  browserProxyAddressText,
+  editableBrowserProxyAddress,
+  nextBrowserProfileHue,
+  parseBrowserProxyAddress,
+  workflowFormatIsNewer,
+  workflowGraphFormat,
+  workflowGraphPlaceholders,
+  workflowIdFields,
+  workflowIdFollowsTrigger,
+  type AgentBrowserProfile,
+  type BrowserProxyScheme,
+} from "./packages/contracts/src/ipc";
+export {
+  BrowserProfileStore,
+  type BrowserProfileRecord,
+} from "./src/backend/browser-profiles/browser-profile-store";
+export {
+  BrowserProxyStore,
+  type BrowserProxyAddressRecord,
+  type BrowserProxyComputerRecord,
+  type BrowserProxyConnection,
+  type BrowserProxyRecord,
+  type BrowserProxyRow,
+} from "./src/backend/browser-profiles/browser-proxy-store";
+export {
+  openBrowserProxyRelay,
+  socksExit,
+  type BrowserProxyRelay,
+  type RelayExit,
+  type RelayExitFailure,
+  type SocksUpstream,
+} from "./src/backend/browser-profiles/browser-proxy-relay";
 export type { WorkflowGitHubApi } from "./src/backend/workflows/workflow-github-api";
 export type {
   MessagingDiscordMention,

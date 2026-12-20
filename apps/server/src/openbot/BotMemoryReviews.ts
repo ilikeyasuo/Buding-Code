@@ -7,6 +7,7 @@ import {
   memoryReviewPrompt,
   MemoryReviewResult,
   redactSecrets,
+  type OpenBotDatabase,
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -17,6 +18,202 @@ import type { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const decodeSkill = Schema.decodeUnknownEffect(SkillReviewResult);
 const decodeReview = Schema.decodeUnknownEffect(MemoryReviewResult);
+
+export type BotMemoryBrowsingStep = NonNullable<Parameters<typeof memoryReviewPrompt>[4]>[number];
+
+const MAX_BROWSING_STEPS_PER_AGENT = 80;
+const USER_BROWSING_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const USER_BROWSING_TEXT_CHARACTERS = 80;
+const USER_BROWSING_PATH_CHARACTERS = 120;
+const REAL_EPOCH_THRESHOLD_MS = 1_000_000_000_000;
+
+export function browsingStepText(text: string, limit = USER_BROWSING_TEXT_CHARACTERS): string {
+  const line = text.replace(/\s+/gu, " ").trim();
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+}
+
+function isOpaqueIdSegment(segment: string): boolean {
+  if (segment.length >= 32) return true;
+  if (!/\d/u.test(segment)) return false;
+  return (
+    /^[0-9a-f-]{8,}$/iu.test(segment) ||
+    (segment.length >= 16 && /[a-z]/iu.test(segment) && !/[-.]/u.test(segment))
+  );
+}
+
+export function browsingPlaceFromUrl(url: string): { host: string; path: string } | null {
+  try {
+    const parsed = new URL(url);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+      return null;
+    }
+    const path = parsed.pathname
+      .split("/")
+      .map((segment) => (isOpaqueIdSegment(segment) ? ":id" : segment))
+      .join("/");
+    return {
+      host: browsingStepText(parsed.hostname, USER_BROWSING_PATH_CHARACTERS),
+      path: browsingStepText(path, USER_BROWSING_PATH_CHARACTERS),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function redactBrowsingStep(step: BotMemoryBrowsingStep): BotMemoryBrowsingStep {
+  return {
+    at: step.at,
+    kind: step.kind,
+    host: browsingStepText(redactSecrets(step.host), USER_BROWSING_PATH_CHARACTERS),
+    path: browsingStepText(redactSecrets(step.path), USER_BROWSING_PATH_CHARACTERS),
+    ...(step.title !== undefined
+      ? { title: browsingStepText(redactSecrets(step.title), USER_BROWSING_TEXT_CHARACTERS) }
+      : {}),
+    ...(step.name !== undefined
+      ? { name: browsingStepText(redactSecrets(step.name), USER_BROWSING_TEXT_CHARACTERS) }
+      : {}),
+    ...(step.role !== undefined
+      ? { role: browsingStepText(redactSecrets(step.role), USER_BROWSING_TEXT_CHARACTERS) }
+      : {}),
+  };
+}
+
+const sameBrowsingStep = (a: BotMemoryBrowsingStep, b: BotMemoryBrowsingStep): boolean =>
+  a.kind === b.kind &&
+  a.host === b.host &&
+  a.path === b.path &&
+  (a.name ?? "") === (b.name ?? "") &&
+  (a.role ?? "") === (b.role ?? "");
+
+export interface BotBrowsingStore {
+  readonly record: (agentId: string, step: BotMemoryBrowsingStep) => void;
+  readonly recent: (agentId: string) => ReadonlyArray<BotMemoryBrowsingStep>;
+  readonly consume: (agentId: string, reviewed: ReadonlyArray<BotMemoryBrowsingStep>) => void;
+}
+
+export function createBotBrowsingStore(
+  db: OpenBotDatabase["connection"],
+  enabled: () => boolean = () => true,
+): BotBrowsingStore {
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_openbot_browsing_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    host TEXT NOT NULL,
+    path TEXT NOT NULL,
+    title TEXT,
+    name TEXT,
+    role TEXT
+  );
+  CREATE INDEX IF NOT EXISTS t3_openbot_browsing_steps_agent_at
+    ON t3_openbot_browsing_steps(agent_id, at_ms DESC, id DESC);`);
+
+  const stmtLast = db.prepare(
+    `SELECT id, at_ms, kind, host, path, title, name, role
+     FROM t3_openbot_browsing_steps
+     WHERE agent_id = ?
+     ORDER BY id DESC
+     LIMIT 1`,
+  );
+  const stmtUpdateLast = db.prepare(
+    `UPDATE t3_openbot_browsing_steps
+     SET at_ms = ?, title = ?, name = ?, role = ?
+     WHERE id = ?`,
+  );
+  const stmtInsert = db.prepare(
+    `INSERT INTO t3_openbot_browsing_steps (agent_id, at_ms, kind, host, path, title, name, role)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtPruneCount = db.prepare(
+    `DELETE FROM t3_openbot_browsing_steps
+     WHERE agent_id = ?
+       AND id NOT IN (
+         SELECT id FROM t3_openbot_browsing_steps
+         WHERE agent_id = ?
+         ORDER BY at_ms DESC, id DESC
+         LIMIT ?
+       )`,
+  );
+  const stmtPruneRetention = db.prepare(
+    `DELETE FROM t3_openbot_browsing_steps
+     WHERE agent_id = ?
+       AND at_ms >= ?
+       AND at_ms < ?`,
+  );
+  const stmtList = db.prepare(
+    `SELECT at_ms, kind, host, path, title, name, role
+     FROM t3_openbot_browsing_steps
+     WHERE agent_id = ?
+     ORDER BY at_ms ASC, id ASC`,
+  );
+  const stmtConsume = db.prepare(
+    `DELETE FROM t3_openbot_browsing_steps
+     WHERE agent_id = ? AND at_ms <= ?`,
+  );
+
+  const rowToStep = (row: Record<string, unknown>): BotMemoryBrowsingStep => ({
+    at: Number(row.at_ms),
+    kind: row.kind === "click" ? "click" : "page",
+    host: String(row.host),
+    path: String(row.path),
+    ...(row.title != null ? { title: String(row.title) } : {}),
+    ...(row.name != null ? { name: String(row.name) } : {}),
+    ...(row.role != null ? { role: String(row.role) } : {}),
+  });
+
+  const record = (agentId: string, step: BotMemoryBrowsingStep): void => {
+    if (!enabled()) return;
+    const normalized = redactBrowsingStep(step);
+    if (!normalized.host) return;
+    const lastRow = stmtLast.get(agentId) as Record<string, unknown> | undefined;
+    if (lastRow) {
+      const last = rowToStep(lastRow);
+      if (sameBrowsingStep(last, normalized)) {
+        stmtUpdateLast.run(
+          normalized.at,
+          normalized.title ?? null,
+          normalized.name ?? null,
+          normalized.role ?? null,
+          Number(lastRow.id),
+        );
+        return;
+      }
+    }
+    stmtInsert.run(
+      agentId,
+      normalized.at,
+      normalized.kind,
+      normalized.host,
+      normalized.path,
+      normalized.title ?? null,
+      normalized.name ?? null,
+      normalized.role ?? null,
+    );
+    if (normalized.at >= REAL_EPOCH_THRESHOLD_MS) {
+      stmtPruneRetention.run(
+        agentId,
+        REAL_EPOCH_THRESHOLD_MS,
+        normalized.at - USER_BROWSING_RETENTION_MS,
+      );
+    }
+    stmtPruneCount.run(agentId, agentId, MAX_BROWSING_STEPS_PER_AGENT);
+  };
+
+  const recent = (agentId: string): ReadonlyArray<BotMemoryBrowsingStep> => {
+    if (!enabled()) return [];
+    const rows = stmtList.all(agentId) as Array<Record<string, unknown>>;
+    return rows.map(rowToStep);
+  };
+
+  const consume = (agentId: string, reviewed: ReadonlyArray<BotMemoryBrowsingStep>): void => {
+    if (reviewed.length === 0) return;
+    const maxReviewedAt = reviewed.reduce((acc, item) => Math.max(acc, item.at), 0);
+    stmtConsume.run(agentId, maxReviewedAt);
+  };
+
+  return { record, recent, consume };
+}
 
 export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function* (
   channels: OpenBotChannels["Service"],
@@ -41,7 +238,41 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
     "UPDATE t3_bot_review_cursors SET turns=0 WHERE thread_id=? AND last_run=?",
   );
   const timers = new Map<ThreadId, Fiber.Fiber<void>>();
+  const browsingStore =
+    channels.browsingSteps ??
+    createBotBrowsingStore(db, () => channels.adminPolicies.policies().browsingMemoryEnabled);
   const serial = Semaphore.makeUnsafe(1);
+
+  const recordBrowsingStep = (agentId: string, step: BotMemoryBrowsingStep): void => {
+    browsingStore.record(agentId, step);
+  };
+
+  const recentBrowsingSteps = (agentId: string): ReadonlyArray<BotMemoryBrowsingStep> =>
+    browsingStore.recent(agentId);
+
+  const consumeReviewedBrowsing = (
+    agentId: string,
+    reviewed: ReadonlyArray<BotMemoryBrowsingStep>,
+  ): void => {
+    browsingStore.consume(agentId, reviewed);
+  };
+
+  const readDeletedMessageIds = (botId: string, threadId: ThreadId): ReadonlySet<string> => {
+    const hasMarksTable = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='t3_bot_message_marks'")
+      .get();
+    if (!hasMarksTable) return new Set();
+    const hasDeletedCol = db
+      .prepare("SELECT 1 FROM pragma_table_info('t3_bot_message_marks') WHERE name='deleted_at'")
+      .get();
+    if (!hasDeletedCol) return new Set();
+    const rows = db
+      .prepare(
+        "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND deleted_at IS NOT NULL",
+      )
+      .all(botId, threadId);
+    return new Set(rows.map((row) => String(row.message_id)));
+  };
   const current = db.prepare(
     "SELECT 1 FROM t3_bot_review_cursors WHERE thread_id=? AND last_run=? AND turns>0",
   );
@@ -55,12 +286,14 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
     const agent = service.hooks.agents().find((candidate) => candidate.id == botId);
     const bot = bots.get(botId);
     if (!agent || !bot || service.hooks.spareGeneration?.() == false) return;
-    const messages = yield* threads.reviewChat(threadId, bot.projectId);
+    const deletedIds = readDeletedMessageIds(botId, threadId);
+    const messages = yield* threads.reviewChat(threadId, bot.projectId, deletedIds);
     if (!messages) return;
     const start =
       cursor == null ? 0 : messages.findLastIndex((message) => message.turnId == cursor) + 1;
     const excerpt = messages.slice(start);
-    if (!excerpt.some((message) => message.author == "user")) {
+    const browsingForReview = recentBrowsingSteps(botId);
+    if (!excerpt.some((message) => message.author == "user") && browsingForReview.length === 0) {
       advance.run(threadId, runId);
       return;
     }
@@ -74,8 +307,31 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
     const skillInput = yield* skills
       .input(botId, threadId)
       .pipe(Effect.orElseSucceed(() => undefined));
-    const redacted = excerpt.map((message) => ({ ...message, text: redactSecrets(message.text) }));
-    const prompt = memoryReviewPrompt(agent, { ...base, memories }, redacted, skillInput);
+    const redacted = excerpt.map((message) => ({
+      ...message,
+      text: redactSecrets(message.text),
+      ...(message.trace
+        ? {
+            trace: {
+              ...message.trace,
+              steps: message.trace.steps.map((step) => ({
+                ...step,
+                ...(step.text === undefined ? {} : { text: redactSecrets(step.text) }),
+                ...(step.command === undefined ? {} : { command: redactSecrets(step.command) }),
+                ...(step.error === undefined ? {} : { error: redactSecrets(step.error) }),
+              })),
+            },
+          }
+        : {}),
+    }));
+    const redactedBrowsing = browsingForReview.map(redactBrowsingStep);
+    const prompt = memoryReviewPrompt(
+      agent,
+      { ...base, memories },
+      redacted,
+      skillInput,
+      redactedBrowsing,
+    );
     const raw = yield* service.hooks
       .generate(agent, prompt, [], true)
       .pipe(Effect.timeout("120 seconds"));
@@ -112,6 +368,7 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
           );
     }
     advance.run(threadId, runId);
+    consumeReviewedBrowsing(botId, browsingForReview);
   }, serial.withPermits(1));
 
   const turnEnded = Effect.fn("BotMemoryReviews.turnEnded")(function* (run: {
@@ -180,5 +437,5 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
       Effect.forkIn(scope),
     );
   });
-  return { turnEnded, chatCleared };
+  return { turnEnded, chatCleared, recordBrowsingStep, recentBrowsingSteps };
 });

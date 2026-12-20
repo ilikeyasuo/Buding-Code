@@ -10,7 +10,7 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Image, Switch, View } from "react-native";
+import { Image, Switch, TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { serverEnvironment } from "../../state/server";
@@ -39,6 +39,10 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
   });
   const [busy, setBusy] = useState(false);
   const [apps, setApps] = useState<readonly string[]>([]);
+  const [debugX, setDebugX] = useState("400");
+  const [debugY, setDebugY] = useState("300");
+  const [debugScrollY, setDebugScrollY] = useState("-240");
+  const [treeSummary, setTreeSummary] = useState<string | null>(null);
   const [screenshot, setScreenshot] = useState<{
     readonly uri: string;
     readonly path: string;
@@ -308,6 +312,95 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
                     />
                   ))}
                 </View>
+              ) : null}
+            </View>
+
+            <View className="gap-2 border-t border-border/50 pt-2">
+              <Text className="text-xs font-medium">{m(msg("Manual Debug Actions"))}</Text>
+              <View className="flex-row gap-2">
+                <TextInput
+                  className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+                  value={debugX}
+                  onChangeText={setDebugX}
+                  keyboardType="numeric"
+                  placeholder={m(msg("X"))}
+                />
+                <TextInput
+                  className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+                  value={debugY}
+                  onChangeText={setDebugY}
+                  keyboardType="numeric"
+                  placeholder={m(msg("Y"))}
+                />
+                <TextInput
+                  className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+                  value={debugScrollY}
+                  onChangeText={setDebugScrollY}
+                  keyboardType="numeric"
+                  placeholder={m(msg("Scroll ΔY"))}
+                />
+              </View>
+              <View className="flex-row flex-wrap gap-1.5">
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={
+                    busy || !canManage || !snapshot.allowInputControl || snapshot.emergencyStopped
+                  }
+                  label={m(msg("Click"))}
+                  onPress={() => {
+                    const x = Number(debugX) || 0;
+                    const y = Number(debugY) || 0;
+                    void dispatch({ _tag: "mouseClick", x, y, button: "left", clicks: 1 });
+                  }}
+                />
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={
+                    busy || !canManage || !snapshot.allowInputControl || snapshot.emergencyStopped
+                  }
+                  label={m(msg("Move"))}
+                  onPress={() => {
+                    const x = Number(debugX) || 0;
+                    const y = Number(debugY) || 0;
+                    void dispatch({ _tag: "mouseMove", x, y });
+                  }}
+                />
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={
+                    busy || !canManage || !snapshot.allowInputControl || snapshot.emergencyStopped
+                  }
+                  label={m(msg("Scroll"))}
+                  onPress={() => {
+                    const x = Number(debugX) || 0;
+                    const y = Number(debugY) || 0;
+                    const deltaY = Number(debugScrollY) || 0;
+                    void dispatch({ _tag: "mouseScroll", x, y, deltaX: 0, deltaY });
+                  }}
+                />
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={busy || !canManage || snapshot.emergencyStopped}
+                  label={m(msg("Read UI tree"))}
+                  onPress={() => {
+                    void dispatch({
+                      _tag: "readStructuredTree",
+                      ...(snapshot.targetApp ? { app: snapshot.targetApp } : {}),
+                      maxElements: 40,
+                    }).then((res) => {
+                      if (res._tag === "Success" && res.value._tag === "structuredTree") {
+                        setTreeSummary(`${res.value.source} · ${res.value.text.slice(0, 120)}`);
+                      }
+                    });
+                  }}
+                />
+              </View>
+              {treeSummary ? (
+                <Text className="text-xs text-foreground-muted">{treeSummary}</Text>
               ) : null}
             </View>
 

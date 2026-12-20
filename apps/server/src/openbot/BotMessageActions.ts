@@ -33,6 +33,13 @@ const unavailable = () =>
 const failed = (error: ChannelThreadError) =>
   new OpenBotChannelError({ reason: "failed", message: error.reason });
 
+export interface BotDmReadCursor {
+  readonly botId: string;
+  readonly threadId: string;
+  readonly lastReadMessageId: string;
+  readonly lastReadAt: string;
+}
+
 export function makeBotMessageActions(
   channels: OpenBotChannels["Service"],
   threads: ChannelThreads["Service"],
@@ -59,8 +66,61 @@ export function makeBotMessageActions(
     db.exec("ALTER TABLE t3_bot_message_marks ADD COLUMN deleted_at TEXT;");
   }
   db.exec(
-    "CREATE INDEX IF NOT EXISTS t3_bot_deleted_messages ON t3_bot_message_marks(bot_id, thread_id) WHERE deleted_at IS NOT NULL;",
+    `CREATE INDEX IF NOT EXISTS t3_bot_deleted_messages ON t3_bot_message_marks(bot_id, thread_id) WHERE deleted_at IS NOT NULL;
+     CREATE TABLE IF NOT EXISTS t3_openbot_dm_read_cursors (
+       bot_id TEXT NOT NULL,
+       thread_id TEXT NOT NULL,
+       last_read_message_id TEXT NOT NULL,
+       last_read_at TEXT NOT NULL,
+       PRIMARY KEY(bot_id, thread_id)
+     );`,
   );
+  const stmtUpsertCursor = db.prepare(
+    `INSERT INTO t3_openbot_dm_read_cursors (bot_id, thread_id, last_read_message_id, last_read_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(bot_id, thread_id) DO UPDATE SET
+       last_read_message_id = excluded.last_read_message_id,
+       last_read_at = excluded.last_read_at`,
+  );
+  const stmtGetCursor = db.prepare(
+    "SELECT bot_id, thread_id, last_read_message_id, last_read_at FROM t3_openbot_dm_read_cursors WHERE bot_id = ? AND thread_id = ?",
+  );
+  const stmtListCursors = db.prepare(
+    "SELECT bot_id, thread_id, last_read_message_id, last_read_at FROM t3_openbot_dm_read_cursors ORDER BY last_read_at DESC, bot_id ASC, thread_id ASC",
+  );
+  const stmtListCursorsByBot = db.prepare(
+    "SELECT bot_id, thread_id, last_read_message_id, last_read_at FROM t3_openbot_dm_read_cursors WHERE bot_id = ? ORDER BY last_read_at DESC, thread_id ASC",
+  );
+
+  const rowToCursor = (row: Record<string, unknown>): BotDmReadCursor => ({
+    botId: String(row.bot_id),
+    threadId: String(row.thread_id),
+    lastReadMessageId: String(row.last_read_message_id),
+    lastReadAt: String(row.last_read_at),
+  });
+
+  const markReadCursor = Effect.fn("BotMessageActions.markReadCursor")(function* (
+    botId: string,
+    threadId: string,
+    lastReadMessageId: string,
+  ): Effect.fn.Return<BotDmReadCursor> {
+    const lastReadAt = DateTime.formatIso(yield* DateTime.now);
+    stmtUpsertCursor.run(botId, threadId, lastReadMessageId, lastReadAt);
+    yield* PubSub.publish(channels.events, { type: "botMessages", botId });
+    return { botId, threadId, lastReadMessageId, lastReadAt };
+  });
+
+  const readCursor = (botId: string, threadId: string): BotDmReadCursor | null => {
+    const row = stmtGetCursor.get(botId, threadId) as Record<string, unknown> | undefined;
+    return row ? rowToCursor(row) : null;
+  };
+
+  const listReadCursors = (botId?: string): ReadonlyArray<BotDmReadCursor> => {
+    const rows = (botId ? stmtListCursorsByBot.all(botId) : stmtListCursors.all()) as Array<
+      Record<string, unknown>
+    >;
+    return rows.map(rowToCursor);
+  };
   const lock = Semaphore.makeUnsafe(1);
   const read = Effect.fn("BotMessageActions.read")(function* ({ botId, threadId }: OpenBotChatRef) {
     const isCode = botId === CODE_BOT_ID;
@@ -178,6 +238,13 @@ export function makeBotMessageActions(
     if (change._tag == "delete") {
       if (agent) return yield* refused("Only a person can delete a message.");
       if (previous?.deleted_at != null) return;
+      const activeRunId = chat?.activeRunId ?? null;
+      if (
+        (activeRunId !== null && (message.runId == null || message.runId === activeRunId)) ||
+        (message.author === "assistant" && !message.completed)
+      ) {
+        return yield* refused("Wait for the current turn to finish before deleting this message.");
+      }
       const now = DateTime.formatIso(yield* DateTime.now);
       db.prepare(
         `INSERT INTO t3_bot_message_marks (bot_id,thread_id,message_id,pinned_at,pinned_by,agent_pin,emoji,agent_emoji,deleted_at)
@@ -336,6 +403,9 @@ export function makeBotMessageActions(
   return {
     changeMessage: (input: OpenBotMessageChange) => change(input, false),
     agentMark,
+    markReadCursor,
+    readCursor,
+    listReadCursors,
     messageState: (ref: OpenBotChatRef) =>
       changes((event) => event.type == "botMessages" && event.botId == ref.botId, read(ref)),
   };

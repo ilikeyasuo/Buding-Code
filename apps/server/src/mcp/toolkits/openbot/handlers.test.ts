@@ -7,9 +7,12 @@ import * as Crypto from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { McpSchema } from "effect/ai";
@@ -33,6 +36,33 @@ import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import { botLayer, callBotRoutineOutcome, callChannelTool } from "./handlers.ts";
 import { OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
+
+const encodeUnknownJson = Schema.encodeSync(Schema.toCodecJson(Schema.Unknown));
+
+const runWithOwnerApproval = <A, E, R>(
+  channels: OpenBotChannels["Service"],
+  effect: Effect.Effect<A, E, R>,
+  decision: "approve" | "deny" = "approve",
+) =>
+  Effect.gen(function* () {
+    const subscription = yield* PubSub.subscribe(channels.events);
+    const responder = yield* Effect.forever(
+      Effect.gen(function* () {
+        const event = yield* PubSub.take(subscription);
+        if (event.type !== "askUi") return;
+        for (const req of channels.askUi.snapshot().pendingRequests) {
+          yield* channels.askUi
+            .action({
+              _tag: "respond",
+              requestId: req.requestId,
+              actionId: decision,
+            })
+            .pipe(Effect.ignore);
+        }
+      }),
+    ).pipe(Effect.forkChild);
+    return yield* effect.pipe(Effect.ensuring(Fiber.interrupt(responder)));
+  }).pipe(Effect.scoped);
 
 const frontendBot = {
   id: "bot-frontend",
@@ -641,6 +671,8 @@ echo '{"wakeAgent": false}'
         const { turn } = yield* runningTurn(threads);
         const listed = yield* callChannelTool(channels, turn.threadId, "channel_list_routines", {});
         expect(listed).toEqual({ routines: [] });
+        const history = yield* callChannelTool(channels, turn.threadId, "channel_history", {});
+        expect(() => encodeUnknownJson(history)).not.toThrow();
         const refused = yield* callChannelTool(
           channels,
           turn.threadId,
@@ -1116,16 +1148,24 @@ echo '{"wakeAgent": false}'
           expect((yield* runTool("interrupt_bot", { botId: frontendBot.id })).isFailure).toBe(
             false,
           );
-          expect((yield* runTool("delete_bot", { botId: frontendBot.id })).isFailure).toBe(false);
+          expect(
+            (yield* runWithOwnerApproval(
+              channels,
+              runTool("delete_bot", { botId: frontendBot.id }),
+            )).isFailure,
+          ).toBe(false);
           expect(channels.bots.get(frontendBot.id)).toBeUndefined();
 
-          const savedMcp = yield* runTool("save_mcp_server", {
-            id: "my_tools",
-            name: "My Tools",
-            transport: "http",
-            url: "https://example.com/mcp",
-            enabled: true,
-          });
+          const savedMcp = yield* runWithOwnerApproval(
+            channels,
+            runTool("save_mcp_server", {
+              id: "my_tools",
+              name: "My Tools",
+              transport: "http",
+              url: "https://example.com/mcp",
+              enabled: true,
+            }),
+          );
           expect(savedMcp.isFailure).toBe(false);
           const listedMcp = yield* runTool("list_mcp_servers", {});
           expect(listedMcp).toMatchObject({
@@ -1135,10 +1175,17 @@ echo '{"wakeAgent": false}'
             },
           });
           expect(
-            (yield* runTool("set_mcp_server_enabled", { id: "my_tools", enabled: false }))
-              .isFailure,
+            (yield* runWithOwnerApproval(
+              channels,
+              runTool("set_mcp_server_enabled", { id: "my_tools", enabled: false }),
+            )).isFailure,
           ).toBe(false);
-          expect((yield* runTool("remove_mcp_server", { id: "my_tools" })).result).toMatchObject({
+          expect(
+            (yield* runWithOwnerApproval(
+              channels,
+              runTool("remove_mcp_server", { id: "my_tools" }),
+            )).result,
+          ).toMatchObject({
             removed: true,
             id: "my_tools",
           });
@@ -1274,12 +1321,37 @@ echo '{"wakeAgent": false}'
             "https://shop.example.com",
           ]);
 
+          let activeOrigin = "https://example.com";
+          let activeIsSecureContext = true;
+          let failEvaluate = false;
           const evaluatedExpressions: string[] = [];
           const mockBroker = Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
             invoke: ((req: PreviewAutomationBroker.PreviewAutomationInvokeInput) => {
               if (req.operation === "evaluate") {
                 const expr = (req.input as { expression: string }).expression;
+                if (expr.includes("window.location.href")) {
+                  if (failEvaluate) {
+                    return Effect.fail({
+                      _tag: "PreviewAutomationExecutionError",
+                      message: "Tab crashed",
+                    } as never);
+                  }
+                  const parsed = new URL(activeOrigin);
+                  return Effect.succeed({
+                    href: parsed.href,
+                    origin: parsed.origin,
+                    protocol: parsed.protocol,
+                    hostname: parsed.hostname,
+                    isSecureContext: activeIsSecureContext,
+                  });
+                }
                 evaluatedExpressions.push(expr);
+                if (failEvaluate) {
+                  return Effect.fail({
+                    _tag: "PreviewAutomationExecutionError",
+                    message: "Script injection failed",
+                  } as never);
+                }
                 return Effect.succeed(
                   expr.includes("securityCode")
                     ? { filled: ["number", "nameOnCard", "expiry", "securityCode"] }
@@ -1307,6 +1379,27 @@ echo '{"wakeAgent": false}'
           expect(JSON.stringify(loginRes)).not.toContain("SuperSecretPassword!99");
           expect(evaluatedExpressions[0]).toContain("SuperSecretPassword!99");
 
+          // Origin mismatch between active browser tab and requested website is refused without injecting
+          activeOrigin = "https://evil.example.net";
+          const mismatchLogin = yield* runTool("submit_secret", {
+            website: "https://example.com",
+            itemId: savedLogin.id,
+          }).pipe(Effect.provide(mockBroker));
+          expect(mismatchLogin.isFailure).toBe(true);
+          expect(evaluatedExpressions).toHaveLength(1);
+
+          // Insecure HTTP page is refused for fill_card
+          activeOrigin = "http://shop.example.com";
+          activeIsSecureContext = false;
+          const insecureCard = yield* runTool("fill_card", {
+            website: "http://shop.example.com",
+            itemId: cardItem.id,
+          }).pipe(Effect.provide(mockBroker));
+          expect(insecureCard.isFailure).toBe(true);
+          expect(evaluatedExpressions).toHaveLength(1);
+
+          activeOrigin = "https://shop.example.com";
+          activeIsSecureContext = true;
           const cardRes = yield* runTool("fill_card", {
             website: "https://shop.example.com",
             itemId: cardItem.id,
@@ -1323,6 +1416,14 @@ echo '{"wakeAgent": false}'
           expect(JSON.stringify(cardRes)).not.toContain("987");
           expect(evaluatedExpressions[1]).toContain("4242424242424242");
           expect(evaluatedExpressions).toHaveLength(2);
+
+          // Browser errors propagate instead of returning { ok: true, filled: [] }
+          failEvaluate = true;
+          const failedBroker = yield* runTool("submit_secret", {
+            website: "https://shop.example.com",
+            itemId: savedLogin.id,
+          }).pipe(Effect.provide(mockBroker));
+          expect(failedBroker.isFailure).toBe(true);
         }),
       ),
   );
@@ -1352,10 +1453,13 @@ echo '{"wakeAgent": false}'
             result: { profileName: "default" },
           });
 
-          const createdProfile = yield* runTool("browser_profile", {
-            action: "set",
-            profileName: "work",
-          });
+          const createdProfile = yield* runWithOwnerApproval(
+            channels,
+            runTool("browser_profile", {
+              action: "set",
+              profileName: "work",
+            }),
+          );
           expect(createdProfile).toMatchObject({
             isFailure: false,
             result: {
@@ -1376,10 +1480,13 @@ echo '{"wakeAgent": false}'
               .isFailure,
           ).toBe(true);
 
-          const deletedProfile = yield* runTool("browser_profile", {
-            action: "delete",
-            profileName: "work",
-          });
+          const deletedProfile = yield* runWithOwnerApproval(
+            channels,
+            runTool("browser_profile", {
+              action: "delete",
+              profileName: "work",
+            }),
+          );
           expect(deletedProfile).toMatchObject({
             isFailure: false,
             result: {
@@ -1395,9 +1502,29 @@ echo '{"wakeAgent": false}'
           });
 
           const rootTemp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-library-" });
-          const docsDir = `${rootTemp}/docs`;
-          const notesDir = `${rootTemp}/notes`;
-          yield* fs.writeFileString(`${rootTemp}/outside.txt`, "secret");
+          const untouchedDiskPath = `${rootTemp}/never-created-on-disk`;
+          const botWorkspace = `${rootTemp}/workspace`;
+          channels.bots.upsert({ ...designBot, workspacePath: botWorkspace });
+          yield* fs.makeDirectory(botWorkspace, { recursive: true });
+          yield* fs.writeFileString(`${botWorkspace}/a.txt`, "alpha");
+          yield* fs.writeFileString(`${botWorkspace}/b.txt`, "beta");
+          yield* fs.writeFileString(`${botWorkspace}/c.txt`, "gamma");
+          const entryA = yield* channels.library.registerEntry({
+            ownerId: designBot.id,
+            absolutePath: `${botWorkspace}/a.txt`,
+            source: "workspace",
+          });
+          const entryB = yield* channels.library.registerEntry({
+            ownerId: designBot.id,
+            absolutePath: `${botWorkspace}/b.txt`,
+            source: "workspace",
+          });
+          const entryC = yield* channels.library.registerEntry({
+            ownerId: designBot.id,
+            absolutePath: `${botWorkspace}/c.txt`,
+            source: "workspace",
+          });
+          const placedFileIds = [entryA, entryB, entryC];
 
           expect(yield* runTool("library_folders", { action: "list" })).toMatchObject({
             isFailure: false,
@@ -1405,18 +1532,22 @@ echo '{"wakeAgent": false}'
           });
 
           const addedDocs = yield* runTool("library_folders", {
-            action: "add",
-            path: docsDir,
-            name: "Docs",
+            action: "create",
+            name: "Docs/Specs",
           });
           expect(addedDocs.isFailure).toBe(false);
           const docsFolderId = (addedDocs.result as { folder: { id: string } }).folder.id;
-          expect(yield* fs.exists(docsDir)).toBe(true);
+          expect(yield* fs.exists(untouchedDiskPath)).toBe(false);
 
-          yield* fs.writeFileString(`${docsDir}/a.txt`, "alpha");
-          yield* fs.writeFileString(`${docsDir}/b.txt`, "beta");
-          yield* fs.makeDirectory(`${docsDir}/nested`);
-          yield* fs.writeFileString(`${docsDir}/nested/c.txt`, "gamma");
+          const placed = yield* runTool("library_folders", {
+            action: "place",
+            folderId: docsFolderId,
+            fileIds: placedFileIds,
+          });
+          expect(placed).toMatchObject({
+            isFailure: false,
+            result: { placed: 3, folderId: docsFolderId },
+          });
 
           const bounded = yield* runTool("library_folders", {
             action: "list_files",
@@ -1429,57 +1560,34 @@ echo '{"wakeAgent": false}'
               folderId: docsFolderId,
               total: 3,
               truncated: true,
-              entries: [
-                { name: "a.txt", kind: "file" },
-                { name: "b.txt", kind: "file" },
-              ],
+              entries: [{ id: placedFileIds[0] }, { id: placedFileIds[1] }],
             },
           });
 
-          const nested = yield* runTool("library_folders", {
-            action: "list_files",
+          const renamed = yield* runTool("library_folders", {
+            action: "rename",
             folderId: docsFolderId,
-            subpath: "nested",
+            name: "DesignSpecs",
           });
-          expect(nested).toMatchObject({
+          expect(renamed).toMatchObject({
             isFailure: false,
-            result: {
-              subpath: "nested",
-              total: 1,
-              truncated: false,
-              entries: [{ name: "c.txt", relativePath: "nested/c.txt", kind: "file" }],
-            },
+            result: { renamed: true, folder: { id: docsFolderId, name: "DesignSpecs" } },
           });
-
-          expect(
-            (yield* runTool("library_folders", {
-              action: "list_files",
-              folderId: docsFolderId,
-              subpath: "..",
-            })).isFailure,
-          ).toBe(true);
-
-          const addedNotes = yield* runTool("library_folders", {
-            action: "add",
-            path: notesDir,
-          });
-          expect(addedNotes.isFailure).toBe(false);
 
           const removedById = yield* runTool("library_folders", {
-            action: "remove",
+            action: "delete",
             folderId: docsFolderId,
           });
           expect(removedById).toMatchObject({
             isFailure: false,
             result: { removed: true },
           });
-          expect(yield* fs.exists(`${docsDir}/a.txt`)).toBe(true);
 
-          const removedByPath = yield* runTool("library_folders", {
-            action: "remove",
-            path: notesDir,
+          const removedParent = yield* runTool("library_folders", {
+            action: "delete",
+            name: "Docs",
           });
-          expect(removedByPath).toMatchObject({
+          expect(removedParent).toMatchObject({
             isFailure: false,
             result: { removed: true },
           });
@@ -2037,12 +2145,15 @@ echo '{"wakeAgent": false}'
           channels.bots.upsert(designBot);
           const runBot = yield* botToolRunner().pipe(Effect.provideService(OpenBotBots, fakeBots));
 
-          const createdAgent = yield* runBot("openbot_create_agent", {
-            name: "Backend",
-            title: "Server Engineer",
-            duties: "Own API contracts and database migrations.",
-            folders: [projectDir, "/path/does/not/exist"],
-          });
+          const createdAgent = yield* runWithOwnerApproval(
+            channels,
+            runBot("openbot_create_agent", {
+              name: "Backend",
+              title: "Server Engineer",
+              duties: "Own API contracts and database migrations.",
+              folders: [projectDir, "/path/does/not/exist"],
+            }),
+          );
 
           expect(createdAgent.isFailure).toBe(false);
           expect(createdAgent.result).toMatchObject({
@@ -2138,6 +2249,107 @@ echo '{"wakeAgent": false}'
           expect(auditActions).toContain("computer-use.settings");
           expect(auditActions).toContain("computer-use.emergency-stop");
         }),
+      ),
+  );
+
+  it.effect(
+    "enforces owner approval denials, non-person thread blocks on high-risk tools, and caller-ownership isolation on interrupt_bot",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const fs = yield* FileSystem.FileSystem;
+          const extraDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-approval-dir-" });
+          channels.bots.upsert(designBot);
+          channels.bots.upsert(frontendBot);
+          const runBot = yield* botToolRunner();
+
+          // 1. Owner denying approval card blocks mutations across high-risk tools.
+          const deniedDelete = yield* runWithOwnerApproval(
+            channels,
+            runBot("delete_bot", { botId: frontendBot.id }),
+            "deny",
+          );
+          expect(deniedDelete.isFailure).toBe(true);
+          expect(channels.bots.get(frontendBot.id)).toBeDefined();
+
+          const deniedMcp = yield* runWithOwnerApproval(
+            channels,
+            runBot("save_mcp_server", {
+              id: "blocked_mcp",
+              name: "Blocked MCP",
+              transport: "http",
+              url: "https://blocked.example.com/mcp",
+              enabled: true,
+            }),
+            "deny",
+          );
+          expect(deniedMcp.isFailure).toBe(true);
+
+          const deniedProfile = yield* runWithOwnerApproval(
+            channels,
+            runBot("browser_profile", { action: "set", profileName: "denied-profile" }),
+            "deny",
+          );
+          expect(deniedProfile.isFailure).toBe(true);
+
+          const deniedAddFolder = yield* runWithOwnerApproval(
+            channels,
+            runBot("update_bot_profile", { botId: frontendBot.id, addFolders: [extraDir] }),
+            "deny",
+          );
+          expect(deniedAddFolder.isFailure).toBe(true);
+          expect(channels.bots.get(frontendBot.id)?.additionalFolders ?? []).toEqual([]);
+
+          // 2. Non-person thread (openbot work thread) is rejected for save_vault_item & delete_bot.
+          const runChannelThread = yield* botToolRunner("openbot:work-channel-thread");
+          const channelVault = yield* runChannelThread("save_vault_item", {
+            kind: "apiKey",
+            name: "UNAUTH_KEY",
+            value: "secret-123",
+          });
+          expect(channelVault.isFailure).toBe(true);
+
+          const channelDelete = yield* runChannelThread("delete_bot", {
+            botId: frontendBot.id,
+          });
+          expect(channelDelete.isFailure).toBe(true);
+          expect(channels.bots.get(frontendBot.id)).toBeDefined();
+
+          // 3. interrupt_bot refuses self-interrupt and only cancels deliveries sent by the calling bot.
+          const selfInterrupt = yield* runBot("interrupt_bot", { botId: designBot.id });
+          expect(selfInterrupt.isFailure).toBe(true);
+
+          // Enqueue one user-initiated delivery and one delivery initiated by designBot for frontendBot.
+          const userDelivery = yield* channels.mailbox.enqueue({
+            sender: { kind: "user" },
+            recipientAgentIds: [frontendBot.id],
+            text: "Owner direct message",
+            draftIds: [],
+            replyToMessageId: null,
+          });
+          const botDelivery = yield* channels.mailbox.enqueue({
+            sender: { kind: "agent", agentId: designBot.id },
+            recipientAgentIds: [frontendBot.id],
+            text: "Teammate delegation from designBot",
+            draftIds: [],
+            replyToMessageId: null,
+          });
+
+          const interrupted = yield* runBot("interrupt_bot", { botId: frontendBot.id });
+          expect(interrupted.isFailure).toBe(false);
+          expect(interrupted.result).toMatchObject({
+            interrupted: true,
+            botId: frontendBot.id,
+            stoppedDeliveries: 1,
+          });
+          expect(
+            channels.mailbox.getDelivery(userDelivery.deliveries[0]!.id)?.delivery.status,
+          ).toBe("queued");
+          expect(channels.mailbox.getDelivery(botDelivery.deliveries[0]!.id)?.delivery.status).toBe(
+            "cancelled",
+          );
+        }).pipe(Effect.provide(ServerSettingsService.layerTest())),
       ),
   );
 });

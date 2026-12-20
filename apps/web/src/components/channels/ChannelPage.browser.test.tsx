@@ -17,10 +17,13 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { previewEnvironment } from "../../state/preview";
+import { AgentTasksPanel } from "./AgentTasksPanel";
 import { ChannelPage } from "./ChannelPage";
+import { OpenBotGlobalSearchContent } from "./OpenBotGlobalSearchModal";
 import { ChannelRoutines } from "./ChannelRoutines";
 import { channelCitationThreadId } from "./channelCitations";
 import { clearChannelDraft } from "./channelDraftStore";
+import { clearChannelMessageJump, peekChannelMessageJump } from "./channelMessageJumpStore";
 import { closeChannelSettings } from "./channelSettingsStore";
 import { resolveAssistantCitationRange } from "../../lib/assistantTextSelection";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
@@ -143,10 +146,17 @@ const state = vi.hoisted(() => ({
   routine: vi.fn(),
   routineResults: vi.fn(),
   deleteMessage: vi.fn(),
+  askUiAction: vi.fn(),
+  askUi: null as Atom.Atom<unknown> | null,
+  agentTaskAction: vi.fn(),
+  agentTasks: null as Atom.Atom<unknown> | null,
+  conversationSearch: vi.fn(),
   page: null as OpenBotChannelPage | null,
   live: null as Atom.Atom<unknown> | null,
 }));
 const pageAtom = (page: OpenBotChannelPage) => Atom.make(() => AsyncResult.success(page));
+const askUiAtom = (pendingRequests: ReadonlyArray<Record<string, unknown>>) =>
+  Atom.make(() => AsyncResult.success({ pendingRequests }));
 state.page = channelPage;
 
 vi.mock("../../state/botProjects", { spy: true });
@@ -168,6 +178,8 @@ vi.mock(import("../../lib/attachmentUploadQueue"), async (original) => ({
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   state.live = Atom.make(() => AsyncResult.success(state.page!));
+  state.askUi = Atom.make(() => AsyncResult.success({ pendingRequests: [] }));
+  state.agentTasks = Atom.make(() => AsyncResult.success({ tasks: [], archivedCount: 0 }));
   const memories = Atom.make(() =>
     AsyncResult.success({
       memories: [
@@ -213,10 +225,46 @@ vi.mock(import("../../state/server"), async (original) => {
     }),
   );
   const routineRuns = Atom.make(() => AsyncResult.success({ runs: [] }));
+  const agentExtras = Atom.make(() =>
+    AsyncResult.success({
+      backgroundCompaction: { enabled: false },
+      promptSuggestions: { enabled: false },
+      voiceAudio: {
+        available: [],
+        enabled: [],
+        spokenReplies: false,
+        readRepliesAloud: false,
+      },
+      geminiLive: {
+        configured: false,
+        activeSessionId: null,
+        activeAgentId: null,
+      },
+      apiReference: { enabled: true },
+    }),
+  );
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      openbotAgentExtras: (() => agentExtras) as never,
+      openbotAskUi: (() => state.askUi) as never,
+      openbotAskUiAction: {
+        ...actual.serverEnvironment.openbotAskUiAction,
+        permissionAtom: () => canOperate,
+        run: state.askUiAction,
+      },
+      openbotAgentTasks: (() => state.agentTasks) as never,
+      openbotAgentTaskAction: {
+        ...actual.serverEnvironment.openbotAgentTaskAction,
+        permissionAtom: () => canOperate,
+        run: state.agentTaskAction,
+      },
+      openbotConversationSearch: {
+        ...actual.serverEnvironment.openbotConversationSearch,
+        permissionAtom: () => canOperate,
+        run: state.conversationSearch,
+      },
       openbotChannelLive: (() => state.live) as never,
       openbotChannelMemoriesLive: (() => memories) as never,
       openbotChannelFolders: (() => folders) as never,
@@ -1175,26 +1223,34 @@ describe("ChannelPage", () => {
     expect(shortRow.querySelector("button[aria-expanded]")).toBeNull();
     expect(streamingRow.querySelector("button[aria-expanded]")).toBeNull();
 
-    // Long completed bot message starts collapsed with "Show more" and a clipped body.
-    const showMore = browserPage.elementLocator(longRow).getByRole("button", { name: "Show more" });
-    await expect.element(showMore).toBeVisible();
-    await expect.element(showMore).toHaveAttribute("aria-expanded", "false");
-    expect(clipBox.className).toContain("overflow-hidden");
-
-    // Clicking "Show more" expands it; clicking "Show less" collapses it again.
-    await userEvent.click(showMore);
+    // Long completed bot message starts expanded with "Show less" and an unclipped body.
     const showLess = browserPage.elementLocator(longRow).getByRole("button", { name: "Show less" });
     await expect.element(showLess).toBeVisible();
     await expect.element(showLess).toHaveAttribute("aria-expanded", "true");
     expect(clipBox.className).not.toContain("overflow-hidden");
 
+    // Clicking "Show less" collapses it; clicking "Show more" expands it again.
     await userEvent.click(showLess);
+    const showMore = browserPage.elementLocator(longRow).getByRole("button", { name: "Show more" });
+    await expect.element(showMore).toBeVisible();
+    await expect.element(showMore).toHaveAttribute("aria-expanded", "false");
+    expect(clipBox.className).toContain("overflow-hidden");
+
+    await userEvent.click(showMore);
+    await expect
+      .element(browserPage.elementLocator(longRow).getByRole("button", { name: "Show less" }))
+      .toHaveAttribute("aria-expanded", "true");
+    expect(clipBox.className).not.toContain("overflow-hidden");
+
+    // Collapse manually, then click a citation targeting text near the bottom to verify auto-expansion.
+    await userEvent.click(
+      browserPage.elementLocator(longRow).getByRole("button", { name: "Show less" }),
+    );
     await expect
       .element(browserPage.elementLocator(longRow).getByRole("button", { name: "Show more" }))
       .toHaveAttribute("aria-expanded", "false");
     expect(clipBox.className).toContain("overflow-hidden");
 
-    // Clicking a citation targeting text near the bottom auto-expands the message and highlights it.
     const citationCard = screen.getByRole("link", { name: /Go to quoted response/ });
     await userEvent.click(citationCard);
 
@@ -1359,5 +1415,457 @@ describe("ChannelPage", () => {
         },
       }),
     );
+  });
+
+  it("avoids repeating the owner mention on stopped and retrying task cards", async () => {
+    mockEnvironment(0);
+    const live = state.live;
+    const futureAt = Date.parse("2099-01-01T00:00:00.000Z");
+    state.live = pageAtom({
+      ...channelPage,
+      tasks: [
+        {
+          ...task("t-stopped-mention", dana.id, "paused", "Stopped for review"),
+          instruction: `@[Dana](agent:${dana.id}) Check the homepage copy`,
+        },
+        {
+          ...task("t-stopped-bare", otto.id, "paused", "Stopped for review"),
+          instruction: `@[Otto](agent:${otto.id})`,
+        },
+        {
+          ...task("t-retrying", dana.id, "waiting", "Temporary failure"),
+          instruction: `@[Dana](agent:${dana.id}) Retry the build`,
+          retry: { attempt: 1, limit: 3, at: futureAt },
+        },
+      ],
+    });
+    onTestFinished(() => {
+      state.live = live;
+    });
+
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const danaStopped = screen.getByRole("region", { name: "Dana's task stopped" });
+    await expect.element(danaStopped).toBeVisible();
+    expect(danaStopped.element().textContent).toContain("Dana Check the homepage copy");
+    expect(danaStopped.element().textContent).not.toContain("@Dana");
+
+    const ottoStopped = screen.getByRole("region", { name: "Otto's task stopped" });
+    await expect.element(ottoStopped).toBeVisible();
+    expect(ottoStopped.element().textContent).toContain("Otto");
+    expect(ottoStopped.element().textContent).not.toContain("@Otto");
+
+    const danaRetry = screen.getByRole("region", { name: "Automatic retry status for Dana" });
+    await expect.element(danaRetry).toBeVisible();
+    expect(danaRetry.element().textContent).toContain("Retry the build");
+    expect(danaRetry.element().textContent).not.toContain("@Dana");
+  });
+
+  it("validates and submits blocking ask_ui form requests, plan confirmations, and skips", async () => {
+    mockEnvironment(0);
+    const prevAskUi = state.askUi;
+    state.askUiAction
+      .mockReset()
+      .mockReturnValue(Effect.succeed({ _tag: "snapshot", snapshot: { pendingRequests: [] } }));
+    state.askUi = askUiAtom([
+      {
+        requestId: "req-ask-1",
+        kind: "ask_ui",
+        agentId: dana.id,
+        agentName: "Dana",
+        threadId: "t3-dana",
+        title: "Confirm production deploy",
+        message: "This will publish to production.",
+        danger: true,
+        steps: [],
+        fields: [
+          { id: "target", label: "Target environment", kind: "text", required: true },
+          {
+            id: "region",
+            label: "Region",
+            kind: "select",
+            options: ["us-east", "eu-west"],
+            required: true,
+          },
+        ],
+        actions: [
+          { id: "deploy", label: "Deploy now", style: "danger" },
+          { id: "cancel", label: "Cancel", style: "secondary" },
+        ],
+        createdAt: "2026-12-19T00:00:00.000Z",
+        expiresAt: "2026-12-19T00:03:00.000Z",
+        status: "pending",
+      },
+      {
+        requestId: "req-plan-1",
+        kind: "acknowledge_request",
+        agentId: otto.id,
+        agentName: "Otto",
+        threadId: null,
+        title: "Migration plan",
+        message: "Ready to execute database migration.",
+        danger: false,
+        steps: ["Back up tables", "Apply schema patch"],
+        estimatedMinutes: 5,
+        fields: [],
+        actions: [
+          { id: "start", label: "Start", style: "primary" },
+          { id: "cancel", label: "Cancel", style: "secondary" },
+        ],
+        createdAt: "2026-12-19T00:00:00.000Z",
+        expiresAt: "2026-12-19T00:03:00.000Z",
+        status: "pending",
+      },
+    ]);
+    onTestFinished(() => {
+      state.askUi = prevAskUi;
+    });
+
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const askSection = screen.getByRole("region", { name: "Confirm production deploy" });
+    await expect.element(askSection).toBeVisible();
+    await expect.element(screen.getByText("High risk")).toBeVisible();
+
+    // Clicking a non-cancel action without required fields shows validation error and does not submit.
+    await userEvent.click(screen.getByRole("button", { name: "Deploy now" }));
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    expect(state.askUiAction).not.toHaveBeenCalled();
+
+    await userEvent.type(screen.getByLabelText(/Target environment/), "prod-a");
+    await userEvent.click(screen.getByRole("combobox", { name: "Region" }));
+    await userEvent.click(browserPage.getByRole("option", { name: "eu-west" }));
+    await userEvent.type(screen.getByLabelText("Additional note"), "Verified checksum");
+    await userEvent.click(screen.getByRole("button", { name: "Deploy now" }));
+
+    await vi.waitFor(() =>
+      expect(state.askUiAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          _tag: "respond",
+          requestId: "req-ask-1",
+          actionId: "deploy",
+          values: { target: "prod-a", region: "eu-west" },
+          text: "Verified checksum",
+        },
+      }),
+    );
+
+    const planSection = screen.getByRole("region", { name: "Migration plan" });
+    await expect.element(planSection).toBeVisible();
+    expect(planSection.element().textContent).toContain("Back up tables");
+    expect(planSection.element().textContent).toContain("Apply schema patch");
+    expect(planSection.element().textContent).toContain("~5 min");
+
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await vi.waitFor(() =>
+      expect(state.askUiAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          _tag: "respond",
+          requestId: "req-plan-1",
+          actionId: "start",
+        },
+      }),
+    );
+
+    await userEvent.click(
+      browserPage
+        .elementLocator(planSection.element())
+        .getByRole("button", { name: "Skip" })
+        .first(),
+    );
+    await vi.waitFor(() =>
+      expect(state.askUiAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          _tag: "skip",
+          requestId: "req-plan-1",
+        },
+      }),
+    );
+  });
+
+  it("renders AgentTasksPanel and supports start, messages, follow-up, branch, stop, close, archived pagination, and reopen", async () => {
+    const activeTask = {
+      id: "atask-1",
+      agentId: dana.id,
+      threadId: "thread-atask-1",
+      origin: "user" as const,
+      title: "Audit API latency",
+      state: "running" as const,
+      outcome: null,
+      activeTurnId: "turn-1",
+      progress: "Profiling endpoints",
+      error: null,
+      queuedCount: 1,
+      parentThreadId: null,
+      branchedFromMessageId: null,
+      createdAt: "2026-12-19T08:00:00.000Z",
+      updatedAt: "2026-12-19T08:05:00.000Z",
+      closedAt: null,
+    };
+    const archivedTask = {
+      ...activeTask,
+      id: "atask-old",
+      threadId: "thread-atask-old",
+      title: "Old release notes",
+      state: "closed" as const,
+      outcome: "completed" as const,
+      progress: null,
+      queuedCount: 0,
+      closedAt: "2026-12-18T12:00:00.000Z",
+    };
+
+    const prevAgentTasks = state.agentTasks;
+    state.agentTasks = Atom.make(() =>
+      AsyncResult.success({
+        tasks: [activeTask],
+        archivedCount: 1,
+      }),
+    );
+    state.agentTaskAction.mockReset();
+    state.agentTaskAction.mockImplementation(
+      (_registry: unknown, payload: { input: { _tag: string } }) => {
+        if (payload.input._tag === "threadMessages") {
+          return Effect.succeed({
+            _tag: "messages" as const,
+            taskId: activeTask.id,
+            threadId: activeTask.threadId,
+            messages: [
+              {
+                id: "msg-at-1",
+                role: "assistant" as const,
+                text: "P95 latency is 120ms.",
+                createdAt: "2026-12-19T08:04:00.000Z",
+              },
+            ],
+          });
+        }
+        if (payload.input._tag === "listArchived") {
+          return Effect.succeed({
+            _tag: "archivedPage" as const,
+            tasks: [archivedTask],
+            nextCursor: null,
+            total: 1,
+          });
+        }
+        if (payload.input._tag === "branch") {
+          return Effect.succeed({
+            _tag: "task" as const,
+            task: { ...activeTask, id: "atask-branch", origin: "branch" as const },
+          });
+        }
+        return Effect.succeed({ _tag: "task" as const, task: activeTask });
+      },
+    );
+    onTestFinished(() => {
+      state.agentTasks = prevAgentTasks;
+    });
+
+    await using screen = await render(
+      <AgentTasksPanel environmentId={laptop} bots={[dana, otto]} />,
+    );
+
+    await expect.element(screen.getByText("Audit API latency")).toBeVisible();
+    await expect.element(screen.getByText("Profiling endpoints")).toBeVisible();
+
+    // Open thread messages, branch a message, and send a follow-up.
+    await userEvent.click(screen.getByRole("button", { name: "Messages" }));
+    await expect.element(screen.getByText("P95 latency is 120ms.")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Branch" }));
+    await vi.waitFor(() =>
+      expect(state.agentTaskAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          _tag: "branch",
+          agentId: dana.id,
+          sourceThreadId: activeTask.threadId,
+          messageId: "msg-at-1",
+          title: "Branch: Audit API latency",
+        },
+      }),
+    );
+
+    await userEvent.type(screen.getByLabelText("Send follow-up message"), "Check DB pool next");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await vi.waitFor(() =>
+      expect(state.agentTaskAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          _tag: "message",
+          agentId: dana.id,
+          taskId: activeTask.id,
+          text: "Check DB pool next",
+        },
+      }),
+    );
+
+    // Stop and close active task.
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await vi.waitFor(() =>
+      expect(state.agentTaskAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { _tag: "stop", agentId: dana.id, taskId: activeTask.id },
+      }),
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await vi.waitFor(() =>
+      expect(state.agentTaskAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { _tag: "close", agentId: dana.id, taskId: activeTask.id },
+      }),
+    );
+
+    // Expand archived tasks and reopen one.
+    await userEvent.click(screen.getByRole("button", { name: /Archived task threads/ }));
+    await expect.element(screen.getByText("Old release notes")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    await vi.waitFor(() =>
+      expect(state.agentTaskAction).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { _tag: "reopen", agentId: dana.id, taskId: archivedTask.id },
+      }),
+    );
+  });
+
+  it("searches conversations across channels, DMs, and tasks with pagination and jumps on click", async () => {
+    state.conversationSearch.mockReset();
+    state.conversationSearch.mockImplementation(
+      (_registry: unknown, payload: { input: { query: string; cursor?: string | null } }) => {
+        if (payload.input.cursor === "page-2") {
+          return Effect.succeed({
+            results: [
+              {
+                kind: "dm" as const,
+                conversationId: "thread-dm-1",
+                conversationTitle: "Dana DM",
+                agentId: dana.id,
+                messageId: "msg-dm-1",
+                authorName: "Dana",
+                text: "Deployment checklist ready",
+                snippet: "Deployment checklist ready",
+                createdAt: "2026-12-19T08:10:00.000Z",
+              },
+            ],
+            nextCursor: null,
+            total: 2,
+          });
+        }
+        return Effect.succeed({
+          results: [
+            {
+              kind: "channel" as const,
+              conversationId: "launch",
+              conversationTitle: "#Launch",
+              agentId: otto.id,
+              messageId: "msg-ch-1",
+              authorName: "Otto",
+              text: "Deployment window starts at 9am",
+              snippet: "Deployment window starts at 9am",
+              createdAt: "2026-12-19T09:00:00.000Z",
+            },
+          ],
+          nextCursor: "page-2",
+          total: 2,
+        });
+      },
+    );
+
+    const onClose = vi.fn();
+    const env = {
+      environmentId: laptop,
+      label: "Laptop",
+      bots: AsyncResult.success({ bots: [dana, otto], removed: [] }),
+      channels: AsyncResult.success({ channels: [] }),
+    } as never;
+
+    await using screen = await render(
+      <OpenBotGlobalSearchContent environments={[env]} close={onClose} />,
+    );
+
+    await userEvent.type(
+      screen.getByLabelText("Search all bot and channel conversations"),
+      "Deployment",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    await vi.waitFor(() =>
+      expect(state.conversationSearch).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { query: "Deployment", limit: 20 },
+      }),
+    );
+
+    await expect.element(screen.getByText("#Launch")).toBeVisible();
+    await expect.element(screen.getByText("2 results")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await vi.waitFor(() =>
+      expect(state.conversationSearch).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { query: "Deployment", cursor: "page-2", limit: 20 },
+      }),
+    );
+    await expect.element(screen.getByText("Dana DM")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: /#Launch/ }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.router?.state.location.pathname).toBe(`/channels/${laptop}/launch`);
+    expect(peekChannelMessageJump(laptop, "launch")?.messageId).toBe("msg-ch-1");
+    clearChannelMessageJump(laptop, "launch", "msg-ch-1");
+  });
+
+  it("auto-expands and loads messages when AgentTasksPanel receives focusTaskId", async () => {
+    const prevAgentTasks = state.agentTasks;
+    const focusedTask = {
+      id: "atask-focus-1",
+      agentId: dana.id,
+      threadId: ThreadId.make("thread-at-focus"),
+      title: "Focused migration task",
+      brief: "Check migration status",
+      origin: "user" as const,
+      sourceThreadId: null,
+      sourceMessageId: null,
+      state: "idle" as const,
+      outcome: null,
+      progress: null,
+      queuedCount: 0,
+      createdAt: "2026-12-19T08:00:00.000Z",
+      updatedAt: "2026-12-19T08:05:00.000Z",
+      closedAt: null,
+    };
+    state.agentTasks = Atom.make(AsyncResult.success({ tasks: [focusedTask], archivedCount: 0 }));
+    state.agentTaskAction.mockReset();
+    state.agentTaskAction.mockImplementation(
+      (_registry: unknown, payload: { input: { _tag: string } }) => {
+        if (payload.input._tag === "threadMessages") {
+          return Effect.succeed({
+            _tag: "messages" as const,
+            messages: [
+              {
+                id: "msg-focus-1",
+                taskId: focusedTask.id,
+                role: "assistant" as const,
+                text: "Migration verified cleanly.",
+                createdAt: "2026-12-19T08:04:00.000Z",
+              },
+            ],
+          });
+        }
+        return Effect.succeed({ _tag: "task" as const, task: focusedTask });
+      },
+    );
+    onTestFinished(() => {
+      state.agentTasks = prevAgentTasks;
+    });
+
+    await using screen = await render(
+      <AgentTasksPanel environmentId={laptop} bots={[dana, otto]} focusTaskId={focusedTask.id} />,
+    );
+
+    await expect.element(screen.getByText("Migration verified cleanly.")).toBeVisible();
   });
 });

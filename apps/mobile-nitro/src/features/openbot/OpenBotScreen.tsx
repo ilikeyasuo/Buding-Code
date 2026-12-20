@@ -1,4 +1,8 @@
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { BotAgentTasks } from "./BotAgentTasks.tsx";
+import { BotConversationSearch } from "./BotConversationSearch.tsx";
+import { BotRemoteDesktop } from "./BotRemoteDesktop.tsx";
 import { BotImport } from "./BotImport.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
 import { BotVault } from "./BotVault.tsx";
@@ -10,12 +14,13 @@ import { BotComputerUse } from "./BotComputerUse.tsx";
 import { BotExtensions } from "./BotExtensions.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotAdminPolicies } from "./BotAdminPolicies.tsx";
+import { BotBrowserProfiles } from "./BotBrowserProfiles.tsx";
 import {
   openBotDirectThreads,
   openBotReadState,
 } from "@t3tools/client-runtime/state/thread-status";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
-import type { OpenBotUnreadChange } from "@t3tools/contracts";
+import { ThreadId, type OpenBotUnreadChange } from "@t3tools/contracts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { prompt } from "../../ui/uikit.ts";
 import {
@@ -169,6 +174,10 @@ function EnvironmentOpenBotSection({
   );
   const bots = botList?.bots ?? [];
   const [showHidden, setShowHidden] = useState(false);
+  const [focusedTask, setFocusedTask] = useState<{
+    readonly id: string;
+    readonly nonce: number;
+  } | null>(null);
   const hiddenBots = bots.filter((bot) => bot.hiddenAt != null).sort(compareHiddenBots);
   const visibleBots = bots.filter((bot) => bot.hiddenAt == null);
   const removedBots = botList?.removed ?? [];
@@ -258,6 +267,7 @@ function EnvironmentOpenBotSection({
                 botId: id,
                 threadId: marker.threadId,
                 token: marker.token,
+                lastReadMessageId: marker.messageId,
               });
             for (const dm of read.unseen)
               await runAtomCommand(appAtomRegistry, threadEnvironment.visit, {
@@ -840,6 +850,29 @@ function EnvironmentOpenBotSection({
           </View>
         ) : null}
       </GroupedSection>
+      <BotConversationSearch
+        environmentId={environmentId}
+        bots={bots}
+        openChannel={(channelId) => navigation.push("OpenBotChannel", { environmentId, channelId })}
+        openDm={(hit) =>
+          openAppLink({
+            kind: "thread",
+            environmentId,
+            threadId: ThreadId.make(hit.conversationId),
+          })
+        }
+        openTask={(taskId) => {
+          setFocusedTask((prev) => ({ id: taskId, nonce: (prev?.nonce ?? 0) + 1 }));
+        }}
+      />
+      <BotAgentTasks
+        environmentId={environmentId}
+        bots={bots}
+        focusTaskId={focusedTask?.id ?? null}
+        focusNonce={focusedTask?.nonce ?? 0}
+      />
+      <BotRemoteDesktop environmentId={environmentId} />
+      <BotBrowserProfiles environmentId={environmentId} bots={bots} />
       <BotImport
         key={environmentId}
         environmentId={environmentId}

@@ -23,12 +23,23 @@ export type OpenBotVoiceAudioState = typeof OpenBotVoiceAudioState.Type;
 export const OpenBotGeminiLiveKeySource = Schema.Literals(["stored", "env", "custom", "none"]);
 export type OpenBotGeminiLiveKeySource = typeof OpenBotGeminiLiveKeySource.Type;
 
+export const OpenBotGeminiLiveToolResult = Schema.Struct({
+  sessionId: Id,
+  callId: Id,
+  ok: Schema.Boolean,
+  result: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
+  createdAt: Schema.String,
+});
+export type OpenBotGeminiLiveToolResult = typeof OpenBotGeminiLiveToolResult.Type;
+
 export const OpenBotGeminiLiveStatus = Schema.Struct({
   configured: Schema.Boolean,
   keyPreview: Schema.optionalKey(Schema.NullOr(Schema.String)),
   keySource: Schema.optionalKey(OpenBotGeminiLiveKeySource),
   activeSessionId: Schema.NullOr(Id),
   activeAgentId: Schema.NullOr(Id),
+  recentToolResults: Schema.optionalKey(Schema.Array(OpenBotGeminiLiveToolResult)),
 });
 export type OpenBotGeminiLiveStatus = typeof OpenBotGeminiLiveStatus.Type;
 

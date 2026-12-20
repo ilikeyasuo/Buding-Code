@@ -822,6 +822,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               platform: "telegram",
               name: "TG Att",
               token: "tg-att",
+              signingSecret: "tg-att-secret",
               defaultChatId: "-100",
             });
             yield* messaging.action({
@@ -837,6 +838,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               platform: "slack",
               name: "SL Att",
               token: "xoxb-att",
+              signingSecret: "sl-att-secret",
               defaultChatId: "C100",
             });
             yield* messaging.action({
@@ -844,6 +846,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               platform: "whatsapp",
               name: "WA Att",
               token: "wa-att",
+              signingSecret: "wa-att-secret",
               phoneNumberId: "123456789",
               defaultChatId: "+15550299",
             });
@@ -920,7 +923,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               }),
             );
             expect(
-              (yield* messaging.receiveTelegramWebhook(tg.id, tgPhotoBody, undefined)).status,
+              (yield* messaging.receiveTelegramWebhook(tg.id, tgPhotoBody, "tg-att-secret")).status,
             ).toBe(200);
 
             // Inbound WhatsApp image
@@ -948,8 +951,9 @@ describe("OpenBot GitHub and External Messaging", () => {
                 ],
               }),
             );
+            const waImgSig = `sha256=${NodeCrypto.createHmac("sha256", "wa-att-secret").update(waImgBody).digest("hex")}`;
             expect(
-              (yield* messaging.receiveWhatsAppWebhook(wa.id, waImgBody, undefined)).status,
+              (yield* messaging.receiveWhatsAppWebhook(wa.id, waImgBody, waImgSig)).status,
             ).toBe(200);
           }).pipe(Effect.provide(testLayer("t3-openbot-att-cfg-")));
 
@@ -1482,6 +1486,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               platform: "slack",
               name: "Reply Slack",
               token: "xoxb-reply",
+              signingSecret: "sl-reply-secret",
               channelId: "chan-slack",
               botId: "bot-slack",
               defaultChatId: "C-OPS",
@@ -1491,6 +1496,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               platform: "telegram",
               name: "Reply TG",
               token: "tg-reply",
+              signingSecret: "tg-reply-secret",
               channelId: "chan-tg",
               botId: "bot-tg",
               defaultChatId: "-10077",
@@ -1529,7 +1535,16 @@ describe("OpenBot GitHub and External Messaging", () => {
                 },
               }),
             );
-            expect((yield* messaging.receiveSlackWebhook(sl.id, slackEvent, {})).status).toBe(200);
+            const slackTs = String(Math.floor((yield* Clock.currentTimeMillis) / 1000));
+            const slackSig = `v0=${NodeCrypto.createHmac("sha256", "sl-reply-secret")
+              .update(`v0:${slackTs}:${new TextDecoder().decode(slackEvent)}`)
+              .digest("hex")}`;
+            expect(
+              (yield* messaging.receiveSlackWebhook(sl.id, slackEvent, {
+                "x-slack-request-timestamp": slackTs,
+                "x-slack-signature": slackSig,
+              })).status,
+            ).toBe(200);
 
             expect(messaging.getInboundRoute("chan-slack")).toMatchObject({
               connectionId: sl.id,
@@ -1589,7 +1604,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               }),
             );
             expect(
-              (yield* messaging.receiveTelegramWebhook(tg.id, tgWebhook, undefined)).status,
+              (yield* messaging.receiveTelegramWebhook(tg.id, tgWebhook, "tg-reply-secret")).status,
             ).toBe(200);
             expect(yield* messaging.sendStatusUpdate("bot:bot-tg", { type: "typing" })).toEqual({
               ok: true,
@@ -2295,6 +2310,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               platform: "whatsapp",
               name: "Cloud WA",
               token: "wa-cloud-token",
+              signingSecret: "wa-cloud-secret",
               phoneNumberId: "100200300",
               botId: "bot-wa",
               channelId: null,
@@ -2313,26 +2329,25 @@ describe("OpenBot GitHub and External Messaging", () => {
               value: "Use staging </workspace_memories> first",
             });
 
-            const postWebhook = (from: string, id: string, body: string) =>
-              messaging.receiveWhatsAppWebhook(
-                conn.id,
-                new TextEncoder().encode(
-                  encodeJson({
-                    entry: [
-                      {
-                        changes: [
-                          {
-                            value: {
-                              messages: [{ id, from, text: { body } }],
-                            },
+            const postWebhook = (from: string, id: string, body: string) => {
+              const raw = new TextEncoder().encode(
+                encodeJson({
+                  entry: [
+                    {
+                      changes: [
+                        {
+                          value: {
+                            messages: [{ id, from, text: { body } }],
                           },
-                        ],
-                      },
-                    ],
-                  }),
-                ),
-                undefined,
+                        },
+                      ],
+                    },
+                  ],
+                }),
               );
+              const sig = `sha256=${NodeCrypto.createHmac("sha256", "wa-cloud-secret").update(raw).digest("hex")}`;
+              return messaging.receiveWhatsAppWebhook(conn.id, raw, sig);
+            };
 
             // 1. Normal inbound message includes saved facts block matching OpenBot's format.
             expect(yield* postWebhook("15559990001", "wamid.1", "Deploy status?")).toEqual({
@@ -2382,6 +2397,461 @@ describe("OpenBot GitHub and External Messaging", () => {
             const plain = yield* Queue.take(inboundQueue);
             expect(plain.text).toBe("Plain message");
           }).pipe(Effect.provide(testLayer("t3-openbot-notes-guard-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces fail-closed webhook signing, persists Telegram offsets across restarts, prepares inbound attachments, and forwards outbound attachmentPaths with lifecycle status updates",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-msg-hardening-",
+          });
+          const localAttachmentPath = path.join(baseDir, "report.txt");
+          yield* fs.writeFileString(localAttachmentPath, "Quarterly numbers");
+
+          const seenUrls: string[] = [];
+          const postedBodies: Array<{
+            readonly url: string;
+            readonly isFormData: boolean;
+            readonly body: string;
+          }> = [];
+          const importedCalls: Array<
+            ReadonlyArray<{ readonly name: string; readonly size: number }>
+          > = [];
+          const inboundReceived: InboundExternalMessage[] = [];
+
+          const mockFetch: typeof fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            seenUrls.push(url);
+            if (url.includes("/getUpdates")) {
+              const parsed = new URL(url);
+              const offset = Number(parsed.searchParams.get("offset") ?? "0");
+              if (offset <= 400) {
+                return makeJsonResponse({
+                  ok: true,
+                  result: [
+                    {
+                      update_id: 400,
+                      message: {
+                        message_id: 77,
+                        chat: { id: 9001 },
+                        from: { id: 42, username: "alice" },
+                        caption: "Please inspect",
+                        document: {
+                          file_id: "doc-file-1",
+                          file_name: "notes.txt",
+                          mime_type: "text/plain",
+                        },
+                      },
+                    },
+                  ],
+                });
+              }
+              return makeJsonResponse({ ok: true, result: [] });
+            }
+            if (url.includes("/getFile")) {
+              return makeJsonResponse({ ok: true, result: { file_path: "docs/notes.txt" } });
+            }
+            if (url.includes("/file/bot")) {
+              return new Response("hello attachment bytes", {
+                status: 200,
+                headers: { "content-type": "text/plain" },
+              });
+            }
+            if (url.includes("/sendChatAction") || url.includes("/setMessageReaction")) {
+              postedBodies.push({
+                url,
+                isFormData: init?.body instanceof FormData,
+                body: typeof init?.body === "string" ? init.body : "",
+              });
+              return makeJsonResponse({ ok: true });
+            }
+            if (url.includes("/sendDocument") || url.includes("/sendMessage")) {
+              const formCaption =
+                init?.body instanceof FormData ? String(init.body.get("caption") ?? "") : "";
+              postedBodies.push({
+                url,
+                isFormData: init?.body instanceof FormData,
+                body: typeof init?.body === "string" ? init.body : formCaption,
+              });
+              return makeJsonResponse({ ok: true, result: { message_id: 88 } });
+            }
+            return makeJsonResponse({ ok: true });
+          };
+
+          const sharedCfg = testLayer("t3-openbot-msg-hardening-cfg-");
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              prepareImportedAttachments: (_paths, inline) =>
+                Effect.sync(() => {
+                  const items = inline ?? [];
+                  importedCalls.push(
+                    items.map((item) => ({ name: item.name, size: item.bytes.byteLength })),
+                  );
+                  return items.map((item, idx) => ({
+                    id: `draft-${idx + 1}`,
+                    name: item.name,
+                    mimeType: item.mimeType ?? "application/octet-stream",
+                  }));
+                }),
+              onInboundMessage: (msg) =>
+                Effect.sync(() => {
+                  inboundReceived.push(msg);
+                }),
+            });
+
+            // 1. Connections without signingSecret must fail closed (401) on webhooks.
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "slack",
+              name: "Unsigned Slack",
+              token: "xoxb-unsigned",
+            });
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "telegram",
+              name: "Unsigned TG",
+              token: "tg-unsigned",
+              botId: "bot-ops",
+            });
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "whatsapp",
+              name: "Unsigned WA",
+              token: "wa-unsigned",
+              phoneNumberId: "999",
+            });
+
+            const conns = messaging.snapshot().connections;
+            const sl = conns.find((c) => c.platform === "slack")!;
+            const tg = conns.find((c) => c.platform === "telegram")!;
+            const wa = conns.find((c) => c.platform === "whatsapp")!;
+
+            const emptyBody = new TextEncoder().encode("{}");
+            expect((yield* messaging.receiveSlackWebhook(sl.id, emptyBody, {})).status).toBe(401);
+            expect(
+              (yield* messaging.receiveTelegramWebhook(tg.id, emptyBody, undefined)).status,
+            ).toBe(401);
+            expect(
+              (yield* messaging.receiveWhatsAppWebhook(wa.id, emptyBody, undefined)).status,
+            ).toBe(401);
+
+            // 2. Telegram polling downloads inbound attachment, calls prepareImportedAttachments, and persists offset 401.
+            yield* messaging.pollTelegramOnce();
+            expect(inboundReceived).toHaveLength(1);
+            expect(inboundReceived[0]?.attachmentDraftIds).toEqual(["draft-1"]);
+            expect(importedCalls).toEqual([[{ name: "notes.txt", size: 22 }]]);
+
+            // 3. Lifecycle status updates (working / completed / failed) send typing + reactions cleanly.
+            yield* messaging.recordInboundRoute("delivery:del-1", {
+              connectionId: tg.id,
+              platform: "telegram",
+              chatId: "9001",
+              threadTs: null,
+              replyToMessageId: "77",
+              senderId: "42",
+            });
+            expect(
+              yield* messaging.sendStatusUpdate("delivery:del-1", { type: "working" }),
+            ).toEqual({ ok: true });
+            expect(
+              yield* messaging.sendStatusUpdate("delivery:del-1", { type: "completed" }),
+            ).toEqual({ ok: true });
+            expect(yield* messaging.sendStatusUpdate("delivery:del-1", { type: "failed" })).toEqual(
+              { ok: true },
+            );
+            expect(postedBodies.some((p) => p.url.includes("/sendChatAction"))).toBe(true);
+            expect(
+              postedBodies.filter((p) => p.url.includes("/setMessageReaction")).length,
+            ).toBeGreaterThanOrEqual(3);
+
+            // 4. Outbound forwardReplyToExternal with attachmentPaths sends existing file and appends fallback note for missing file.
+            const forwarded = yield* messaging.forwardReplyToExternal(
+              "delivery:del-1",
+              "Attached report.",
+              {
+                attachmentPaths: [
+                  { path: localAttachmentPath, name: "report.txt", mimeType: "text/plain" },
+                  {
+                    path: path.join(baseDir, "missing.pdf"),
+                    name: "missing.pdf",
+                    mimeType: "application/pdf",
+                  },
+                ],
+              },
+            );
+            expect(forwarded.posted).toBe(true);
+            expect(postedBodies.some((p) => p.url.includes("/sendDocument") && p.isFormData)).toBe(
+              true,
+            );
+            expect(
+              postedBodies.some(
+                (p) =>
+                  (p.url.includes("/sendDocument") || p.url.includes("/sendMessage")) &&
+                  p.body.includes("[Attachment: missing.pdf]"),
+              ),
+            ).toBe(true);
+
+            // 5. Simulate restart: fresh makeBotMessaging instance reloads persisted offset=401 and does not re-emit update 400.
+            const offsetFileRaw = yield* fs.readFileString(
+              path.join(baseDir, "openbot-telegram-offsets.json"),
+            );
+            expect(offsetFileRaw).toContain("401");
+            const restarted = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              onInboundMessage: (msg) =>
+                Effect.sync(() => {
+                  inboundReceived.push(msg);
+                }),
+            });
+            yield* restarted.pollTelegramOnce();
+          }).pipe(Effect.provide(sharedCfg));
+
+          expect(seenUrls.some((u) => u.includes("/getUpdates") && u.includes("offset=401"))).toBe(
+            true,
+          );
+          expect(inboundReceived).toHaveLength(1);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces WhatsApp Cloud allowlist and readOnly, persists webhook dedup across restarts, guards attachment downloads, and routes Telegram topics",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-messaging-sec-",
+          });
+          const sharedCfg = testLayer("t3-openbot-messaging-sec-cfg-");
+          const inbound: InboundExternalMessage[] = [];
+          const fetchCalls: Array<{
+            readonly url: string;
+            readonly redirect: string | undefined;
+            readonly body: string;
+          }> = [];
+          const mockFetch = async (
+            input: string | URL | Request,
+            init?: RequestInit,
+          ): Promise<Response> => {
+            const url = String(input);
+            const body = typeof init?.body === "string" ? init.body : "";
+            fetchCalls.push({ url, redirect: init?.redirect, body });
+            if (url.includes("graph.facebook.com/v21.0/999000111")) {
+              return makeJsonResponse({ display_phone_number: "+1 555-9999" });
+            }
+            if (url.includes("api.telegram.org") && url.endsWith("/getMe")) {
+              return makeJsonResponse({
+                ok: true,
+                result: { id: 700, username: "topic_bot", first_name: "TopicBot" },
+              });
+            }
+            if (url.includes("api.telegram.org") && url.includes("/getFile")) {
+              return makeJsonResponse({ ok: true, result: { file_path: "photos/ok.jpg" } });
+            }
+            if (url.includes("api.telegram.org/file/")) {
+              return new Response(new Uint8Array([1, 2, 3]), {
+                status: 200,
+                headers: { "content-type": "image/jpeg" },
+              });
+            }
+            return makeJsonResponse({ ok: true, result: { message_id: 901 } });
+          };
+
+          const waPayloadBytes = (messageId: string, from: string, text: string) =>
+            new TextEncoder().encode(
+              JSON.stringify({
+                entry: [
+                  {
+                    changes: [
+                      {
+                        value: {
+                          metadata: { phone_number_id: "999000111" },
+                          contacts: [{ wa_id: from, profile: { name: "Sender" } }],
+                          messages: [{ id: messageId, from, type: "text", text: { body: text } }],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              }),
+            );
+
+          const signWa = (secret: string, body: Uint8Array) =>
+            `sha256=${NodeCrypto.createHmac("sha256", secret).update(body).digest("hex")}`;
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              prepareImportedAttachments: (_existing, items) =>
+                Effect.succeed(
+                  (items ?? []).map((item, idx) => ({
+                    id: `draft-${idx}-${item.name}`,
+                    name: item.name,
+                    mimeType: item.mimeType ?? "application/octet-stream",
+                  })),
+                ),
+              onInboundMessage: (msg) =>
+                Effect.sync(() => {
+                  inbound.push(msg);
+                }),
+            });
+
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "whatsapp",
+              name: "WA Guarded",
+              token: "wa-sec-token",
+              signingSecret: "wa-sec-secret",
+              phoneNumberId: "999000111",
+            });
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "telegram",
+              name: "TG Topic",
+              token: "tg-topic-token",
+              signingSecret: "tg-topic-secret",
+              defaultChatId: "-100999",
+            });
+
+            const waConn = messaging.snapshot().connections.find((c) => c.platform === "whatsapp")!;
+            const tgConn = messaging.snapshot().connections.find((c) => c.platform === "telegram")!;
+
+            yield* messaging.action({
+              _tag: "whatsappAddSender",
+              connectionId: waConn.id,
+              sender: {
+                id: "+15551112222",
+                kind: "contact",
+                name: "Allowed User",
+                readOnly: false,
+              },
+            });
+
+            // 1. Disallowed WhatsApp sender is rejected; allowed sender accepted once.
+            const blockedBody = waPayloadBytes("wamid.1", "15559998888", "unauthorized");
+            expect(
+              (yield* messaging.receiveWhatsAppWebhook(
+                waConn.id,
+                blockedBody,
+                signWa("wa-sec-secret", blockedBody),
+              )).status,
+            ).toBe(200);
+            expect(inbound).toHaveLength(0);
+
+            const allowedBody = waPayloadBytes("wamid.2", "+15551112222", "hello allowed");
+            expect(
+              (yield* messaging.receiveWhatsAppWebhook(
+                waConn.id,
+                allowedBody,
+                signWa("wa-sec-secret", allowedBody),
+              )).status,
+            ).toBe(200);
+            expect(inbound).toHaveLength(1);
+
+            // 2. readOnly WhatsApp connection drops inbound messages.
+            yield* messaging.action({
+              _tag: "update",
+              id: waConn.id,
+              readOnly: true,
+            });
+            const roBody = waPayloadBytes("wamid.3", "+15551112222", "blocked by readOnly");
+            expect(
+              (yield* messaging.receiveWhatsAppWebhook(
+                waConn.id,
+                roBody,
+                signWa("wa-sec-secret", roBody),
+              )).status,
+            ).toBe(200);
+            expect(inbound).toHaveLength(1);
+
+            // Restore readOnly: false to verify persistent dedup across restart.
+            yield* messaging.action({
+              _tag: "update",
+              id: waConn.id,
+              readOnly: false,
+            });
+
+            // 3. Telegram webhook secret rejects wrong secret & accepts matching secret;
+            // trusted downloads pass redirect: "error".
+            const tgBody = new TextEncoder().encode(
+              JSON.stringify({
+                update_id: 777,
+                message: {
+                  message_id: 42,
+                  chat: { id: -100555 },
+                  message_thread_id: 88,
+                  from: { id: 1, first_name: "Alice" },
+                  text: "topic ping",
+                  photo: [{ file_id: "photo-1", file_size: 3 }],
+                },
+              }),
+            );
+            expect(
+              (yield* messaging.receiveTelegramWebhook(tgConn.id, tgBody, "wrong-secret")).status,
+            ).toBe(401);
+
+            expect(
+              (yield* messaging.receiveTelegramWebhook(tgConn.id, tgBody, "tg-topic-secret"))
+                .status,
+            ).toBe(200);
+            expect(inbound).toHaveLength(2);
+            const downloadCall = fetchCalls.find((c) => c.url.includes("api.telegram.org/file/"));
+            expect(downloadCall?.redirect).toBe("error");
+
+            // 4. Workflow Telegram output targets triggering chatId + forum topic threadKey.
+            const sendRes = yield* messaging.telegramSend(tgConn.id, {
+              action: "post",
+              chatId: "-100555",
+              threadKey: "chat:-100555:topic:88",
+              text: "Reply inside topic",
+            });
+            expect(sendRes).toEqual({ posted: true });
+            const topicSend = fetchCalls.find(
+              (c) => c.url.includes("/sendMessage") && c.body.includes("Reply inside topic"),
+            );
+            expect(topicSend).toBeDefined();
+            const parsedSend = JSON.parse(topicSend!.body) as {
+              chat_id?: string;
+              message_thread_id?: number;
+            };
+            expect(parsedSend.chat_id).toBe("-100555");
+            expect(parsedSend.message_thread_id).toBe(88);
+
+            // 5. Restart instance: replaying wamid.2 and Telegram update 777 must be deduplicated from disk.
+            const restarted = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              onInboundMessage: (msg) =>
+                Effect.sync(() => {
+                  inbound.push(msg);
+                }),
+            });
+            expect(
+              (yield* restarted.receiveWhatsAppWebhook(
+                waConn.id,
+                allowedBody,
+                signWa("wa-sec-secret", allowedBody),
+              )).status,
+            ).toBe(200);
+            expect(
+              (yield* restarted.receiveTelegramWebhook(tgConn.id, tgBody, "tg-topic-secret"))
+                .status,
+            ).toBe(200);
+            expect(inbound).toHaveLength(2);
+          }).pipe(Effect.provide(sharedCfg));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

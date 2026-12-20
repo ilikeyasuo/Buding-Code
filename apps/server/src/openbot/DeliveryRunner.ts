@@ -1,8 +1,19 @@
 // OpenBot's drain scheduler for channel lanes: each queued delivery becomes one turn on the
 // bot's thread for that channel, and the turn's replies flow back as conversation events.
-import { type ModelSelection, OPENBOT_ID_PREFIX, type ThreadId } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  type ModelSelection,
+  OPENBOT_ID_PREFIX,
+  OpenBotChannelError,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
-import { isUsageLimitError, parseUsageLimitResetAt } from "./BotUsageLimits.ts";
+import type { BotProfile } from "./BotRegistry.ts";
+import {
+  isEarlyTransientProviderError,
+  isUsageLimitError,
+  parseUsageLimitResetAt,
+} from "./BotUsageLimits.ts";
 import {
   type ChannelOperationError,
   type ConversationSnapshot,
@@ -90,6 +101,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       maxTurnsExceeded: boolean;
     }
   >();
+  const activeTaskTurns = new Map<
+    string,
+    {
+      readonly taskId: string;
+      readonly turnId: string;
+    }
+  >();
   const priorRunIds = new Map<string, Set<string>>();
   const emptyRetries = new Map<string, Set<string>>();
   const recordPriorRuns = (t3ThreadId: string, runIds: Iterable<string>) => {
@@ -158,13 +176,48 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     },
   } satisfies T3Threads;
 
+  const finishBotMemories = (
+    turnId: string,
+    status: string,
+    observed?: ReadonlySet<string>,
+  ): void => {
+    channels.botMemories.actions.finishTurn(turnId, status);
+    if (observed) {
+      for (const runId of observed) {
+        if (runId !== turnId) channels.botMemories.actions.finishTurn(runId, status);
+      }
+    }
+  };
+
+  const resolveExternalChannelRequest = (channelId: string, taskId: string | undefined) => {
+    if (!taskId || !service.store.exists(channelId)) return null;
+    const tasks = service.store.tasks(channelId);
+    const task = tasks.find((candidate) => candidate.id === taskId);
+    if (!task) return null;
+    const rootTask =
+      task.rootTaskId && task.rootTaskId !== task.id
+        ? (tasks.find((candidate) => candidate.id === task.rootTaskId) ?? task)
+        : task;
+    const requestMessage = service.store
+      .messages(channelId)
+      .find((entry) => entry.message.id === rootTask.requestMessageId);
+    if (!requestMessage || !requestMessage.author.id.startsWith("external:")) return null;
+    return {
+      bindingKey: `channel-msg:${channelId}:${requestMessage.message.id}`,
+      targetKey: `channel:${channelId}`,
+      senderActorId: requestMessage.author.id,
+      text: requestMessage.message.text,
+    };
+  };
+
   const forwardExternalReply = Effect.fn("DeliveryRunner.forwardExternalReply")(function* (
     keys: ReadonlyArray<string>,
     text: string,
+    agentId: string,
   ) {
     for (const key of keys) {
       const outcome = yield* channels.messaging
-        .forwardReplyToExternal(key, text)
+        .forwardReplyToExternal(key, text, { agentId })
         .pipe(
           Effect.orElseSucceed(() => ({ posted: false as const, failure: "unknown" as const })),
         );
@@ -251,8 +304,9 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       messages: [...(previous?.messages ?? []), ...freshMessages],
       revision: (previous?.revision ?? 0) + 1,
     };
+    const messagesBefore = service.store.messages(channelId);
+    const lastMessageIdBefore = messagesBefore.at(-1)?.message.id ?? null;
     snapshots.set(link.openbotThreadId, nextSnapshot);
-    recordPriorRuns(run.threadId, [run.id]);
     service.event({
       type: "turn-started",
       agentId: link.agentId,
@@ -268,12 +322,33 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       turnId: run.id,
       status: "completed",
     });
+    const messagesAfter = service.store.exists(channelId) ? service.store.messages(channelId) : [];
+    const persistedNewMessage =
+      messagesAfter.length > messagesBefore.length ||
+      (messagesAfter.at(-1)?.message.id ?? null) !== lastMessageIdBefore;
+    if (!persistedNewMessage) {
+      if (previous !== undefined) snapshots.set(link.openbotThreadId, previous);
+      else snapshots.delete(link.openbotThreadId);
+      return;
+    }
+    recordPriorRuns(run.threadId, [run.id]);
     const lateAnswer = completedReplies.findLast(
       (item) => item.phase != "commentary" && item.text.trim().length > 0,
     );
     if (lateAnswer) {
-      const keys = [channelId, `thread:${run.threadId}`, `bot:${link.agentId}`];
-      yield* forwardExternalReply(keys, lateAnswer.text).pipe(Effect.ignore);
+      const latestTask = service.store
+        .tasks(channelId)
+        .filter((task) => task.ownerAgentId === link.agentId)
+        .at(-1);
+      const externalReq = resolveExternalChannelRequest(channelId, latestTask?.id);
+      if (
+        externalReq !== null &&
+        channels.messaging.getInboundRoute(externalReq.bindingKey) !== null
+      ) {
+        yield* forwardExternalReply([externalReq.bindingKey], lateAnswer.text, link.agentId).pipe(
+          Effect.ignore,
+        );
+      }
     }
   });
 
@@ -309,6 +384,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   yield* threads.updates.pipe(
     Stream.runForEach((item) =>
       Effect.gen(function* () {
+        const taskTurn = activeTaskTurns.get(item.threadId);
+        if (taskTurn && item.runId === taskTurn.turnId && item.type === "assistant_message") {
+          const text = item.text.trim();
+          if (text.length > 0) {
+            channels.agentTasks.recordAssistantMessage(taskTurn.taskId, item.text, taskTurn.turnId);
+            channels.agentTasks.updateProgress(
+              taskTurn.taskId,
+              text.length > 200 ? `${text.slice(0, 197)}...` : text,
+            );
+          }
+        }
         const running = active.get(item.threadId);
         if (!running || item.runId === null) return;
         if (item.runId !== running.turnId && priorRunIds.get(item.threadId)?.has(item.runId)) {
@@ -441,20 +527,96 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     return true;
   });
 
+  const notifyExternalStatus = (
+    targetKey: string | null,
+    status: { readonly type: "working" | "completed" | "failed" },
+  ): Effect.Effect<void> =>
+    targetKey === null
+      ? Effect.void
+      : channels.messaging.sendStatusUpdate(targetKey, status).pipe(Effect.asVoid, Effect.ignore);
+
+  const boundExternalKeyForContext = (context: DeliveryContext): string | null => {
+    if (context.channelId !== undefined) {
+      const externalReq = resolveExternalChannelRequest(context.channelId, context.taskId);
+      if (externalReq !== null && channels.messaging.getInboundRoute(externalReq.bindingKey)) {
+        return externalReq.bindingKey;
+      }
+      return null;
+    }
+    if (context.delivery.sender.kind === "user" && !context.localScript) {
+      const key = `delivery:${context.delivery.id}`;
+      return channels.messaging.getInboundRoute(key) ? key : null;
+    }
+    return null;
+  };
+
   const failDelivery = Effect.fn("DeliveryRunner.failDelivery")(function* (
     context: DeliveryContext,
     reason: string,
   ) {
     emptyRetries.delete(context.delivery.id);
     mailbox.setStatus(context.delivery.id, "failed", { error: reason });
+    const failedAgentTask =
+      context.channelId === undefined && context.taskId
+        ? channels.agentTasks.get(context.taskId)
+        : null;
+    if (failedAgentTask) {
+      channels.agentTasks.markCompleted(failedAgentTask.id, "failed", reason);
+    }
     if (context.channelId !== undefined) {
       yield* service.deliveryFailed(context.delivery.id, reason);
+    } else if (context.delivery.sender.kind === "routine" && !context.continuesWait) {
+      yield* channels.routineResults
+        .onRoutineFinished({
+          runId: context.delivery.sender.runId,
+          routineId: context.delivery.sender.routineId,
+          agentId: context.delivery.recipientAgentId,
+          routineName: context.delivery.sender.routineName,
+          turnId: context.delivery.turnId ?? null,
+          answer: null,
+          quiet: true,
+          status: "failed",
+        })
+        .pipe(Effect.ignore);
     }
+    yield* notifyExternalStatus(boundExternalKeyForContext(context), { type: "failed" });
   });
 
   type FollowOutcome =
     | { readonly _tag: "done" }
     | { readonly _tag: "retry"; readonly selection: ModelSelection };
+
+  const offerManualBackupSwitch = Effect.fn("DeliveryRunner.offerManualBackupSwitch")(function* (
+    bot: BotProfile,
+    failedSelection: ModelSelection,
+    until: number,
+    tried: Set<string>,
+    threadId?: string | null,
+  ): Effect.fn.Return<ModelSelection | null> {
+    if (bot.backupModels?.automatic !== false || !channels.askUi) return null;
+    const candidate = limits.chooseManualBackup(bot, tried);
+    if (!candidate) return null;
+    const decision = yield* channels.askUi
+      .requestInput({
+        kind: "ask_ui",
+        agentId: bot.id,
+        agentName: bot.name,
+        ...(threadId ? { threadId } : {}),
+        title: "Usage limit reached",
+        message: `${bot.name}'s model (${failedSelection.model}) reached its usage limit. Switch to backup model ${candidate.model} and retry?`,
+        actions: [
+          { id: "switch", label: `Switch to ${candidate.model}`, style: "primary" },
+          { id: "cancel", label: "Cancel", style: "secondary" },
+        ],
+      })
+      .pipe(Effect.orElseSucceed(() => ({ status: "skipped" as const, requestId: "" })));
+    if (decision.status === "answered" && decision.actionId === "switch") {
+      limits.activateBackup(bot, candidate, until);
+      onBackup.add(bot.id);
+      return candidate;
+    }
+    return null;
+  });
 
   const attemptLimitFailover = Effect.fn("DeliveryRunner.attemptLimitFailover")(function* (
     context: DeliveryContext,
@@ -475,7 +637,12 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       context.delivery.sender.kind == "routine";
     tried.add(selectionKeyOf(failedSelection));
     const until = limits.recordUsageLimit(failedSelection, resetAt);
-    const next = bot ? limits.failoverForLimit(bot, failedSelection, { resetAt, tried }) : null;
+    const autoNext = bot ? limits.failoverForLimit(bot, failedSelection, { resetAt, tried }) : null;
+    const manualNext =
+      autoNext === null && bot
+        ? yield* offerManualBackupSwitch(bot, failedSelection, until, tried, turn.threadId)
+        : null;
+    const next = autoNext ?? manualNext;
     yield* wakeAt(until);
     if (structured && resetAt !== null) {
       // The channel runs the task again itself, so T3's own resume would answer it twice.
@@ -522,6 +689,77 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     return { _tag: "done" as const };
   });
 
+  const attemptEarlyProviderFailover = Effect.fn("DeliveryRunner.attemptEarlyProviderFailover")(
+    function* (
+      context: DeliveryContext,
+      openbotThreadId: string | null,
+      failedSelection: ModelSelection,
+      tried: Set<string>,
+      reason: string,
+    ): Effect.fn.Return<ModelSelection | null> {
+      const agentId = context.delivery.recipientAgentId;
+      const bot = bots.profile(agentId);
+      if (!bot?.backupModels?.automatic) return null;
+      tried.add(selectionKeyOf(failedSelection));
+      const next = limits.chooseBackup(bot, tried);
+      if (next === null) return null;
+      if (openbotThreadId !== null && next.instanceId != failedSelection.instanceId) {
+        limits.resetContextCharacters(openbotThreadId);
+      }
+      yield* Effect.logInfo("Failing over bot delivery after early transient provider error.", {
+        agentId,
+        deliveryId: context.delivery.id,
+        fromInstanceId: failedSelection.instanceId,
+        fromModel: failedSelection.model,
+        toInstanceId: next.instanceId,
+        toModel: next.model,
+        reason,
+      });
+      return next;
+    },
+  );
+
+  const EARLY_PROVIDER_FAILOVER_COOLDOWN_MS = 60_000;
+
+  const failoverEarlyInFollow = Effect.fn("DeliveryRunner.failoverEarlyInFollow")(function* (
+    context: DeliveryContext,
+    openbotThreadId: string | null,
+    turn: ChannelTurn,
+    failedSelection: ModelSelection,
+    tried: Set<string>,
+    reason: string,
+  ): Effect.fn.Return<FollowOutcome | null, ChannelOperationError> {
+    const next = yield* attemptEarlyProviderFailover(
+      context,
+      openbotThreadId,
+      failedSelection,
+      tried,
+      reason,
+    );
+    if (next === null) return null;
+    if (openbotThreadId === null) {
+      return { _tag: "retry" as const, selection: next };
+    }
+    const agentId = context.delivery.recipientAgentId;
+    const bot = bots.profile(agentId);
+    const now = yield* Clock.currentTimeMillis;
+    const until = now + EARLY_PROVIDER_FAILOVER_COOLDOWN_MS;
+    limits.limit(failedSelection, until);
+    if (bot) {
+      limits.activateBackup(bot, next, until);
+      onBackup.add(agentId);
+    }
+    yield* wakeAt(until);
+    if (yield* service.requeueForLimit(context.delivery.id)) {
+      mailbox.setStatus(context.delivery.id, "interrupted", {
+        turnId: turn.turnId,
+        error: reason,
+      });
+      return { _tag: "done" as const };
+    }
+    return null;
+  });
+
   const follow = Effect.fn("DeliveryRunner.follow")(function* (
     context: DeliveryContext,
     openbotThreadId: string | null,
@@ -534,6 +772,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (Result.isFailure(waited)) {
       const error = waited.failure;
       turns.finish(turn.turnId, "failed");
+      finishBotMemories(turn.turnId, "failed", active.get(turn.threadId)?.observedRunIds);
       if (selection !== null && isUsageLimitError(error.reason)) {
         return yield* attemptLimitFailover(
           context,
@@ -546,10 +785,26 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           false,
         );
       }
+      if (selection !== null && isEarlyTransientProviderError(error.reason)) {
+        const earlyOutcome = yield* failoverEarlyInFollow(
+          context,
+          openbotThreadId,
+          turn,
+          selection,
+          tried,
+          error.reason,
+        );
+        if (earlyOutcome !== null) return earlyOutcome;
+      }
       return yield* error;
     }
     const ended = waited.success;
     const failure = turns.finish(turn.turnId, ended.status);
+    finishBotMemories(
+      turn.turnId,
+      failure !== undefined ? "failed" : ended.status,
+      active.get(turn.threadId)?.observedRunIds,
+    );
     if (openbotThreadId !== null && links.get(openbotThreadId)?.t3ThreadId !== turn.threadId)
       return { _tag: "done" as const };
     if (ended.usageLimit !== null) {
@@ -576,6 +831,29 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         false,
       );
     }
+    const producedAnswer = ended.messages.some(
+      (item) =>
+        item.turnId == turn.turnId &&
+        !item.streaming &&
+        item.phase != "commentary" &&
+        item.text.trim().length > 0,
+    );
+    if (
+      !producedAnswer &&
+      failure !== undefined &&
+      selection !== null &&
+      isEarlyTransientProviderError(failure)
+    ) {
+      const earlyOutcome = yield* failoverEarlyInFollow(
+        context,
+        openbotThreadId,
+        turn,
+        selection,
+        tried,
+        failure,
+      );
+      if (earlyOutcome !== null) return earlyOutcome;
+    }
     if (ended.status == "completed") {
       const replyCharacters = ended.messages
         .filter((message) => message.turnId == turn.turnId && !message.streaming)
@@ -592,7 +870,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     }
     if (openbotThreadId === null) {
       const { delivery, senderTaskId } = context;
+      activeTaskTurns.delete(turn.threadId);
+      const agentTask = context.taskId ? channels.agentTasks.get(context.taskId) : null;
+      const quiet = turns.quietTurn(turn.turnId);
       if (failure != null) {
+        yield* failDelivery(context, failure);
         channels.recordDeliveryAnswer({
           agentId,
           deliveryId: delivery.id,
@@ -600,7 +882,6 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           text: null,
           status: "failed",
         });
-        yield* failDelivery(context, failure);
         return { _tag: "done" as const };
       }
       const answer = ended.messages.findLast(
@@ -610,22 +891,32 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           item.phase != "commentary" &&
           item.text.trim().length > 0,
       );
-      channels.recordDeliveryAnswer({
-        agentId,
-        deliveryId: delivery.id,
-        turnId: turn.turnId,
-        text: answer?.text ?? null,
-        status: ended.status,
-      });
-      if (
-        delivery.sender.kind == "routine" &&
-        !context.continuesWait &&
-        ended.status == "completed" &&
-        answer &&
-        !turns.quietTurn(turn.turnId)
-      ) {
-        channels.flows.saveAnswer(delivery.sender.runId, agentId, turn.turnId, answer.text);
-        channels.workflows.saveAnswer(delivery.id, agentId, turn.turnId, answer.text);
+      if (ended.status === "completed") {
+        channels.recordTurnCost(agentId, turn.turnId, 0);
+      }
+      const effectiveAnswer = quiet ? undefined : answer;
+      if (delivery.sender.kind == "routine" && !context.continuesWait) {
+        if (ended.status == "completed" && effectiveAnswer) {
+          channels.flows.saveAnswer(
+            delivery.sender.runId,
+            agentId,
+            turn.turnId,
+            effectiveAnswer.text,
+          );
+          channels.workflows.saveAnswer(delivery.id, agentId, turn.turnId, effectiveAnswer.text);
+        }
+        yield* channels.routineResults
+          .onRoutineFinished({
+            runId: delivery.sender.runId,
+            routineId: delivery.sender.routineId,
+            agentId,
+            routineName: delivery.sender.routineName,
+            turnId: turn.turnId,
+            answer: ended.status == "completed" && effectiveAnswer ? effectiveAnswer.text : null,
+            quiet: quiet || ended.status !== "completed" || !effectiveAnswer,
+            status: ended.status,
+          })
+          .pipe(Effect.ignore);
       }
       if (
         senderTaskId &&
@@ -652,16 +943,49 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           .pipe(Effect.mapError((error) => channelFailure(error.cause)));
       }
       mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
-      if (
-        ended.status == "completed" &&
-        answer &&
-        !turns.quietTurn(turn.turnId) &&
-        delivery.sender.kind !== "agent"
-      ) {
-        yield* forwardExternalReply(
-          [`thread:${turn.threadId}`, `bot:${agentId}`],
-          answer.text,
-        ).pipe(Effect.ignore);
+      if (agentTask) {
+        if (ended.status === "completed" && effectiveAnswer) {
+          channels.agentTasks.recordAssistantMessage(
+            agentTask.id,
+            effectiveAnswer.text,
+            turn.turnId,
+          );
+        }
+        channels.agentTasks.markCompleted(
+          agentTask.id,
+          ended.status === "completed"
+            ? "completed"
+            : ended.status === "interrupted"
+              ? "interrupted"
+              : "failed",
+        );
+      }
+      channels.recordDeliveryAnswer({
+        agentId,
+        deliveryId: delivery.id,
+        turnId: turn.turnId,
+        text: effectiveAnswer?.text ?? null,
+        status: ended.status,
+      });
+      if (delivery.sender.kind === "user" && !context.localScript) {
+        const deliveryRouteKey = `delivery:${delivery.id}`;
+        const boundRoute = yield* channels.messaging
+          .claimInboundRoute({
+            bindingKey: deliveryRouteKey,
+            targetKey: `bot:${agentId}`,
+            text: delivery.text,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (boundRoute !== null) {
+          if (ended.status == "completed" && effectiveAnswer) {
+            yield* forwardExternalReply([deliveryRouteKey], effectiveAnswer.text, agentId).pipe(
+              Effect.ignore,
+            );
+            yield* notifyExternalStatus(deliveryRouteKey, { type: "completed" });
+          } else if (ended.status !== "completed") {
+            yield* notifyExternalStatus(deliveryRouteKey, { type: "failed" });
+          }
+        }
       }
       return { _tag: "done" as const };
     }
@@ -726,13 +1050,23 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       text: channelAnswer?.text ?? null,
       status: ended.status,
     });
-    if (channelAnswer) {
-      const keys = [
-        ...(context.channelId ? [context.channelId] : []),
-        `thread:${turn.threadId}`,
-        `bot:${agentId}`,
-      ];
-      yield* forwardExternalReply(keys, channelAnswer.text).pipe(Effect.ignore);
+    if (context.channelId !== undefined) {
+      const externalReq = resolveExternalChannelRequest(context.channelId, context.taskId);
+      if (externalReq !== null) {
+        const boundRoute = yield* channels.messaging
+          .claimInboundRoute(externalReq)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (boundRoute !== null) {
+          if (channelAnswer) {
+            yield* forwardExternalReply([externalReq.bindingKey], channelAnswer.text, agentId).pipe(
+              Effect.ignore,
+            );
+            yield* notifyExternalStatus(externalReq.bindingKey, { type: "completed" });
+          } else if (ended.status !== "completed") {
+            yield* notifyExternalStatus(externalReq.bindingKey, { type: "failed" });
+          }
+        }
+      }
     }
     return { _tag: "done" as const };
   });
@@ -751,6 +1085,19 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       const { delivery } = context;
       const direct = context.senderTaskId !== undefined && delivery.sender.kind == "agent";
       const routine = delivery.sender.kind == "routine";
+      if (delivery.sender.kind === "user" && !context.localScript) {
+        const deliveryRouteKey = `delivery:${delivery.id}`;
+        const claimed = yield* channels.messaging
+          .claimInboundRoute({
+            bindingKey: deliveryRouteKey,
+            targetKey: `bot:${agentId}`,
+            text: delivery.text,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (claimed !== null) {
+          yield* notifyExternalStatus(deliveryRouteKey, { type: "working" });
+        }
+      }
       const recoverable = direct || routine || context.localScript;
       const choice = overrideSelection === undefined && recoverable ? limits.take(bot, true) : null;
       if (choice?._tag == "held") {
@@ -760,7 +1107,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       }
       const sender =
         delivery.sender.kind == "agent" ? bots.get(delivery.sender.agentId) : undefined;
-      const prompt =
+      const agentTask = context.taskId ? channels.agentTasks.get(context.taskId) : null;
+      const existingTaskThread = agentTask
+        ? links.get(agentTask.threadId)?.t3ThreadId
+        : context.taskId;
+      let prompt =
         direct && delivery.sender.kind == "agent"
           ? yield* encodeDirectMessage({
               senderAgentId: delivery.sender.agentId,
@@ -771,11 +1122,29 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
               text: delivery.text,
             }).pipe(Effect.mapError(channelFailure))
           : delivery.text;
+      if (agentTask && agentTask.origin === "branch" && existingTaskThread === undefined) {
+        const taskHistory = channels.agentTasks.messages(agentTask.id);
+        const priorHistory =
+          taskHistory.length > 0 &&
+          taskHistory.at(-1)?.role === "user" &&
+          taskHistory.at(-1)?.text.trim() === delivery.text.trim()
+            ? taskHistory.slice(0, -1)
+            : taskHistory;
+        if (priorHistory.length > 0) {
+          const historyLines = priorHistory
+            .map(
+              (entry) =>
+                `[${entry.role === "assistant" ? bot.name : entry.role === "system" ? "System" : "User"}]: ${entry.text}`,
+            )
+            .join("\n\n");
+          prompt = `Context copied from the parent thread before this branch:\n\n${historyLines}\n\n---\nNew request on this branch:\n${prompt}`;
+        }
+      }
       let selection: ModelSelection | null =
         overrideSelection ??
         (choice?._tag == "backup"
           ? choice.selection
-          : context.taskId === undefined || (recoverable && delivery.turnId)
+          : existingTaskThread === undefined || (recoverable && delivery.turnId)
             ? choice?._tag == "own"
               ? choice.selection
               : bot.modelSelection
@@ -792,8 +1161,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         const started = yield* Effect.result(
           threads.start({
             key,
-            thread: context.taskId,
-            threadKey: `openbot-return:${context.delivery.id}`,
+            thread: existingTaskThread,
+            threadKey: agentTask ? agentTask.threadId : `openbot-return:${context.delivery.id}`,
             bot,
             modelSelection: selection,
             teammateMessage: direct,
@@ -808,23 +1177,31 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 }
               : {}),
             title:
-              delivery.sender.kind == "routine"
-                ? delivery.sender.routineName
-                : sender && direct
-                  ? sender.name
-                  : bot.name,
+              agentTask !== null
+                ? agentTask.title
+                : delivery.sender.kind == "routine"
+                  ? delivery.sender.routineName
+                  : sender && direct
+                    ? sender.name
+                    : bot.name,
             prompt,
-            attachments: direct
-              ? context.managedAttachments.map(toChatAttachment)
-              : mailbox.deliveryAttachments(delivery.id).map(toChatAttachment),
+            attachments:
+              context.managedAttachments.length > 0
+                ? context.managedAttachments.map(toChatAttachment)
+                : mailbox.deliveryAttachments(delivery.id).map(toChatAttachment),
           }),
         );
         if (Result.isSuccess(started)) {
           const turn = started.success;
           limits.recordContextCharacters(turn.threadId, prompt.length);
+          if (agentTask) {
+            links.put({ openbotThreadId: agentTask.threadId, t3ThreadId: turn.threadId, agentId });
+            channels.agentTasks.markRunning(agentTask.id, turn.turnId);
+            activeTaskTurns.set(turn.threadId, { taskId: agentTask.id, turnId: turn.turnId });
+          }
           mailbox.setStatus(context.delivery.id, "running", {
             turnId: turn.turnId,
-            taskId: turn.threadId,
+            taskId: agentTask ? agentTask.id : turn.threadId,
           });
           return {
             openbotThreadId: null as string | null,
@@ -834,41 +1211,71 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         }
         const error = started.failure;
         const failedSelection = selection ?? bot.modelSelection;
-        if (!failedSelection || !isUsageLimitError(error.reason)) return yield* error;
-        tried.add(selectionKeyOf(failedSelection));
-        const resetAt = parseUsageLimitResetAt(error.reason);
-        const until = limits.recordUsageLimit(failedSelection, resetAt);
-        yield* wakeAt(until);
-        const next =
-          attempt + 1 < maxAttempts
-            ? limits.failoverForLimit(bot, failedSelection, { resetAt, tried })
-            : null;
-        if (next === null) {
-          yield* Effect.logWarning("All pool accounts exhausted for bot delivery start.", {
+        if (!failedSelection) return yield* error;
+        if (isUsageLimitError(error.reason)) {
+          tried.add(selectionKeyOf(failedSelection));
+          const resetAt = parseUsageLimitResetAt(error.reason);
+          const until = limits.recordUsageLimit(failedSelection, resetAt);
+          yield* wakeAt(until);
+          const autoNext =
+            attempt + 1 < maxAttempts
+              ? limits.failoverForLimit(bot, failedSelection, { resetAt, tried })
+              : null;
+          const next =
+            autoNext ??
+            (yield* offerManualBackupSwitch(bot, failedSelection, until, tried, context.taskId));
+          if (next === null) {
+            yield* Effect.logWarning("All pool accounts exhausted for bot delivery start.", {
+              agentId,
+              deliveryId: delivery.id,
+              failedInstanceId: failedSelection.instanceId,
+              model: failedSelection.model,
+              attempts: attempt + 1,
+              reason: error.reason,
+            });
+            return yield* error;
+          }
+          yield* Effect.logInfo("Failing over bot delivery start after usage limit.", {
             agentId,
             deliveryId: delivery.id,
-            failedInstanceId: failedSelection.instanceId,
-            model: failedSelection.model,
-            attempts: attempt + 1,
-            reason: error.reason,
+            fromInstanceId: failedSelection.instanceId,
+            fromModel: failedSelection.model,
+            toInstanceId: next.instanceId,
+            toModel: next.model,
+            attempt: attempt + 1,
           });
-          return yield* error;
+          selection = next;
+          attempt += 1;
+          continue;
         }
-        yield* Effect.logInfo("Failing over bot delivery start after usage limit.", {
-          agentId,
-          deliveryId: delivery.id,
-          fromInstanceId: failedSelection.instanceId,
-          fromModel: failedSelection.model,
-          toInstanceId: next.instanceId,
-          toModel: next.model,
-          attempt: attempt + 1,
-        });
-        selection = next;
-        attempt += 1;
+        if (isEarlyTransientProviderError(error.reason)) {
+          const next = yield* attemptEarlyProviderFailover(
+            context,
+            null,
+            failedSelection,
+            tried,
+            error.reason,
+          );
+          if (next !== null) {
+            selection = next;
+            attempt += 1;
+            continue;
+          }
+        }
+        return yield* error;
       }
     }
     const agentBot = bots.profile(agentId);
     if (agentBot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
+    const externalChannelReq = resolveExternalChannelRequest(context.channelId, context.taskId);
+    if (externalChannelReq !== null) {
+      const claimed = yield* channels.messaging
+        .claimInboundRoute(externalChannelReq)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (claimed !== null) {
+        yield* notifyExternalStatus(externalChannelReq.bindingKey, { type: "working" });
+      }
+    }
     const choice = limits.take(agentBot);
     if (choice._tag === "none") {
       return yield* channelFailure(`${agentBot.name} has no model. Choose one in its settings.`);
@@ -992,37 +1399,56 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         };
       }
       const error = started.failure;
-      if (!isUsageLimitError(error.reason)) return yield* error;
-      tried.add(selectionKeyOf(selection));
-      const resetAt = parseUsageLimitResetAt(error.reason);
-      const until = limits.recordUsageLimit(selection, resetAt);
-      yield* wakeAt(until);
-      const next =
-        attempt + 1 < maxAttempts
-          ? limits.failoverForLimit(bot, selection, { resetAt, tried })
-          : null;
-      if (next === null) {
-        yield* Effect.logWarning("All pool accounts exhausted for channel delivery start.", {
+      if (isUsageLimitError(error.reason)) {
+        tried.add(selectionKeyOf(selection));
+        const resetAt = parseUsageLimitResetAt(error.reason);
+        const until = limits.recordUsageLimit(selection, resetAt);
+        yield* wakeAt(until);
+        const autoNext =
+          attempt + 1 < maxAttempts
+            ? limits.failoverForLimit(bot, selection, { resetAt, tried })
+            : null;
+        const next =
+          autoNext ?? (yield* offerManualBackupSwitch(bot, selection, until, tried, thread));
+        if (next === null) {
+          yield* Effect.logWarning("All pool accounts exhausted for channel delivery start.", {
+            agentId,
+            deliveryId: context.delivery.id,
+            failedInstanceId: selection.instanceId,
+            model: selection.model,
+            attempts: attempt + 1,
+            reason: error.reason,
+          });
+          return yield* error;
+        }
+        yield* Effect.logInfo("Failing over channel delivery start after usage limit.", {
           agentId,
           deliveryId: context.delivery.id,
-          failedInstanceId: selection.instanceId,
-          model: selection.model,
-          attempts: attempt + 1,
-          reason: error.reason,
+          fromInstanceId: selection.instanceId,
+          fromModel: selection.model,
+          toInstanceId: next.instanceId,
+          toModel: next.model,
+          attempt: attempt + 1,
         });
-        return yield* error;
+        selection = next;
+        attempt += 1;
+        continue;
       }
-      yield* Effect.logInfo("Failing over channel delivery start after usage limit.", {
-        agentId,
-        deliveryId: context.delivery.id,
-        fromInstanceId: selection.instanceId,
-        fromModel: selection.model,
-        toInstanceId: next.instanceId,
-        toModel: next.model,
-        attempt: attempt + 1,
-      });
-      selection = next;
-      attempt += 1;
+      if (isEarlyTransientProviderError(error.reason)) {
+        const next = yield* attemptEarlyProviderFailover(
+          context,
+          packet.threadId,
+          selection,
+          tried,
+          error.reason,
+        );
+        if (next !== null) {
+          selection = next;
+          attempt += 1;
+          continue;
+        }
+      }
+      return yield* error;
     }
   });
 
@@ -1030,13 +1456,20 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const turnId = context.delivery.turnId;
     const selection = bots.profile(context.delivery.recipientAgentId)?.modelSelection ?? null;
     if (context.channelId === undefined) {
-      return context.delivery.status === "running" && turnId && context.taskId
-        ? {
-            openbotThreadId: null as string | null,
-            turn: { threadId: context.taskId, turnId },
-            selection,
-          }
-        : undefined;
+      if (context.delivery.status !== "running" || !turnId || !context.taskId) return undefined;
+      const agentTask = channels.agentTasks.get(context.taskId);
+      const resolvedThreadId = agentTask
+        ? links.get(agentTask.threadId)?.t3ThreadId
+        : context.taskId;
+      if (!resolvedThreadId) return undefined;
+      if (agentTask) {
+        activeTaskTurns.set(resolvedThreadId, { taskId: agentTask.id, turnId });
+      }
+      return {
+        openbotThreadId: null as string | null,
+        turn: { threadId: resolvedThreadId, turnId },
+        selection,
+      };
     }
     const openbotThreadId = service.store
       .contexts(context.channelId)
@@ -1094,6 +1527,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             const outcome = yield* follow(context, openbotThreadId, turn, selection, tried).pipe(
               Effect.catch((failure) => {
                 turns.finish(turn.turnId, "failed");
+                finishBotMemories(turn.turnId, "failed", active.get(turn.threadId)?.observedRunIds);
                 return failDelivery(context, reasonOf(failure)).pipe(
                   Effect.as({ _tag: "done" as const }),
                 );
@@ -1104,6 +1538,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                   if (finished !== undefined) {
                     recordPriorRuns(turn.threadId, finished.observedRunIds);
                   }
+                  finishBotMemories(turn.turnId, "interrupted", finished?.observedRunIds);
                   active.delete(turn.threadId);
                   if (openbotThreadId !== null) progress.delete(openbotThreadId);
                   if (context.channelId !== undefined) {
@@ -1118,7 +1553,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             );
             if (outcome._tag === "done") return;
             failoverAttempt += 1;
-            if (failoverAttempt >= maxAttempts) {
+            const liveBot = bots.profile(context.delivery.recipientAgentId);
+            const liveMaxAttempts = liveBot
+              ? limits.failoverBudget(liveBot, liveBot.modelSelection)
+              : maxAttempts;
+            if (failoverAttempt >= Math.max(maxAttempts, liveMaxAttempts)) {
               yield* failDelivery(context, "All provider accounts reached their usage limit.");
               return;
             }
@@ -1232,6 +1671,9 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     chatCleared: reviews.chatCleared,
     localAttention: threads.localAttention,
     readReplies: threads.read,
+    chatMessages: threads.chatMessages,
+    searchBotDms: (input) =>
+      threads.searchBotDms ? threads.searchBotDms(input) : Effect.succeed([]),
     routineChats: threads.routineChats,
     reviewChat: threads.reviewChat,
     loadedSnapshot: (threadId) => progress.get(threadId) ?? snapshots.get(threadId),
@@ -1333,6 +1775,44 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       return outcome;
     }),
   });
+
+  if (threads.startCodeScreenAsk) {
+    const dispatchCodeScreenAsk = threads.startCodeScreenAsk;
+    channels.bindCodeScreenAsk(
+      Effect.fn("DeliveryRunner.codeScreenAsk")(function* (input) {
+        const botProjectIds = new Set(channels.bots.all().map((bot) => bot.projectId));
+        const resolvedAttachments: ChatAttachment[] = [];
+        const seenIds = new Set<string>();
+        for (const summary of input.attachments ?? []) {
+          if (seenIds.has(summary.id)) continue;
+          seenIds.add(summary.id);
+          resolvedAttachments.push(toChatAttachment(summary));
+        }
+        for (const draftId of input.attachmentDraftIds) {
+          if (seenIds.has(draftId)) continue;
+          const file = yield* channels.mailbox
+            .resolveAttachment(draftId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (!file) continue;
+          const summary = channels.mailbox.attachmentsForPaths([file.path])[0];
+          if (summary) {
+            seenIds.add(summary.id);
+            resolvedAttachments.push(toChatAttachment(summary));
+          }
+        }
+        const started = yield* dispatchCodeScreenAsk({
+          prompt: input.prompt,
+          botProjectIds,
+          attachments: resolvedAttachments,
+        }).pipe(
+          Effect.mapError(
+            (error) => new OpenBotChannelError({ reason: "failed", message: error.reason }),
+          ),
+        );
+        return { accepted: true, deliveryId: started.turnId };
+      }),
+    );
+  }
 
   return { scan, recover };
 });

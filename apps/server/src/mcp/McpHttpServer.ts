@@ -1605,9 +1605,20 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
 
+const layerWidgetPreviewBinding = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const htmlRender = yield* HtmlRender.HtmlRender;
+    const openbot = yield* Effect.serviceOption(OpenBotChannels);
+    if (Option.isSome(openbot)) {
+      openbot.value.widgets.bindHtmlPreviewCapture((input) => htmlRender.preview(input));
+    }
+  }),
+);
+
 export const layerHtmlToolkit = Layer.mergeAll(
   servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
   imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
+  layerWidgetPreviewBinding,
 ).pipe(Layer.provide(HtmlRender.layer));
 
 const layerPreviewStandardToolkitRegistration = servedToolkitRegistration(
@@ -1825,6 +1836,26 @@ const withoutUndeclaredToolSummary = (
  * Runs a deferred T3 MCP tool by name for ACP harnesses that freeze their tool list
  * per turn. Registered directly on `McpServer` so image results pass through intact.
  */
+const resolveToolCallAlias = (
+  rawName: string,
+  tools: ReadonlyArray<{ readonly tool: McpSchema.Tool }>,
+): string => {
+  if (tools.some((candidate) => candidate.tool.name === rawName)) return rawName;
+  const openbotMatch = /^openbot(?:\.|__)(.+)$/u.exec(rawName);
+  if (openbotMatch?.[1]) {
+    const bare = openbotMatch[1];
+    if (tools.some((candidate) => candidate.tool.name === bare)) return bare;
+    const prefixed = `openbot_${bare}`;
+    if (tools.some((candidate) => candidate.tool.name === prefixed)) return prefixed;
+  }
+  const browserMatch = /^openbot_browser(?:\.|__)(.+)$/u.exec(rawName);
+  if (browserMatch?.[1]) {
+    const bare = browserMatch[1];
+    if (tools.some((candidate) => candidate.tool.name === bare)) return bare;
+  }
+  return rawName;
+};
+
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
   const server = yield* McpServer.McpServer;
   const annotations = Context.make(
@@ -1867,10 +1898,11 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : undefined;
-        const name = typeof record?.name === "string" ? record.name.trim() : "";
-        if (name.length === 0) {
+        const rawName = typeof record?.name === "string" ? record.name.trim() : "";
+        if (rawName.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
+        const name = resolveToolCallAlias(rawName, server.tools);
         if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),

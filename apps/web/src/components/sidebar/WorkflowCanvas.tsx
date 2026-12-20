@@ -19,35 +19,45 @@ import {
   BracesIcon,
   BrainCircuitIcon,
   CalendarClockIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   CircleCheckIcon,
   CircleDotIcon,
-  CheckIcon,
+  ClipboardPasteIcon,
+  CopyIcon,
   EraserIcon,
   FileImageIcon,
   FileTextIcon,
   GitBranchIcon,
+  GroupIcon,
   HandIcon,
   HashIcon,
+  HighlighterIcon,
   LayoutGridIcon,
   LockIcon,
   MailIcon,
   MaximizeIcon,
   MessageSquareIcon,
   MinusIcon,
+  MousePointerIcon,
   PencilIcon,
   PlusIcon,
   SendIcon,
   StickyNoteIcon,
   Trash2Icon,
   TypeIcon,
+  UngroupIcon,
   UnplugIcon,
   WaypointsIcon,
   WebhookIcon,
   ZapIcon,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { buildSmoothInkPath, WorkflowMinimap, type CanvasBox } from "./WorkflowMinimap";
 
 const CARD_WIDTH = 202;
 const CARD_HEIGHT = 98;
@@ -139,10 +149,27 @@ function nodeIcon(node: WorkflowNode) {
 }
 
 type Offset = { x: number; y: number; zoom: number };
-type InkTool = "off" | "pen" | "eraser";
+type InkTool = "off" | "select" | "pen" | "marker" | "eraser";
+type CanvasGroup = {
+  readonly id: string;
+  readonly name: string;
+  readonly folded: boolean;
+  readonly members: readonly WorkflowNode[];
+  readonly box: CanvasBox;
+};
+type DragWirePreview = {
+  readonly fromId: string;
+  readonly branch?: WorkflowBranch;
+  readonly start: WorkflowPoint;
+  readonly current: WorkflowPoint;
+  readonly hoverNodeId: string | null;
+};
 type Gesture = { start: WorkflowPoint; offset: Offset } & (
   | { mode: "pan" }
-  | { mode: "node" | "resize"; node: WorkflowNode }
+  | { mode: "marquee"; additive: boolean; baseSelection: readonly string[] }
+  | { mode: "nodes"; moving: readonly WorkflowNode[] }
+  | { mode: "resize"; node: WorkflowNode }
+  | { mode: "wire"; fromId: string; branch?: WorkflowBranch; moved: boolean }
   | { mode: "draw"; stroke: WorkflowStroke }
   | { mode: "erase"; strokes: WorkflowStroke[]; changed: boolean }
 );
@@ -152,19 +179,86 @@ type Props = {
   fitVersion?: number;
   graph: WorkflowGraph;
   selected: string | null;
+  selectedIds?: ReadonlySet<string>;
   setSelected: (id: string | null) => void;
+  setSelectedIds?: (ids: readonly string[]) => void;
   wire: Wire | null;
   setWire: (wire: Wire | null) => void;
-  link: (to: string) => void;
+  link: (to: string, branch?: WorkflowBranch, fromId?: string) => void;
   change: (graph: WorkflowGraph) => void;
+  onDeleteNodes?: (ids: readonly string[]) => void;
+  onCopySelection?: () => void;
+  onPasteSelection?: () => void;
+  onGroupSelection?: (ids: readonly string[]) => void;
+  onUngroupNodes?: (ids: readonly string[]) => void;
+  onUpdateGroup?: (groupId: string, patch: { name?: string; folded?: boolean }) => void;
   locked: boolean;
   steps: OpenBotWorkflowRuns["soloSteps"];
   names: Map<string, string>;
   emailAccounts?: ReadonlyMap<string, string>;
   highlightedNodeIds?: ReadonlySet<string>;
   referencedNodeIds?: ReadonlySet<string>;
+  collaboratorSpots?: ReadonlyMap<string, number>;
   onReferenceNode?: (nodeId: string) => void;
 };
+
+const GROUP_PAD = 24;
+const GROUP_HEADER_HEIGHT = 34;
+const FOLDED_GROUP_WIDTH = 244;
+const FOLDED_GROUP_HEIGHT = 126;
+
+function boxesOverlap(a: CanvasBox, b: CanvasBox): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+function deriveCanvasGroups(nodeList: readonly WorkflowNode[]): CanvasGroup[] {
+  const byId = new Map<string, WorkflowNode[]>();
+  for (const node of nodeList) {
+    const groupId = typeof node.fields.group === "string" ? node.fields.group : "";
+    if (!groupId) continue;
+    const list = byId.get(groupId) ?? [];
+    list.push(node);
+    byId.set(groupId, list);
+  }
+  const result: CanvasGroup[] = [];
+  for (const [id, members] of byId) {
+    if (members.length < 2) continue;
+    const first = members[0]!;
+    const name = typeof first.fields.groupName === "string" ? first.fields.groupName : "";
+    const folded = members.some((member) => member.fields.groupFolded === true);
+    const left = Math.min(...members.map((m) => m.at.x));
+    const top = Math.min(...members.map((m) => m.at.y));
+    const right = Math.max(...members.map((m) => m.at.x + width(m)));
+    const bottom = Math.max(...members.map((m) => m.at.y + height(m)));
+    const box: CanvasBox = folded
+      ? { x: left, y: top, width: FOLDED_GROUP_WIDTH, height: FOLDED_GROUP_HEIGHT }
+      : {
+          x: left - GROUP_PAD,
+          y: top - GROUP_PAD - GROUP_HEADER_HEIGHT,
+          width: right - left + GROUP_PAD * 2,
+          height: bottom - top + GROUP_PAD * 2 + GROUP_HEADER_HEIGHT,
+        };
+    result.push({ id, name, folded, members, box });
+  }
+  return result;
+}
+
+function pathBetweenBoxes(a: CanvasBox, b: CanvasBox, branch?: WorkflowBranch) {
+  const x = a.x + a.width;
+  const y = a.y + a.height * (branch == "yes" ? 0.32 : branch == "no" ? 0.68 : 0.5);
+  const end = b.y + b.height / 2;
+  const delta = Math.max(48, Math.abs(b.x - x) * 0.5);
+  if (b.x < x + 12) {
+    const bottom = Math.max(a.y + a.height, b.y + b.height) + 40;
+    return `M${x},${y} C${x + 48},${y} ${x + 48},${bottom} ${x},${bottom} L${b.x},${bottom} C${b.x - 48},${bottom} ${b.x - 48},${end} ${b.x - 5},${end}`;
+  }
+  return `M${x},${y} C${x + delta},${y} ${b.x - delta},${end} ${b.x - 5},${end}`;
+}
+
+function pathToPoint(from: WorkflowPoint, to: WorkflowPoint): string {
+  const delta = Math.max(48, Math.abs(to.x - from.x) * 0.45);
+  return `M${from.x},${from.y} C${from.x + delta},${from.y} ${to.x - delta},${to.y} ${to.x},${to.y}`;
+}
 
 function point(event: PointerEvent, offset: Offset, element: HTMLElement) {
   const rect = element.getBoundingClientRect();
@@ -186,18 +280,6 @@ function fitGraph(graph: WorkflowGraph, w: number, h: number): Offset {
     y: (h - (bottom - top) * zoom) / 2 - top * zoom,
     zoom,
   };
-}
-
-function pathBetween(a: WorkflowNode, b: WorkflowNode, branch?: WorkflowBranch) {
-  const x = a.at.x + width(a);
-  const y = a.at.y + height(a) * (branch == "yes" ? 0.32 : branch == "no" ? 0.68 : 0.5);
-  const end = b.at.y + height(b) / 2;
-  const delta = Math.max(48, Math.abs(b.at.x - x) * 0.5);
-  if (b.at.x < x + 12) {
-    const bottom = Math.max(a.at.y + height(a), b.at.y + height(b)) + 40;
-    return `M${x},${y} C${x + 48},${y} ${x + 48},${bottom} ${x},${bottom} L${b.at.x},${bottom} C${b.at.x - 48},${bottom} ${b.at.x - 48},${end} ${b.at.x - 5},${end}`;
-  }
-  return `M${x},${y} C${x + delta},${y} ${b.at.x - delta},${end} ${b.at.x - 5},${end}`;
 }
 
 function segmentDistance(p: WorkflowPoint, from: WorkflowPoint, to: WorkflowPoint): number {
@@ -502,17 +584,26 @@ export function WorkflowCanvas({
   fitVersion,
   graph,
   selected,
+  selectedIds,
   setSelected,
+  setSelectedIds,
   wire,
   setWire,
   link,
   change,
+  onDeleteNodes,
+  onCopySelection,
+  onPasteSelection,
+  onGroupSelection,
+  onUngroupNodes,
+  onUpdateGroup,
   locked,
   steps,
   names,
   emailAccounts,
   highlightedNodeIds,
   referencedNodeIds,
+  collaboratorSpots,
   onReferenceNode,
 }: Props) {
   const gt = useGT();
@@ -520,28 +611,54 @@ export function WorkflowCanvas({
   const arrow = useId().replaceAll(":", "");
   const canvas = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<Offset>({ x: 26, y: 32, zoom: 1 });
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
+    width: 640,
+    height: 420,
+  });
   const [inkTool, setInkTool] = useState<InkTool>("off");
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0].hex);
   const [inkWidth, setInkWidth] = useState<number>(3);
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
+  const [marquee, setMarquee] = useState<CanvasBox | null>(null);
+  const [dragWire, setDragWire] = useState<DragWirePreview | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const [preview, setPreview] = useState<WorkflowGraph | null>(null);
   const shown = preview ?? graph;
+  const activeSelection = selectedIds ?? new Set(selected ? [selected] : []);
   const activeEdge = selectedEdge ? (shown.edges.find((e) => e.id == selectedEdge) ?? null) : null;
   const nodes = new Map(shown.nodes.map((n) => [n.id, n]));
+  const groups = deriveCanvasGroups(shown.nodes);
+  const foldedGroupByNodeId = new Map<string, CanvasGroup>();
+  for (const group of groups) {
+    if (!group.folded) continue;
+    for (const member of group.members) {
+      foldedGroupByNodeId.set(member.id, group);
+    }
+  }
+  const visibleNodes = shown.nodes.filter((n) => !foldedGroupByNodeId.has(n.id));
   const loops = workflowLoopEdges(graph.nodes, graph.edges);
   const statuses = new Map(steps.map((step) => [step.nodeId, step.status]));
   const fitKey = `${workflowId ?? "__mounted__"}:${fitVersion ?? 0}`;
   const framedKey = useRef<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the graph once per workflow to the canvas DOM bounds.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the graph once per workflow to the canvas DOM bounds and track viewport dimensions for the minimap.
   useLayoutEffect(() => {
-    if (framedKey.current == fitKey) return;
     const el = canvas.current;
     if (!el) return;
+    setCanvasSize({ width: Math.max(1, el.clientWidth), height: Math.max(1, el.clientHeight) });
+    if (framedKey.current == fitKey) return;
     framedKey.current = fitKey;
     setView(fitGraph(graph, el.clientWidth, el.clientHeight));
   }, [fitKey, graph]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track canvas dimensions via observeResize for accurate minimap viewport bounds.
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el) return;
+    return observeResize(el, () => {
+      setCanvasSize({ width: Math.max(1, el.clientWidth), height: Math.max(1, el.clientHeight) });
+    });
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attach a non-passive wheel listener to the canvas DOM element for trackpad pan and pinch zoom.
   useEffect(() => {
@@ -603,19 +720,80 @@ export function WorkflowCanvas({
       fit(tidied);
     }
   }
+  function updateSelectionList(ids: readonly string[]) {
+    if (setSelectedIds) {
+      setSelectedIds(ids);
+      return;
+    }
+    setSelected(ids.at(-1) ?? null);
+  }
+  function nodePortOrigin(source: WorkflowNode, branch?: WorkflowBranch): WorkflowPoint {
+    return {
+      x: source.at.x + width(source),
+      y: source.at.y + height(source) * (branch == "yes" ? 0.32 : branch == "no" ? 0.68 : 0.5),
+    };
+  }
+  function findNodeAtWorldPoint(world: WorkflowPoint, excludeId?: string): WorkflowNode | null {
+    for (let i = visibleNodes.length - 1; i >= 0; i -= 1) {
+      const candidate = visibleNodes[i]!;
+      if (candidate.id === excludeId) continue;
+      if (
+        world.x >= candidate.at.x &&
+        world.x <= candidate.at.x + width(candidate) &&
+        world.y >= candidate.at.y &&
+        world.y <= candidate.at.y + height(candidate)
+      ) {
+        return candidate;
+      }
+    }
+    return null;
+  }
   function begin(e: PointerEvent<HTMLDivElement>) {
     if (!e.isPrimary || e.button != 0) return;
     const target = e.target;
-    if (!(target instanceof Element) || target.closest("button")) return;
+    if (!(target instanceof Element)) return;
+    const portEl = target.closest<HTMLElement>("[data-port-from]");
+    if (portEl && !locked) {
+      const fromId = portEl.dataset.portFrom ?? "";
+      const rawBranch = portEl.dataset.portBranch;
+      const branch: WorkflowBranch | undefined =
+        rawBranch === "yes" || rawBranch === "no" ? rawBranch : undefined;
+      const source = nodes.get(fromId);
+      if (source) {
+        e.stopPropagation();
+        setSelectedEdge(null);
+        setSelected(source.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const start = nodePortOrigin(source, branch);
+        gesture.current = {
+          start,
+          offset: view,
+          mode: "wire",
+          fromId: source.id,
+          ...(branch ? { branch } : {}),
+          moved: false,
+        };
+        setDragWire({
+          fromId: source.id,
+          ...(branch ? { branch } : {}),
+          start,
+          current: start,
+          hoverNodeId: null,
+        });
+        return;
+      }
+    }
+    if (target.closest("button,input")) return;
     const edgeEl = target.closest<SVGElement>("[data-edge]");
     if (edgeEl?.dataset.edge) {
       setWire(null);
-      setSelected(null);
+      updateSelectionList([]);
       setSelectedEdge(edgeEl.dataset.edge);
       e.currentTarget.focus();
       return;
     }
     const start = point(e, view, e.currentTarget);
+    const groupEl = target.closest<HTMLElement>("[data-group-card]");
     const node = nodes.get(target.closest<HTMLElement>("[data-node]")?.dataset.node ?? "");
     setSelectedEdge(null);
     if (wire) {
@@ -623,30 +801,62 @@ export function WorkflowCanvas({
       else setWire(null);
       return;
     }
-    setSelected(node?.id ?? null);
-    if (node && (node.locked || locked)) return;
+    if (groupEl?.dataset.groupCard && !node) {
+      const targetGroup = groups.find((entry) => entry.id === groupEl.dataset.groupCard);
+      if (targetGroup) {
+        const memberIds = targetGroup.members.map((member) => member.id);
+        updateSelectionList(memberIds);
+        e.currentTarget.focus();
+        const movable = targetGroup.members.filter((member) => !member.locked);
+        if (!locked && movable.length > 0) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          gesture.current = { start, offset: view, mode: "nodes", moving: movable };
+        }
+        return;
+      }
+    }
+    if (node) {
+      e.currentTarget.focus();
+      if (e.shiftKey) {
+        const next = new Set(activeSelection);
+        if (next.has(node.id)) next.delete(node.id);
+        else next.add(node.id);
+        updateSelectionList([...next]);
+        return;
+      }
+      const alreadyMultiSelected = activeSelection.has(node.id) && activeSelection.size > 1;
+      if (!alreadyMultiSelected) {
+        updateSelectionList([node.id]);
+      }
+      if (node.locked || locked) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (target.closest("[data-resize]")) {
+        gesture.current = { start, offset: view, mode: "resize", node };
+        return;
+      }
+      const moving = alreadyMultiSelected
+        ? shown.nodes.filter((item) => activeSelection.has(item.id) && !item.locked)
+        : [node];
+      gesture.current = { start, offset: view, mode: "nodes", moving };
+      return;
+    }
+    e.currentTarget.focus();
+    if (!e.shiftKey) updateSelectionList([]);
     e.currentTarget.setPointerCapture(e.pointerId);
-    if (node)
-      gesture.current = {
-        start,
-        offset: view,
-        mode: target.closest("[data-resize]") ? "resize" : "node",
-        node,
-      };
-    else if (inkTool == "pen" && !locked)
+    if ((inkTool == "pen" || inkTool == "marker") && !locked) {
       gesture.current = {
         start,
         offset: view,
         mode: "draw",
         stroke: {
           id: randomUUID(),
-          brush: "pen",
+          brush: inkTool,
           color: inkColor,
-          width: inkWidth,
+          width: inkTool == "marker" ? Math.max(12, inkWidth * 3) : inkWidth,
           points: [start],
         },
       };
-    else if (inkTool == "eraser" && !locked) {
+    } else if (inkTool == "eraser" && !locked) {
       const radius = ERASER_RADIUS / view.zoom;
       const remaining = graph.strokes.filter((stroke) => !touchesStroke(stroke, start, radius));
       const erased = remaining.length != graph.strokes.length;
@@ -658,7 +868,18 @@ export function WorkflowCanvas({
         changed: erased,
       };
       if (erased) setPreview({ ...graph, strokes: remaining });
-    } else gesture.current = { start, offset: view, mode: "pan" };
+    } else if (inkTool == "select" || e.shiftKey) {
+      gesture.current = {
+        start,
+        offset: view,
+        mode: "marquee",
+        additive: e.shiftKey,
+        baseSelection: [...activeSelection],
+      };
+      setMarquee({ x: start.x, y: start.y, width: 0, height: 0 });
+    } else {
+      gesture.current = { start, offset: view, mode: "pan" };
+    }
   }
   function move(e: PointerEvent<HTMLDivElement>) {
     const down = gesture.current;
@@ -671,6 +892,48 @@ export function WorkflowCanvas({
         ...down.offset,
         x: down.offset.x + dx * down.offset.zoom,
         y: down.offset.y + dy * down.offset.zoom,
+      });
+      return;
+    }
+    if (down.mode == "marquee") {
+      const box: CanvasBox = {
+        x: Math.min(down.start.x, pos.x),
+        y: Math.min(down.start.y, pos.y),
+        width: Math.abs(dx),
+        height: Math.abs(dy),
+      };
+      setMarquee(box);
+      const hitIds = new Set<string>(down.additive ? down.baseSelection : []);
+      for (const candidate of visibleNodes) {
+        const nodeBox: CanvasBox = {
+          x: candidate.at.x,
+          y: candidate.at.y,
+          width: width(candidate),
+          height: height(candidate),
+        };
+        if (boxesOverlap(box, nodeBox)) hitIds.add(candidate.id);
+      }
+      for (const group of groups) {
+        if (!group.folded) continue;
+        if (boxesOverlap(box, group.box)) {
+          for (const member of group.members) hitIds.add(member.id);
+        }
+      }
+      updateSelectionList([...hitIds]);
+      return;
+    }
+    if (down.mode == "wire") {
+      const moved = down.moved || Math.hypot(dx, dy) >= 6;
+      if (moved !== down.moved) {
+        gesture.current = { ...down, moved };
+      }
+      const hovered = findNodeAtWorldPoint(pos, down.fromId);
+      setDragWire({
+        fromId: down.fromId,
+        ...(down.branch ? { branch: down.branch } : {}),
+        start: down.start,
+        current: pos,
+        hoverNodeId: hovered?.id ?? null,
       });
       return;
     }
@@ -690,25 +953,49 @@ export function WorkflowCanvas({
       setPreview({ ...graph, strokes: remaining });
       return;
     }
-    const node = down.node;
-    const moved =
-      down.mode == "resize"
-        ? {
-            ...node,
-            size: {
-              ...node.size,
-              width: Math.max(146, width(node) + dx),
-              height: Math.max(78, height(node) + dy),
-            },
-          }
-        : { ...node, at: { x: node.at.x + dx, y: node.at.y + dy } };
-    setPreview({ ...graph, nodes: graph.nodes.map((n) => (n.id == node.id ? moved : n)) });
+    if (down.mode == "resize") {
+      const node = down.node;
+      const moved = {
+        ...node,
+        size: {
+          ...node.size,
+          width: Math.max(146, width(node) + dx),
+          height: Math.max(78, height(node) + dy),
+        },
+      };
+      setPreview({ ...graph, nodes: graph.nodes.map((n) => (n.id == node.id ? moved : n)) });
+      return;
+    }
+    const movingMap = new Map(down.moving.map((item) => [item.id, item]));
+    setPreview({
+      ...graph,
+      nodes: graph.nodes.map((item) => {
+        const origin = movingMap.get(item.id);
+        return origin ? { ...origin, at: { x: origin.at.x + dx, y: origin.at.y + dy } } : item;
+      }),
+    });
   }
   function end(e: PointerEvent<HTMLDivElement>, cancel: boolean) {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
     e.currentTarget.releasePointerCapture(e.pointerId);
     const down = gesture.current;
     gesture.current = null;
+    setMarquee(null);
+    if (down?.mode == "wire") {
+      const endPos = point(e, down.offset, e.currentTarget);
+      setDragWire(null);
+      if (!cancel && !locked) {
+        if (down.moved) {
+          const hovered = findNodeAtWorldPoint(endPos, down.fromId);
+          if (hovered) {
+            link(hovered.id, down.branch, down.fromId);
+          }
+        } else {
+          setWire({ from: down.fromId, ...(down.branch ? { branch: down.branch } : {}) });
+        }
+      }
+      return;
+    }
     if (!cancel && !locked) {
       if (preview) change(preview);
       else if (down?.mode == "erase" && down.changed) change({ ...graph, strokes: down.strokes });
@@ -805,12 +1092,22 @@ export function WorkflowCanvas({
             e.target.closest("input,textarea,[contenteditable]")
           )
             return;
-          if ((e.key == "Backspace" || e.key == "Delete") && activeEdge && !locked) {
-            e.preventDefault();
-            deleteEdge(activeEdge.id);
+          if ((e.key == "Backspace" || e.key == "Delete") && !locked) {
+            if (activeEdge) {
+              e.preventDefault();
+              deleteEdge(activeEdge.id);
+              return;
+            }
+            if (activeSelection.size > 0 && onDeleteNodes) {
+              e.preventDefault();
+              onDeleteNodes([...activeSelection]);
+              return;
+            }
           } else if (e.key == "Escape") {
             setSelectedEdge(null);
             setWire(null);
+            setDragWire(null);
+            setMarquee(null);
             setInkTool("off");
           }
         }}
@@ -823,6 +1120,92 @@ export function WorkflowCanvas({
           className="absolute origin-top-left"
           style={{ transform: `translate(${view.x}px,${view.y}px) scale(${view.zoom})` }}
         >
+          {groups.map((group) => {
+            const allMembersSelected = group.members.every((member) =>
+              activeSelection.has(member.id),
+            );
+            const displayName = group.name || gt`Group`;
+            return (
+              <div
+                key={group.id}
+                data-group-card={group.id}
+                className={cn(
+                  "absolute rounded-2xl border transition-colors",
+                  group.folded
+                    ? "flex flex-col justify-between bg-card px-3 py-2.5 shadow-sm"
+                    : "border-dashed bg-primary/4",
+                  allMembersSelected ? "border-primary ring-2 ring-primary/20" : "border-border",
+                )}
+                style={{
+                  left: group.box.x,
+                  top: group.box.y,
+                  width: group.box.width,
+                  height: group.box.height,
+                }}
+              >
+                <div className="flex items-center gap-1 px-2 pt-1.5 text-xs">
+                  <input
+                    type="text"
+                    disabled={locked}
+                    aria-label={gt`Group name`}
+                    value={group.name}
+                    placeholder={displayName}
+                    onChange={(e) => onUpdateGroup?.(group.id, { name: e.target.value })}
+                    className="min-w-0 flex-1 truncate rounded bg-transparent px-1 py-0.5 text-xs font-semibold text-foreground outline-none focus:bg-background/80"
+                  />
+                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground tabular-nums">
+                    {group.members.length}
+                  </span>
+                  {!locked && onUpdateGroup ? (
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={group.folded ? gt`Expand group` : gt`Collapse group`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onUpdateGroup(group.id, { folded: !group.folded });
+                      }}
+                    >
+                      {group.folded ? (
+                        <ChevronDownIcon className="size-3.5" aria-hidden />
+                      ) : (
+                        <ChevronUpIcon className="size-3.5" aria-hidden />
+                      )}
+                    </Button>
+                  ) : null}
+                  {!locked && onUngroupNodes ? (
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={gt`Ungroup`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onUngroupNodes(group.members.map((member) => member.id));
+                      }}
+                    >
+                      <UngroupIcon className="size-3.5" aria-hidden />
+                    </Button>
+                  ) : null}
+                </div>
+                {group.folded ? (
+                  <div className="mt-1 grid gap-0.5 px-1 text-xs text-muted-foreground">
+                    {group.members.slice(0, 3).map((member) => (
+                      <div key={member.id} className="truncate">
+                        · {workflowStepName(member, m)}
+                      </div>
+                    ))}
+                    {group.members.length > 3 ? (
+                      <div className="text-2xs text-muted-foreground/80">
+                        +{group.members.length - 3} {gt`more`}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
           <svg aria-hidden className="pointer-events-none absolute size-px overflow-visible">
             <defs>
               <marker
@@ -837,24 +1220,40 @@ export function WorkflowCanvas({
                 <path d="M 0 0 L 10 5 L 0 10 z" className="fill-muted-foreground" />
               </marker>
             </defs>
-            {shown.strokes.map((stroke) => (
-              <polyline
-                key={stroke.id}
-                fill="none"
-                stroke={/^#[a-f0-9]{6}$/iu.test(stroke.color) ? stroke.color : "currentColor"}
-                strokeWidth={stroke.width}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={stroke.points.map((p) => p.x + "," + p.y).join(" ")}
-              />
-            ))}
+            {shown.strokes.map((stroke) => {
+              const isMarker = stroke.brush === "marker";
+              const d = buildSmoothInkPath(stroke.points);
+              if (!d) return null;
+              return (
+                <path
+                  key={stroke.id}
+                  fill="none"
+                  stroke={/^#[a-f0-9]{6}$/iu.test(stroke.color) ? stroke.color : "currentColor"}
+                  strokeWidth={stroke.width}
+                  strokeOpacity={isMarker ? 0.34 : 0.95}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d={d}
+                />
+              );
+            })}
             {shown.edges.map((edge) => {
               const a = nodes.get(edge.from);
               const b = nodes.get(edge.to);
               if (!a || !b) return null;
+              const foldedA = foldedGroupByNodeId.get(edge.from);
+              const foldedB = foldedGroupByNodeId.get(edge.to);
+              if (foldedA && foldedB && foldedA.id === foldedB.id) return null;
+              const boxA: CanvasBox = foldedA
+                ? foldedA.box
+                : { x: a.at.x, y: a.at.y, width: width(a), height: height(a) };
+              const boxB: CanvasBox = foldedB
+                ? foldedB.box
+                : { x: b.at.x, y: b.at.y, width: width(b), height: height(b) };
               const isSelectedEdge = activeEdge?.id == edge.id;
-              const active = isSelectedEdge || selected == edge.from || selected == edge.to;
-              const d = pathBetween(a, b, edge.branch);
+              const active =
+                isSelectedEdge || activeSelection.has(edge.from) || activeSelection.has(edge.to);
+              const d = pathBetweenBoxes(boxA, boxB, foldedA ? undefined : edge.branch);
               return (
                 <g key={edge.id}>
                   <path
@@ -884,15 +1283,34 @@ export function WorkflowCanvas({
                 </g>
               );
             })}
+            {dragWire ? (
+              <path
+                d={pathToPoint(dragWire.start, dragWire.current)}
+                fill="none"
+                strokeWidth={2.2}
+                strokeDasharray="6 4"
+                className={cn(
+                  dragWire.branch === "yes"
+                    ? "stroke-success"
+                    : dragWire.branch === "no"
+                      ? "stroke-warning"
+                      : "stroke-primary",
+                )}
+                markerEnd={`url(#${arrow})`}
+              />
+            ) : null}
           </svg>
-          {shown.nodes.map((node) => {
+          {visibleNodes.map((node) => {
             const Icon = nodeIcon(node);
             const state = statuses.get(node.id);
             const summary = nodeSummary(node);
             const title = workflowStepName(node, m);
             const ports = WORKFLOW_PORTS[node.kind];
+            const isNodeSelected = activeSelection.has(node.id);
+            const isWireHover = dragWire?.hoverNodeId === node.id;
             const highlighted = highlightedNodeIds?.has(node.id) ?? false;
             const referenced = referencedNodeIds?.has(node.id) ?? false;
+            const collaboratorCount = collaboratorSpots?.get(node.id) ?? 0;
             return (
               <div
                 key={node.id}
@@ -901,12 +1319,20 @@ export function WorkflowCanvas({
                 role="button"
                 tabIndex={0}
                 aria-label={title}
-                aria-pressed={selected == node.id}
+                aria-pressed={isNodeSelected}
                 onKeyDown={(e) => {
                   if (e.target == e.currentTarget && (e.key == "Enter" || e.key == " ")) {
                     e.preventDefault();
                     if (wire) link(node.id);
                     else setSelected(node.id);
+                  } else if (
+                    e.target == e.currentTarget &&
+                    (e.key == "Backspace" || e.key == "Delete") &&
+                    !locked &&
+                    onDeleteNodes
+                  ) {
+                    e.preventDefault();
+                    onDeleteNodes(activeSelection.size > 0 ? [...activeSelection] : [node.id]);
                   }
                 }}
                 onClick={(e) => {
@@ -915,12 +1341,17 @@ export function WorkflowCanvas({
                 className={cn(
                   "absolute flex flex-col gap-1 rounded-xl border bg-card px-3 py-2.5 text-left shadow-xs outline-none ring-inset transition-shadow duration-300 focus-visible:ring-2 focus-visible:ring-ring",
                   !node.locked && "cursor-move",
-                  selected == node.id && "border-primary ring-2 ring-primary/20",
+                  isNodeSelected && "border-primary ring-2 ring-primary/20",
+                  isWireHover && "border-primary ring-2 ring-primary/45",
                   highlighted &&
-                    selected != node.id &&
+                    !isNodeSelected &&
                     "border-info bg-info/6 ring-2 ring-info/35 shadow-sm",
+                  collaboratorCount > 0 &&
+                    !isNodeSelected &&
+                    !highlighted &&
+                    "border-info/70 ring-2 ring-info/25",
                   referenced &&
-                    selected != node.id &&
+                    !isNodeSelected &&
                     !highlighted &&
                     "border-primary/60 ring-1 ring-primary/25",
                   state == "failed" && "border-destructive",
@@ -938,6 +1369,19 @@ export function WorkflowCanvas({
                   <Icon aria-hidden className="size-4 shrink-0 text-primary" />
                   <span className="min-w-0 flex-1 truncate">{title}</span>
                   {node.locked ? <LockIcon className="size-3 shrink-0" /> : null}
+                  {collaboratorCount > 0 ? (
+                    <span
+                      aria-label={
+                        collaboratorCount === 1
+                          ? gt`1 collaborator viewing this step`
+                          : gt`${{ count: collaboratorCount }} collaborators viewing this step`
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-info/15 px-1.5 py-0.5 text-2xs font-medium text-info"
+                    >
+                      <span className="size-1.5 rounded-full bg-info" aria-hidden />
+                      {collaboratorCount}
+                    </span>
+                  ) : null}
                   {onReferenceNode && !locked ? (
                     <button
                       type="button"
@@ -993,6 +1437,8 @@ export function WorkflowCanvas({
                         <button
                           key={branch ?? "out"}
                           type="button"
+                          data-port-from={node.id}
+                          data-port-branch={branch ?? ""}
                           aria-label={
                             branch == "yes"
                               ? gt`Connect yes branch`
@@ -1008,10 +1454,12 @@ export function WorkflowCanvas({
                                 ? "top-[68%] bg-warning"
                                 : "top-1/2 bg-primary text-primary-foreground",
                           )}
-                          onClick={() => {
-                            setSelectedEdge(null);
-                            setSelected(node.id);
-                            setWire({ from: node.id, ...(branch ? { branch } : {}) });
+                          onClick={(e) => {
+                            if (e.detail === 0) {
+                              setSelectedEdge(null);
+                              setSelected(node.id);
+                              setWire({ from: node.id, ...(branch ? { branch } : {}) });
+                            }
                           }}
                         >
                           <PlusIcon aria-hidden className="mx-auto size-3" />
@@ -1028,12 +1476,71 @@ export function WorkflowCanvas({
               </div>
             );
           })}
+          {marquee ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute rounded-md border border-primary bg-primary/10"
+              style={{
+                left: marquee.x,
+                top: marquee.y,
+                width: marquee.width,
+                height: marquee.height,
+              }}
+            />
+          ) : null}
         </div>
       </div>
       {!shown.nodes.length ? (
         <div className="pointer-events-none absolute inset-0 grid place-content-center px-6 text-center text-sm text-muted-foreground">{gt`Add a step to start your workflow.`}</div>
       ) : null}
-      <div className="absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-0.5 rounded-lg border bg-background p-1 shadow-sm">
+      <WorkflowMinimap
+        boxes={[
+          ...visibleNodes.map((n) => ({
+            id: n.id,
+            x: n.at.x,
+            y: n.at.y,
+            width: width(n),
+            height: height(n),
+            selected: activeSelection.has(n.id),
+          })),
+          ...groups
+            .filter((group) => group.folded)
+            .map((group) => ({
+              id: group.id,
+              ...group.box,
+              selected: group.members.some((member) => activeSelection.has(member.id)),
+            })),
+        ]}
+        strokes={shown.strokes}
+        viewport={{
+          x: -view.x / view.zoom,
+          y: -view.y / view.zoom,
+          width: canvasSize.width / view.zoom,
+          height: canvasSize.height / view.zoom,
+        }}
+        onPanToWorld={(world) => {
+          setView((prev) => ({
+            ...prev,
+            x: canvasSize.width / 2 - world.x * prev.zoom,
+            y: canvasSize.height / 2 - world.y * prev.zoom,
+          }));
+        }}
+      />
+      <div className="absolute bottom-3 left-3 flex max-w-[calc(100%-13rem)] flex-wrap items-center gap-0.5 rounded-lg border bg-background p-1 shadow-sm">
+        <Button
+          size="icon-sm"
+          variant={inkTool == "select" ? "secondary" : "ghost"}
+          disabled={locked}
+          aria-pressed={inkTool == "select"}
+          aria-label={gt`Box select`}
+          onClick={() => {
+            setInkTool(inkTool == "select" ? "off" : "select");
+            setWire(null);
+            setSelectedEdge(null);
+          }}
+        >
+          <MousePointerIcon />
+        </Button>
         <Button
           size="icon-sm"
           variant="ghost"
@@ -1081,6 +1588,20 @@ export function WorkflowCanvas({
         </Button>
         <Button
           size="icon-sm"
+          variant={inkTool == "marker" ? "secondary" : "ghost"}
+          disabled={locked}
+          aria-pressed={inkTool == "marker"}
+          aria-label={gt`Highlighter`}
+          onClick={() => {
+            setInkTool(inkTool == "marker" ? "off" : "marker");
+            setWire(null);
+            setSelectedEdge(null);
+          }}
+        >
+          <HighlighterIcon />
+        </Button>
+        <Button
+          size="icon-sm"
           variant={inkTool == "eraser" ? "secondary" : "ghost"}
           disabled={locked || !shown.strokes.length}
           aria-pressed={inkTool == "eraser"}
@@ -1093,7 +1614,7 @@ export function WorkflowCanvas({
         >
           <EraserIcon />
         </Button>
-        {inkTool == "pen" && !locked ? (
+        {(inkTool == "pen" || inkTool == "marker") && !locked ? (
           <div className="ml-1 flex items-center gap-1 border-l pl-1.5">
             {INK_COLORS.map((swatch) => (
               <button
@@ -1129,7 +1650,9 @@ export function WorkflowCanvas({
             </div>
           </div>
         ) : null}
-        {inkTool != "off" && shown.strokes.length > 0 && !locked ? (
+        {(inkTool == "pen" || inkTool == "marker" || inkTool == "eraser") &&
+        shown.strokes.length > 0 &&
+        !locked ? (
           <Button
             size="icon-sm"
             variant="ghost"
@@ -1141,6 +1664,50 @@ export function WorkflowCanvas({
           >
             <Trash2Icon />
           </Button>
+        ) : null}
+        {activeSelection.size > 0 && !locked ? (
+          <div className="ml-1 flex items-center gap-0.5 border-l pl-1">
+            {onCopySelection ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt`Copy selected steps`}
+                onClick={onCopySelection}
+              >
+                <CopyIcon />
+              </Button>
+            ) : null}
+            {onPasteSelection ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt`Paste steps`}
+                onClick={onPasteSelection}
+              >
+                <ClipboardPasteIcon />
+              </Button>
+            ) : null}
+            {activeSelection.size >= 2 && onGroupSelection ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt`Group selected steps`}
+                onClick={() => onGroupSelection([...activeSelection])}
+              >
+                <GroupIcon />
+              </Button>
+            ) : null}
+            {onDeleteNodes ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt`Delete selected steps`}
+                onClick={() => onDeleteNodes([...activeSelection])}
+              >
+                <Trash2Icon />
+              </Button>
+            ) : null}
+          </div>
         ) : null}
         {activeEdge && !locked ? (
           <Button size="xs" variant="destructive" onClick={() => deleteEdge(activeEdge.id)}>

@@ -1,4 +1,7 @@
 import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { BotAgentTasks } from "./BotAgentTasks";
+import { BotConversationSearch } from "./BotConversationSearch";
+import { BotRemoteDesktop } from "./BotRemoteDesktop";
 import { BotImport } from "./BotImport";
 import { BotMarketplace } from "./BotMarketplace";
 import { BotVault } from "./BotVault";
@@ -10,12 +13,15 @@ import { BotComputerUse } from "./BotComputerUse";
 import { BotExtensions } from "./BotExtensions";
 import { BotLibrary } from "./BotLibrary";
 import { BotAdminPolicies } from "./BotAdminPolicies";
+import { BotBrowserProfiles } from "./BotBrowserProfiles";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   openBotDirectThreads,
   openBotReadState,
 } from "@t3tools/client-runtime/state/thread-status";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
-import type { OpenBotUnreadChange } from "@t3tools/contracts";
+import { MessageId, ThreadId, type OpenBotUnreadChange } from "@t3tools/contracts";
+import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { Menu } from "../../components/ui/Menu";
 import {
   OPENBOT_FOLDER_LEVELS,
@@ -186,6 +192,10 @@ function EnvironmentOpenBotSection({
   );
   const bots = botList?.bots ?? [];
   const [showHidden, setShowHidden] = useState(false);
+  const [focusedTask, setFocusedTask] = useState<{
+    readonly id: string;
+    readonly nonce: number;
+  } | null>(null);
   const hiddenBots = bots.filter((bot) => bot.hiddenAt != null).sort(compareHiddenBots);
   const visibleBots = bots.filter((bot) => bot.hiddenAt == null);
   const removedBots = botList?.removed ?? [];
@@ -269,6 +279,7 @@ function EnvironmentOpenBotSection({
                 botId: id,
                 threadId: marker.threadId,
                 token: marker.token,
+                lastReadMessageId: marker.messageId,
               });
             for (const dm of read.unseen)
               await visit({ environmentId, input: { threadId: dm.id, visitedAt: dm.updatedAt } });
@@ -750,6 +761,32 @@ function EnvironmentOpenBotSection({
           </View>
         ) : null}
       </SettingsSection>
+      <BotConversationSearch
+        environmentId={environmentId}
+        bots={bots}
+        openChannel={(channelId) => push("SettingsOpenBotChannel", { environmentId, channelId })}
+        openDm={(hit) => {
+          const threadId = ThreadId.make(hit.conversationId);
+          if (hit.messageId) {
+            requestThreadMessageJump(
+              scopedThreadKey({ environmentId, threadId }),
+              MessageId.make(hit.messageId),
+            );
+          }
+          push("Thread", { environmentId, threadId });
+        }}
+        openTask={(taskId) => {
+          setFocusedTask((prev) => ({ id: taskId, nonce: (prev?.nonce ?? 0) + 1 }));
+        }}
+      />
+      <BotAgentTasks
+        environmentId={environmentId}
+        bots={bots}
+        focusTaskId={focusedTask?.id ?? null}
+        focusNonce={focusedTask?.nonce ?? 0}
+      />
+      <BotRemoteDesktop environmentId={environmentId} />
+      <BotBrowserProfiles environmentId={environmentId} bots={bots} />
       <BotImport
         key={environmentId}
         environmentId={environmentId}

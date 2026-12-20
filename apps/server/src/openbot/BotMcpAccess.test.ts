@@ -14,6 +14,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import {
   createOpenBotMcpActionsHost,
@@ -244,7 +245,7 @@ describe("OpenBot MCP Access", () => {
                   env: [],
                   envPassthrough: [],
                   workingDirectory: "",
-                  url: `${new URL(invite).origin}/mcp`,
+                  url: `${new URL(invite).origin}${new URL(invite).pathname.replace(/\/invite$/u, "/mcp")}`,
                   headers: [{ key: "Authorization", value: "Bearer redeemed-token" }],
                 },
               }),
@@ -268,7 +269,9 @@ describe("OpenBot MCP Access", () => {
           const inviteRes = yield* mcp.action({ _tag: "createInvite", name: "remote-peer" });
           expect(inviteRes._tag).toBe("inviteCreated");
           if (inviteRes._tag === "inviteCreated") {
-            expect(inviteRes.invite.startsWith("https://bots.example.com/mcp/invite#")).toBe(true);
+            expect(
+              inviteRes.invite.startsWith("https://bots.example.com/openbot-mcp/invite#"),
+            ).toBe(true);
 
             // Redeem invite and verify saved peer server
             const redeemed = yield* mcp.action({
@@ -279,7 +282,7 @@ describe("OpenBot MCP Access", () => {
             expect(redeemed._tag).toBe("inviteRedeemed");
             if (redeemed._tag === "inviteRedeemed") {
               expect(redeemed.serverName).toBe("remote-office");
-              expect(redeemed.serverUrl).toBe("https://bots.example.com/mcp");
+              expect(redeemed.serverUrl).toBe("https://bots.example.com/openbot-mcp/mcp");
             }
             expect(mcp.peerServers().some((peer) => peer.name === "remote-office")).toBe(true);
           }
@@ -556,6 +559,26 @@ describe("OpenBot MCP Access", () => {
             enabled: true,
           });
 
+          // Fail-closed: without verifyLinkRequest (or authenticated: true), even a linked host is rejected with 401
+          const unverifiedExchange = createMockNodeHttpExchange({
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-openbot-host-id": "host-alpha",
+            },
+            body: JSON.stringify({
+              body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "tools/list" }),
+            }),
+          });
+          yield* handleIncomingLinkRequest(serverB, unverifiedExchange.req, unverifiedExchange.res);
+          expect(unverifiedExchange.result().statusCode).toBe(401);
+
+          // Bind a link verifier on Server B requiring a shared link proof header
+          yield* serverB.bindRuntime({
+            verifyLinkRequest: (_peerHostId, headers) =>
+              Effect.succeed(headers["x-link-proof"] === "valid-peer-proof"),
+          });
+
           // Mount Server B's link endpoint through Effect HttpRouter (matching webhookRoute.ts)
           const routeLayer = HttpRouter.add("POST", OPENBOT_MCP_LINK_ROUTE, (request) =>
             Effect.gen(function* () {
@@ -588,6 +611,7 @@ describe("OpenBot MCP Access", () => {
             listAgents: () => TEST_AGENTS,
             hostId: () => "host-alpha",
             peerOrigins: { "host-beta": "https://beta.example.com" },
+            peerLinkHeaders: () => ({ "x-link-proof": "valid-peer-proof" }),
             linkFetch: routedFetch,
           });
 
@@ -611,12 +635,13 @@ describe("OpenBot MCP Access", () => {
           );
           expect(unknownPeer).toEqual({ status: 503, body: "" });
 
-          // Direct Node HTTP handler: linked peer succeeds with 200
+          // Direct Node HTTP handler: linked peer succeeds with 200 when verified
           const linkedNodeExchange = createMockNodeHttpExchange({
             method: "POST",
             headers: {
               "content-type": "application/json",
               "x-openbot-host-id": "host-alpha",
+              "x-link-proof": "valid-peer-proof",
             },
             body: JSON.stringify({
               body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
@@ -626,12 +651,28 @@ describe("OpenBot MCP Access", () => {
           expect(linkedNodeExchange.result().statusCode).toBe(200);
           expect(linkedNodeExchange.result().body).toContain("list_agents");
 
+          // Direct Node HTTP handler: wrong link proof header is rejected with 401
+          const badProofExchange = createMockNodeHttpExchange({
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-openbot-host-id": "host-alpha",
+              "x-link-proof": "forged-proof",
+            },
+            body: JSON.stringify({
+              body: JSON.stringify({ jsonrpc: "2.0", id: 30, method: "tools/list" }),
+            }),
+          });
+          yield* handleIncomingLinkRequest(serverB, badProofExchange.req, badProofExchange.res);
+          expect(badProofExchange.result().statusCode).toBe(401);
+
           // Direct Node HTTP handler: unlinked peer host is rejected with 403
           const unlinkedExchange = createMockNodeHttpExchange({
             method: "POST",
             headers: {
               "content-type": "application/json",
               "x-openbot-host-id": "host-unlinked",
+              "x-link-proof": "valid-peer-proof",
             },
             body: JSON.stringify({
               body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list" }),
@@ -662,6 +703,141 @@ describe("OpenBot MCP Access", () => {
             JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list" }),
           );
           expect(timeoutRes).toEqual({ status: 504, body: "" });
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "proxies HTTP requests to the running loopback OpenBot MCP server and returns 503 when stopped",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-mcp-proxy-" });
+          const mcp = yield* makeBotMcpAccess(baseDir, () => {}, {
+            listAgents: () => TEST_AGENTS,
+          });
+
+          const stopped = yield* mcp.proxyHttpRequest({
+            method: "GET",
+            targetPath: "/.well-known/oauth-protected-resource/mcp",
+            headers: {},
+            body: null,
+          });
+          expect(stopped.status).toBe(503);
+
+          yield* mcp.action({
+            _tag: "setEnabled",
+            enabled: true,
+            publicOrigin: "https://bots.example.com",
+          });
+          expect(mcp.loopbackBaseUrl()).not.toBeNull();
+
+          const created = yield* mcp.action({
+            _tag: "createKey",
+            name: "proxy-client",
+            agentIds: ["bot-alpha"],
+            actions: ["tasks"],
+          });
+          expect(created._tag).toBe("keyCreated");
+          if (created._tag !== "keyCreated") return;
+          const apiKey = created.connection?.apiKey ?? "";
+          expect(apiKey.length).toBeGreaterThan(20);
+
+          const unauth = yield* mcp.proxyHttpRequest({
+            method: "POST",
+            targetPath: "/mcp",
+            headers: { "content-type": "application/json" },
+            body: new TextEncoder().encode("{}"),
+          });
+          expect(unauth.status).toBe(401);
+
+          const init = yield* mcp.proxyHttpRequest({
+            method: "POST",
+            targetPath: "/mcp",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${apiKey}`,
+            },
+            body: new TextEncoder().encode(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  clientInfo: { name: "proxy-test", version: "1.0.0" },
+                },
+              }),
+            ),
+          });
+          expect(init.status).toBe(200);
+          expect(Buffer.from(init.body).toString("utf8")).toContain("protocolVersion");
+
+          const meta = yield* mcp.proxyHttpRequest({
+            method: "GET",
+            targetPath: "/.well-known/oauth-protected-resource/mcp",
+            headers: { accept: "application/json", host: "bots.example.com" },
+            body: null,
+          });
+          expect(meta.status).toBe(200);
+          const resourceMeta = JSON.parse(Buffer.from(meta.body).toString("utf8")) as {
+            resource: string;
+            authorization_servers: string[];
+          };
+          expect(resourceMeta.resource).toBe("https://bots.example.com/openbot-mcp/mcp");
+          expect(resourceMeta.authorization_servers).toEqual([
+            "https://bots.example.com/openbot-mcp",
+          ]);
+
+          const authMeta = yield* mcp.proxyHttpRequest({
+            method: "GET",
+            targetPath: "/.well-known/oauth-authorization-server",
+            headers: { accept: "application/json", host: "bots.example.com" },
+            body: null,
+          });
+          expect(authMeta.status).toBe(200);
+          const oauthMeta = JSON.parse(Buffer.from(authMeta.body).toString("utf8")) as {
+            issuer: string;
+            authorization_endpoint: string;
+            token_endpoint: string;
+          };
+          expect(oauthMeta.issuer).toBe("https://bots.example.com/openbot-mcp");
+          expect(oauthMeta.authorization_endpoint).toBe(
+            "https://bots.example.com/openbot-mcp/oauth/authorize",
+          );
+          expect(oauthMeta.token_endpoint).toBe("https://bots.example.com/openbot-mcp/oauth/token");
+
+          // proxyHttpRequestStream streams text/event-stream responses live without buffering.
+          const initStream = yield* mcp.proxyHttpRequestStream({
+            method: "POST",
+            targetPath: "/mcp",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${apiKey}`,
+            },
+            body: new TextEncoder().encode(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  clientInfo: { name: "proxy-stream-test", version: "1.0.0" },
+                },
+              }),
+            ),
+          });
+          expect(initStream.status).toBe(200);
+          if (initStream.kind === "stream") {
+            expect(initStream.headers["cache-control"]).toContain("no-transform");
+            const firstChunk = yield* Stream.runHead(initStream.stream);
+            expect(firstChunk._tag).toBe("Some");
+          }
         }),
       ).pipe(Effect.provide(testLayer)),
   );

@@ -16,6 +16,7 @@ import {
   BotIcon,
   CheckIcon,
   CopyIcon,
+  ExternalLinkIcon,
   GitBranchIcon,
   HistoryIcon,
   MessageCircleIcon,
@@ -210,6 +211,8 @@ export function BotIntegrationsPanel({
   const [tab, setTab] = useState<"github" | "messaging">("github");
   const [ghToken, setGhToken] = useState("");
   const [ghWebhookSecret, setGhWebhookSecret] = useState("");
+  const [ghClientId, setGhClientId] = useState("");
+  const [ghRepoFilter, setGhRepoFilter] = useState("");
   const [busy, setBusy] = useState(false);
 
   const [adding, setAdding] = useState(false);
@@ -304,6 +307,51 @@ export function BotIntegrationsPanel({
         }
       })
       .finally(() => setBusy(false));
+  };
+
+  const handleStartGitHubDeviceFlow = () => {
+    setBusy(true);
+    void runGitHub({
+      environmentId,
+      input: {
+        _tag: "startDeviceFlow",
+        ...(ghClientId.trim() ? { clientId: ghClientId.trim() } : {}),
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          toastManager.add({ type: "info", title: gt`GitHub device authorization started` });
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleCancelGitHubDeviceFlow = () => {
+    setBusy(true);
+    void runGitHub({
+      environmentId,
+      input: { _tag: "cancelDeviceFlow" },
+    }).finally(() => setBusy(false));
+  };
+
+  const handleToggleBotGitHubRepo = (
+    agentId: string,
+    currentRepos: readonly string[],
+    repoFullName: string,
+  ) => {
+    const exists = currentRepos.includes(repoFullName);
+    const nextRepos = exists
+      ? currentRepos.filter((item) => item !== repoFullName)
+      : [...currentRepos, repoFullName];
+    setBusy(true);
+    void runGitHub({
+      environmentId,
+      input: {
+        _tag: "setAgentRepos",
+        agentId,
+        repositories: nextRepos,
+      },
+    }).finally(() => setBusy(false));
   };
 
   const isAddingPersonalWhatsApp = platform === "whatsapp" && connWhatsAppMode === "personal";
@@ -761,14 +809,93 @@ export function BotIntegrationsPanel({
           </p>
         ) : (
           <div className="space-y-3 rounded-lg border p-3">
+            {githubResult.value.state === "expired" ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs"
+              >
+                <span className="font-medium text-foreground">
+                  <T>
+                    GitHub authorization has expired. Re-authorize to resume triggers and MCP
+                    access.
+                  </T>
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!canManageGitHub || busy}
+                  onClick={handleStartGitHubDeviceFlow}
+                >
+                  <T>Reconnect with GitHub</T>
+                </Button>
+              </div>
+            ) : null}
+
+            {githubResult.value.state === "pending" &&
+            (githubResult.value.userCode || githubResult.value.verificationUri) ? (
+              <div className="space-y-2 rounded-md border border-info/50 bg-info/8 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">
+                    <T>Complete GitHub device authorization</T>
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={!canManageGitHub || busy}
+                    onClick={handleCancelGitHubDeviceFlow}
+                  >
+                    <XIcon className="size-3" aria-hidden />
+                    <T>Cancel</T>
+                  </Button>
+                </div>
+                {githubResult.value.userCode ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded bg-background px-2.5 py-1 font-mono text-sm font-semibold tracking-wider">
+                      {githubResult.value.userCode}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(githubResult.value.userCode ?? "");
+                        toastManager.add({ type: "success", title: gt`Verification code copied` });
+                      }}
+                    >
+                      <CopyIcon className="size-3" aria-hidden />
+                      <T>Copy code</T>
+                    </Button>
+                  </div>
+                ) : null}
+                {githubResult.value.verificationUri ? (
+                  <a
+                    href={githubResult.value.verificationUri}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    <span>{githubResult.value.verificationUri}</span>
+                    <ExternalLinkIcon className="size-3" aria-hidden />
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
+
+            {githubResult.value.error ? (
+              <p role="alert" className="text-xs text-destructive">
+                {githubResult.value.error}
+              </p>
+            ) : null}
+
             {githubResult.value.connected ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-1.5 text-sm font-medium">
                       <span>@{githubResult.value.login}</span>
-                      <Badge variant="secondary">
-                        <T>Connected</T>
+                      <Badge
+                        variant={githubResult.value.state === "expired" ? "warning" : "secondary"}
+                      >
+                        {githubResult.value.state === "expired" ? <T>Expired</T> : <T>Connected</T>}
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">
@@ -842,37 +969,161 @@ export function BotIntegrationsPanel({
                     <T>Save secret</T>
                   </Button>
                 </div>
+
+                {bots.length > 0 && githubResult.value.repositories.length > 0 ? (
+                  <div className="space-y-2.5 border-t border-border/60 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-medium">
+                          <T>Per-bot repository access</T>
+                        </div>
+                        <p className="text-2xs text-muted-foreground">
+                          <T>
+                            Restrict which repositories each bot can access via GitHub MCP and CLI.
+                            Empty list means no repository restriction.
+                          </T>
+                        </p>
+                      </div>
+                      <Input
+                        size="sm"
+                        value={ghRepoFilter}
+                        onChange={(event) => setGhRepoFilter(event.target.value)}
+                        placeholder={gt`Filter repositories…`}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      {bots.map((bot) => {
+                        const allowed = githubResult.value.botRepos?.[bot.id] ?? [];
+                        const needle = ghRepoFilter.trim().toLowerCase();
+                        const filteredRepos = needle
+                          ? githubResult.value.repositories.filter((repo) =>
+                              repo.fullName.toLowerCase().includes(needle),
+                            )
+                          : githubResult.value.repositories.slice(0, 24);
+                        return (
+                          <div
+                            key={bot.id}
+                            className="space-y-2 rounded-md border border-border/70 p-2.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 font-medium">
+                                <BotIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                                <span>{bot.name}</span>
+                                <Badge size="sm" variant="secondary">
+                                  {allowed.length === 0 ? (
+                                    <T>All repos</T>
+                                  ) : (
+                                    <T>
+                                      <Var>{allowed.length}</Var> selected
+                                    </T>
+                                  )}
+                                </Badge>
+                              </div>
+                              {allowed.length > 0 ? (
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={!canManageGitHub || busy}
+                                  onClick={() => {
+                                    setBusy(true);
+                                    void runGitHub({
+                                      environmentId,
+                                      input: {
+                                        _tag: "setAgentRepos",
+                                        agentId: bot.id,
+                                        repositories: [],
+                                      },
+                                    }).finally(() => setBusy(false));
+                                  }}
+                                >
+                                  <T>Clear restrictions</T>
+                                </Button>
+                              ) : null}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {filteredRepos.map((repo) => {
+                                const selected = allowed.includes(repo.fullName);
+                                return (
+                                  <Button
+                                    key={repo.fullName}
+                                    size="xs"
+                                    variant={selected ? "secondary" : "outline"}
+                                    disabled={!canManageGitHub || busy}
+                                    onClick={() =>
+                                      handleToggleBotGitHubRepo(bot.id, allowed, repo.fullName)
+                                    }
+                                  >
+                                    {selected ? <CheckIcon className="size-3" aria-hidden /> : null}
+                                    <span className="font-mono">{repo.fullName}</span>
+                                  </Button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
               </>
             ) : (
-              <div className="space-y-2.5">
-                <p className="text-sm font-medium">
-                  <T>Connect GitHub</T>
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  <T>
-                    Provide a GitHub personal access token to power GitHub workflow triggers, PR
-                    comments, reviews, labels, and issues.
-                  </T>
-                </p>
-                <Input
-                  type="password"
-                  value={ghToken}
-                  onChange={(event) => setGhToken(event.target.value)}
-                  placeholder={gt`GitHub token (ghp_… or github_pat_…)`}
-                />
-                <Input
-                  type="password"
-                  value={ghWebhookSecret}
-                  onChange={(event) => setGhWebhookSecret(event.target.value)}
-                  placeholder={gt`Webhook signing secret (optional)`}
-                />
-                <Button
-                  size="sm"
-                  disabled={!canManageGitHub || busy || !ghToken.trim()}
-                  onClick={handleConnectGitHub}
-                >
-                  <T>Connect GitHub</T>
-                </Button>
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">
+                    <T>Connect GitHub</T>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Sign in with GitHub Device Flow or provide a personal access token to power
+                      GitHub workflow triggers, MCP tools, and CLI credentials.
+                    </T>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      disabled={!canManageGitHub || busy}
+                      onClick={handleStartGitHubDeviceFlow}
+                    >
+                      <GitBranchIcon className="size-3.5" aria-hidden />
+                      <T>Sign in with GitHub</T>
+                    </Button>
+                    <Input
+                      size="sm"
+                      value={ghClientId}
+                      disabled={!canManageGitHub || busy}
+                      onChange={(event) => setGhClientId(event.target.value)}
+                      placeholder={gt`OAuth App Client ID (optional)`}
+                    />
+                  </div>
+                </div>
+
+                <details className="rounded-md border border-border/70 px-3 py-2">
+                  <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+                    <T>Or connect with a personal access token</T>
+                  </summary>
+                  <div className="mt-2.5 space-y-2">
+                    <Input
+                      type="password"
+                      value={ghToken}
+                      onChange={(event) => setGhToken(event.target.value)}
+                      placeholder={gt`GitHub token (ghp_… or github_pat_…)`}
+                    />
+                    <Input
+                      type="password"
+                      value={ghWebhookSecret}
+                      onChange={(event) => setGhWebhookSecret(event.target.value)}
+                      placeholder={gt`Webhook signing secret (optional)`}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canManageGitHub || busy || !ghToken.trim()}
+                      onClick={handleConnectGitHub}
+                    >
+                      <T>Connect with token</T>
+                    </Button>
+                  </div>
+                </details>
               </div>
             )}
           </div>

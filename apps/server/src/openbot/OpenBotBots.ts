@@ -30,8 +30,11 @@ import {
   type AgentInstructionsFileRefused,
   AgentNotificationLevelStore,
   OWNER_NOTIFICATION_KEY,
+  DATA_SKILL_SLUG,
   ManagedSkillService,
   SKILL_CREATOR_SKILL_SLUG,
+  dataSkillMarkdown,
+  siteHostingSkillMarkdown,
   skillCreatorMarkdown,
   readAgentInstructionsFile,
   saveAgentInstructionsFile,
@@ -263,22 +266,38 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { bots } = channels;
-  // The packaged server embeds this resource. OpenBot's synchronizer takes a file path.
-  const creator = yield* Effect.gen(function* () {
-    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-skill-" });
-    const source = path.join(dir, "SKILL.md");
-    yield* fs.writeFileString(source, skillCreatorMarkdown);
-    const managed = new ManagedSkillService(source, undefined, undefined, SKILL_CREATOR_SKILL_SLUG);
-    yield* managed.syncAll(bots.list().filter((agent) => agent.workspacePath.length > 0));
-    return managed;
+  // The packaged server embeds OpenBot's 3 managed skills. OpenBot's synchronizer takes file paths.
+  const managedSkills = yield* Effect.gen(function* () {
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-skills-" });
+    const specs: ReadonlyArray<{ readonly slug: string; readonly markdown: string }> = [
+      { slug: SKILL_CREATOR_SKILL_SLUG, markdown: skillCreatorMarkdown },
+      { slug: DATA_SKILL_SLUG, markdown: dataSkillMarkdown },
+      { slug: "openbot-site-hosting", markdown: siteHostingSkillMarkdown },
+    ];
+    const services: ManagedSkillService[] = [];
+    const activeAgents = bots.list().filter((agent) => agent.workspacePath.length > 0);
+    for (const spec of specs) {
+      const skillDir = path.join(dir, spec.slug);
+      yield* fs.makeDirectory(skillDir, { recursive: true });
+      const source = path.join(skillDir, "SKILL.md");
+      yield* fs.writeFileString(source, spec.markdown);
+      const managed = new ManagedSkillService(source, undefined, undefined, spec.slug);
+      yield* managed.syncAll(activeAgents);
+      services.push(managed);
+    }
+    return services;
   }).pipe(
     Effect.catch(() =>
-      Effect.as(Effect.logWarning("Could not prepare OpenBot's skill creator."), undefined),
+      Effect.as(
+        Effect.logWarning("Could not prepare OpenBot's managed skills."),
+        [] as ManagedSkillService[],
+      ),
     ),
   );
   const syncCreator = (id: string) => {
     const agent = bots.list().find((agent) => agent.id == id);
-    return creator && agent?.workspacePath ? creator.syncAgent(agent) : Effect.void;
+    if (!agent?.workspacePath || managedSkills.length === 0) return Effect.void;
+    return Effect.forEach(managedSkills, (managed) => managed.syncAgent(agent), { discard: true });
   };
 
   const workspaceOf = (bot: Bot) => bot.workspacePath || path.join(config.stateDir, "bots", bot.id);
@@ -907,6 +926,82 @@ const make = Effect.gen(function* () {
       return { botId: created.id };
     }),
   );
+  channels.bindMcpBotMutator({
+    create: Effect.fn("OpenBotBots.mcpCreate")(function* (input) {
+      const created = yield* actions
+        .create({
+          name: input.name,
+          title: input.title,
+          duties: input.description,
+          ...(input.avatarSeed ? { avatarSeed: input.avatarSeed } : {}),
+          ...(input.avatarHue !== undefined ? { avatarHue: input.avatarHue } : {}),
+          runtimeMode: input.workspaceOnly === false ? "full-access" : "approval-required",
+        })
+        .pipe(
+          Effect.mapError(
+            (error) => new OpenBotChannelError({ reason: "failed", message: error.message }),
+          ),
+        );
+      if (input.workspaceOnly !== false) {
+        const stored = bots.get(created.id);
+        if (stored) {
+          bots.upsert({ ...stored, access: "workspace" });
+          yield* PubSub.publish(channels.events, { type: "bots" });
+        }
+      }
+      const summary = bots.list().find((item) => item.id === created.id);
+      if (!summary) {
+        return yield* new OpenBotChannelError({
+          reason: "failed",
+          message: `Created bot ${created.id} was not found in registry.`,
+        });
+      }
+      return summary;
+    }),
+    update: Effect.fn("OpenBotBots.mcpUpdate")(function* (input) {
+      const currentProfile = bots.profile(input.agentId);
+      const nextModelSelection =
+        input.model !== undefined
+          ? currentProfile?.modelSelection
+            ? {
+                ...currentProfile.modelSelection,
+                model: input.model,
+                ...(input.reasoningEffort !== undefined
+                  ? {
+                      options: [
+                        ...(currentProfile.modelSelection.options ?? []).filter(
+                          (opt) => opt.id !== "reasoningEffort",
+                        ),
+                        { id: "reasoningEffort", value: input.reasoningEffort },
+                      ],
+                    }
+                  : {}),
+              }
+            : undefined
+          : undefined;
+      yield* actions
+        .update({
+          botId: input.agentId,
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.description !== undefined ? { duties: input.description } : {}),
+          ...(nextModelSelection !== undefined ? { modelSelection: nextModelSelection } : {}),
+        })
+        .pipe(
+          Effect.mapError(
+            (error) => new OpenBotChannelError({ reason: "failed", message: error.message }),
+          ),
+        );
+      const summary = bots.list().find((item) => item.id === input.agentId);
+      if (!summary) {
+        return yield* new OpenBotChannelError({
+          reason: "not-found",
+          message: `Unknown bot: ${input.agentId}`,
+        });
+      }
+      return summary;
+    }),
+  });
   const transfer = yield* makeBotTransfer(channels, actions);
   return OpenBotBots.of({
     ...actions,

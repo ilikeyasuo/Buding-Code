@@ -1514,6 +1514,8 @@ export const ServerSettings = Schema.Struct({
   openbotMemoryReviewInterval: BotMemoryReviewInterval.pipe(
     Schema.withDecodingDefault(Effect.succeed(20 as const)),
   ),
+  /** Credit OpenBot in git commit Co-Authored-By trailers on this host. */
+  openbotCommitCoAuthor: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2264,6 +2266,7 @@ export const ServerSettingsPatch = Schema.Struct({
   openbotAccountPools: Schema.optionalKey(OpenBotAccountPools),
   openbotSkillLearning: Schema.optionalKey(OpenBotSkillLearning),
   openbotMemoryReviewInterval: Schema.optionalKey(BotMemoryReviewInterval),
+  openbotCommitCoAuthor: Schema.optionalKey(Schema.Boolean),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(

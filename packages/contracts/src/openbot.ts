@@ -303,6 +303,8 @@ export const OpenBotUnreadChange = Schema.Union([
     ...OpenBotChatRef.fields,
     /** Only clear the marker observed when opening the thread. */
     token: TrimmedNonEmptyString,
+    /** Optional persisted read-cursor message id for DM conversation read-store parity. */
+    lastReadMessageId: Schema.optionalKey(MessageId),
   }),
 ]);
 export type OpenBotUnreadChange = typeof OpenBotUnreadChange.Type;
@@ -535,3 +537,32 @@ export class OpenBotBotError extends Schema.TaggedError<OpenBotBotError>()("Open
   reason: OpenBotBotErrorReason,
   message: Schema.String,
 }) {}
+
+export const OpenBotConversationSearchInput = Schema.Struct({
+  query: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
+  agentId: Schema.optionalKey(TrimmedNonEmptyString),
+  channelId: Schema.optionalKey(TrimmedNonEmptyString),
+  cursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+});
+export type OpenBotConversationSearchInput = typeof OpenBotConversationSearchInput.Type;
+
+export const OpenBotConversationSearchHit = Schema.Struct({
+  kind: Schema.Literals(["channel", "dm", "task"]),
+  conversationId: Schema.String,
+  conversationTitle: Schema.String,
+  agentId: Schema.NullOr(Schema.String),
+  messageId: Schema.String,
+  authorName: Schema.String,
+  text: Schema.String,
+  snippet: Schema.String,
+  createdAt: Schema.String,
+});
+export type OpenBotConversationSearchHit = typeof OpenBotConversationSearchHit.Type;
+
+export const OpenBotConversationSearchResult = Schema.Struct({
+  results: Schema.Array(OpenBotConversationSearchHit),
+  nextCursor: Schema.NullOr(Schema.String),
+  total: Schema.Int,
+});
+export type OpenBotConversationSearchResult = typeof OpenBotConversationSearchResult.Type;

@@ -3,6 +3,7 @@ import {
   type McpServers,
   type OpenBotWorkflowAction,
   type OpenBotWorkflowDetail,
+  type OpenBotWorkflowGraph,
   type OpenBotWorkflowResult,
   type OpenBotWorkflows,
 } from "@t3tools/contracts";
@@ -19,6 +20,9 @@ import {
   WorkflowStore,
   WorkflowStoreError,
   WorkflowTriggers,
+  memberCanUseWorkflow,
+  memberSeesWorkflow,
+  workflowChangeNeedsAdmin,
   workflowScheduleDueAt,
   type ChannelService,
   type MailboxStore,
@@ -42,6 +46,7 @@ import type { makeBotWebhooks } from "./BotWebhooks.ts";
 import { ANSWER_FRAME, type DeliveryPort } from "./channelHooks.ts";
 
 const isWorkflowStoreError = Schema.is(WorkflowStoreError);
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 function failure({ cause }: { cause: unknown }) {
   if (isWorkflowStoreError(cause))
@@ -119,9 +124,45 @@ const workflowMessagePayload = (
     EXTERNAL_EVENT_END,
   ].join("\n");
 
+export interface WorkflowBuilderMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly appliedRevision: number | null;
+}
+
+export interface WorkflowGitHubCatalogItem {
+  readonly fullName: string;
+  readonly private: boolean;
+  readonly canWrite: boolean;
+  readonly events: ReadonlyArray<string>;
+}
+
 export interface BotWorkflowIntegrations {
   readonly githubApp: () => string | null;
   readonly githubApi?: WorkflowGitHubApi;
+  readonly github?: {
+    readonly catalog: () => Effect.Effect<{
+      readonly connected: boolean;
+      readonly login: string | null;
+      readonly repositories: ReadonlyArray<WorkflowGitHubCatalogItem>;
+    }>;
+    readonly options: (repo: string) => Effect.Effect<{
+      readonly labels: ReadonlyArray<string>;
+      readonly assignees: ReadonlyArray<string>;
+    }>;
+  };
+  readonly runBuilderTurn?: (input: {
+    readonly workflowId: string;
+    readonly graph: OpenBotWorkflowGraph;
+    readonly messages: ReadonlyArray<WorkflowBuilderMessage>;
+    readonly prompt: string;
+    readonly agentId?: string | undefined;
+  }) => Effect.Effect<
+    { readonly reply: string; readonly graph?: OpenBotWorkflowGraph },
+    OpenBotChannelError
+  >;
   readonly connectionOn: WorkflowsDependencies["connectionOn"];
   readonly post: WorkflowsDependencies["post"];
   readonly telegramSend?: WorkflowsDependencies["telegramSend"];
@@ -130,6 +171,109 @@ export interface BotWorkflowIntegrations {
   readonly emailSend?: WorkflowsDependencies["emailSend"];
   readonly timezone?: () => string;
 }
+
+const buildFallbackBuilderResponse = (
+  graph: OpenBotWorkflowGraph,
+  prompt: string,
+  nextNodeId: string,
+  nextEdgeId: string,
+): { readonly reply: string; readonly graph?: OpenBotWorkflowGraph } => {
+  const lower = prompt.toLowerCase();
+  const maxX = graph.nodes.reduce((acc, node) => Math.max(acc, node.at.x), 0);
+  const lastExecNode = [...graph.nodes]
+    .reverse()
+    .find((node) => node.kind !== "note" && node.kind !== "shape");
+  const baseAt = { x: graph.nodes.length === 0 ? 100 : maxX + 280, y: lastExecNode?.at.y ?? 120 };
+
+  const appendNode = (
+    node: OpenBotWorkflowGraph["nodes"][number],
+    reply: string,
+    connectFromLast = true,
+  ) => {
+    const edges =
+      connectFromLast && lastExecNode
+        ? [
+            ...graph.edges,
+            { id: nextEdgeId, from: lastExecNode.id, to: node.id, type: "text" as const },
+          ]
+        : [...graph.edges];
+    return {
+      reply,
+      graph: {
+        ...graph,
+        nodes: [...graph.nodes, node],
+        edges,
+      },
+    };
+  };
+
+  if (/(approval|approve|审批|确认|人工审核)/iu.test(lower)) {
+    return appendNode(
+      {
+        id: nextNodeId,
+        kind: "approval",
+        at: baseAt,
+        fields: { question: "Approve and continue workflow?" },
+      },
+      "Added an approval step connected to the workflow.",
+    );
+  }
+  if (/(output|notify|通知|输出|汇报)/iu.test(lower)) {
+    return appendNode(
+      {
+        id: nextNodeId,
+        kind: "output",
+        at: baseAt,
+        fields: { target: "notify" },
+      },
+      "Added an output notification step connected to the workflow.",
+    );
+  }
+  if (/(condition|branch|条件|判断|分支)/iu.test(lower)) {
+    return appendNode(
+      {
+        id: nextNodeId,
+        kind: "condition",
+        at: baseAt,
+        fields: { rule: prompt.slice(0, 200) },
+      },
+      "Added a condition branch step connected to the workflow.",
+    );
+  }
+  if (/(trigger|触发器|webhook|github|定时)/iu.test(lower)) {
+    const triggerType = /github/iu.test(lower)
+      ? "github"
+      : /webhook/iu.test(lower)
+        ? "webhook"
+        : /(定时|schedule|cron)/iu.test(lower)
+          ? "schedule"
+          : "manual";
+    return appendNode(
+      {
+        id: nextNodeId,
+        kind: "trigger",
+        at: { x: 80, y: 120 },
+        fields: { trigger: triggerType },
+      },
+      `Added a ${triggerType} trigger node to the workflow.`,
+      false,
+    );
+  }
+  if (/(加步骤|add step|agent|prompt|步骤|节点)/iu.test(lower)) {
+    return appendNode(
+      {
+        id: nextNodeId,
+        kind: "prompt",
+        at: baseAt,
+        fields: { text: prompt.slice(0, 500) },
+      },
+      "Added a prompt step connected to the workflow.",
+    );
+  }
+  return {
+    reply: `Current workflow has ${graph.nodes.length} node(s) and ${graph.edges.length} connection(s). Tell me to add a trigger, step, condition, approval, or output node to update the graph.`,
+  };
+};
 
 export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   database: OpenBotDatabase,
@@ -162,6 +306,122 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     agent_id TEXT NOT NULL, turn_id TEXT NOT NULL, answer TEXT NOT NULL,
     UNIQUE(agent_id, turn_id)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_openbot_workflow_builder_messages (
+    id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    applied_revision INTEGER,
+    created_at TEXT NOT NULL,
+    seq INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS t3_openbot_workflow_builder_messages_wf_idx
+    ON t3_openbot_workflow_builder_messages(workflow_id, seq ASC);
+  CREATE TABLE IF NOT EXISTS t3_openbot_workflow_message_queue (
+    queue_id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    dedup_key TEXT NOT NULL,
+    item TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    UNIQUE(workflow_id, node_id, dedup_key)
+  );
+  CREATE INDEX IF NOT EXISTS t3_openbot_workflow_message_queue_wf_idx
+    ON t3_openbot_workflow_message_queue(workflow_id, received_at ASC, queue_id ASC)`);
+  const stmtMsgQueueInsert = db.prepare(
+    `INSERT OR IGNORE INTO t3_openbot_workflow_message_queue (
+       queue_id, workflow_id, node_id, source, dedup_key, item, payload, received_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtMsgQueuePeek = db.prepare(
+    `SELECT queue_id, workflow_id, node_id, source, dedup_key, item, payload, received_at
+       FROM t3_openbot_workflow_message_queue
+      WHERE workflow_id = ?
+      ORDER BY received_at ASC, rowid ASC
+      LIMIT ?`,
+  );
+  const stmtMsgQueueGet = db.prepare(
+    `SELECT queue_id, workflow_id, node_id, source, dedup_key, item, payload, received_at
+       FROM t3_openbot_workflow_message_queue
+      WHERE workflow_id = ? AND queue_id = ?`,
+  );
+  const stmtMsgQueueList = db.prepare(
+    `SELECT queue_id, node_id, source, item, received_at
+       FROM t3_openbot_workflow_message_queue
+      WHERE workflow_id = ?
+      ORDER BY received_at ASC, rowid ASC`,
+  );
+  const stmtMsgQueueRemove = db.prepare(
+    "DELETE FROM t3_openbot_workflow_message_queue WHERE workflow_id = ? AND queue_id = ?",
+  );
+  const stmtMsgQueueClear = db.prepare(
+    "DELETE FROM t3_openbot_workflow_message_queue WHERE workflow_id = ?",
+  );
+  const stmtGitHubRuns = db.prepare(
+    `SELECT run_id, repository, number, title, started_at
+       FROM workflow_github_runs
+      WHERE workflow_id = ?
+      ORDER BY started_at DESC, run_id DESC
+      LIMIT ?`,
+  );
+  const stmtBuilderList = db.prepare(
+    `SELECT id, role, text, applied_revision, created_at
+       FROM t3_openbot_workflow_builder_messages
+      WHERE workflow_id = ?
+      ORDER BY seq ASC, rowid ASC`,
+  );
+  const stmtBuilderMaxSeq = db.prepare(
+    "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM t3_openbot_workflow_builder_messages WHERE workflow_id = ?",
+  );
+  const stmtBuilderInsert = db.prepare(
+    `INSERT INTO t3_openbot_workflow_builder_messages (id, workflow_id, role, text, applied_revision, created_at, seq)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtBuilderDelete = db.prepare(
+    "DELETE FROM t3_openbot_workflow_builder_messages WHERE workflow_id = ?",
+  );
+  const builderRunning = new Set<string>();
+  const builderErrors = new Map<string, string>();
+  const clientSpots = new Map<string, Map<string, string>>();
+
+  const readBuilderMessages = (workflowId: string): WorkflowBuilderMessage[] =>
+    (stmtBuilderList.all(workflowId) as Array<Record<string, unknown>>).map((row) => ({
+      id: String(row.id),
+      role: row.role === "assistant" ? ("assistant" as const) : ("user" as const),
+      text: String(row.text),
+      createdAt: String(row.created_at),
+      appliedRevision:
+        row.applied_revision == null ? null : Math.trunc(Number(row.applied_revision)),
+    }));
+
+  const appendBuilderMessage = (
+    workflowId: string,
+    id: string,
+    role: "user" | "assistant",
+    text: string,
+    createdAt: string,
+    appliedRevision: number | null,
+  ): void => {
+    const row = stmtBuilderMaxSeq.get(workflowId) as { max_seq?: unknown } | undefined;
+    const seq = Math.trunc(Number(row?.max_seq ?? 0)) + 1;
+    stmtBuilderInsert.run(id, workflowId, role, text, appliedRevision, createdAt, seq);
+  };
+
+  const builderStateFor = (workflowId: string) => ({
+    _tag: "builderState" as const,
+    workflowId,
+    messages: readBuilderMessages(workflowId),
+    running: builderRunning.has(workflowId),
+    error: builderErrors.get(workflowId) ?? null,
+  });
+
+  const spots = (workflowId: string): Readonly<Record<string, string>> => {
+    const map = clientSpots.get(workflowId);
+    if (!map) return {};
+    return Object.fromEntries(map.entries());
+  };
   const put =
     db.prepare(`INSERT OR REPLACE INTO t3_workflow_answers(step_id, agent_id, turn_id, answer)
     SELECT step_id, agent_id, ?, ? FROM workflow_steps
@@ -208,6 +468,23 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
       filePath: (attachmentId) =>
         mailbox.resolveAttachment(attachmentId).pipe(Effect.map((file) => file?.path ?? null)),
       stopDelivery,
+      chooseTextModel: (request) => {
+        const models = bots.workflowModels();
+        const exact =
+          request.provider && request.model
+            ? models.find((m) => m.provider === request.provider && m.id === request.model)
+            : request.model
+              ? models.find((m) => m.id === request.model)
+              : models[0];
+        if (!exact) {
+          return Effect.fail({ message: "The selected workflow model is unavailable." });
+        }
+        const effort =
+          request.effort && exact.efforts.includes(request.effort)
+            ? request.effort
+            : (exact.efforts[0] ?? "medium");
+        return Effect.succeed({ provider: exact.provider, model: exact.id, effort });
+      },
       generateText: Effect.fn("OpenBot.workflowText")(function* (request) {
         const modelSelection = bots.workflowSelection(request);
         if (!modelSelection)
@@ -218,11 +495,14 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           attachments.some((file) => file.type != "image")
         )
           return yield* Effect.fail({ message: "The workflow image is unavailable." });
+        const schemaSuffix = request.outputSchema
+          ? `\n\nRespond with a valid JSON object strictly matching this JSON Schema:\n${encodeUnknownJson(request.outputSchema)}`
+          : "";
         const response = yield* generation
           .generateTranscriptionPostProcessing({
             cwd: config.stateDir,
             modelSelection,
-            prompt: ANSWER_FRAME + request.prompt,
+            prompt: ANSWER_FRAME + request.prompt + schemaSuffix,
             ...(attachments.length ? { attachments } : {}),
           })
           .pipe(
@@ -272,14 +552,168 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   const detail = Effect.fn("OpenBot.workflowDetail")(function* (workflowId: string) {
     const info = yield* runtime.get(workflowId);
     const versions = yield* runtime.versions(workflowId);
-    return { ...info, versions } satisfies OpenBotWorkflowDetail;
+    const activeSpots = spots(workflowId);
+    return {
+      ...info,
+      versions,
+      ...(Object.keys(activeSpots).length > 0 ? { spots: activeSpots } : {}),
+    } satisfies OpenBotWorkflowDetail;
   }, Effect.mapError(failure));
-  const page = (workflowId: string, before?: string) =>
-    runtime
+  const page = Effect.fn("OpenBot.workflowRuns")(function* (workflowId: string, before?: string) {
+    const base = yield* runtime
       .runs({ workflowId, limit: 10, ...(before ? { before } : {}) })
       .pipe(Effect.mapError(failure));
+    const msgQueued = (stmtMsgQueueList.all(workflowId) as Array<Record<string, unknown>>).map(
+      (row) => ({
+        id: String(row.queue_id),
+        nodeId: String(row.node_id),
+        source: (row.source === "discord" ||
+        row.source === "telegram" ||
+        row.source === "slack" ||
+        row.source === "webhook"
+          ? row.source
+          : "manual") as "discord" | "telegram" | "slack" | "webhook" | "manual",
+        item: String(row.item),
+        receivedAt: String(row.received_at),
+      }),
+    );
+    if (msgQueued.length === 0) return base;
+    const mergedQueued = [...(base.queued ?? []), ...msgQueued].sort((a, b) =>
+      a.receivedAt.localeCompare(b.receivedAt),
+    );
+    return {
+      ...base,
+      queued: mergedQueued,
+      queuedTotal: (base.queuedTotal ?? base.queued?.length ?? 0) + msgQueued.length,
+    };
+  });
   const scheduledCalendar = (input: { from: string; to: string }) =>
     localWorkflowCalendar(runtime, input).pipe(Effect.mapError(failure));
+
+  const startMessageTriggerRun = Effect.fn("OpenBot.workflowStartMessageRun")(function* (input: {
+    readonly workflowId: string;
+    readonly nodeId: string;
+    readonly source: "discord" | "telegram" | "slack" | "webhook" | "manual";
+    readonly idempotencyKey: string;
+    readonly payload: string;
+    readonly now: Date;
+    readonly queueIdToRemove?: string;
+  }) {
+    const detail = store.detail(input.workflowId);
+    if (!detail || detail.needsNewerApp) return { created: false as const };
+    const result = yield* Effect.try({
+      try: () =>
+        runs.startRun(
+          {
+            workflowId: input.workflowId,
+            triggerNodeId: input.nodeId,
+            fromNodeId: null,
+            source: input.source,
+            scheduledFor: null,
+            idempotencyKey: input.idempotencyKey,
+            revision: detail.revision,
+            graph: detail.graph,
+            payload: input.payload,
+          },
+          input.now,
+          (run) => {
+            if (input.queueIdToRemove) {
+              stmtMsgQueueRemove.run(input.workflowId, input.queueIdToRemove);
+            }
+            store.addRunVersion(input.workflowId, detail.revision, detail.graph, input.now);
+            // Pre-settle the message trigger step so the vendored engine advances downstream
+            // steps without tripping its unsupportedNode guard on trigger === "message".
+            runs.addStep(
+              {
+                workflowId: input.workflowId,
+                runId: run.id,
+                nodeId: input.nodeId,
+                kind: "trigger",
+                requestId: `${run.id}:${input.nodeId}:1`,
+                agentId: null,
+                status: "done",
+                input: "",
+                output: input.payload,
+              },
+              input.now,
+            );
+          },
+        ),
+      catch: (cause) => failure({ cause }),
+    }).pipe(Effect.result);
+    if (Result.isFailure(result)) {
+      if (input.queueIdToRemove) {
+        stmtMsgQueueRemove.run(input.workflowId, input.queueIdToRemove);
+      }
+      yield* Effect.logWarning("A message trigger did not start a workflow run.", {
+        workflowId: input.workflowId,
+        nodeId: input.nodeId,
+      });
+      return { created: false as const };
+    }
+    if (!result.success.created && input.queueIdToRemove) {
+      stmtMsgQueueRemove.run(input.workflowId, input.queueIdToRemove);
+    }
+    if (result.success.created) {
+      changed(input.workflowId);
+    }
+    return { created: result.success.created };
+  });
+
+  const drainQueuedMessageRuns = Effect.fn("OpenBot.workflowDrainMessageQueue")(function* (
+    onlyWorkflowId?: string,
+  ) {
+    const workflowIds = onlyWorkflowId
+      ? [onlyWorkflowId]
+      : store.list().map((summary) => summary.id);
+    const now = DateTime.toDateUtc(yield* DateTime.now);
+    let startedAny = false;
+
+    for (const workflowId of workflowIds) {
+      const detail = store.detail(workflowId);
+      if (!detail || detail.summary.paused || detail.needsNewerApp) continue;
+      const limit =
+        detail.summary.concurrency?.mode === "parallel"
+          ? (detail.summary.concurrency.limit ?? 3)
+          : 1;
+      const openCount = runs.openRuns().filter((run) => run.workflowId === workflowId).length;
+      const free = limit - openCount;
+      if (free <= 0) continue;
+      const queuedEntries = stmtMsgQueuePeek.all(workflowId, free) as Array<
+        Record<string, unknown>
+      >;
+      for (const row of queuedEntries) {
+        const entryId = String(row.queue_id);
+        const nodeId = String(row.node_id);
+        const trigger = detail.graph.nodes.find(
+          (node) => node.id === nodeId && node.kind === "trigger",
+        );
+        if (!trigger || trigger.fields.trigger !== "message") {
+          stmtMsgQueueRemove.run(workflowId, entryId);
+          continue;
+        }
+        const rawSource = String(row.source);
+        const source =
+          rawSource === "discord" ||
+          rawSource === "telegram" ||
+          rawSource === "slack" ||
+          rawSource === "webhook"
+            ? rawSource
+            : ("manual" as const);
+        const started = yield* startMessageTriggerRun({
+          workflowId,
+          nodeId,
+          source,
+          idempotencyKey: `message:${nodeId}:${String(row.dedup_key)}`,
+          payload: String(row.payload),
+          now,
+          queueIdToRemove: entryId,
+        });
+        if (started.created) startedAny = true;
+      }
+    }
+    return startedAny;
+  });
 
   const action = (webhooks: Webhooks) =>
     Effect.fn("OpenBot.workflowAction")(function* (
@@ -315,13 +749,22 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
             .rename(yield* parse(() => inputs.parseRenameWorkflow(input)))
             .pipe(Effect.mapError(failure));
           break;
-        case "pause":
-          yield* runtime
-            .setPaused(yield* parse(() => inputs.parseSetWorkflowPaused(input)))
-            .pipe(Effect.mapError(failure));
+        case "pause": {
+          const parsedPause = yield* parse(() => inputs.parseSetWorkflowPaused(input));
+          yield* runtime.setPaused(parsedPause).pipe(Effect.mapError(failure));
+          if (!parsedPause.paused) {
+            if (yield* drainQueuedMessageRuns(parsedPause.workflowId)) {
+              yield* runtime.sweep();
+            }
+          }
           break;
+        }
         case "delete":
           yield* runtime.remove(input.workflowId).pipe(Effect.mapError(failure));
+          stmtBuilderDelete.run(input.workflowId);
+          stmtMsgQueueClear.run(input.workflowId);
+          builderErrors.delete(input.workflowId);
+          clientSpots.delete(input.workflowId);
           break;
         case "folder": {
           const { _tag, ...fields } = input.action;
@@ -362,12 +805,14 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           break;
         case "stopRun":
           yield* runtime.stopRun(input.runId).pipe(Effect.mapError(failure));
+          if (yield* drainQueuedMessageRuns()) yield* runtime.sweep();
           break;
         case "stopStep":
           yield* runtime.stopStep(input.stepId).pipe(Effect.mapError(failure));
           break;
         case "decide":
           yield* runtime.decide(input).pipe(Effect.mapError(failure));
+          if (yield* drainQueuedMessageRuns()) yield* runtime.sweep();
           break;
         case "retry":
           yield* runtime
@@ -392,9 +837,13 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           };
         }
         case "setConcurrency": {
+          const parsedConcurrency = yield* parse(() => inputs.parseSetWorkflowConcurrency(input));
           const summary = yield* runtime
-            .setConcurrency(yield* parse(() => inputs.parseSetWorkflowConcurrency(input)))
+            .setConcurrency(parsedConcurrency)
             .pipe(Effect.mapError(failure));
+          if (yield* drainQueuedMessageRuns(parsedConcurrency.workflowId)) {
+            yield* runtime.sweep();
+          }
           return {
             _tag: "concurrency",
             concurrency: summary.concurrency ?? { mode: "skip" },
@@ -404,29 +853,326 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           const { stopped } = yield* runtime
             .stopAllRuns(input.workflowId)
             .pipe(Effect.mapError(failure));
+          if (yield* drainQueuedMessageRuns(input.workflowId)) yield* runtime.sweep();
           return { _tag: "stoppedAll", stopped };
         }
         case "queue": {
-          const queuePage = yield* runtime
-            .queue(yield* parse(() => inputs.parseWorkflowQueue(input)))
+          const parsedQueue = yield* parse(() => inputs.parseWorkflowQueue(input));
+          const offset = parsedQueue.offset ?? 0;
+          const filter = parsedQueue.query?.trim().toLowerCase() ?? "";
+          const msgItems = (
+            stmtMsgQueueList.all(parsedQueue.workflowId) as Array<Record<string, unknown>>
+          )
+            .map((row) => ({
+              id: String(row.queue_id),
+              nodeId: String(row.node_id),
+              source: (row.source === "discord" ||
+              row.source === "telegram" ||
+              row.source === "slack" ||
+              row.source === "webhook"
+                ? row.source
+                : "manual") as "discord" | "telegram" | "slack" | "webhook" | "manual",
+              item: String(row.item),
+              receivedAt: String(row.received_at),
+            }))
+            .filter((entry) => !filter || entry.item.toLowerCase().includes(filter));
+          if (msgItems.length === 0) {
+            const vendorPage = yield* runtime.queue(parsedQueue).pipe(Effect.mapError(failure));
+            return { _tag: "queue", page: vendorPage };
+          }
+          const vendorHead = yield* runtime
+            .queue({
+              workflowId: parsedQueue.workflowId,
+              limit: Math.min(100, offset + parsedQueue.limit),
+              offset: 0,
+              ...(parsedQueue.query ? { query: parsedQueue.query } : {}),
+            })
             .pipe(Effect.mapError(failure));
-          return { _tag: "queue", page: queuePage };
+          const combined = [...vendorHead.items, ...msgItems]
+            .map((entry, idx) => ({ entry, idx }))
+            .sort((a, b) => a.entry.receivedAt.localeCompare(b.entry.receivedAt) || a.idx - b.idx)
+            .map(({ entry }) => entry);
+          return {
+            _tag: "queue",
+            page: {
+              items: combined.slice(offset, offset + parsedQueue.limit),
+              total: vendorHead.total + msgItems.length,
+            },
+          };
         }
-        case "runQueued":
-          yield* runtime
-            .runQueued(yield* parse(() => inputs.parseRunWorkflowQueued(input)))
-            .pipe(Effect.mapError(failure));
+        case "runQueued": {
+          const parsedRunQueued = yield* parse(() => inputs.parseRunWorkflowQueued(input));
+          const msgRow = stmtMsgQueueGet.get(
+            parsedRunQueued.workflowId,
+            parsedRunQueued.queueId,
+          ) as Record<string, unknown> | undefined;
+          if (msgRow) {
+            const now = DateTime.toDateUtc(yield* DateTime.now);
+            const rawSource = String(msgRow.source);
+            const source =
+              rawSource === "discord" ||
+              rawSource === "telegram" ||
+              rawSource === "slack" ||
+              rawSource === "webhook"
+                ? rawSource
+                : ("manual" as const);
+            const started = yield* startMessageTriggerRun({
+              workflowId: parsedRunQueued.workflowId,
+              nodeId: String(msgRow.node_id),
+              source,
+              idempotencyKey: `message:${String(msgRow.node_id)}:${String(msgRow.dedup_key)}`,
+              payload: String(msgRow.payload),
+              now,
+              queueIdToRemove: String(msgRow.queue_id),
+            });
+            if (started.created) yield* runtime.sweep();
+          } else {
+            yield* runtime.runQueued(parsedRunQueued).pipe(Effect.mapError(failure));
+          }
           break;
-        case "removeQueued":
-          yield* runtime
-            .removeQueued(yield* parse(() => inputs.parseRemoveWorkflowQueued(input)))
-            .pipe(Effect.mapError(failure));
+        }
+        case "removeQueued": {
+          const parsedRemove = yield* parse(() => inputs.parseRemoveWorkflowQueued(input));
+          const removed = stmtMsgQueueRemove.run(parsedRemove.workflowId, parsedRemove.queueId);
+          if (Number(removed.changes) > 0) {
+            changed(parsedRemove.workflowId);
+          } else {
+            yield* runtime.removeQueued(parsedRemove).pipe(Effect.mapError(failure));
+          }
           break;
+        }
         case "clearQueue": {
+          const msgCleared = Number(stmtMsgQueueClear.run(input.workflowId).changes);
           const { cleared } = yield* runtime
             .clearQueue(input.workflowId)
             .pipe(Effect.mapError(failure));
-          return { _tag: "clearedQueue", cleared };
+          if (msgCleared > 0) changed(input.workflowId);
+          return { _tag: "clearedQueue", cleared: cleared + msgCleared };
+        }
+        case "githubCatalog": {
+          if (!integrations?.github) {
+            return {
+              _tag: "githubCatalog",
+              connected: false,
+              login: null,
+              repositories: [],
+            };
+          }
+          const catalog = yield* integrations.github.catalog();
+          return {
+            _tag: "githubCatalog",
+            connected: catalog.connected,
+            login: catalog.login,
+            repositories: catalog.repositories.map((repo) => ({
+              fullName: repo.fullName,
+              private: repo.private,
+              canWrite: repo.canWrite,
+              events: [...repo.events],
+            })),
+          };
+        }
+        case "githubOptions": {
+          const repo = input.repo.trim();
+          if (!repo || !integrations?.github) {
+            return { _tag: "githubOptions", labels: [], assignees: [] };
+          }
+          const options = yield* integrations.github.options(repo);
+          return {
+            _tag: "githubOptions",
+            labels: [...options.labels],
+            assignees: [...options.assignees],
+          };
+        }
+        case "githubHistory": {
+          const limit = Math.max(1, Math.min(100, input.limit ?? 50));
+          const history = yield* runtime
+            .githubHistory(input.workflowId)
+            .pipe(Effect.mapError(failure));
+          const events: Array<{
+            readonly id: string;
+            readonly event: string;
+            readonly action: string | null;
+            readonly repo: string;
+            readonly summary: string;
+            readonly receivedAt: string;
+            readonly runId: string | null;
+          }> = history.deliveries.slice(0, limit).map((delivery) => {
+            const repo = delivery.item?.repository ?? "";
+            const summary =
+              delivery.item?.title ||
+              (delivery.item
+                ? `${delivery.item.repository}#${delivery.item.number}`
+                : delivery.event);
+            return {
+              id: delivery.id,
+              event: delivery.event,
+              action: delivery.reason ?? delivery.outcome,
+              repo,
+              summary,
+              receivedAt: delivery.receivedAt,
+              runId: delivery.runId,
+            };
+          });
+          const seenRunIds = new Set(
+            events.map((item) => item.runId).filter((id): id is string => id !== null),
+          );
+          if (events.length < limit) {
+            const ghRunRows = stmtGitHubRuns.all(input.workflowId, limit) as Array<
+              Record<string, unknown>
+            >;
+            for (const row of ghRunRows) {
+              const runId = String(row.run_id);
+              if (seenRunIds.has(runId)) continue;
+              seenRunIds.add(runId);
+              const repo = String(row.repository ?? "");
+              const num = row.number == null ? null : Math.trunc(Number(row.number));
+              const title = row.title == null ? "" : String(row.title);
+              events.push({
+                id: runId,
+                event: "github",
+                action: "started",
+                repo,
+                summary: title || (num !== null ? `${repo}#${num}` : repo || "GitHub run"),
+                receivedAt: String(row.started_at),
+                runId,
+              });
+              if (events.length >= limit) break;
+            }
+          }
+          if (events.length > 0) {
+            return { _tag: "githubHistory", events: events.slice(0, limit) };
+          }
+          const runPage = yield* runtime
+            .runs({ workflowId: input.workflowId, limit })
+            .pipe(Effect.mapError(failure));
+          const fallbackEvents = runPage.runs
+            .filter(({ run }) => run.source === "github")
+            .slice(0, limit)
+            .map(({ run }) => ({
+              id: run.id,
+              event: "github",
+              action: null,
+              repo: "",
+              summary: run.item ?? `Workflow run #${run.number}`,
+              receivedAt: run.startedAt,
+              runId: run.id,
+            }));
+          return { _tag: "githubHistory", events: fallbackEvents };
+        }
+        case "githubRunLastEvent": {
+          const requestId = input.requestId ?? (yield* random.uuidV4());
+          yield* runtime
+            .githubLastEvent({
+              workflowId: input.workflowId,
+              nodeId: input.nodeId,
+              requestId,
+            })
+            .pipe(Effect.mapError(failure));
+          break;
+        }
+        case "builderOpen": {
+          yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
+          return builderStateFor(input.workflowId);
+        }
+        case "builderSend": {
+          const wfDetail = yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
+          const promptText = input.text.trim();
+          if (!promptText) return yield* refused("Builder prompt cannot be empty.");
+          if (builderRunning.has(input.workflowId)) {
+            return yield* refused("The workflow builder is already responding.");
+          }
+          const priorMessages = readBuilderMessages(input.workflowId);
+          const userMsgId = yield* random.uuidV4();
+          const userNow = DateTime.formatIso(yield* DateTime.now);
+          appendBuilderMessage(input.workflowId, userMsgId, "user", promptText, userNow, null);
+          builderRunning.add(input.workflowId);
+          builderErrors.delete(input.workflowId);
+          changed(input.workflowId);
+
+          const turnResult = yield* Effect.ensuring(
+            (integrations?.runBuilderTurn
+              ? integrations.runBuilderTurn({
+                  workflowId: input.workflowId,
+                  graph: wfDetail.graph,
+                  messages: priorMessages,
+                  prompt: promptText,
+                  ...(input.agentId ? { agentId: input.agentId } : {}),
+                })
+              : Effect.gen(function* () {
+                  const nextNodeId = `node-${(yield* random.uuidV4()).slice(0, 8)}`;
+                  const nextEdgeId = `edge-${(yield* random.uuidV4()).slice(0, 8)}`;
+                  return buildFallbackBuilderResponse(
+                    wfDetail.graph,
+                    promptText,
+                    nextNodeId,
+                    nextEdgeId,
+                  );
+                })
+            ).pipe(Effect.result),
+            Effect.sync(() => {
+              builderRunning.delete(input.workflowId);
+            }),
+          );
+
+          if (Result.isFailure(turnResult)) {
+            builderErrors.set(input.workflowId, turnResult.failure.message);
+            changed(input.workflowId);
+            return builderStateFor(input.workflowId);
+          }
+
+          let appliedRevision: number | null = null;
+          if (turnResult.success.graph) {
+            const parsedSave = yield* parse(() =>
+              inputs.parseSaveWorkflowGraph({
+                workflowId: input.workflowId,
+                baseRevision: wfDetail.revision,
+                graph: turnResult.success.graph,
+              }),
+            ).pipe(Effect.result);
+            if (Result.isSuccess(parsedSave)) {
+              const saved = yield* runtime
+                .saveGraph(parsedSave.success)
+                .pipe(Effect.mapError(failure), Effect.result);
+              if (Result.isSuccess(saved) && saved.success.ok) {
+                appliedRevision = saved.success.revision;
+              }
+            }
+          }
+
+          const assistantMsgId = yield* random.uuidV4();
+          const assistantNow = DateTime.formatIso(yield* DateTime.now);
+          appendBuilderMessage(
+            input.workflowId,
+            assistantMsgId,
+            "assistant",
+            turnResult.success.reply,
+            assistantNow,
+            appliedRevision,
+          );
+          changed(input.workflowId);
+          return builderStateFor(input.workflowId);
+        }
+        case "builderReset": {
+          yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
+          stmtBuilderDelete.run(input.workflowId);
+          builderErrors.delete(input.workflowId);
+          changed(input.workflowId);
+          return builderStateFor(input.workflowId);
+        }
+        case "setSpot": {
+          let map = clientSpots.get(input.workflowId);
+          if (input.nodeId === null) {
+            map?.delete(input.clientId);
+            if (map && map.size === 0) clientSpots.delete(input.workflowId);
+          } else {
+            if (!map) {
+              map = new Map();
+              clientSpots.set(input.workflowId, map);
+            }
+            map.set(input.clientId, input.nodeId);
+          }
+          changed(input.workflowId);
+          break;
         }
       }
       return { _tag: "done" };
@@ -458,68 +1204,57 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
       incoming.platform === "slack"
         ? incoming.platform
         : ("manual" as const);
+    const queueSource = source === "manual" ? ("webhook" as const) : source;
     let started = false;
+    let queued = false;
 
     for (const { workflowId, summary, node } of matches) {
       const open = runs.openRuns().filter((run) => run.workflowId === workflowId);
-      const limit = summary.concurrency?.mode === "parallel" ? (summary.concurrency.limit ?? 3) : 1;
-      if (open.length >= limit) continue;
-      const detail = store.detail(workflowId);
-      if (!detail || detail.needsNewerApp) continue;
+      const mode = summary.concurrency?.mode ?? "skip";
+      const limit = mode === "parallel" ? (summary.concurrency?.limit ?? 3) : 1;
       const eventId = incoming.messageId || (yield* random.uuidV4());
       const payload = workflowMessagePayload(node.id, eventId, incoming, receivedAt);
-      const result = yield* Effect.try({
-        try: () =>
-          runs.startRun(
-            {
-              workflowId,
-              triggerNodeId: node.id,
-              fromNodeId: null,
-              source,
-              scheduledFor: null,
-              idempotencyKey: `message:${node.id}:${incoming.connectionId}:${incoming.chatId}:${eventId}`,
-              revision: detail.revision,
-              graph: detail.graph,
-              payload,
-            },
-            now,
-            (run) => {
-              store.addRunVersion(workflowId, detail.revision, detail.graph, now);
-              // Pre-settle the message trigger step so the vendored engine advances downstream
-              // steps without tripping its unsupportedNode guard on trigger === "message".
-              runs.addStep(
-                {
-                  workflowId,
-                  runId: run.id,
-                  nodeId: node.id,
-                  kind: "trigger",
-                  requestId: `${run.id}:${node.id}:1`,
-                  agentId: null,
-                  status: "done",
-                  input: "",
-                  output: payload,
-                },
-                now,
-              );
-            },
-          ),
-        catch: (cause) => failure({ cause }),
-      }).pipe(Effect.result);
-      if (Result.isFailure(result)) {
-        yield* Effect.logWarning("A message trigger did not start a workflow run.", {
+      const dedupKey = `${incoming.connectionId}:${incoming.chatId}:${eventId}`;
+
+      if (open.length >= limit) {
+        if (mode === "skip") continue;
+        const queueId = yield* random.uuidV4();
+        const itemLabel = `${incoming.senderName}: ${incoming.text}`
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 200);
+        const inserted = stmtMsgQueueInsert.run(
+          queueId,
           workflowId,
-          nodeId: node.id,
-        });
+          node.id,
+          queueSource,
+          dedupKey,
+          itemLabel,
+          payload,
+          receivedAt,
+        );
+        if (Number(inserted.changes) > 0) {
+          changed(workflowId);
+          queued = true;
+        }
         continue;
       }
-      if (result.success.created) {
-        changed(workflowId);
+
+      const runStarted = yield* startMessageTriggerRun({
+        workflowId,
+        nodeId: node.id,
+        source,
+        idempotencyKey: `message:${node.id}:${dedupKey}`,
+        payload,
+        now,
+      });
+      if (runStarted.created) {
         started = true;
       }
     }
 
     if (started) yield* runtime.sweep();
-    return started ? ("started" as const) : ("skipped" as const);
+    return started ? ("started" as const) : queued ? ("queued" as const) : ("skipped" as const);
   });
 
   return {
@@ -531,11 +1266,21 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     runtime,
     triggers,
     receiveMessage,
+    spots,
+    visibility: {
+      memberSees: memberSeesWorkflow,
+      memberCanUse: memberCanUseWorkflow,
+      changeNeedsAdmin: workflowChangeNeedsAdmin,
+    },
     saveAnswer(deliveryId: string, botId: string, turnId: string, text: string) {
       put.run(turnId, text, deliveryId, botId);
     },
     sweep: Effect.fn("OpenBot.sweepWorkflows")(function* () {
+      yield* drainQueuedMessageRuns();
       yield* runtime.sweep();
+      if (yield* drainQueuedMessageRuns()) {
+        yield* runtime.sweep();
+      }
       clear.run();
     }),
   };

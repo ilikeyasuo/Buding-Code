@@ -170,3 +170,11 @@ export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
 export const IS_CUSTOM_FRONTEND_CHANNEL = "desktop:is-custom-frontend";
 export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-frontend";
 export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
+export const OPENBOT_CLIENT_COMPUTER_EXECUTE_CHANNEL = "desktop:openbot-client-computer-execute";
+export const OPENBOT_CLIENT_COMPUTER_MACHINE_INFO_CHANNEL =
+  "desktop:openbot-client-computer-machine-info";
+export const OPENBOT_SCREEN_ASK_OPEN_OVERLAY_CHANNEL = "desktop:openbot-screen-ask-open-overlay";
+export const OPENBOT_SCREEN_ASK_SET_SHORTCUT_CHANNEL = "desktop:openbot-screen-ask-set-shortcut";
+export const OPENBOT_SCREEN_ASK_CAPTURE_REGION_CHANNEL =
+  "desktop:openbot-screen-ask-capture-region";
+export const OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL = "desktop:openbot-screen-ask-trigger";

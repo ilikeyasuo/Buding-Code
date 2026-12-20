@@ -373,7 +373,7 @@ function MessageRow(props: {
   const { copyToClipboard } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: gt`Copied` }),
   });
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const { entry, continued } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);

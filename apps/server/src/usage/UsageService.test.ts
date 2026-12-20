@@ -19,6 +19,7 @@ import {
   ProviderInstanceId,
   SecretProviderId,
   UsageDay,
+  UsageMachineMetrics,
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
@@ -55,6 +56,13 @@ import * as ProviderHostLive from "../provider/ProviderHostLive.ts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { totalTokens, type UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as UsageService from "./UsageService.ts";
+import {
+  makeUsageMachineMetricsSampler,
+  parseDarwinVmStatAvailableBytes,
+  parseLinuxMemInfoAvailableBytes,
+} from "./usageMachineMetrics.ts";
+
+const decodeUsageMachineMetrics = Schema.decodeEffect(UsageMachineMetrics);
 import { MuseUsageHome } from "@t3tools/provider-muse/server";
 import { SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
 
@@ -3660,6 +3668,8 @@ describe("UsageService", () => {
 
           assert.isDefined(summary.machine);
           assert.isAbove(summary.machine?.cpuCount ?? 0, 0);
+          assert.isAtLeast(summary.machine?.cpuUsagePercent ?? -1, 0);
+          assert.isAtMost(summary.machine?.cpuUsagePercent ?? 101, 100);
           assert.isAbove(summary.machine?.memoryTotalBytes ?? 0, 0);
           assert.strictEqual(summary.machine?.activeBots, 2);
           assert.strictEqual(summary.machine?.activeChannels, 2);
@@ -3669,5 +3679,114 @@ describe("UsageService", () => {
           Effect.provide(layerService({ prefix: "usage-service-bot-attribution", home, settings })),
         );
       }),
+  );
+
+  it.effect(
+    "machine metrics sampler computes real CPU percent from tick deltas and parses macOS vm_stat and Linux meminfo with safe fallbacks",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "usage-machine-metrics-" });
+
+        const vmStatSample = [
+          "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+          "Pages free:                                     4502.",
+          "Pages active:                                 177896.",
+          "Pages inactive:                               174828.",
+          "Pages speculative:                               484.",
+          "Pages wired down:                             230295.",
+          "Pages purgeable:                                 336.",
+        ].join("\n");
+        const expectedDarwinAvailable = (4502 + 174828 + 484) * 16384;
+        assert.strictEqual(parseDarwinVmStatAvailableBytes(vmStatSample), expectedDarwinAvailable);
+        assert.isNull(parseDarwinVmStatAvailableBytes("unexpected output"));
+
+        const meminfoSample = [
+          "MemTotal:       16384000 kB",
+          "MemFree:          102400 kB",
+          "MemAvailable:    6291456 kB",
+        ].join("\n");
+        assert.strictEqual(parseLinuxMemInfoAvailableBytes(meminfoSample), 6291456 * 1024);
+        assert.isNull(parseLinuxMemInfoAvailableBytes("MemTotal: 16384000 kB\n"));
+
+        const totalMem = 16 * 1024 * 1024 * 1024;
+        const lowFreeMem = 70 * 1024 * 1024;
+        const cpuSnapshots = [
+          // Baseline read during sampler init: total=1000, idle=850
+          [{ times: { user: 100, nice: 0, sys: 50, idle: 850, irq: 0 } }],
+          // Sample 1: totalDelta=200, idleDelta=150 -> 25% busy
+          [{ times: { user: 140, nice: 0, sys: 60, idle: 1000, irq: 0 } }],
+          // Sample 2: totalDelta=200, idleDelta=50 -> 75% busy
+          [{ times: { user: 260, nice: 0, sys: 90, idle: 1050, irq: 0 } }],
+          // Sample 3: zero delta within same tick -> preserves last 75%
+          [{ times: { user: 260, nice: 0, sys: 90, idle: 1050, irq: 0 } }],
+        ];
+        let cpuReadIndex = 0;
+        let vmStatCalls = 0;
+        let vmStatOutput: string | null = vmStatSample;
+
+        const darwinSampler = makeUsageMachineMetricsSampler(home, "mac-host", "darwin", "arm64", {
+          cpus: () => cpuSnapshots[Math.min(cpuReadIndex++, cpuSnapshots.length - 1)]!,
+          totalmem: () => totalMem,
+          freemem: () => lowFreeMem,
+          loadavg: () => [18.6, 15.2, 12.1],
+          uptime: () => 3600,
+          hostname: () => "mac-host",
+          availableParallelism: () => 8,
+          readDarwinVmStat: async () => {
+            vmStatCalls += 1;
+            return vmStatOutput;
+          },
+        });
+
+        const first = yield* darwinSampler.sample({ activeBots: 3, activeChannels: 1 });
+        assert.strictEqual(first.cpuUsagePercent, 25);
+        assert.strictEqual(first.cpuLoad1m, 18.6);
+        assert.strictEqual(first.memoryTotalBytes, totalMem);
+        assert.strictEqual(first.memoryUsedBytes, totalMem - expectedDarwinAvailable);
+        assert.strictEqual(vmStatCalls, 1);
+
+        // Within cache TTL (2s), vm_stat is reused while CPU delta updates immediately.
+        yield* TestClock.adjust("500 millis");
+        const second = yield* darwinSampler.sample({ activeBots: 3, activeChannels: 1 });
+        assert.strictEqual(second.cpuUsagePercent, 75);
+        assert.strictEqual(vmStatCalls, 1);
+
+        // After cache TTL expires, a vm_stat failure falls back safely to os.freemem().
+        vmStatOutput = null;
+        yield* TestClock.adjust("3 seconds");
+        const third = yield* darwinSampler.sample({ activeBots: 3, activeChannels: 1 });
+        assert.strictEqual(third.cpuUsagePercent, 75);
+        assert.strictEqual(vmStatCalls, 2);
+        assert.strictEqual(third.memoryUsedBytes, totalMem - lowFreeMem);
+
+        // Linux uses /proc/meminfo MemAvailable, and falls back to os.freemem() when unreadable.
+        let meminfoOutput: string | null = meminfoSample;
+        const linuxSampler = makeUsageMachineMetricsSampler(home, "linux-host", "linux", "x64", {
+          cpus: () => [],
+          totalmem: () => totalMem,
+          freemem: () => lowFreeMem,
+          loadavg: () => [1.25, 1.0, 0.8],
+          uptime: () => 7200,
+          hostname: () => "linux-host",
+          availableParallelism: () => 4,
+          readLinuxMemInfo: async () => meminfoOutput,
+        });
+        const linuxOk = yield* linuxSampler.sample({ activeBots: 1, activeChannels: 0 });
+        assert.isUndefined(linuxOk.cpuUsagePercent);
+        assert.strictEqual(linuxOk.memoryUsedBytes, totalMem - 6291456 * 1024);
+
+        meminfoOutput = null;
+        yield* TestClock.adjust("3 seconds");
+        const linuxFallback = yield* linuxSampler.sample({ activeBots: 1, activeChannels: 0 });
+        assert.strictEqual(linuxFallback.memoryUsedBytes, totalMem - lowFreeMem);
+
+        // Contract backward compatibility: decodes both with and without optional cpuUsagePercent.
+        const decodedWithCpu = yield* decodeUsageMachineMetrics(first);
+        assert.strictEqual(decodedWithCpu.cpuUsagePercent, 25);
+        const { cpuUsagePercent: _omitted, ...legacyPayload } = first;
+        const decodedLegacy = yield* decodeUsageMachineMetrics(legacyPayload);
+        assert.isUndefined(decodedLegacy.cpuUsagePercent);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

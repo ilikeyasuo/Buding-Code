@@ -807,6 +807,7 @@ export function BotsSidebar() {
           botId: marker.botId,
           threadId: marker.threadId,
           token: marker.token,
+          lastReadMessageId: marker.messageId,
         },
       });
     }
@@ -1073,6 +1074,12 @@ export function BotsSidebar() {
                 <CheckCheckIcon aria-hidden />
               </SidebarHeaderIconButton>
             ) : null}
+            <SidebarHeaderIconButton
+              label={gt`Search all bot and channel conversations`}
+              onClick={() => openOpenBotWorkspaceModal("search")}
+            >
+              <SearchIcon aria-hidden />
+            </SidebarHeaderIconButton>
             <Menu>
               <MenuTrigger
                 render={

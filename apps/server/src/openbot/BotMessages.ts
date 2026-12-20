@@ -99,17 +99,24 @@ export const makeBotMessages = Effect.fn("BotMessages.make")(function* (
     const recipients = [...input.recipientAgentIds];
     if (new Set(recipients).size != recipients.length)
       return yield* Effect.fail("Duplicate recipients are not allowed.");
-    if (!sender || !recipients.length || recipients.some((id) => id == senderId || !bots.has(id)))
+    const selfNote = recipients.length == 1 && recipients[0] == senderId;
+    if (
+      !sender ||
+      !recipients.length ||
+      (!selfNote && recipients.some((id) => id == senderId || !bots.has(id)))
+    )
       return yield* Effect.fail("Choose one or more other active bots.");
     const reference = input.replyToMessageId
       ?.trim()
       .replace(/^"(.*)"$/s, "$1")
       .trim();
-    const original = reference
-      ? mailbox.receivedMessage(senderId, reference)
-      : recipients.length == 1
-        ? mailbox.activeRequest(senderId, threadId, recipients[0]!)
-        : undefined;
+    const original = selfNote
+      ? undefined
+      : reference
+        ? mailbox.receivedMessage(senderId, reference)
+        : recipients.length == 1
+          ? mailbox.activeRequest(senderId, threadId, recipients[0]!)
+          : undefined;
     if (
       reference &&
       (!original?.senderTaskId ||
@@ -129,11 +136,11 @@ export const makeBotMessages = Effect.fn("BotMessages.make")(function* (
         return yield* Effect.fail("This message already has a reply.");
       const receipt = yield* mailbox.enqueue({
         sender: { kind: "agent", agentId: senderId },
-        senderTaskId: threadId,
+        ...(selfNote ? {} : { senderTaskId: threadId }),
         recipientAgentIds: recipients,
         text: input.text,
         managedAttachments,
-        expectsReply: original ? false : input.expectsReply !== false,
+        expectsReply: selfNote || original ? false : input.expectsReply !== false,
         ...(original && original.senderTaskId && key
           ? {
               taskId: original.senderTaskId,

@@ -179,11 +179,19 @@ export const OpenBotVaultAction = Schema.Union([
     clientSecret: Schema.String,
     masterPassword: Schema.String,
   }),
+  Schema.TaggedStruct("bitwardenConnectCli", {
+    sessionKey: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
+    serverUrl: Schema.optionalKey(Schema.String),
+  }),
   Schema.TaggedStruct("bitwardenDisconnect", {}),
   Schema.TaggedStruct("bitwardenRefresh", {}),
   Schema.TaggedStruct("onePasswordConnect", {
     serviceAccountToken: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
   }),
+  Schema.TaggedStruct("onePasswordDesktopConnect", {
+    account: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("onePasswordDesktopCancel", {}),
   Schema.TaggedStruct("onePasswordDisconnect", {}),
   Schema.TaggedStruct("onePasswordInstallCheck", {}),
   Schema.TaggedStruct("onePasswordInstallCli", {}),

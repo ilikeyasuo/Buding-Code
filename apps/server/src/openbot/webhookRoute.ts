@@ -154,6 +154,10 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
 
     yield* router.add("POST", OPENBOT_MCP_LINK_ROUTE, (request) =>
       Effect.gen(function* () {
+        if (Option.isNone(maybeAuth)) return answer(503);
+        const session = yield* maybeAuth.value.authenticateHttpRequest(request).pipe(Effect.option);
+        if (Option.isNone(session)) return answer(401);
+        if (!session.value.scopes.includes(AuthAccessWriteScope)) return answer(403);
         const length = Number(request.headers["content-length"] ?? "0");
         if (!Number.isFinite(length) || length > MCP_LINK_MAX_BYTES) return answer(413);
         const body = yield* request.arrayBuffer.pipe(
@@ -167,6 +171,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         const outcome = yield* mcpAccess.receiveLinkRequest(
           request.headers,
           new Uint8Array(body.value),
+          { authenticated: true },
         );
         if (outcome.body === null) {
           return answer(outcome.status);
@@ -178,30 +183,111 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
     );
 
-    const serveSiteFile = (slug: string, filePath: string) =>
-      extensions.readSiteFile(slug, filePath).pipe(
-        Effect.map((file) =>
-          file
-            ? HttpServerResponse.uint8Array(file.bytes, {
-                status: 200,
-                contentType: file.contentType,
-                headers: {
-                  "cache-control": "public, max-age=60",
-                  "x-content-type-options": "nosniff",
-                  "content-security-policy":
-                    "default-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https:; sandbox allow-scripts allow-forms allow-popups",
-                },
-              })
-            : answer(404),
-        ),
-        Effect.catchCause(() => Effect.succeed(answer(500))),
-      );
+    const proxyOpenBotMcp = Effect.fn("OpenBotWebhookRoute.proxyOpenBotMcp")(
+      function* (request: HttpServerRequest.HttpServerRequest, targetPathname: string) {
+        const parsed = new URL(request.url, "http://localhost");
+        const targetPath = `${targetPathname}${parsed.search}`;
+        const hasBody = request.method !== "GET" && request.method !== "HEAD";
+        const body = hasBody
+          ? yield* request.arrayBuffer.pipe(
+              Effect.provideService(
+                HttpIncomingMessage.MaxBodySize,
+                ByteSize.bytes(MCP_LINK_MAX_BYTES),
+              ),
+              Effect.map((buf) => new Uint8Array(buf)),
+              Effect.orElseSucceed(() => new Uint8Array()),
+            )
+          : null;
+        const proxied = yield* mcpAccess.proxyHttpRequestStream({
+          method: request.method,
+          targetPath,
+          headers: request.headers,
+          body,
+        });
+        const contentType = proxied.headers["content-type"] ?? "application/octet-stream";
+        if (proxied.kind === "stream") {
+          return HttpServerResponse.stream(proxied.stream, {
+            status: proxied.status,
+            contentType,
+            headers: proxied.headers,
+          });
+        }
+        return HttpServerResponse.uint8Array(proxied.body, {
+          status: proxied.status,
+          contentType,
+          headers: proxied.headers,
+        });
+      },
+      Effect.catchCause(() => Effect.succeed(answer(502))),
+    );
 
-    yield* router.add("GET", "/api/openbot/sites/:slug", () =>
+    for (const method of ["GET", "POST", "DELETE", "OPTIONS"] as const) {
+      yield* router.add(method, "/mcp/invite", (request) =>
+        proxyOpenBotMcp(request, "/mcp/invite"),
+      );
+      yield* router.add(method, "/openbot-mcp/mcp", (request) => proxyOpenBotMcp(request, "/mcp"));
+      yield* router.add(method, "/openbot-mcp/invite", (request) =>
+        proxyOpenBotMcp(request, "/mcp/invite"),
+      );
+      yield* router.add(method, "/openbot-mcp/oauth/:step", (request) =>
+        Effect.gen(function* () {
+          const { step } = yield* HttpRouter.params;
+          return yield* proxyOpenBotMcp(request, `/oauth/${step ?? ""}`);
+        }),
+      );
+      yield* router.add(
+        method,
+        "/.well-known/oauth-protected-resource/openbot-mcp/mcp",
+        (request) => proxyOpenBotMcp(request, "/.well-known/oauth-protected-resource/mcp"),
+      );
+      yield* router.add(method, "/.well-known/oauth-authorization-server/openbot-mcp", (request) =>
+        proxyOpenBotMcp(request, "/.well-known/oauth-authorization-server"),
+      );
+      yield* router.add(method, "/openbot-mcp/.well-known/oauth-authorization-server", (request) =>
+        proxyOpenBotMcp(request, "/.well-known/oauth-authorization-server"),
+      );
+    }
+
+    const serveSiteFile = Effect.fn("OpenBotWebhookRoute.serveSiteFile")(
+      function* (request: HttpServerRequest.HttpServerRequest, slug: string, filePath: string) {
+        const isPrivate = extensions.siteVisibility(slug) === "private";
+        let authenticated = false;
+        if (isPrivate) {
+          if (Option.isNone(maybeAuth)) return answer(401);
+          const session = yield* maybeAuth.value
+            .authenticateHttpRequest(request)
+            .pipe(Effect.option);
+          if (Option.isNone(session)) return answer(401);
+          authenticated = true;
+        }
+        const file = yield* extensions.readSiteFile(slug, filePath, { authenticated }).pipe(
+          Effect.map((result) => ({ _tag: "ok" as const, result })),
+          Effect.catch((error) => Effect.succeed({ _tag: "err" as const, error })),
+        );
+        if (file._tag === "err") {
+          return answer(
+            file.error.reason === "not-found" ? 404 : file.error.reason === "refused" ? 403 : 500,
+          );
+        }
+        return HttpServerResponse.uint8Array(file.result.bytes, {
+          status: 200,
+          contentType: file.result.contentType,
+          headers: {
+            "cache-control": isPrivate ? "private, no-store" : "public, max-age=60",
+            "x-content-type-options": "nosniff",
+            "content-security-policy":
+              "default-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https:; sandbox allow-scripts allow-forms allow-popups",
+          },
+        });
+      },
+      Effect.catchCause(() => Effect.succeed(answer(500))),
+    );
+
+    yield* router.add("GET", "/api/openbot/sites/:slug", (request) =>
       Effect.gen(function* () {
         const { slug } = yield* HttpRouter.params;
         if (!slug) return answer(404);
-        return yield* serveSiteFile(slug, "index.html");
+        return yield* serveSiteFile(request, slug, "index.html");
       }),
     );
 
@@ -217,7 +303,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           : url.pathname.startsWith(rawPrefix)
             ? url.pathname.slice(rawPrefix.length)
             : "index.html";
-        return yield* serveSiteFile(slug, relative || "index.html");
+        return yield* serveSiteFile(request, slug, relative || "index.html");
       }),
     );
 
@@ -260,6 +346,15 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
 
     yield* router.add("POST", OPENBOT_GITHUB_WEBHOOK_PATH, (request) =>
       Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const ghKey = `github:${Option.getOrNull(request.remoteAddress) ?? "local"}`;
+        const ghWin = windows.get(ghKey);
+        if (ghWin && now - ghWin.since < 60_000) {
+          if (++ghWin.count > 600) return answer(429);
+        } else {
+          windows.delete(ghKey);
+          windows.set(ghKey, { since: now, count: 1 });
+        }
         const length = Number(request.headers["content-length"] ?? "0");
         if (!Number.isFinite(length) || length > maxBytes) return answer(413);
         const body = yield* request.arrayBuffer.pipe(
@@ -279,9 +374,14 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null));
         if (parsed === null) return answer(400);
-        yield* workflows.runtime
-          .receiveGitHub({ event, deliveryId, body: parsed })
-          .pipe(Effect.ignore);
+        const outcome = yield* workflows.runtime.receiveGitHub({
+          event,
+          deliveryId,
+          body: parsed,
+        });
+        if (outcome.kind === "unwatched") {
+          return answer(404);
+        }
         return answer(202);
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
     );

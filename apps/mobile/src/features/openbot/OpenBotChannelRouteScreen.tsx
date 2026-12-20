@@ -8,6 +8,7 @@ import {
   isOwnOpenBotMessage,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
+  type AssistantCitation,
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
@@ -18,10 +19,12 @@ import {
   type OpenBotChannelTaskWait,
   type OpenBotChannelWorkStep,
 } from "@t3tools/contracts";
+import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
   awaitingChannelReplies,
   channelRows,
+  channelTaskInlineInstruction,
   channelTaskInstructionPreview,
   stoppedChannelTasks,
 } from "@t3tools/shared/openbotChannelPresentation";
@@ -124,6 +127,10 @@ function ChannelView(props: {
   const [older, setOlder] = useState<OpenBotChannelPage | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
+  const [pendingCitation, setPendingCitation] = useState<{
+    readonly snippet: string;
+    readonly nonce: number;
+  } | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
@@ -138,6 +145,20 @@ function ChannelView(props: {
     if (y === undefined) return;
     atBottom.current = false;
     scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
+  };
+
+  const handleCite = (entry: OpenBotChannelMessage, citation: AssistantCitation) => {
+    setReplyTo(entry);
+    const label =
+      citation.text
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[\\[\]]/g, "\\$&") || "Assistant quote";
+    const { comment, ...baseCitation } = citation;
+    const snippet = comment
+      ? `[${label}](${formatAssistantCitationHref(baseCitation)}) ${comment}`
+      : `[${label}](${formatAssistantCitationHref(citation)})`;
+    setPendingCitation((prev) => ({ snippet, nonce: (prev?.nonce ?? 0) + 1 }));
   };
 
   const [readOnView] = useState(trackOpenBotChannelRead);
@@ -399,6 +420,7 @@ function ChannelView(props: {
             }}
             actions={{
               onReply: setReplyTo,
+              onCite: handleCite,
               onDelete,
               onPressPreview: setPreviewFile,
               onJumpToMessage: jumpToMessage,
@@ -616,20 +638,20 @@ function ChannelView(props: {
               item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
             ),
           );
+          const ownerName = nameOf(task.ownerAgentId);
+          const instructionText = channelTaskInlineInstruction(
+            task.instruction,
+            task.ownerAgentId,
+            ownerName,
+          );
           return (
             <View
               key={task.id}
               className="gap-1.5 rounded-xl border border-border-subtle bg-sheet px-3 py-2"
             >
               <Text className="text-xs text-foreground" numberOfLines={2}>
-                <Text className="font-t3-semibold text-xs text-foreground">
-                  {nameOf(task.ownerAgentId)}
-                </Text>{" "}
-                {channelTaskInstructionPreview(
-                  task.instruction,
-                  task.ownerAgentId,
-                  nameOf(task.ownerAgentId),
-                )}
+                <Text className="font-t3-semibold text-xs text-foreground">{ownerName}</Text>
+                {instructionText ? ` ${instructionText}` : null}
               </Text>
               {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
                 <Text className="text-xs text-foreground-muted">
@@ -706,6 +728,7 @@ function ChannelView(props: {
           channel={channel}
           bots={bots}
           replyTo={replyTo}
+          pendingCitation={pendingCitation}
           onCancelReply={() => setReplyTo(null)}
           onJumpToMessage={jumpToMessage}
           onPressPreview={setPreviewFile}

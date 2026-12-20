@@ -559,6 +559,11 @@ function NearWalletSection({
   const [originAsset, setOriginAsset] = useState("nep141:wrap.near");
   const [destinationAsset, setDestinationAsset] = useState("nep141:usdc.near");
   const [quoteAmount, setQuoteAmount] = useState("1000000000000000000000000");
+  const [dailyBudgetUsd, setDailyBudgetUsd] = useState(wallet.dailyBudgetUsd ?? "25");
+  const [ruleDomain, setRuleDomain] = useState("");
+  const [depositAssetId, setDepositAssetId] = useState("nep141:usdc.near");
+  const [depositAddress, setDepositAddress] = useState<string | null>(null);
+  const isFrozen = wallet.frozen === true || wallet.intentsState === "frozen";
   const [quoteSummary, setQuoteSummary] = useState<string | null>(null);
 
   const network = networkDraft ?? wallet.network;
@@ -612,9 +617,16 @@ function NearWalletSection({
             : m(msg("Disconnected"))}
         </Text>
         {wallet.connected ? (
-          <Text className="text-xs text-foreground-muted">
-            {`${m(msg("Balance"))}: ${wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"}`}
-          </Text>
+          <>
+            <Text className="text-xs text-foreground-muted">
+              {`${m(msg("Balance"))}: ${wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"} · ${isFrozen ? m(msg("Frozen")) : m(msg("Active"))}`}
+            </Text>
+            {wallet.ownerBackupState ? (
+              <Text className="text-xs text-foreground-muted">
+                {`${m(msg("Backup"))}: ${wallet.ownerBackupState}`}
+              </Text>
+            ) : null}
+          </>
         ) : null}
         {wallet.lastTxHash ? (
           <Text className="text-xs text-foreground-muted" numberOfLines={1}>
@@ -622,29 +634,192 @@ function NearWalletSection({
           </Text>
         ) : null}
         {wallet.connected ? (
+          <View className="gap-2 pt-1">
+            <View className="flex-row flex-wrap gap-2">
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Refresh Balance"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "refreshNearBalance" });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Verify Backup"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "nearWalletBackup" });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                size="compact"
+                tone={isFrozen ? "primary" : "danger"}
+                disabled={busy || !canManage}
+                label={isFrozen ? m(msg("Unfreeze Wallet")) : m(msg("Freeze Wallet"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({
+                    _tag: isFrozen ? "nearWalletUnfreeze" : "nearWalletFreeze",
+                  });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Renew Grant"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "nearWalletRenewGrant" });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                size="compact"
+                tone="danger"
+                disabled={busy || !canManage}
+                label={m(msg("Disconnect"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "disconnectNearWallet" });
+                  setBusy(false);
+                  setAccountIdDraft(null);
+                  setNetworkDraft(null);
+                }}
+              />
+            </View>
+            <View className="flex-row items-center gap-2">
+              <TextInput
+                className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+                value={dailyBudgetUsd}
+                onChangeText={setDailyBudgetUsd}
+                placeholder={m(msg("Daily spending limit (USD)"))}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage || !dailyBudgetUsd.trim()}
+                label={m(msg("Update limit"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({
+                    _tag: "nearWalletSetBudget",
+                    dailyBudgetUsd: dailyBudgetUsd.trim(),
+                  });
+                  setBusy(false);
+                }}
+              />
+            </View>
+            <View className="flex-row items-center gap-2">
+              <TextInput
+                className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+                value={ruleDomain}
+                onChangeText={setRuleDomain}
+                autoCapitalize="none"
+                placeholder={m(msg("Rule domain (e.g. api.example.com)"))}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage || !ruleDomain.trim()}
+                label={m(msg("Add rule"))}
+                onPress={async () => {
+                  setBusy(true);
+                  const res = await dispatch({
+                    _tag: "nearWalletSaveRule",
+                    domain: ruleDomain.trim(),
+                    recipients: [],
+                    dailyUsd: 25,
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success") setRuleDomain("");
+                }}
+              />
+            </View>
+            <View className="flex-row items-center gap-2">
+              <TextInput
+                className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+                value={depositAssetId}
+                onChangeText={setDepositAssetId}
+                autoCapitalize="none"
+                placeholder={m(msg("Deposit asset ID"))}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage || !depositAssetId.trim()}
+                label={m(msg("Deposit address"))}
+                onPress={async () => {
+                  setBusy(true);
+                  const res = await dispatch({
+                    _tag: "nearWalletDeposit",
+                    assetId: depositAssetId.trim(),
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success" && res.value._tag === "nearDeposit") {
+                    setDepositAddress(res.value.address);
+                  }
+                }}
+              />
+            </View>
+            {depositAddress ? (
+              <Text selectable className="text-xs text-foreground-muted">
+                {`${m(msg("Deposit address"))}: ${depositAddress}`}
+              </Text>
+            ) : null}
+          </View>
+        ) : (
+          <View className="flex-row items-center gap-2 pt-1">
+            <TextInput
+              className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+              value={dailyBudgetUsd}
+              onChangeText={setDailyBudgetUsd}
+              placeholder={m(msg("Daily spending limit (USD)"))}
+            />
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy || !canManage || !dailyBudgetUsd.trim()}
+              label={m(msg("Create NEAR Wallet"))}
+              onPress={async () => {
+                setBusy(true);
+                await dispatch({
+                  _tag: "nearWalletCreate",
+                  dailyBudgetUsd: dailyBudgetUsd.trim(),
+                  passkey: "keep",
+                });
+                setBusy(false);
+              }}
+            />
+          </View>
+        )}
+        {wallet.signing || wallet.signingPageUrl ? (
           <View className="flex-row flex-wrap gap-2 pt-1">
+            {wallet.signingPageUrl ? (
+              <Button
+                size="compact"
+                tone="primary"
+                label={m(msg("Open signing page"))}
+                onPress={() => void tryOpenWebLink(wallet.signingPageUrl!)}
+              />
+            ) : null}
             <Button
               size="compact"
               tone="secondary"
               disabled={busy || !canManage}
-              label={m(msg("Refresh Balance"))}
+              label={m(msg("Cancel signing"))}
               onPress={async () => {
                 setBusy(true);
-                await dispatch({ _tag: "refreshNearBalance" });
+                await dispatch({ _tag: "nearWalletCancelSigning" });
                 setBusy(false);
-              }}
-            />
-            <Button
-              size="compact"
-              tone="danger"
-              disabled={busy || !canManage}
-              label={m(msg("Disconnect"))}
-              onPress={async () => {
-                setBusy(true);
-                await dispatch({ _tag: "disconnectNearWallet" });
-                setBusy(false);
-                setAccountIdDraft(null);
-                setNetworkDraft(null);
               }}
             />
           </View>
@@ -1670,7 +1845,7 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
           {state.agents.length > 0 ? (
             <View className="gap-1.5">
               <Text className="text-xs font-medium text-foreground-muted">
-                <T>Agents (leave unselected for all)</T>
+                <T>Authorized bots (select at least one)</T>
               </Text>
               <View className="flex-row flex-wrap gap-1.5">
                 {state.agents.map((agent) => (
@@ -1688,7 +1863,13 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
           <Button
             size="compact"
             tone="primary"
-            disabled={busy || !canManage || !keyName.trim() || selectedActions.length === 0}
+            disabled={
+              busy ||
+              !canManage ||
+              !keyName.trim() ||
+              selectedActions.length === 0 ||
+              (state.agents.length > 0 && selectedAgentIds.length === 0)
+            }
             label={gt`Create key`}
             onPress={() => void handleCreateKey()}
           />
@@ -1731,6 +1912,183 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
             </View>
           ))
         )}
+      </View>
+
+      <McpInvitesAndLinksSection
+        grants={state.grants}
+        links={state.links}
+        canManage={canManage}
+        busy={busy}
+        dispatch={dispatch}
+      />
+    </View>
+  );
+}
+
+function McpInvitesAndLinksSection({
+  grants,
+  links,
+  canManage,
+  busy,
+  dispatch,
+}: {
+  readonly grants: ReadonlyArray<{ readonly name: string }>;
+  readonly links: ReadonlyArray<{
+    readonly hostId: string;
+    readonly name: string;
+    readonly enabled: boolean;
+    readonly connectedAt?: string | null | undefined;
+  }>;
+  readonly canManage: boolean;
+  readonly busy: boolean;
+  readonly dispatch: (
+    action: OpenBotMcpAccessAction,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+}) {
+  const gt = useGT();
+  const [selectedGrant, setSelectedGrant] = useState(grants[0]?.name ?? "");
+  const [createdInvite, setCreatedInvite] = useState<string | null>(null);
+  const [redeemCode, setRedeemCode] = useState("");
+  const [redeemName, setRedeemName] = useState("");
+  const activeGrant = grants.some((g) => g.name === selectedGrant)
+    ? selectedGrant
+    : (grants[0]?.name ?? "");
+
+  return (
+    <View className="gap-3 border-t border-border/60 pt-3">
+      <View className="gap-2">
+        <Text className="text-xs font-semibold text-foreground">
+          <T>Invites &amp; Server Links</T>
+        </Text>
+        {grants.length > 0 && canManage ? (
+          <View className="gap-2 rounded-lg border border-border/60 p-2.5">
+            <Text className="text-xs text-foreground-muted">
+              <T>Create invite from an existing key</T>
+            </Text>
+            <View className="flex-row flex-wrap gap-1.5">
+              {grants.map((grant) => (
+                <Button
+                  key={grant.name}
+                  size="compact"
+                  tone={activeGrant === grant.name ? "primary" : "secondary"}
+                  label={grant.name}
+                  onPress={() => setSelectedGrant(grant.name)}
+                />
+              ))}
+            </View>
+            <Button
+              size="compact"
+              tone="secondary"
+              disabled={busy || !activeGrant}
+              label={gt`Create invite`}
+              onPress={() => {
+                void dispatch({ _tag: "createInvite", name: activeGrant }).then((res) => {
+                  if (
+                    res._tag === "Success" &&
+                    typeof res.value === "object" &&
+                    res.value !== null &&
+                    "_tag" in res.value &&
+                    "invite" in res.value &&
+                    res.value._tag === "inviteCreated" &&
+                    typeof res.value.invite === "string"
+                  ) {
+                    setCreatedInvite(res.value.invite);
+                  }
+                });
+              }}
+            />
+            {createdInvite ? (
+              <View className="gap-1.5">
+                <Text selectable className="text-xs text-foreground-muted">
+                  {createdInvite}
+                </Text>
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={gt`Copy invite`}
+                  onPress={() => void copyTextWithHaptic(createdInvite)}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {canManage ? (
+          <View className="gap-2 rounded-lg border border-border/60 p-2.5">
+            <Text className="text-xs text-foreground-muted">
+              <T>Redeem invite from another OpenBot server</T>
+            </Text>
+            <TextInput
+              className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+              value={redeemCode}
+              onChangeText={setRedeemCode}
+              autoCapitalize="none"
+              placeholder={gt`Paste invite token or URL`}
+            />
+            <TextInput
+              className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+              value={redeemName}
+              onChangeText={setRedeemName}
+              placeholder={gt`Display name (optional)`}
+            />
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy || !redeemCode.trim()}
+              label={gt`Redeem invite`}
+              onPress={() => {
+                void dispatch({
+                  _tag: "redeemInvite",
+                  invite: redeemCode.trim(),
+                  ...(redeemName.trim() ? { name: redeemName.trim() } : {}),
+                }).then((res) => {
+                  if (res._tag === "Success") {
+                    setRedeemCode("");
+                    setRedeemName("");
+                  }
+                });
+              }}
+            />
+          </View>
+        ) : null}
+
+        {links.length > 0 ? (
+          <View className="gap-2">
+            {links.map((link) => (
+              <View key={link.hostId} className="gap-2 rounded-lg border border-border/60 p-2.5">
+                <Text className="text-xs font-medium text-foreground">{link.name}</Text>
+                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                  {link.hostId}
+                </Text>
+                <View className="flex-row gap-2">
+                  <Button
+                    size="compact"
+                    tone={link.enabled ? "primary" : "secondary"}
+                    disabled={busy || !canManage}
+                    label={link.enabled ? gt`Enabled` : gt`Disabled`}
+                    onPress={() =>
+                      void dispatch({
+                        _tag: "toggleServerLink",
+                        peerHostId: link.hostId,
+                        peerName: link.name,
+                        enabled: !link.enabled,
+                      })
+                    }
+                  />
+                  <Button
+                    size="compact"
+                    tone="danger"
+                    disabled={busy || !canManage}
+                    label={gt`Remove`}
+                    onPress={() =>
+                      void dispatch({ _tag: "removeServerLink", peerHostId: link.hostId })
+                    }
+                  />
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -1877,28 +2235,19 @@ function AgentExtrasSection({ environmentId }: { readonly environmentId: Environ
         ) : null}
 
         {extras.geminiLive.activeSessionId ? (
-          <View className="flex-row items-center justify-between gap-2 rounded-md bg-subtle p-2.5">
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="font-t3-medium text-xs text-foreground">
-                <T>Active voice session</T>
-              </Text>
-              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                {extras.geminiLive.activeAgentId ?? extras.geminiLive.activeSessionId}
-              </Text>
-            </View>
-            <Button
-              size="compact"
-              tone="danger"
-              disabled={busy || !canManage}
-              label={gt`Stop`}
-              onPress={() =>
-                void dispatch({
-                  _tag: "geminiLiveSessionStop",
-                  sessionId: extras.geminiLive.activeSessionId!,
-                })
-              }
-            />
-          </View>
+          <GeminiLiveActiveSessionBox
+            sessionId={extras.geminiLive.activeSessionId}
+            activeAgentId={extras.geminiLive.activeAgentId}
+            busy={busy}
+            canManage={canManage}
+            dispatch={dispatch}
+          />
+        ) : extras.geminiLive.configured && canManage ? (
+          <GeminiLiveSessionLauncher
+            environmentId={environmentId}
+            busy={busy}
+            dispatch={dispatch}
+          />
         ) : null}
 
         <TextInput
@@ -1928,6 +2277,121 @@ function AgentExtrasSection({ environmentId }: { readonly environmentId: Environ
           ) : null}
         </View>
       </View>
+    </View>
+  );
+}
+
+function GeminiLiveSessionLauncher({
+  environmentId,
+  busy,
+  dispatch,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly busy: boolean;
+  readonly dispatch: (
+    action: OpenBotAgentExtrasAction,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+}) {
+  const gt = useGT();
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  const [selectedBotId, setSelectedBotId] = useState(bots[0]?.id ?? "");
+  const effectiveBotId = bots.some((b) => b.id === selectedBotId)
+    ? selectedBotId
+    : (bots[0]?.id ?? "");
+
+  if (bots.length === 0) return null;
+  return (
+    <View className="gap-2 rounded-md border border-border/60 p-2.5">
+      <Text className="text-xs font-medium text-foreground">
+        <T>Start Gemini Live session</T>
+      </Text>
+      <View className="flex-row flex-wrap gap-1.5">
+        {bots.map((bot) => (
+          <Button
+            key={bot.id}
+            size="compact"
+            tone={effectiveBotId === bot.id ? "primary" : "secondary"}
+            label={bot.name}
+            onPress={() => setSelectedBotId(bot.id)}
+          />
+        ))}
+      </View>
+      <Button
+        size="compact"
+        tone="primary"
+        disabled={busy || !effectiveBotId}
+        label={gt`Start Live Session`}
+        onPress={() => void dispatch({ _tag: "geminiLiveSessionStart", agentId: effectiveBotId })}
+      />
+    </View>
+  );
+}
+
+function GeminiLiveActiveSessionBox({
+  sessionId,
+  activeAgentId,
+  busy,
+  canManage,
+  dispatch,
+}: {
+  readonly sessionId: string;
+  readonly activeAgentId: string | null;
+  readonly busy: boolean;
+  readonly canManage: boolean;
+  readonly dispatch: (
+    action: OpenBotAgentExtrasAction,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+}) {
+  const gt = useGT();
+  const [askText, setAskText] = useState("");
+  return (
+    <View className="gap-2 rounded-md bg-subtle p-2.5">
+      <View className="flex-row items-center justify-between gap-2">
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="font-t3-medium text-xs text-foreground">
+            <T>Active voice session</T>
+          </Text>
+          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+            {activeAgentId ?? sessionId}
+          </Text>
+        </View>
+        <Button
+          size="compact"
+          tone="danger"
+          disabled={busy || !canManage}
+          label={gt`Stop`}
+          onPress={() => void dispatch({ _tag: "geminiLiveSessionStop", sessionId })}
+        />
+      </View>
+      {canManage ? (
+        <View className="flex-row items-center gap-1.5">
+          <TextInput
+            className="flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+            value={askText}
+            onChangeText={setAskText}
+            placeholder={gt`Send live prompt to bot…`}
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !askText.trim()}
+            label={gt`Send`}
+            onPress={() => {
+              const trimmed = askText.trim();
+              if (!trimmed) return;
+              void dispatch({
+                _tag: "geminiLiveAsk",
+                sessionId,
+                callId: `live-${Date.now()}`,
+                request: trimmed,
+              }).then((res) => {
+                if (res._tag === "Success") setAskText("");
+              });
+            }}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

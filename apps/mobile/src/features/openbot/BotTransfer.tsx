@@ -1,5 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotTransferAgentSummary } from "@t3tools/contracts";
+import {
+  OPENBOT_TRANSFER_PART_BYTES,
+  type EnvironmentId,
+  type OpenBotTransferAgentSummary,
+  type OpenBotTransferPreviewAgent,
+  type OpenBotTransferPreviewChannel,
+} from "@t3tools/contracts";
+import * as DocumentPicker from "expo-document-picker";
+import { File, FileMode, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, Switch, TextInput, View } from "react-native";
@@ -15,6 +24,31 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+interface TransferPreviewState {
+  readonly token: string;
+  readonly appVersion: string;
+  readonly exportedAt: string | null;
+  readonly agents: readonly OpenBotTransferPreviewAgent[];
+  readonly channels: readonly OpenBotTransferPreviewChannel[];
+  readonly workflowCount: number;
+  readonly hasSettings: boolean;
+  readonly channelMessageCount: number;
+  readonly historyThreadCount: number;
+  readonly hasServerPreferences: boolean;
+  readonly warnings: readonly string[];
 }
 
 export function BotTransfer({ environmentId }: { readonly environmentId: EnvironmentId }) {
@@ -38,7 +72,11 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
 
   const [targetUrl, setTargetUrl] = useState("");
   const [authToken, setAuthToken] = useState("");
-  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const [importPreview, setImportPreview] = useState<TransferPreviewState | null>(null);
+  const [importAgentKeys, setImportAgentKeys] = useState<readonly string[]>([]);
+  const [importChannelKeys, setImportChannelKeys] = useState<readonly string[]>([]);
 
   const agents = summary?.agents ?? [];
 
@@ -95,11 +133,201 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
     );
   };
 
+  const exportZipArchive = async () => {
+    setBusy(true);
+    setStatusMessage(null);
+    const exported = await runTransfer({
+      environmentId,
+      input: {
+        _tag: "export",
+        agentIds: [...selectedAgentIds],
+        includeFiles,
+        includeChannels,
+        includeChannelMessages: includeChannels && includeChannelMessages,
+        includeHistory,
+        includeWorkflows,
+        includeSettings,
+        includeServerPreferences,
+      },
+    });
+    if (exported._tag !== "Success" || exported.value._tag !== "exported") {
+      setBusy(false);
+      if (exported._tag !== "Success") {
+        reportOpenBotFailure(m(msg("Export ZIP archive")), exported);
+      }
+      return;
+    }
+    const { token, fileName, size } = exported.value;
+    const chunks: Uint8Array[] = [];
+    let offset = 0;
+    while (offset < size || (size === 0 && chunks.length === 0)) {
+      const part = await runTransfer({
+        environmentId,
+        input: {
+          _tag: "downloadPart",
+          token,
+          offset,
+          length: OPENBOT_TRANSFER_PART_BYTES,
+        },
+      });
+      if (part._tag !== "Success" || part.value._tag !== "part") {
+        setBusy(false);
+        if (part._tag !== "Success") {
+          reportOpenBotFailure(m(msg("Export ZIP archive")), part);
+        }
+        return;
+      }
+      chunks.push(part.value.bytes);
+      offset += part.value.bytes.byteLength;
+      if (part.value.done || part.value.bytes.byteLength === 0) break;
+    }
+    const merged = concatUint8Arrays(chunks);
+    const safeName = fileName.replaceAll(/[^a-zA-Z0-9._-]/g, "_") || "openbot-transfer.zip";
+    const file = new File(Paths.cache, safeName);
+    if (file.exists) file.delete();
+    file.create();
+    file.write(merged);
+    setBusy(false);
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(file.uri, {
+        mimeType: "application/zip",
+        dialogTitle: safeName,
+      });
+    }
+    setStatusMessage(
+      `${m(msg("Exported archive"))}: ${safeName} (${formatBytes(merged.byteLength)})`,
+    );
+  };
+
+  const pickAndPreviewImport = async () => {
+    setBusy(true);
+    setStatusMessage(null);
+    const picked = await DocumentPicker.getDocumentAsync({
+      type: ["application/zip", "application/x-zip-compressed", "application/json"],
+      multiple: false,
+      copyToCacheDirectory: true,
+    });
+    if (picked.canceled || !picked.assets[0]) {
+      setBusy(false);
+      return;
+    }
+    const file = new File(picked.assets[0].uri);
+    const size = file.size;
+    if (size <= 0) {
+      file.delete();
+      setBusy(false);
+      setStatusMessage(m(msg("Selected file is empty.")));
+      return;
+    }
+    const opened = await runTransfer({
+      environmentId,
+      input: { _tag: "uploadOpen", size },
+    });
+    if (opened._tag !== "Success" || opened.value._tag !== "opened") {
+      file.delete();
+      setBusy(false);
+      if (opened._tag !== "Success") reportOpenBotFailure(m(msg("Import archive")), opened);
+      return;
+    }
+    const uploadId = opened.value.uploadId;
+    const handle = file.open(FileMode.ReadOnly);
+    let offset = 0;
+    let uploadFailed = false;
+    while (offset < size) {
+      const length = Math.min(OPENBOT_TRANSFER_PART_BYTES, size - offset);
+      const bytes = await handle.readBytes(length);
+      const partRes = await runTransfer({
+        environmentId,
+        input: { _tag: "uploadPart", uploadId, offset, bytes },
+      });
+      if (partRes._tag !== "Success") {
+        uploadFailed = true;
+        reportOpenBotFailure(m(msg("Import archive")), partRes);
+        break;
+      }
+      offset += bytes.byteLength;
+    }
+    handle.close();
+    file.delete();
+    if (uploadFailed) {
+      setBusy(false);
+      return;
+    }
+    const previewRes = await runTransfer({
+      environmentId,
+      input: { _tag: "preview", uploadId },
+    });
+    setBusy(false);
+    if (previewRes._tag !== "Success" || previewRes.value._tag !== "preview") {
+      if (previewRes._tag !== "Success") reportOpenBotFailure(m(msg("Import archive")), previewRes);
+      return;
+    }
+    const preview = previewRes.value;
+    setImportPreview({
+      token: preview.token,
+      appVersion: preview.appVersion,
+      exportedAt: preview.exportedAt,
+      agents: preview.agents,
+      channels: preview.channels,
+      workflowCount: preview.workflowCount,
+      hasSettings: preview.hasSettings,
+      channelMessageCount: preview.channelMessageCount ?? 0,
+      historyThreadCount: preview.historyThreadCount ?? 0,
+      hasServerPreferences: preview.hasServerPreferences ?? false,
+      warnings: preview.warnings,
+    });
+    setImportAgentKeys(preview.agents.map((a) => a.key));
+    setImportChannelKeys(preview.channels.map((c) => c.key));
+  };
+
+  const applyImportPreview = async () => {
+    if (!importPreview) return;
+    setBusy(true);
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const res = await runTransfer({
+      environmentId,
+      input: {
+        _tag: "apply",
+        token: importPreview.token,
+        agentKeys: [...importAgentKeys],
+        channelKeys: [...importChannelKeys],
+        includeChannelMessages: includeChannels && includeChannelMessages,
+        includeHistory,
+        includeWorkflows,
+        includeSettings,
+        includeServerPreferences,
+        timezone,
+      },
+    });
+    setBusy(false);
+    if (res._tag !== "Success" || res.value._tag !== "applied") {
+      if (res._tag !== "Success") reportOpenBotFailure(m(msg("Import archive")), res);
+      return;
+    }
+    const applied = res.value;
+    const summaryText = `${applied.importedAgents.length} ${m(msg("bots"))} · ${applied.importedChannels.length} ${m(msg("channels"))} · ${applied.importedChannelMessages ?? 0} ${m(msg("messages"))} · ${applied.importedHistoryThreads ?? 0} ${m(msg("history"))}`;
+    setStatusMessage(
+      applied.warnings.length > 0 ? `${summaryText} (${applied.warnings.join("; ")})` : summaryText,
+    );
+    setImportPreview(null);
+  };
+
+  const discardImportPreview = async () => {
+    if (!importPreview) return;
+    setBusy(true);
+    await runTransfer({
+      environmentId,
+      input: { _tag: "discard", token: importPreview.token },
+    });
+    setBusy(false);
+    setImportPreview(null);
+  };
+
   const copyToServer = () => {
     const trimmedUrl = targetUrl.trim();
     if (!trimmedUrl) return;
     setBusy(true);
-    setCopyStatus(null);
+    setStatusMessage(null);
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const trimmedToken = authToken.trim();
     void runTransfer({
@@ -128,8 +356,8 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
           importedHistoryThreads,
           warnings,
         } = res.value;
-        const base = `${importedAgents.length} bots · ${importedChannels.length} channels · ${importedChannelMessages ?? 0} messages · ${importedHistoryThreads ?? 0} history`;
-        setCopyStatus(warnings.length > 0 ? `${base} (${warnings.join("; ")})` : base);
+        const base = `${importedAgents.length} ${m(msg("bots"))} · ${importedChannels.length} ${m(msg("channels"))} · ${importedChannelMessages ?? 0} ${m(msg("messages"))} · ${importedHistoryThreads ?? 0} ${m(msg("history"))}`;
+        setStatusMessage(warnings.length > 0 ? `${base} (${warnings.join("; ")})` : base);
       } else if (res._tag !== "Success") {
         reportOpenBotFailure(m(msg("Copy to Another Server")), res);
       }
@@ -142,32 +370,76 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
         <Text className="text-xs text-foreground-muted">
           {m(
             msg(
-              "Inspect exportable bots, channels, and workflows, or copy this instance directly to another server.",
+              "Inspect exportable bots, channels, and workflows, export or import ZIP archives, or copy this instance directly to another server.",
             ),
           )}
         </Text>
-        <Button
-          size="compact"
-          tone="secondary"
-          disabled={busy || !canTransfer}
-          label={m(msg("Inspect instance"))}
-          onPress={() => {
-            setBusy(true);
-            void runTransfer({ environmentId, input: { _tag: "summary" } }).then((res) => {
-              setBusy(false);
-              if (res._tag === "Success" && res.value._tag === "summary") {
-                setSummary({
-                  agents: res.value.agents,
-                  channels: res.value.channelCount,
-                  workflows: res.value.workflowCount,
-                });
-                setSelectedAgentIds(res.value.agents.map((agent) => agent.id));
-              } else if (res._tag !== "Success") {
-                reportOpenBotFailure(m(msg("Instance Transfer")), res);
-              }
-            });
-          }}
-        />
+        <View className="flex-row flex-wrap gap-2">
+          <Button
+            size="compact"
+            tone="secondary"
+            disabled={busy || !canTransfer}
+            label={m(msg("Inspect instance"))}
+            onPress={() => {
+              setBusy(true);
+              void runTransfer({ environmentId, input: { _tag: "summary" } }).then((res) => {
+                setBusy(false);
+                if (res._tag === "Success" && res.value._tag === "summary") {
+                  setSummary({
+                    agents: res.value.agents,
+                    channels: res.value.channelCount,
+                    workflows: res.value.workflowCount,
+                  });
+                  setSelectedAgentIds(res.value.agents.map((agent) => agent.id));
+                } else if (res._tag !== "Success") {
+                  reportOpenBotFailure(m(msg("Instance Transfer")), res);
+                }
+              });
+            }}
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !canTransfer}
+            label={m(msg("Export ZIP"))}
+            onPress={() => void exportZipArchive()}
+          />
+          <Button
+            size="compact"
+            tone="secondary"
+            disabled={busy || !canTransfer}
+            label={m(msg("Import archive"))}
+            onPress={() => void pickAndPreviewImport()}
+          />
+        </View>
+
+        {importPreview ? (
+          <View className="gap-2 rounded-lg border border-border p-3">
+            <Text className="text-xs font-semibold text-foreground">
+              {m(msg("Archive preview"))}
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              {`${importPreview.agents.length} ${m(msg("bots"))} · ${importPreview.channels.length} ${m(msg("channels"))} · ${importPreview.workflowCount} ${m(msg("workflows"))}`}
+            </Text>
+            <View className="flex-row gap-2">
+              <Button
+                size="compact"
+                tone="primary"
+                disabled={busy || !canTransfer}
+                label={m(msg("Apply import"))}
+                onPress={() => void applyImportPreview()}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canTransfer}
+                label={m(msg("Discard"))}
+                onPress={() => void discardImportPreview()}
+              />
+            </View>
+          </View>
+        ) : null}
+
         {summary ? (
           <View className="gap-2 rounded-lg border border-border/60 p-3">
             <View className="flex-row items-center justify-between gap-2">
@@ -314,7 +586,9 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
             label={m(msg("Copy to Server"))}
             onPress={copyToServer}
           />
-          {copyStatus ? <Text className="text-xs text-foreground-muted">{copyStatus}</Text> : null}
+          {statusMessage ? (
+            <Text className="text-xs text-foreground-muted">{statusMessage}</Text>
+          ) : null}
         </View>
       </View>
     </SettingsSection>

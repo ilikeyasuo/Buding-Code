@@ -1,4 +1,10 @@
-import { OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  isOpenBotWorkThreadId,
+  OrchestratorMcpFailure,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as PubSub from "effect/PubSub";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
@@ -11,6 +17,8 @@ import * as Stream from "effect/Stream";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import type { BotAskUi } from "../../../openbot/BotAskUi.ts";
+import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -20,6 +28,8 @@ const extraDependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
 ];
+
+const encodeUnknownJsonSync = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
 const MAX_OEMBED_BYTES = 128 * 1024;
@@ -49,6 +59,7 @@ export interface OpenBotExtraDeps {
   readonly fetch?: ExtraFetch;
   readonly checkCommand?: CommandChecker;
   readonly timeoutMs?: number;
+  readonly askUi?: Pick<BotAskUi, "requestInput">;
 }
 
 interface HttpCallResult {
@@ -1310,7 +1321,7 @@ const TestMcpServerTool = Tool.make("openbot_test_mcp_server", {
 
 const AcknowledgeRequestTool = Tool.make("openbot_acknowledge_request", {
   description:
-    "Emit a structured plan-acknowledgement card with a concise summary, ordered steps, and optional estimated duration before starting a multi-step task.",
+    "Before a long task, show the user a short acknowledgement and your plan in an interactive card and wait for confirmation (start, alternative, cancel, or text reply).",
   parameters: Schema.Struct({
     summary: TrimmedNonEmptyString.check(Schema.isMaxLength(1000)),
     steps: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(500))).check(
@@ -1324,9 +1335,15 @@ const AcknowledgeRequestTool = Tool.make("openbot_acknowledge_request", {
         Schema.isLessThanOrEqualTo(10_080),
       ),
     ),
+    startLabel: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+    cancelLabel: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+    alternativeLabel: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
   }),
   success: Schema.Struct({
-    status: Schema.Literal("acknowledged"),
+    status: Schema.Literals(["answered", "skipped", "expired"]),
+    requestId: Schema.String,
+    actionId: Schema.optional(Schema.String),
+    text: Schema.optional(Schema.String),
     summary: Schema.String,
     steps: Schema.Array(Schema.String),
     estimatedMinutes: Schema.optional(Schema.Number),
@@ -1337,9 +1354,9 @@ const AcknowledgeRequestTool = Tool.make("openbot_acknowledge_request", {
   dependencies: extraDependencies,
 })
   .annotate(Tool.Title, "Acknowledge plan")
-  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const AskUiFieldInput = Schema.Struct({
@@ -1354,18 +1371,31 @@ const AskUiFieldInput = Schema.Struct({
   required: Schema.optional(Schema.Boolean),
 });
 
+const AskUiActionInput = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+  style: Schema.optional(Schema.Literals(["primary", "secondary", "danger"])),
+});
+
 const AskUiTool = Tool.make("openbot_ask_ui", {
   description:
-    "Build a structured confirmation or choice prompt payload with optional text/select fields and a danger flag for destructive confirmations.",
+    "Show an interactive confirmation or choice card and wait until the user responds (approve, cancel, fill fields, or reply in text).",
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
     message: TrimmedNonEmptyString.check(Schema.isMaxLength(4000)),
     fields: Schema.optional(Schema.Array(AskUiFieldInput).check(Schema.isMaxLength(12))),
+    actions: Schema.optional(
+      Schema.Array(AskUiActionInput).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+    ),
     danger: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
     kind: Schema.Literal("ask_ui"),
-    status: Schema.Literal("awaiting_response"),
+    status: Schema.Literals(["answered", "skipped", "expired"]),
+    requestId: Schema.String,
+    actionId: Schema.optional(Schema.String),
+    values: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    text: Schema.optional(Schema.String),
     title: Schema.String,
     message: Schema.String,
     danger: Schema.Boolean,
@@ -1384,7 +1414,381 @@ const AskUiTool = Tool.make("openbot_ask_ui", {
   dependencies: extraDependencies,
 })
   .annotate(Tool.Title, "Ask user with structured prompt")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const StartTaskTool = Tool.make("openbot_start_task", {
+  description:
+    "Start an independent background task thread for this bot with a title and initial brief.",
+  parameters: Schema.Struct({
+    title: Schema.NonEmptyString.check(Schema.isMaxLength(240)),
+    brief: Schema.NonEmptyString.check(Schema.isMaxLength(50_000)),
+  }),
+  success: Schema.Struct({
+    taskId: Schema.String,
+    threadId: Schema.String,
+    state: Schema.String,
+    title: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Start agent task thread")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const MessageTaskTool = Tool.make("openbot_message_task", {
+  description: "Send a follow-up message to an existing agent task thread.",
+  parameters: Schema.Struct({
+    taskId: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+    text: Schema.NonEmptyString.check(Schema.isMaxLength(50_000)),
+  }),
+  success: Schema.Struct({
+    taskId: Schema.String,
+    threadId: Schema.String,
+    state: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Message agent task thread")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const CloseTaskTool = Tool.make("openbot_close_task", {
+  description: "Close an agent task thread when the work is finished.",
+  parameters: Schema.Struct({
+    taskId: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+  }),
+  success: Schema.Struct({
+    taskId: Schema.String,
+    state: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Close agent task thread")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GitHubProxyTool = Tool.make("openbot_github_proxy", {
+  description:
+    "Call the repo-scoped GitHub MCP proxy (list_issues, get_issue, create_issue, list_pulls, get_pull, get_file_contents, search_code, github_page).",
+  parameters: Schema.Struct({
+    tool: Schema.Literals([
+      "list_issues",
+      "get_issue",
+      "create_issue",
+      "list_pulls",
+      "get_pull",
+      "get_file_contents",
+      "search_code",
+      "github_page",
+    ]),
+    arguments: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+  success: Schema.Struct({
+    tool: Schema.String,
+    result: Schema.Unknown,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Call scoped GitHub proxy")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ReadAgentTool = Tool.make("openbot_read_agent", {
+  description:
+    "Read a bot's full profile, workspace path, model configuration, and live queue status.",
+  parameters: Schema.Struct({
+    agentId: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+  }),
+  success: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    title: Schema.String,
+    workspacePath: Schema.String,
+    runtimeMode: Schema.String,
+    status: Schema.Literals(["idle", "busy"]),
+    queuedMessages: Schema.Int,
+    waitingFor: Schema.Int,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Read bot profile")
   .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ListModelsTool = Tool.make("openbot_list_models", {
+  description:
+    "List available text providers, model IDs, names, and supported reasoning efforts on this host.",
+  parameters: Schema.Struct({
+    provider: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+  }),
+  success: Schema.Struct({
+    models: Schema.Array(
+      Schema.Struct({
+        provider: Schema.String,
+        id: Schema.String,
+        name: Schema.String,
+        efforts: Schema.Array(Schema.String),
+      }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "List available host models")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const StartNewChatTool = Tool.make("openbot_start_new_chat", {
+  description: "Reset your own main direct chat context so the next turn starts fresh.",
+  parameters: Schema.Struct({
+    agentId: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(200))),
+    title: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(240))),
+    message: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(50_000))),
+  }),
+  success: Schema.Struct({
+    status: Schema.Literal("requested"),
+    agentId: Schema.String,
+    threadId: Schema.String,
+    note: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Reset bot main chat")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const AskUserTool = Tool.make("ask_user", {
+  description:
+    "Ask the user 1-3 structured questions (with optional choices or secret input) and wait for their reply.",
+  parameters: Schema.Struct({
+    questions: Schema.Array(
+      Schema.Struct({
+        id: Schema.optional(TrimmedNonEmptyString),
+        header: Schema.optional(Schema.String.check(Schema.isMaxLength(120))),
+        question: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)),
+        detail: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
+        isSecret: Schema.optional(Schema.Boolean),
+        multiSelect: Schema.optional(Schema.Boolean),
+        options: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              label: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+              description: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
+            }),
+          ),
+        ),
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Ask user structured questions")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const AttachFilesToResponseTool = Tool.make("attach_files_to_response", {
+  description:
+    "Attach workspace files to your reply and optionally file them into a virtual Library folder.",
+  parameters: Schema.Struct({
+    paths: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(20),
+    ),
+    folder: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Attach files to reply")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const UpdateAgentsTool = Tool.make("update_agents", {
+  description:
+    "Batch-update settings (model, workspace restriction, computerUse off, notifications) across multiple bots.",
+  parameters: Schema.Struct({
+    agentIds: Schema.Array(TrimmedNonEmptyString).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(100),
+    ),
+    model: Schema.optional(TrimmedNonEmptyString),
+    access: Schema.optional(Schema.Literals(["workspace", "full"])),
+    computerUse: Schema.optional(Schema.Boolean),
+    notifications: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Batch update bots")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ListMediaModelsTool = Tool.make("list_media_models", {
+  description: "List available image and video generation models configured on this host.",
+  parameters: Schema.Struct({
+    kind: Schema.optional(Schema.Literals(["image", "video"])),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "List media models")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GenerateImageTool = Tool.make("generate_image", {
+  description: "Generate an image with a configured media model and return its saved attachment.",
+  parameters: Schema.Struct({
+    prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+    model: Schema.optional(TrimmedNonEmptyString),
+    aspect: Schema.optional(TrimmedNonEmptyString),
+    resolution: Schema.optional(TrimmedNonEmptyString),
+    images: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Generate image")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GenerateVideoTool = Tool.make("generate_video", {
+  description: "Generate a video with a configured media model and return its saved attachment.",
+  parameters: Schema.Struct({
+    prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+    model: Schema.optional(TrimmedNonEmptyString),
+    aspect: Schema.optional(TrimmedNonEmptyString),
+    resolution: Schema.optional(TrimmedNonEmptyString),
+    duration: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))),
+    audio: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Generate video")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ListCaptureSourcesTool = Tool.make("list_capture_sources", {
+  description: "Enumerate available displays and visible desktop windows for screen capture.",
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "List screen capture sources")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const SetBackdropTool = Tool.make("set_backdrop", {
+  description:
+    "Set a custom HTML chat backdrop in your own main direct chat (refused in channels and tasks).",
+  parameters: Schema.Struct({
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+    html: TrimmedNonEmptyString.check(Schema.isMaxLength(200_000)),
+    bubbles: Schema.optional(
+      Schema.Struct({
+        yours: Schema.optional(TrimmedNonEmptyString),
+        agents: Schema.optional(TrimmedNonEmptyString),
+      }),
+    ),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Set chat backdrop")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const SuggestMarketplaceAppTool = Tool.make("suggest_marketplace_app", {
+  description:
+    "Check whether an integration/app (GitHub, Vault manager, messaging, MCP plugin) is connected and suggest setup if missing.",
+  parameters: Schema.Struct({
+    app: TrimmedNonEmptyString.check(Schema.isMaxLength(63)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Suggest marketplace app")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const RequestNearPaymentTool = Tool.make("request_near_payment", {
+  description:
+    "Request a NEAR wallet payment (auto-approves within domain rules or prompts the owner for approval).",
+  parameters: Schema.Struct({
+    requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    assetId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    amount: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+    recipient: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    memo: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+    merchantDomain: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Request NEAR payment")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const SendGmailDraftTool = Tool.make("openbot_send_gmail_draft", {
+  description: "Send a saved email draft through the configured email account.",
+  parameters: Schema.Struct({
+    accountId: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+    folderPath: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+    uid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    to: Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1)),
+    cc: Schema.optional(Schema.Array(Schema.NonEmptyString)),
+    bcc: Schema.optional(Schema.Array(Schema.NonEmptyString)),
+    subject: Schema.String.check(Schema.isMaxLength(1000)),
+    text: Schema.String.check(Schema.isMaxLength(200_000)),
+  }),
+  success: Schema.Struct({
+    sent: Schema.Boolean,
+    cancelled: Schema.optional(Schema.Boolean),
+    accountId: Schema.String,
+    uid: Schema.Int,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Send saved email draft")
+  .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
@@ -1395,6 +1799,24 @@ export const OPENBOT_EXTRA_TOOLS = [
   TestMcpServerTool,
   AcknowledgeRequestTool,
   AskUiTool,
+  StartTaskTool,
+  MessageTaskTool,
+  CloseTaskTool,
+  GitHubProxyTool,
+  ReadAgentTool,
+  ListModelsTool,
+  StartNewChatTool,
+  SendGmailDraftTool,
+  AskUserTool,
+  AttachFilesToResponseTool,
+  UpdateAgentsTool,
+  ListMediaModelsTool,
+  GenerateImageTool,
+  GenerateVideoTool,
+  ListCaptureSourcesTool,
+  SetBackdropTool,
+  SuggestMarketplaceAppTool,
+  RequestNearPaymentTool,
 ] as const;
 
 export const OpenBotExtraToolkit = Toolkit.make(...OPENBOT_EXTRA_TOOLS);
@@ -1758,26 +2180,69 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
       }),
     ),
 
-    openbot_acknowledge_request: McpToolAccess.readsAsCaller((input) =>
-      Effect.sync(() => {
+    openbot_acknowledge_request: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        const askUi = deps?.askUi ?? (Option.isSome(channelsOpt) ? channelsOpt.value.askUi : null);
+        if (!askUi) {
+          return yield* invalid(
+            "Interactive confirmation cards are unavailable on this server; confirm directly with the user in chat.",
+          );
+        }
         const numbered = input.steps.map((step, idx) => `${idx + 1}. ${step}`).join("\n");
         const etaLine =
           input.estimatedMinutes !== undefined
             ? `\n\n_Estimated time: ~${input.estimatedMinutes} min_`
             : "";
+        const formatted = `**Plan:** ${input.summary}\n\n${numbered}${etaLine}`;
+        const agentId = scope.openbotBotId ?? "code";
+        const agentName =
+          (Option.isSome(channelsOpt) && scope.openbotBotId
+            ? channelsOpt.value.bots.get(scope.openbotBotId)?.name
+            : undefined) ??
+          scope.openbotBotId ??
+          "Code";
+        const actions = [
+          { id: "start", label: input.startLabel ?? "Start", style: "primary" as const },
+          ...(input.alternativeLabel
+            ? [{ id: "alternative", label: input.alternativeLabel, style: "secondary" as const }]
+            : []),
+          { id: "cancel", label: input.cancelLabel ?? "Cancel", style: "secondary" as const },
+        ];
+        const decision = yield* askUi
+          .requestInput({
+            kind: "acknowledge_request",
+            agentId,
+            agentName,
+            threadId: scope.thread?.threadId ?? null,
+            title: input.summary,
+            message: formatted,
+            steps: [...input.steps],
+            estimatedMinutes: input.estimatedMinutes ?? null,
+            actions,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
         return {
-          status: "acknowledged" as const,
+          status: decision.status,
+          requestId: decision.requestId,
+          ...(decision.status === "answered"
+            ? {
+                actionId: decision.actionId,
+                ...(decision.text !== undefined ? { text: decision.text } : {}),
+              }
+            : {}),
           summary: input.summary,
           steps: [...input.steps],
           ...(input.estimatedMinutes !== undefined
             ? { estimatedMinutes: input.estimatedMinutes }
             : {}),
-          formatted: `**Plan:** ${input.summary}\n\n${numbered}${etaLine}`,
+          formatted,
         };
       }),
     ),
 
-    openbot_ask_ui: McpToolAccess.readsAsCaller((input) =>
+    openbot_ask_ui: McpToolAccess.actsAsCaller((input) =>
       Effect.gen(function* () {
         const seenIds = new Set<string>();
         const fields: Array<{
@@ -1802,14 +2267,823 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
           });
         }
 
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        const askUi = deps?.askUi ?? (Option.isSome(channelsOpt) ? channelsOpt.value.askUi : null);
+        if (!askUi) {
+          return yield* invalid(
+            "Interactive confirmation cards are unavailable on this server; ask the user directly in chat before proceeding.",
+          );
+        }
+        const agentId = scope.openbotBotId ?? "code";
+        const agentName =
+          (Option.isSome(channelsOpt) && scope.openbotBotId
+            ? channelsOpt.value.bots.get(scope.openbotBotId)?.name
+            : undefined) ??
+          scope.openbotBotId ??
+          "Code";
+        const decision = yield* askUi
+          .requestInput({
+            kind: "ask_ui",
+            agentId,
+            agentName,
+            threadId: scope.thread?.threadId ?? null,
+            title: input.title,
+            message: input.message,
+            danger: input.danger ?? false,
+            fields,
+            ...(input.actions !== undefined
+              ? {
+                  actions: input.actions.map((action) => ({
+                    id: action.id,
+                    label: action.label,
+                    ...(action.style !== undefined ? { style: action.style } : {}),
+                  })),
+                }
+              : {}),
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+
         return {
           kind: "ask_ui" as const,
-          status: "awaiting_response" as const,
+          status: decision.status,
+          requestId: decision.requestId,
+          ...(decision.status === "answered"
+            ? {
+                actionId: decision.actionId,
+                values: decision.values,
+                ...(decision.text !== undefined ? { text: decision.text } : {}),
+              }
+            : {}),
           title: input.title,
           message: input.message,
           danger: input.danger ?? false,
           fields,
         };
+      }),
+    ),
+
+    openbot_start_task: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot agent tasks are not available on this host.");
+        }
+        const agentId = scope.openbotBotId ?? "code";
+        const result = yield* channelsOpt.value.agentTasks
+          .action({
+            _tag: "start",
+            agentId,
+            title: input.title,
+            brief: input.brief,
+            origin: "agent",
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (result._tag !== "task") {
+          return yield* invalid("Unexpected response when starting agent task.");
+        }
+        return {
+          taskId: result.task.id,
+          threadId: result.task.threadId,
+          state: result.task.state,
+          title: result.task.title,
+        };
+      }),
+    ),
+
+    openbot_message_task: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot agent tasks are not available on this host.");
+        }
+        const agentId = scope.openbotBotId ?? "code";
+        const result = yield* channelsOpt.value.agentTasks
+          .action({
+            _tag: "message",
+            agentId,
+            taskId: input.taskId,
+            text: input.text,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (result._tag !== "task") {
+          return yield* invalid("Unexpected response when messaging agent task.");
+        }
+        return {
+          taskId: result.task.id,
+          threadId: result.task.threadId,
+          state: result.task.state,
+        };
+      }),
+    ),
+
+    openbot_close_task: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot agent tasks are not available on this host.");
+        }
+        const agentId = scope.openbotBotId ?? "code";
+        const result = yield* channelsOpt.value.agentTasks
+          .action({
+            _tag: "close",
+            agentId,
+            taskId: input.taskId,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (result._tag !== "task") {
+          return yield* invalid("Unexpected response when closing agent task.");
+        }
+        return {
+          taskId: result.task.id,
+          state: result.task.state,
+        };
+      }),
+    ),
+
+    openbot_github_proxy: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("GitHub proxy is not available on this host.");
+        }
+        const agentId = scope.openbotBotId ?? "code";
+        const result = yield* channelsOpt.value.githubMcpProxy
+          .callTool({
+            agentId,
+            name: input.tool,
+            ...(input.arguments !== undefined ? { arguments: input.arguments } : {}),
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        return {
+          tool: input.tool,
+          result,
+        };
+      }),
+    ),
+
+    openbot_read_agent: McpToolAccess.readsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        const bot = channels.bots.get(input.agentId);
+        if (!bot) {
+          return yield* invalid(`Unknown agent "${input.agentId}".`);
+        }
+        const busyCount = channels.mailbox
+          .unfinished()
+          .filter((e) => e.delivery.recipientAgentId === bot.id).length;
+        const queuedMessages = channels.mailbox
+          .queued()
+          .filter((e) => e.delivery.recipientAgentId === bot.id).length;
+        const waitingFor = channels.askUi
+          .snapshot()
+          .pendingRequests.filter((req) => req.agentId === bot.id).length;
+        const summary = channels.bots.list().find((item) => item.id === bot.id);
+        return {
+          id: bot.id,
+          name: bot.name,
+          title: bot.title,
+          workspacePath: bot.workspacePath,
+          runtimeMode: summary?.access ?? "full",
+          status: busyCount > 0 ? ("busy" as const) : ("idle" as const),
+          queuedMessages,
+          waitingFor,
+        };
+      }),
+    ),
+
+    openbot_list_models: McpToolAccess.readsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return { models: [] };
+        }
+        const filterProvider = input.provider?.trim().toLowerCase();
+        return {
+          models: channelsOpt.value.bots
+            .workflowModels()
+            .filter((model) => !filterProvider || model.provider.toLowerCase() === filterProvider)
+            .map((model) => ({
+              provider: model.provider,
+              id: model.id,
+              name: model.name,
+              efforts: [...model.efforts],
+            })),
+        };
+      }),
+    ),
+
+    openbot_start_new_chat: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const threadId = scope.thread?.threadId;
+        if (!threadId) {
+          return yield* invalid("openbot_start_new_chat requires an active thread.");
+        }
+        const channels = channelsOpt.value;
+        if (scope.openbotChannel === true || isOpenBotWorkThreadId(threadId)) {
+          return yield* invalid(
+            "openbot_start_new_chat can only reset a bot's own main direct chat (not a channel or task thread).",
+          );
+        }
+        const targetAgentId = input.agentId ?? scope.openbotBotId;
+        if (!targetAgentId) {
+          return yield* invalid("openbot_start_new_chat must be called from a bot's main chat.");
+        }
+        if (scope.openbotBotId && targetAgentId !== scope.openbotBotId) {
+          return yield* invalid("A bot can only reset its own main chat.");
+        }
+        const bot = channels.bots.get(targetAgentId);
+        if (!bot) {
+          return yield* invalid(`Unknown bot: ${targetAgentId}.`);
+        }
+        if (channels.adminPolicies.agentOverrides(targetAgentId).allowNewChat === false) {
+          return yield* invalid("Starting a new chat is disabled for this bot by admin policy.");
+        }
+        const existingTask = channels.agentTasks
+          .snapshot()
+          .tasks.find((task) => task.threadId === threadId);
+        if (existingTask) {
+          return yield* invalid(
+            "openbot_start_new_chat cannot be called from an independent task thread.",
+          );
+        }
+        yield* channels.chatCleared(targetAgentId, threadId);
+        return {
+          status: "requested" as const,
+          agentId: targetAgentId,
+          threadId,
+          note: "Main chat context reset requested. The next message will start with fresh context.",
+        };
+      }),
+    ),
+
+    ask_user: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        const askUi = deps?.askUi ?? (Option.isSome(channelsOpt) ? channelsOpt.value.askUi : null);
+        if (!askUi) {
+          return yield* invalid("Ask UI is not available on this host.");
+        }
+        if (scope.client?.linked === true) {
+          return yield* invalid(
+            "ask_user is not available in external messaging or linked sessions.",
+          );
+        }
+        const agentId = scope.openbotBotId ?? "code";
+        const agentName =
+          Option.isSome(channelsOpt) && scope.openbotBotId
+            ? (channelsOpt.value.bots.get(scope.openbotBotId)?.name ?? agentId)
+            : agentId;
+        const threadId = scope.thread?.threadId ?? null;
+        const answers: Record<string, unknown> = {};
+        for (const [index, q] of input.questions.entries()) {
+          const fieldId = q.id ?? `q${index + 1}`;
+          const res = yield* askUi
+            .requestInput({
+              kind: "ask_ui",
+              agentId,
+              agentName,
+              threadId,
+              title: q.header ?? q.question.slice(0, 80),
+              message: q.detail ? `${q.question}\n\n${q.detail}` : q.question,
+              fields:
+                q.options && q.options.length > 0
+                  ? [
+                      {
+                        id: fieldId,
+                        label: q.question,
+                        kind: "select" as const,
+                        options: q.options.map((opt) =>
+                          opt.description ? `${opt.label}: ${opt.description}` : opt.label,
+                        ),
+                        required: true,
+                      },
+                    ]
+                  : [
+                      {
+                        id: fieldId,
+                        label: q.question,
+                        kind: "text" as const,
+                        required: true,
+                      },
+                    ],
+              actions: [
+                { id: "submit", label: "Submit", style: "primary" },
+                { id: "cancel", label: "Skip", style: "secondary" },
+              ],
+            })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          if (res.status !== "answered" || res.actionId === "cancel") {
+            return { status: "declined" as const, answers };
+          }
+          answers[fieldId] = res.values[fieldId] ?? res.text ?? res.values;
+        }
+        return { status: "answered" as const, answers };
+      }),
+    ),
+
+    attach_files_to_response: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+        const pathOpt = yield* Effect.serviceOption(Path.Path);
+        if (Option.isNone(channelsOpt) || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+          return yield* invalid("File attachment services are not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        const fsApi = fsOpt.value;
+        const pathApi = pathOpt.value;
+        const callerId = scope.openbotBotId ?? "code";
+        const bot = scope.openbotBotId ? channels.bots.get(scope.openbotBotId) : null;
+        const allowedRoots = [
+          ...(bot?.workspacePath ? [bot.workspacePath] : []),
+          ...(bot?.additionalFolders ?? []),
+        ];
+        const resolvedPaths: string[] = [];
+        for (const raw of input.paths) {
+          const candidate =
+            pathApi.isAbsolute(raw) || !bot?.workspacePath
+              ? pathApi.resolve(raw)
+              : pathApi.resolve(bot.workspacePath, raw);
+          if (allowedRoots.length > 0) {
+            const inside = allowedRoots.some((root) => {
+              const rel = pathApi.relative(pathApi.resolve(root), candidate);
+              return rel === "" || (!rel.startsWith("..") && !pathApi.isAbsolute(rel));
+            });
+            if (!inside) {
+              return yield* invalid(`File path escapes authorized workspace folders: ${raw}`);
+            }
+          }
+          const exists = yield* fsApi.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+          if (!exists) {
+            return yield* invalid(`File not found: ${raw}`);
+          }
+          resolvedPaths.push(candidate);
+        }
+        const attached = yield* channels.mailbox
+          .prepareImportedAttachments(resolvedPaths, [])
+          .pipe(Effect.mapError((error) => invalid(String(error.cause ?? error))));
+        let placedFolderId: string | null = null;
+        if (input.folder && attached.length > 0) {
+          const snap = yield* channels.library.snapshot();
+          const existing = snap.folders.find(
+            (f) => f.ownerId === callerId && f.name.toLowerCase() === input.folder!.toLowerCase(),
+          );
+          if (existing) {
+            placedFolderId = existing.id;
+          } else {
+            const created = yield* channels.library
+              .action({ _tag: "createFolder", ownerId: callerId, name: input.folder })
+              .pipe(Effect.mapError((error) => invalid(error.message)));
+            const nextSnap =
+              created._tag === "snapshot" ? created.snapshot : yield* channels.library.snapshot();
+            placedFolderId =
+              nextSnap.folders.find(
+                (f) =>
+                  f.ownerId === callerId && f.name.toLowerCase() === input.folder!.toLowerCase(),
+              )?.id ?? null;
+          }
+          if (placedFolderId) {
+            yield* channels.library
+              .action({
+                _tag: "placeFile",
+                fileIds: attached.map((item) => item.id),
+                folderId: placedFolderId,
+              })
+              .pipe(Effect.ignore);
+          }
+        }
+        return {
+          status: "attached" as const,
+          attachments: attached,
+          ...(placedFolderId ? { folderId: placedFolderId } : {}),
+        };
+      }),
+    ),
+
+    update_agents: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        if (
+          input.model === undefined &&
+          input.access === undefined &&
+          input.computerUse === undefined &&
+          input.notifications === undefined
+        ) {
+          return yield* invalid("Provide at least one setting to update.");
+        }
+        if (input.access === "full" || input.computerUse === true) {
+          return yield* invalid(
+            "Bots cannot widen access to full-access or enable Computer Use via update_agents.",
+          );
+        }
+        const uniqueIds = [...new Set(input.agentIds)];
+        let updated = 0;
+        let failed = 0;
+        const results: Array<{ agentId: string; status: "updated" | "failed"; error?: string }> =
+          [];
+        for (const agentId of uniqueIds) {
+          const existing = channels.bots.get(agentId);
+          if (!existing) {
+            failed += 1;
+            results.push({ agentId, status: "failed", error: `No bot ${agentId}.` });
+            continue;
+          }
+          const profile = channels.bots.profile(agentId);
+          const nextModelSelection =
+            input.model !== undefined && profile?.modelSelection
+              ? { ...profile.modelSelection, model: input.model }
+              : undefined;
+          const nextRuntimeMode =
+            input.access === "workspace" ? ("approval-required" as const) : undefined;
+          if (nextModelSelection !== undefined || nextRuntimeMode !== undefined) {
+            yield* channels
+              .placeProject(ProjectId.make(existing.projectId), {
+                ...(nextModelSelection !== undefined ? { modelSelection: nextModelSelection } : {}),
+                ...(nextRuntimeMode !== undefined ? { runtimeMode: nextRuntimeMode } : {}),
+              })
+              .pipe(Effect.mapError((error) => invalid(error.message)));
+          }
+          updated += 1;
+          results.push({ agentId, status: "updated" });
+        }
+        if (updated > 0) {
+          yield* PubSub.publish(channels.events, { type: "bots" });
+        }
+        return { updated, failed, results };
+      }),
+    ),
+
+    list_media_models: McpToolAccess.readsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const result = yield* channelsOpt.value.workflows
+          .action(channelsOpt.value.webhooks)({ _tag: "models", media: true })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (result._tag !== "models") {
+          return { models: [], accounts: [] };
+        }
+        const media = input.kind
+          ? result.media.filter((entry) => entry.kinds.includes(input.kind!))
+          : result.media;
+        return { models: media, accounts: result.accounts };
+      }),
+    ),
+
+    generate_image: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const modelsRes = yield* channelsOpt.value.workflows
+          .action(channelsOpt.value.webhooks)({ _tag: "models", media: true })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const imageModels =
+          modelsRes._tag === "models"
+            ? modelsRes.media.filter((entry) => entry.kinds.includes("image"))
+            : [];
+        if (imageModels.length === 0) {
+          return yield* invalid(
+            "No image generation provider is configured on this host. Connect an image media provider in Settings first.",
+          );
+        }
+        const chosen = input.model
+          ? imageModels.find((entry) => entry.id === input.model || entry.name === input.model)
+          : imageModels[0];
+        if (!chosen) {
+          return yield* invalid(`Unknown image model "${input.model}".`);
+        }
+        return yield* invalid(
+          `Image generation for ${chosen.name} (${chosen.provider}) requires a workflow media runner step or active provider subscription token.`,
+        );
+      }),
+    ),
+
+    generate_video: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const modelsRes = yield* channelsOpt.value.workflows
+          .action(channelsOpt.value.webhooks)({ _tag: "models", media: true })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const videoModels =
+          modelsRes._tag === "models"
+            ? modelsRes.media.filter((entry) => entry.kinds.includes("video"))
+            : [];
+        if (videoModels.length === 0) {
+          return yield* invalid(
+            "No video generation provider is configured on this host. Connect a video media provider in Settings first.",
+          );
+        }
+        const chosen = input.model
+          ? videoModels.find((entry) => entry.id === input.model || entry.name === input.model)
+          : videoModels[0];
+        if (!chosen) {
+          return yield* invalid(`Unknown video model "${input.model}".`);
+        }
+        return yield* invalid(
+          `Video generation for ${chosen.name} (${chosen.provider}) requires a workflow media runner step or active provider subscription token.`,
+        );
+      }),
+    ),
+
+    list_capture_sources: McpToolAccess.readsAsCaller(() =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        const windowsRes = yield* channels.computerUse.listWindows().pipe(
+          Effect.orElseSucceed(() => ({
+            apps: [] as string[],
+            frontmost: null as string | null,
+          })),
+        );
+        const devices = channels.clientComputer.snapshot().devices;
+        const displays = devices.flatMap((device) =>
+          (device.displays ?? []).map((display) => ({
+            id: `${device.id}:${display.id}`,
+            name: `Display ${display.id}`,
+            bounds: { x: 0, y: 0, width: display.width, height: display.height },
+            scaleFactor: display.scaleFactor ?? 1,
+            primary: Boolean(display.primary),
+          })),
+        );
+        return {
+          displays:
+            displays.length > 0
+              ? displays
+              : [
+                  {
+                    id: "primary",
+                    name: "Primary Display",
+                    bounds: { x: 0, y: 0, width: 0, height: 0 },
+                    scaleFactor: 1,
+                    primary: true,
+                  },
+                ],
+          windows: windowsRes.apps.map((app, index) => ({
+            id: `window:${index + 1}`,
+            name: app,
+            frontmost: app === windowsRes.frontmost,
+          })),
+        };
+      }),
+    ),
+
+    set_backdrop: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const threadId = scope.thread?.threadId;
+        if (
+          !threadId ||
+          scope.openbotChannel === true ||
+          isOpenBotWorkThreadId(threadId) ||
+          scope.client?.linked === true
+        ) {
+          return yield* invalid(
+            "set_backdrop is only allowed inside the bot's own main direct chat.",
+          );
+        }
+        const styledHtml = input.bubbles
+          ? `${input.html}\n<!-- openbot-backdrop-bubbles:${encodeUnknownJsonSync(input.bubbles)} -->`
+          : input.html;
+        const prepared = yield* channelsOpt.value.mailbox
+          .prepareImportedAttachments(
+            [],
+            [
+              {
+                name: `${input.title.replace(/[^a-zA-Z0-9_-]+/gu, "-").slice(0, 48) || "backdrop"}.html`,
+                mimeType: "text/html",
+                bytes: Buffer.from(styledHtml, "utf8"),
+              },
+            ],
+          )
+          .pipe(Effect.mapError((error) => invalid(String(error.cause ?? error))));
+        return {
+          status: "set" as const,
+          attachmentId: prepared[0]?.id ?? null,
+          title: input.title,
+        };
+      }),
+    ),
+
+    suggest_marketplace_app: McpToolAccess.readsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot is not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        const slug = input.app.trim().toLowerCase();
+        if (slug === "github") {
+          const gh = channels.github.snapshot();
+          return {
+            app: "github",
+            status: gh.connected ? "connected" : "suggested",
+            login: gh.login,
+            settingsPath: "/settings?tab=integrations",
+          };
+        }
+        if (slug === "bitwarden" || slug === "1password" || slug === "proton-pass") {
+          const vault = channels.vault.snapshot();
+          const connected =
+            slug === "bitwarden"
+              ? vault.bitwarden.connected
+              : slug === "1password"
+                ? Boolean(vault.onePassword?.connected)
+                : Boolean(vault.protonPass?.connected);
+          return {
+            app: slug,
+            status: connected ? "connected" : "suggested",
+            settingsPath: "/settings?tab=vault",
+          };
+        }
+        if (slug === "slack" || slug === "telegram" || slug === "discord" || slug === "whatsapp") {
+          const conns = channels.messaging
+            .snapshot()
+            .connections.filter(
+              (entry) =>
+                entry.platform === slug ||
+                (slug === "whatsapp" && entry.platform === "whatsapp-agent"),
+            );
+          return {
+            app: slug,
+            status: conns.some((c) => c.state === "connected") ? "connected" : "suggested",
+            connections: conns.length,
+            settingsPath: "/settings?tab=integrations",
+          };
+        }
+        const catalog = yield* channels.extensions
+          .listCatalog({ query: slug })
+          .pipe(Effect.orElseSucceed(() => ({ plugins: [], relayConnected: false })));
+        const match = catalog.plugins.find(
+          (p) => p.slug.toLowerCase() === slug || p.name.toLowerCase() === slug,
+        );
+        if (!match) {
+          return {
+            app: slug,
+            status: "not_found" as const,
+            apps: catalog.plugins.slice(0, 10).map((p) => p.slug),
+          };
+        }
+        return {
+          app: match.slug,
+          name: match.name,
+          status: match.installed ? ("connected" as const) : ("suggested" as const),
+          description: match.description,
+          settingsPath: "/settings?tab=integrations",
+        };
+      }),
+    ),
+
+    request_near_payment: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot NEAR wallet is not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        const agentId = scope.openbotBotId ?? "code";
+        const agentName = scope.openbotBotId
+          ? (channels.bots.get(scope.openbotBotId)?.name ?? agentId)
+          : agentId;
+        const threadId = scope.thread?.threadId ?? "direct";
+        const plan = yield* channels.extensions
+          .nearPaymentPrepare({
+            requestId: input.requestId,
+            agentId,
+            threadId,
+            domain: input.merchantDomain ?? "",
+            recipient: input.recipient,
+            asset: input.assetId,
+            amount: input.amount,
+            reason: input.reason,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (plan.kind === "ask") {
+          const askUi = deps?.askUi ?? channels.askUi;
+          const decision = yield* askUi
+            .requestInput({
+              kind: "ask_ui",
+              agentId,
+              agentName,
+              threadId: scope.thread?.threadId ?? null,
+              title: `Approve NEAR payment (${plan.amount} ${plan.symbol})`,
+              message: `Send ${plan.amount} ${plan.symbol} to ${input.recipient}\nReason: ${input.reason}`,
+              danger: true,
+              actions: [
+                { id: "approve", label: "Approve payment", style: "danger" },
+                { id: "deny", label: "Decline", style: "secondary" },
+              ],
+            })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          if (decision.status !== "answered" || decision.actionId !== "approve") {
+            channels.extensions.nearPaymentDrop(input.requestId);
+            return { status: "declined" as const, requestId: input.requestId };
+          }
+        }
+        return yield* channels.extensions
+          .nearPaymentPay(input.requestId)
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }),
+    ),
+
+    openbot_send_gmail_draft: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("Email center is not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        const snap = yield* channels.email
+          .snapshot()
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (!snap.enabled) {
+          return yield* invalid("Email center is disabled.");
+        }
+        const account = snap.overview.accounts.find((item) => item.id === input.accountId);
+        if (!account) {
+          return yield* invalid(`Email account "${input.accountId}" was not found.`);
+        }
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const callerId = scope.openbotBotId ?? "code";
+        const threadId = scope.thread?.threadId;
+        const autoSend = yield* channels.email.emailTools
+          .sendsWithoutAsking(callerId)
+          .pipe(Effect.orElseSucceed(() => false));
+        let subject = input.subject;
+        let text = input.text;
+        if (!autoSend) {
+          const confirmation = yield* channels.email
+            .requestSendConfirmation({
+              agentId: callerId,
+              accountId: input.accountId,
+              to: [...input.to],
+              cc: [...(input.cc ?? [])],
+              bcc: [...(input.bcc ?? [])],
+              subject: input.subject,
+              body: input.text,
+              html: null,
+              replyTo: null,
+              ...(threadId !== undefined ? { threadId } : {}),
+            })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          if (confirmation.decision === "cancel") {
+            return { sent: false, cancelled: true, accountId: input.accountId, uid: input.uid };
+          }
+          subject = confirmation.subject;
+          text = confirmation.body;
+        }
+        const result = yield* channels.email
+          .action({
+            _tag: "send",
+            accountId: input.accountId,
+            from: account.address,
+            to: [...input.to],
+            cc: [...(input.cc ?? [])],
+            ...(input.bcc !== undefined ? { bcc: [...input.bcc] } : {}),
+            subject,
+            text,
+            replyTo: null,
+            draft: { folderPath: input.folderPath, uid: input.uid },
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (result._tag !== "sent") {
+          return yield* invalid("Email draft could not be sent.");
+        }
+        return { sent: true, accountId: input.accountId, uid: input.uid };
       }),
     ),
   } satisfies McpToolAccess.Handlers<typeof OpenBotExtraToolkit.tools>;

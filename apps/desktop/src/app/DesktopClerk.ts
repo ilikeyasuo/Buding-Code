@@ -17,6 +17,7 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import { m } from "../i18n/messages.ts";
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { isOpenBotDeepLink, OPENBOT_PROTOCOL } from "../openbot/deepLinkRouter.ts";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink } from "@t3tools/shared/remote";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -196,6 +197,9 @@ export const make = Effect.gen(function* () {
   return DesktopClerk.of({
     configure: Effect.fn("desktop.clerk.configure")(function* (options) {
       const electronApp = yield* ElectronApp.ElectronApp;
+      if (environment.isPackaged) {
+        yield* electronApp.setAsDefaultProtocolClient(OPENBOT_PROTOCOL).pipe(Effect.ignore);
+      }
       const electronDialog = yield* ElectronDialog.ElectronDialog;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
@@ -319,7 +323,8 @@ export const make = Effect.gen(function* () {
           !value ||
           (promptLinkAppPath(value) === null &&
             readPairingAppLink(value) === null &&
-            !openBotMarketLink(value))
+            !openBotMarketLink(value) &&
+            !isOpenBotDeepLink(value))
         )
           return false;
         void runPromise(webLinks.receive(value));
@@ -355,9 +360,11 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
-        // Clerk handles its own app-scheme OAuth callbacks; never treat them as a channel switch.
-        const hasAppSchemeUrl = argv?.some((value) =>
-          value.toLowerCase().startsWith(appSchemePrefix),
+        // Clerk handles its own app-scheme OAuth callbacks; never treat them or openbot:// links as a channel switch.
+        const hasAppSchemeUrl = argv?.some(
+          (value) =>
+            value.toLowerCase().startsWith(appSchemePrefix) ||
+            value.toLowerCase().startsWith(`${OPENBOT_PROTOCOL}://`),
         );
         if (!hasAppSchemeUrl && promptChannelSwitch(additionalData)) return;
         void runPromise(

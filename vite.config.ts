@@ -361,6 +361,7 @@ export default defineConfig({
       "packages/openbot-vendor/apps/mobile/src/features/workflows/model/**",
       "packages/openbot-vendor/packages/**",
       "packages/openbot-vendor/dist/**",
+      "packages/openbot-vendor/resources/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
       ".alchemy",
@@ -405,6 +406,7 @@ export default defineConfig({
       "packages/openbot-vendor/apps/mobile/src/features/workflows/model/**",
       "packages/openbot-vendor/packages/**",
       "packages/openbot-vendor/dist/**",
+      "packages/openbot-vendor/resources/**",
       "dist",
       "dist-electron",
       "node_modules",

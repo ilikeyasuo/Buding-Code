@@ -4,12 +4,20 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   createTranscribedConversation,
+  dictatedBotReply,
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
+import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
+import type {
+  EnvironmentThreadShell,
+  EnvironmentThreadStructure,
+  ThreadStructure,
+} from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ModelSelection,
+  type OpenBotAgentExtrasSnapshot,
   type OpenBotGeminiLiveLine,
   type OpenBotGeminiLiveSession,
   type ProjectId,
@@ -31,7 +39,10 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { newMessageId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { chooseRecordingMicrophone } from "../../speech/browserMicrophones";
-import { followDictatedBotReply } from "../../speech/dictatedBotReply";
+import {
+  followDictatedBotReply,
+  resolveEffectiveReadAloudSettings,
+} from "../../speech/dictatedBotReply";
 import { readAloudController } from "../../speech/readAloud";
 import { requestMicrophone } from "../../speech/requestMicrophone";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
@@ -42,7 +53,11 @@ import { waitForThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
-import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -258,7 +273,12 @@ export function BotVoiceButton({
               close={close}
             />
           ) : mode?.kind == "gemini-live" ? (
-            <GeminiLiveCall environmentId={environmentId} agentId={mode.agentId} close={close} />
+            <GeminiLiveCall
+              environmentId={environmentId}
+              agentId={mode.agentId}
+              target={target}
+              close={close}
+            />
           ) : (
             <>
               {!settings.gptLive && standard}
@@ -320,11 +340,17 @@ function TranscribedCall({
   const environmentId = environmentOf(target);
   const scope = scopeOf(target);
   const settings = useClientSettings((value) => value.readAloud);
+  const extrasResult = useAtomValue(
+    serverEnvironment.openbotAgentExtras({ environmentId, input: {} }),
+  );
+  const serverReadReplies =
+    AsyncResult.getOrElse(extrasResult, () => null)?.voiceAudio.readRepliesAloud === true;
+  const effectiveSettings = resolveEffectiveReadAloudSettings(settings, serverReadReplies);
   const sendTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const online = useEnvironment(environmentId)?.connection.phase == "connected";
   const current = useStableCallback((): ConversationInput => ({
     scope,
-    settings,
+    settings: effectiveSettings,
     send: async (text) => {
       if ("thread" in target) {
         const messageId = newMessageId();
@@ -494,6 +520,259 @@ const GEMINI_ASK_TOOL = "ask_agent";
 const GEMINI_HEARD_LIMIT = 40;
 const GEMINI_HEARD_LINE_LIMIT = 4_000;
 const GEMINI_REQUEST_LIMIT = 20_000;
+const GEMINI_ANSWER_LIMIT = 4_000;
+const GEMINI_ASK_TIMEOUT_MS = 120_000;
+
+export type GeminiLiveAskOutcome =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly error: string };
+
+export interface GeminiLiveThreadBaseline {
+  readonly knownRunIds: ReadonlySet<string>;
+  readonly knownMessageIds: ReadonlySet<string>;
+  readonly onlyRunId?: string;
+}
+
+const GEMINI_EMPTY_BASELINE: GeminiLiveThreadBaseline = {
+  knownRunIds: new Set<string>(),
+  knownMessageIds: new Set<string>(),
+};
+
+function shellLatestRunId(
+  shell: Pick<EnvironmentThreadShell, "latestRun" | "runtime">,
+): string | null {
+  return shell.runtime?.activeRunId ?? shell.latestRun?.runId ?? null;
+}
+
+/**
+ * Inspects a bot thread projection against a pre-ask baseline and returns the final
+ * answer once the relayed Gemini Live turn reaches a terminal state.
+ */
+export function extractGeminiLiveThreadReply(
+  thread: Pick<ThreadStructure, "runs" | "messages" | "turnItems">,
+  baseline: GeminiLiveThreadBaseline,
+): GeminiLiveAskOutcome | null {
+  for (let index = thread.messages.length - 1; index >= 0; index -= 1) {
+    const message = thread.messages[index];
+    if (!message || message.role !== "user" || baseline.knownMessageIds.has(message.id)) {
+      continue;
+    }
+    if (baseline.onlyRunId !== undefined && message.runId !== baseline.onlyRunId) {
+      continue;
+    }
+    const result = dictatedBotReply(thread, message.id);
+    if (!result) continue;
+    const text = result.answer?.text.trim() ?? "";
+    if (text.length > 0) return { ok: true, text };
+    return {
+      ok: false,
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- Model-facing tool error sent to Gemini Live API.
+      error: "The agent did not finish an answer.",
+    };
+  }
+
+  for (let index = thread.runs.length - 1; index >= 0; index -= 1) {
+    const initialRun = thread.runs[index];
+    if (!initialRun || baseline.knownRunIds.has(initialRun.id)) continue;
+    if (baseline.onlyRunId !== undefined && initialRun.id !== baseline.onlyRunId) continue;
+    let run = initialRun;
+    for (const candidate of thread.runs) {
+      if (
+        candidate.restartContinuationOfRunId == run.id ||
+        candidate.usageLimitContinuationOfRunId == run.id
+      ) {
+        run = candidate;
+      }
+    }
+    if (run.status === "completed") {
+      const item = thread.turnItems.findLast(
+        (entry) =>
+          entry.type === "assistant_message" &&
+          entry.runId === run.id &&
+          !entry.streaming &&
+          entry.delivery !== "async" &&
+          entry.phase !== "commentary" &&
+          entry.phase !== "partial_answer",
+      );
+      const answer =
+        item?.type === "assistant_message"
+          ? thread.messages.findLast(
+              (message) =>
+                message.id === item.messageId && !message.streaming && message.text.trim(),
+            )
+          : null;
+      const text = answer?.text.trim() ?? "";
+      if (text.length > 0) return { ok: true, text };
+      return {
+        ok: false,
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Model-facing tool error sent to Gemini Live API.
+        error: "The agent did not finish an answer.",
+      };
+    }
+    if (
+      run.status === "failed" ||
+      run.status === "interrupted" ||
+      run.status === "cancelled" ||
+      run.status === "rolled_back"
+    ) {
+      return {
+        ok: false,
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Model-facing tool error sent to Gemini Live API.
+        error: "The agent did not finish an answer.",
+      };
+    }
+  }
+
+  return null;
+}
+
+function captureThreadBaseline(ref: ScopedThreadRef): GeminiLiveThreadBaseline | null {
+  const detail = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref));
+  if (!detail) return null;
+  return {
+    knownRunIds: new Set(detail.projection.runs.map((run) => run.id)),
+    knownMessageIds: new Set(detail.projection.messages.map((message) => message.id)),
+  };
+}
+
+export function extractGeminiLiveRecentToolResult(
+  snapshot: Pick<OpenBotAgentExtrasSnapshot, "geminiLive">,
+  sessionId: string,
+  callId: string,
+  fallbackError: string,
+): GeminiLiveAskOutcome | null {
+  const matched = snapshot.geminiLive.recentToolResults?.findLast(
+    (entry) => entry.sessionId === sessionId && entry.callId === callId,
+  );
+  if (!matched) return null;
+  if (matched.ok) {
+    return { ok: true, text: matched.result ?? "" };
+  }
+  return {
+    ok: false,
+    error: matched.error && matched.error.length > 0 ? matched.error : fallbackError,
+  };
+}
+
+function waitForGeminiLiveAgentReply(options: {
+  readonly environmentId: EnvironmentId;
+  readonly sessionId: string;
+  readonly callId: string;
+  readonly botProjectId: ProjectId | null;
+  readonly initialRefs: ReadonlyArray<ScopedThreadRef>;
+  readonly baselines: ReadonlyMap<string, GeminiLiveThreadBaseline>;
+  readonly existingShellRunIds: ReadonlyMap<string, string | null>;
+  readonly signal: AbortSignal;
+  readonly disconnectedMessage: string;
+}): Promise<GeminiLiveAskOutcome> {
+  const {
+    environmentId,
+    sessionId,
+    callId,
+    botProjectId,
+    initialRefs,
+    baselines,
+    existingShellRunIds,
+    signal,
+    disconnectedMessage,
+  } = options;
+  if (signal.aborted) {
+    return Promise.resolve({ ok: false, error: disconnectedMessage });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const unsubscribes: Array<() => void> = [];
+    const watchedThreads = new Set<string>();
+
+    const finish = (outcome: GeminiLiveAskOutcome) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      for (const unsubscribe of unsubscribes) unsubscribe();
+      unsubscribes.length = 0;
+      resolve(outcome);
+    };
+
+    const onAbort = () => finish({ ok: false, error: disconnectedMessage });
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    const extrasAtom = serverEnvironment.openbotAgentExtras({ environmentId, input: {} });
+    const checkExtras = (result: AsyncResult.AsyncResult<OpenBotAgentExtrasSnapshot, unknown>) => {
+      if (settled || !AsyncResult.isSuccess(result)) return;
+      const direct = extractGeminiLiveRecentToolResult(
+        result.value,
+        sessionId,
+        callId,
+        disconnectedMessage,
+      );
+      if (direct) {
+        finish(direct);
+        return;
+      }
+      if (result.value.geminiLive.activeSessionId !== sessionId) {
+        finish({ ok: false, error: disconnectedMessage });
+      }
+    };
+    unsubscribes.push(appAtomRegistry.subscribe(extrasAtom, checkExtras));
+    checkExtras(appAtomRegistry.get(extrasAtom));
+    if (settled) return;
+
+    const watchThread = (ref: ScopedThreadRef, baseline: GeminiLiveThreadBaseline) => {
+      const key = scopedThreadKey(ref);
+      if (settled || watchedThreads.has(key)) return;
+      watchedThreads.add(key);
+      const atom = environmentThreadDetails.quietThreadAtom(ref);
+      const checkDetail = (detail: EnvironmentThreadStructure | null) => {
+        if (settled || !detail) return;
+        const reply = extractGeminiLiveThreadReply(detail.projection, baseline);
+        if (reply) finish(reply);
+      };
+      unsubscribes.push(appAtomRegistry.subscribe(atom, checkDetail));
+      checkDetail(appAtomRegistry.get(atom));
+    };
+
+    for (const ref of initialRefs) {
+      const baseline = baselines.get(scopedThreadKey(ref));
+      if (!baseline) continue;
+      watchThread(ref, baseline);
+      if (settled) return;
+    }
+
+    if (botProjectId !== null) {
+      const shellsAtom = environmentThreadShells.visibleThreadShellsAtom;
+      const syncBotThreads = (shells: ReadonlyArray<EnvironmentThreadShell>) => {
+        if (settled) return;
+        for (const shell of shells) {
+          if (shell.environmentId !== environmentId || shell.projectId !== botProjectId) continue;
+          const ref: ScopedThreadRef = { environmentId, threadId: shell.id };
+          const key = scopedThreadKey(ref);
+          if (!existingShellRunIds.has(key)) {
+            watchThread(ref, GEMINI_EMPTY_BASELINE);
+            if (settled) return;
+            continue;
+          }
+          const loadedBaseline = baselines.get(key);
+          if (loadedBaseline) {
+            watchThread(ref, loadedBaseline);
+            if (settled) return;
+            continue;
+          }
+          const currentRunId = shellLatestRunId(shell);
+          if (currentRunId !== null && currentRunId !== existingShellRunIds.get(key)) {
+            watchThread(ref, {
+              knownRunIds: GEMINI_EMPTY_BASELINE.knownRunIds,
+              knownMessageIds: GEMINI_EMPTY_BASELINE.knownMessageIds,
+              onlyRunId: currentRunId,
+            });
+            if (settled) return;
+          }
+        }
+      };
+      unsubscribes.push(appAtomRegistry.subscribe(shellsAtom, syncBotThreads));
+      syncBotThreads(appAtomRegistry.get(shellsAtom));
+    }
+  });
+}
 
 const GeminiTranscription = Schema.Struct({
   text: Schema.optionalKey(Schema.String),
@@ -575,17 +854,22 @@ interface GeminiCallState {
   readonly error: string | null;
 }
 
-function createGeminiLiveVoiceCall(hooks: {
+export function createGeminiLiveVoiceCall(hooks: {
   readonly startSession: () => Promise<OpenBotGeminiLiveSession>;
   readonly stopSession: (sessionId: string) => Promise<void>;
-  readonly askSession: (input: {
-    readonly sessionId: string;
-    readonly callId: string;
-    readonly request: string;
-    readonly heard: ReadonlyArray<OpenBotGeminiLiveLine>;
-  }) => Promise<void>;
+  readonly askSession: (
+    input: {
+      readonly sessionId: string;
+      readonly callId: string;
+      readonly request: string;
+      readonly heard: ReadonlyArray<OpenBotGeminiLiveLine>;
+    },
+    signal: AbortSignal,
+  ) => Promise<GeminiLiveAskOutcome>;
   readonly disconnectedMessage: () => string;
   readonly startFailedMessage: () => string;
+  readonly askTimeoutMs?: number;
+  readonly openMicrophone?: (signal: AbortSignal) => Promise<MediaStream>;
 }) {
   const listeners = new Set<() => void>();
   let state: GeminiCallState = {
@@ -615,9 +899,47 @@ function createGeminiLiveVoiceCall(hooks: {
   let playAt = 0;
   let turnDone = true;
   let silenced = false;
+  const asking = new Set<string>();
+  const pendingAsks = new Map<string, AbortController>();
+  const askTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const heldResponses: Array<Record<string, unknown>> = [];
   let heard: OpenBotGeminiLiveLine[] = [];
   let userLine = "";
   let assistantLine = "";
+
+  const settledPhase = (): GeminiCallState["phase"] => (asking.size > 0 ? "thinking" : "listening");
+
+  const sendToolResponse = (response: Record<string, unknown>) => {
+    if (ready && socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ toolResponse: { functionResponses: [response] } }));
+    } else {
+      heldResponses.push(response);
+    }
+  };
+
+  const flushHeldResponses = () => {
+    if (!ready || socket?.readyState !== WebSocket.OPEN || heldResponses.length === 0) return;
+    const batch = heldResponses.splice(0);
+    socket.send(JSON.stringify({ toolResponse: { functionResponses: batch } }));
+  };
+
+  const clearPendingAsks = (respondError: string | null) => {
+    for (const timer of askTimers.values()) clearTimeout(timer);
+    askTimers.clear();
+    const pendingCallIds = [...asking];
+    asking.clear();
+    for (const askController of pendingAsks.values()) askController.abort();
+    pendingAsks.clear();
+    if (respondError !== null) {
+      for (const callId of pendingCallIds) {
+        sendToolResponse({
+          id: callId,
+          name: GEMINI_ASK_TOOL,
+          response: { error: respondError },
+        });
+      }
+    }
+  };
 
   const isAudioAllowed = () => !state.muted && (!state.pushToTalk || state.held);
 
@@ -671,7 +993,7 @@ function createGeminiLiveVoiceCall(hooks: {
     source.onended = () => {
       playing.delete(source);
       if (playing.size === 0 && turnDone && state.phase == "speaking") {
-        set({ phase: "listening" });
+        set({ phase: settledPhase() });
       }
     };
     if (state.phase != "speaking") set({ phase: "speaking" });
@@ -680,6 +1002,8 @@ function createGeminiLiveVoiceCall(hooks: {
   const end = (error: string | null = null) => {
     controller?.abort();
     controller = undefined;
+    clearPendingAsks(null);
+    heldResponses.length = 0;
     const activeSessionId = sessionId;
     sessionId = null;
     if (activeSessionId) {
@@ -710,6 +1034,7 @@ function createGeminiLiveVoiceCall(hooks: {
   const interrupt = () => {
     if (state.phase != "speaking" && state.phase != "thinking") return;
     stopPlayback();
+    clearPendingAsks("Interrupted by the user.");
     silenced = !turnDone;
     assistantLine = "";
     set({ phase: "listening" });
@@ -747,9 +1072,14 @@ function createGeminiLiveVoiceCall(hooks: {
     const { signal } = controller;
     set({ phase: "starting", error: null, caption: "" });
     try {
-      const selected = await chooseRecordingMicrophone();
-      if (signal.aborted) return;
-      const capture = await requestMicrophone(selected, signal, true);
+      const capture = hooks.openMicrophone
+        ? await hooks.openMicrophone(signal)
+        : await (async () => {
+            const selected = await chooseRecordingMicrophone();
+            if (signal.aborted) return null;
+            return requestMicrophone(selected, signal, true);
+          })();
+      if (!capture) return;
       if (signal.aborted) {
         capture.getTracks().forEach((track) => track.stop());
         return;
@@ -793,60 +1123,85 @@ function createGeminiLiveVoiceCall(hooks: {
         if (!decoded) return;
         if (decoded.setupComplete !== undefined) {
           ready = true;
+          flushHeldResponses();
           startCapture();
-          if (state.phase == "starting") set({ phase: "listening" });
+          if (state.phase == "starting") set({ phase: settledPhase() });
         }
         if (decoded.toolCall?.functionCalls && sessionId) {
           const activeId = sessionId;
+          const timeoutMs = hooks.askTimeoutMs ?? GEMINI_ASK_TIMEOUT_MS;
           for (const call of decoded.toolCall.functionCalls) {
             if (!call.id) continue;
+            const callId = call.id;
             const request = call.args?.request;
             if (call.name !== GEMINI_ASK_TOOL || typeof request !== "string") {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(
-                  JSON.stringify({
-                    toolResponse: {
-                      functionResponses: [
-                        {
-                          id: call.id,
-                          name: call.name ?? GEMINI_ASK_TOOL,
-                          // oxlint-disable-next-line t3code/no-untranslated-copy -- Model-facing tool error sent to Gemini Live API.
-                          response: { error: "Only ask_agent is available." },
-                        },
-                      ],
-                    },
-                  }),
-                );
-              }
+              sendToolResponse({
+                id: callId,
+                name: call.name ?? GEMINI_ASK_TOOL,
+                // oxlint-disable-next-line t3code/no-untranslated-copy -- Model-facing tool error sent to Gemini Live API.
+                response: { error: "Only ask_agent is available." },
+              });
               continue;
             }
+            if (asking.has(callId)) continue;
             flushHeard();
             const lines = heard;
             heard = [];
+            asking.add(callId);
             if (state.phase != "speaking") set({ phase: "thinking" });
+
+            const askController = new AbortController();
+            pendingAsks.set(callId, askController);
+            const settleAsk = (outcome: GeminiLiveAskOutcome) => {
+              const timer = askTimers.get(callId);
+              if (timer !== undefined) {
+                clearTimeout(timer);
+                askTimers.delete(callId);
+              }
+              pendingAsks.delete(callId);
+              if (!asking.delete(callId) || signal.aborted || socket !== ws) return;
+              sendToolResponse({
+                id: callId,
+                name: GEMINI_ASK_TOOL,
+                response: outcome.ok
+                  ? {
+                      result: outcome.text.slice(0, GEMINI_ANSWER_LIMIT),
+                      scheduling: "WHEN_IDLE",
+                    }
+                  : { error: outcome.error },
+              });
+              if (asking.size === 0 && state.phase == "thinking") {
+                set({ phase: "listening" });
+              }
+            };
+            const timer = setTimeout(() => {
+              askController.abort();
+              settleAsk({
+                ok: false,
+                // oxlint-disable-next-line t3code/no-untranslated-copy -- Model-facing tool timeout sent to Gemini Live API.
+                error: "The agent timed out before answering.",
+              });
+            }, timeoutMs);
+            askTimers.set(callId, timer);
+
             void hooks
-              .askSession({
-                sessionId: activeId,
-                callId: call.id,
-                request: request.slice(0, GEMINI_REQUEST_LIMIT),
-                heard: lines,
-              })
-              .catch(() => {
-                if (ws.readyState === WebSocket.OPEN) {
-                  ws.send(
-                    JSON.stringify({
-                      toolResponse: {
-                        functionResponses: [
-                          {
-                            id: call.id,
-                            name: GEMINI_ASK_TOOL,
-                            response: { error: hooks.disconnectedMessage() },
-                          },
-                        ],
-                      },
-                    }),
-                  );
-                }
+              .askSession(
+                {
+                  sessionId: activeId,
+                  callId,
+                  request: request.slice(0, GEMINI_REQUEST_LIMIT),
+                  heard: lines,
+                },
+                askController.signal,
+              )
+              .then(settleAsk, (error: unknown) => {
+                settleAsk({
+                  ok: false,
+                  error:
+                    error instanceof Error && error.message
+                      ? error.message
+                      : hooks.disconnectedMessage(),
+                });
               });
           }
         }
@@ -855,7 +1210,7 @@ function createGeminiLiveVoiceCall(hooks: {
           if (content.interrupted === true) {
             stopPlayback();
             silenced = false;
-            if (state.phase == "speaking") set({ phase: "listening" });
+            if (state.phase == "speaking") set({ phase: settledPhase() });
           }
           const heardText = content.inputTranscription?.text;
           if (heardText) {
@@ -879,7 +1234,7 @@ function createGeminiLiveVoiceCall(hooks: {
             flushHeard();
             silenced = false;
             turnDone = true;
-            if (playing.size === 0 && state.phase == "speaking") set({ phase: "listening" });
+            if (playing.size === 0 && state.phase == "speaking") set({ phase: settledPhase() });
           }
         }
       });
@@ -930,14 +1285,17 @@ function createGeminiLiveVoiceCall(hooks: {
 function GeminiLiveCall({
   environmentId,
   agentId,
+  target,
   close,
 }: {
   readonly environmentId: EnvironmentId;
   readonly agentId: string;
+  readonly target: Target;
   readonly close: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const openBotEnvironments = useOpenBotEnvironments();
   const runExtrasAction = useAtomCommand(serverEnvironment.openbotAgentExtrasAction, {
     reportFailure: false,
   });
@@ -961,13 +1319,53 @@ function GeminiLiveCall({
       input: { _tag: "geminiLiveSessionStop", sessionId },
     });
   });
+  const disconnectedMessage = useStableCallback(() => gt`Gemini Live voice disconnected.`);
+  const startFailedMessage = useStableCallback(() => gt`Could not start Gemini Live voice.`);
   const askSession = useStableCallback(
-    async (input: {
-      readonly sessionId: string;
-      readonly callId: string;
-      readonly request: string;
-      readonly heard: ReadonlyArray<OpenBotGeminiLiveLine>;
-    }) => {
+    async (
+      input: {
+        readonly sessionId: string;
+        readonly callId: string;
+        readonly request: string;
+        readonly heard: ReadonlyArray<OpenBotGeminiLiveLine>;
+      },
+      signal: AbortSignal,
+    ): Promise<GeminiLiveAskOutcome> => {
+      const env = openBotEnvironments.find((entry) => entry.environmentId === environmentId);
+      const bots = env && AsyncResult.isSuccess(env.bots) ? env.bots.value.bots : [];
+      const bot = bots.find((candidate) => candidate.id === agentId);
+      const botProjectId = bot?.projectId ?? ("thread" in target ? target.projectId : null);
+      const initialRefs: ScopedThreadRef[] = [];
+      const seenKeys = new Set<string>();
+      const addRef = (ref: ScopedThreadRef) => {
+        const key = scopedThreadKey(ref);
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        initialRefs.push(ref);
+      };
+      const shells = appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom);
+      const existingShellRunIds = new Map<string, string | null>();
+      if (botProjectId !== null) {
+        for (const shell of shells) {
+          if (shell.environmentId !== environmentId || shell.projectId !== botProjectId) continue;
+          existingShellRunIds.set(
+            scopedThreadKey({ environmentId, threadId: shell.id }),
+            shellLatestRunId(shell),
+          );
+        }
+      }
+      if ("thread" in target) addRef(target.thread);
+      if (bot) {
+        for (const dm of openBotDirectThreads(shells)(environmentId, bot)) {
+          addRef({ environmentId, threadId: dm.id });
+        }
+      }
+      const baselines = new Map<string, GeminiLiveThreadBaseline>();
+      for (const ref of initialRefs) {
+        const baseline = captureThreadBaseline(ref);
+        if (baseline) baselines.set(scopedThreadKey(ref), baseline);
+      }
+
       const result = await runExtrasAction({
         environmentId,
         input: {
@@ -980,12 +1378,37 @@ function GeminiLiveCall({
       });
       if (result._tag == "Failure") {
         const error = squashAtomCommandFailure(result);
-        throw new Error(thrownErrorMessage(error, m) ?? gt`Gemini Live voice disconnected.`);
+        return {
+          ok: false,
+          error: thrownErrorMessage(error, m) ?? disconnectedMessage(),
+        };
       }
+      if (result.value._tag === "snapshot") {
+        const direct = extractGeminiLiveRecentToolResult(
+          result.value.snapshot,
+          input.sessionId,
+          input.callId,
+          disconnectedMessage(),
+        );
+        if (direct) return direct;
+        if (result.value.snapshot.geminiLive.activeSessionId !== input.sessionId) {
+          return { ok: false, error: disconnectedMessage() };
+        }
+      }
+
+      return waitForGeminiLiveAgentReply({
+        environmentId,
+        sessionId: input.sessionId,
+        callId: input.callId,
+        botProjectId,
+        initialRefs,
+        baselines,
+        existingShellRunIds,
+        signal,
+        disconnectedMessage: disconnectedMessage(),
+      });
     },
   );
-  const disconnectedMessage = useStableCallback(() => gt`Gemini Live voice disconnected.`);
-  const startFailedMessage = useStableCallback(() => gt`Could not start Gemini Live voice.`);
   const [call] = useState(() =>
     createGeminiLiveVoiceCall({
       startSession,

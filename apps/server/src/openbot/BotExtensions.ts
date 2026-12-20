@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
+import * as NodeURL from "node:url";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -61,6 +62,7 @@ import {
   PluginCatalogService,
   catalogPluginServersOf,
   decodePluginCatalog,
+  loadCatalogPluginServers,
   parsePluginUrl,
   pluginsForHost,
   withBundledPlugins,
@@ -1157,10 +1159,14 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       : crypto.getRandomValues(new Uint8Array(32));
     yield* secrets.set(NEAR_STORE_CIPHER_KEY_SECRET, nearCipherKey).pipe(Effect.ignore);
   }
+  let lastOpenedNearSigningUrl: string | null = null;
   const nearWalletStore = new NearWalletStore(nearWalletStoreFile, routineCipher(nearCipherKey));
   const nearOwnerSigning = new NearOwnerSigning({
     pageOrigin: nearPasskeyPageOrigin(relayUrl ?? NEAR_PASSKEY_WALLET_ORIGIN),
-    openExternal: async () => {},
+    openExternal: async (url) => {
+      lastOpenedNearSigningUrl = url;
+      changed();
+    },
     loopback: false,
   });
   const nearIntentsGateway = createNearIntentsGateway({
@@ -1196,14 +1202,52 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     signing: nearOwnerSigning,
     gateway: nearIntentsGateway,
   });
+  const unsubscribeNearWallet = nearWalletService.onChanged(() => {
+    changed();
+  });
   yield* nearWalletService.load();
 
   // ── Vendored Plugin Catalog Service ───────────────────────────────────────
+  const vendorPluginCatalogDir = yield* Effect.try({
+    try: () => {
+      const vendorEntry = NodeURL.fileURLToPath(import.meta.resolve("@t3tools/openbot-vendor"));
+      return path.resolve(path.dirname(vendorEntry), "..", "resources", "plugin-catalog");
+    },
+    catch: () => null,
+  }).pipe(Effect.orElseSucceed(() => null));
+  const bundledCatalogServers = vendorPluginCatalogDir
+    ? yield* loadCatalogPluginServers(vendorPluginCatalogDir).pipe(
+        Effect.orElseSucceed(() => [] as AnalyticsCatalogPluginServer[]),
+      )
+    : [];
+  const bundledCatalogEntries: OpenBotCatalogPlugin[] = [];
+  if (vendorPluginCatalogDir) {
+    const catalogJsonPath = path.join(vendorPluginCatalogDir, "catalog.json");
+    if (yield* fs.exists(catalogJsonPath).pipe(Effect.orElseSucceed(() => false))) {
+      const raw = yield* fs.readFileString(catalogJsonPath).pipe(Effect.orElseSucceed(() => ""));
+      if (raw) {
+        const decoded = yield* Effect.try({
+          try: () => decodePluginCatalog(parseJsonUnknown(raw)),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (decoded) {
+          const bundledSlugs = new Set(bundledCatalogServers.map((server) => server.slug));
+          const hostCatalog = pluginsForHost(decoded.plugins, bundledSlugs, true);
+          for (const item of hostCatalog) {
+            bundledCatalogEntries.push(catalogPluginToOpenBotCatalogPlugin(item));
+          }
+        }
+      }
+    }
+  }
   const pluginCatalogService = new PluginCatalogService({
-    bundled: [],
+    bundled: bundledCatalogServers,
     resolveApiUrl: (catalogPath) =>
       relayUrl ? `${relayUrl}${catalogPath}` : `https://openbot.run${catalogPath}`,
   });
+  if (relayUrl) {
+    yield* Effect.forkScoped(pluginCatalogService.refreshLoop().pipe(Effect.ignore));
+  }
 
   // ── Vendored Remote Desktop Runtime & Manager ─────────────────────────────
   const EMBEDDED_RUNTIME_BASE_URL =
@@ -1579,15 +1623,50 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
             session.serverId,
             remoteDesktopManager.list().length === 1 &&
               sunshineMoonlightRuntime?.canSwitchToSoftwareEncoder() === true,
-          ) + remoteDesktopKeyboardScript(),
+          ) +
+            remoteDesktopKeyboardScript() +
+            remoteDesktopPasteScript(runtimePlatform),
         );
         return;
       }
 
       if (upstreamPath === "/openbot-paste" && req.method === "POST") {
-        req.resume();
-        res.writeHead(204, { "Cache-Control": "no-store" });
-        res.end();
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const maxPasteBytes = 64 * 1024;
+        req.on("data", (chunk: Buffer | string) => {
+          const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+          total += buf.byteLength;
+          if (total <= maxPasteBytes) chunks.push(buf);
+        });
+        req.once("end", () => {
+          if (total > maxPasteBytes) {
+            sendPlain(res, 413, "Paste payload too large.");
+            return;
+          }
+          const raw = Buffer.concat(chunks).toString("utf8").trim();
+          if (raw.length > 0) {
+            let text = raw;
+            try {
+              const parsed = parseJsonUnknown(raw) as { text?: unknown };
+              if (typeof parsed?.text === "string") text = parsed.text;
+            } catch {
+              // Accept raw plain-text paste payloads directly.
+            }
+            if (text.length > 0 && runtimePlatform === "darwin") {
+              const pbcopy = NodeChildProcess.spawn("pbcopy", [], {
+                stdio: ["pipe", "ignore", "ignore"],
+              });
+              pbcopy.on("error", () => {});
+              pbcopy.stdin?.end(text, "utf8");
+            }
+          }
+          res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+          });
+          res.end(encodeJsonUnknown({ ok: true, bytes: total }));
+        });
         return;
       }
 
@@ -1770,7 +1849,11 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       platform: runtimePlatform,
       credentials: { username: "openbot", password: Hex.encode(nearCipherKey.subarray(0, 16)) },
       getDisplays: () => remoteDesktopDisplays,
-      getIceServers: () => Effect.succeed([]),
+      getIceServers: () =>
+        Effect.succeed([
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" },
+        ]),
       onDiagnostic: (source, text) => {
         if (runtimePlatform === "darwin" && sunshineMoonlightRuntime?.screenCaptureDenied()) {
           if (remoteDesktopLastError !== MACOS_SCREEN_RECORDING_ERROR) {
@@ -1944,8 +2027,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const nearWalletSnapshot = (): OpenBotNearWalletSnapshot => {
     const serviceStatus = nearWalletService.status();
     const signingPage = nearWalletService.signingPage("web");
+    const serviceConnected = serviceStatus.state === "ready" || serviceStatus.state === "frozen";
     return {
-      connected: nearWallet.connected,
+      connected: nearWallet.connected || serviceConnected,
       network: nearWallet.network,
       accountId: nearWallet.accountId ?? serviceStatus.account?.accountId ?? null,
       publicKey: nearWallet.publicKey,
@@ -1954,10 +2038,31 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       pendingRequests: nearWallet.pendingRequests.map((entry) => ({ ...entry })),
       intentsState: serviceStatus.state,
       dailyBudgetUsd: serviceStatus.account?.dailyBudgetUsd ?? nearWallet.dailyBudgetUsd,
+      spentTodayUsd: serviceStatus.account?.spentTodayUsd ?? null,
+      ownerApproval: serviceStatus.account?.ownerApproval ?? true,
+      frozen: serviceStatus.state === "frozen",
+      grantExpiresAt: serviceStatus.account?.grantExpiresAt ?? null,
+      policyChangeAvailableAt: serviceStatus.account?.policyChangeAvailableAt ?? null,
+      allAgents: serviceStatus.allAgents,
+      agentIds: [...serviceStatus.agentIds],
+      balances: [...serviceStatus.balances],
+      depositAssets: [...serviceStatus.depositAssets],
+      rules: [...serviceStatus.rules],
+      payments: [...serviceStatus.payments],
+      signing: serviceStatus.signing
+        ? {
+            action: serviceStatus.signing.action,
+            ...(serviceStatus.signing.requestId
+              ? { requestId: serviceStatus.signing.requestId }
+              : {}),
+          }
+        : null,
       ownerBackupState: serviceStatus.ownerBackup?.state ?? null,
-      signingPageUrl: signingPage?.url ?? null,
+      ownerBackupCheckedAt: serviceStatus.ownerBackup?.checkedAt ?? null,
+      signingPageUrl: signingPage?.url ?? (serviceStatus.signing ? lastOpenedNearSigningUrl : null),
       signingNonce: signingPage?.nonce ?? null,
       lastTxHash: nearWallet.lastTxHash,
+      error: serviceStatus.error ?? null,
     };
   };
 
@@ -2213,7 +2318,27 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       }
     }
 
-    const merged = withBundledPlugins(remoteEntries, localInstalled);
+    const bundledWithInstalled = bundledCatalogEntries.map((entry) => {
+      const existing = localBySlug.get(entry.slug);
+      return existing
+        ? {
+            ...entry,
+            id: existing.id,
+            enabled: existing.enabled,
+            installed: true,
+            installedAt: existing.installedAt,
+            ...(existing.syncedMcpServers ? { syncedMcpServers: existing.syncedMcpServers } : {}),
+          }
+        : entry;
+    });
+    const combinedCatalog = [...remoteEntries];
+    const seenCatalogSlugs = new Set(remoteEntries.map((entry) => entry.slug));
+    for (const bundled of bundledWithInstalled) {
+      if (seenCatalogSlugs.has(bundled.slug)) continue;
+      seenCatalogSlugs.add(bundled.slug);
+      combinedCatalog.push(bundled);
+    }
+    const merged = withBundledPlugins(combinedCatalog, localInstalled);
 
     const q = input?.query?.trim().toLowerCase() ?? "";
     const cat = input?.category?.trim().toLowerCase() ?? "";
@@ -2521,11 +2646,22 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     changed();
   });
 
+  const siteVisibility = (rawSlug: string): OpenBotHostedSiteVisibility | null => {
+    const normalized = rawSlug.trim().toLowerCase();
+    const site = sites.find((entry) => entry.slug === normalized);
+    return site ? site.visibility : null;
+  };
+
   const readSiteFile = Effect.fn("OpenBot.extensionsReadSiteFile")(function* (
     rawSlug: string,
     filePath?: string,
+    accessOptions?: { readonly authenticated?: boolean },
   ): Effect.fn.Return<ReadSiteFileResult, OpenBotChannelError> {
     const resolved = yield* resolveSafeSiteFile(rawSlug, filePath);
+    const site = sites.find((entry) => entry.slug === resolved.slug);
+    if (site?.visibility === "private" && accessOptions?.authenticated !== true) {
+      return yield* refused(`Hosted site "${resolved.slug}" is private.`);
+    }
     const exists = yield* fs.exists(resolved.targetPath).pipe(Effect.orElseSucceed(() => false));
     if (!exists) {
       return yield* notFound(
@@ -3034,19 +3170,109 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     return nearWalletSnapshot();
   });
 
-  const nearWalletBackupInternal = Effect.fn("OpenBot.extensionsNearWalletBackup")(() =>
-    Effect.sync(() => {
-      const status = nearWalletService.status();
-      const backupState = status.ownerBackup?.state ?? null;
-      changed();
+  const nearWalletBackupInternal = Effect.fn("OpenBot.extensionsNearWalletBackup")(function* () {
+    const before = nearWalletService.status();
+    if (before.state === "signed-out" || before.state === "no-wallet") {
       return {
         ok: true as const,
-        message: backupState
-          ? `NEAR passkey backup state: ${backupState}.`
-          : "NEAR passkey backup not registered yet.",
+        message: "NEAR passkey backup not registered yet.",
       };
-    }),
-  );
+    }
+    yield* nearWalletService.checkBackup();
+    const after = nearWalletService.status();
+    const backupState = after.ownerBackup?.state ?? null;
+    changed();
+    return {
+      ok: true as const,
+      message: backupState
+        ? `NEAR passkey backup verified: ${backupState}.`
+        : "NEAR passkey backup verification completed.",
+    };
+  });
+
+  const mapNearError = (error: unknown) =>
+    refused(error instanceof Error ? error.message : "NEAR wallet operation failed.");
+
+  const nearWalletRefresh = () =>
+    nearWalletService.refresh().pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletSetBudget = (dailyBudgetUsd: string) =>
+    nearWalletService.setBudget(dailyBudgetUsd).pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletSetAgents = (input: {
+    readonly allAgents: boolean;
+    readonly agentIds: readonly string[];
+  }) =>
+    nearWalletService.setAgents({ allAgents: input.allAgents, agentIds: [...input.agentIds] }).pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletRenewGrant = () =>
+    nearWalletService.renewGrant().pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletFreeze = () =>
+    nearWalletService.freeze().pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletUnfreeze = () =>
+    nearWalletService.unfreeze().pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletDeposit = (assetId: string) =>
+    nearWalletService.deposit({ assetId }).pipe(Effect.mapError(mapNearError));
+  const nearWalletSaveRule = (input: {
+    readonly domain: string;
+    readonly recipients: readonly string[];
+    readonly dailyUsd: 5 | 10 | 25 | 50 | 100;
+  }) =>
+    nearWalletService
+      .saveRule({
+        domain: input.domain,
+        recipients: [...input.recipients],
+        dailyUsd: input.dailyUsd,
+      })
+      .pipe(
+        Effect.mapError(mapNearError),
+        Effect.map(() => nearWalletSnapshot()),
+      );
+  const nearWalletRemoveRule = (domain: string) =>
+    nearWalletService.removeRule(domain).pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletAllowPayment = (input: {
+    readonly requestId: string;
+    readonly dailyUsd: 5 | 10 | 25 | 50 | 100;
+  }) =>
+    nearWalletService.allowPayment(input).pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletOpenSigning = () =>
+    nearWalletService.openSigning().pipe(
+      Effect.mapError(mapNearError),
+      Effect.map(() => nearWalletSnapshot()),
+    );
+  const nearWalletCancelSigning = () =>
+    Effect.sync(() => {
+      nearWalletService.cancelSigning();
+      lastOpenedNearSigningUrl = null;
+      changed();
+      return nearWalletSnapshot();
+    });
+  const nearPaymentPrepare = (request: Parameters<NearWalletService["prepare"]>[0]) =>
+    nearWalletService.prepare(request).pipe(Effect.mapError(mapNearError));
+  const nearPaymentPay = (requestId: string) =>
+    nearWalletService.pay(requestId).pipe(Effect.mapError(mapNearError));
+  const nearPaymentDrop = (requestId: string) => nearWalletService.drop(requestId);
 
   const submitNearSignatureInternal = Effect.fn("OpenBot.extensionsSubmitNearSignature")(
     (nonce: string, data: string) =>
@@ -4009,6 +4235,41 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     return updated;
   });
 
+  const updateOrgMemberRoleInternal = Effect.fn("OpenBot.extensionsUpdateOrgMemberRole")(
+    function* (input: {
+      readonly orgId: string;
+      readonly memberId: string;
+      readonly role: OpenBotOrgRole;
+    }) {
+      const index = orgs.findIndex((entry) => entry.id === input.orgId);
+      const existing = index >= 0 ? orgs[index] : undefined;
+      if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+      const memberIndex = existing.members.findIndex((m) => m.id === input.memberId);
+      const member = memberIndex >= 0 ? existing.members[memberIndex] : undefined;
+      if (!member) return yield* notFound(`Member "${input.memberId}" was not found.`);
+      if (member.role === "owner") {
+        return yield* refused("Cannot change the role of the organization owner.");
+      }
+      const updatedMember: OpenBotOrgMember = {
+        ...member,
+        role: input.role,
+      };
+      const nextMembers = existing.members.map((m, idx) =>
+        idx === memberIndex ? updatedMember : m,
+      );
+      orgs[index] = { ...existing, members: nextMembers };
+      yield* persistOrgs();
+      changed();
+      return updatedMember;
+    },
+  );
+
+  const updateOrgMemberRole = (input: {
+    readonly orgId: string;
+    readonly memberId: string;
+    readonly role: OpenBotOrgRole;
+  }) => lock.withPermit(updateOrgMemberRoleInternal(input));
+
   const addOrgMemberInternal = Effect.fn("OpenBot.extensionsAddOrgMember")(function* (
     input: AddOrgMemberInput,
   ) {
@@ -4120,6 +4381,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
+      unsubscribeNearWallet();
       yield* nearWalletService.dispose().pipe(Effect.ignore);
       yield* stopRemoteDesktopInternal().pipe(Effect.ignore);
       const runningIds = [...processes.values()]
@@ -4155,11 +4417,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     lock.withPermit(respondNearSignRequestInternal(requestId, approved));
   const nearIntentsQuote = (input: NearIntentsQuoteInput) =>
     lock.withPermit(nearIntentsQuoteInternal(input));
-  const nearWalletCreate = (input: NearWalletCreateActionInput) =>
-    lock.withPermit(nearWalletCreateInternal(input));
-  const nearWalletBackup = () => lock.withPermit(nearWalletBackupInternal());
+  // NearWalletService serializes owner steps with its own #ownerQueue; holding BotExtensions's
+  // outer lock here would deadlock submitNearSignature / cancelSigning while passkey signing awaits.
+  const nearWalletCreate = (input: NearWalletCreateActionInput) => nearWalletCreateInternal(input);
+  const nearWalletBackup = () => nearWalletBackupInternal();
   const submitNearSignature = (nonce: string, data: string) =>
-    lock.withPermit(submitNearSignatureInternal(nonce, data));
+    submitNearSignatureInternal(nonce, data);
   const disconnectNearWallet = () => lock.withPermit(disconnectNearWalletInternal());
 
   const configureRemoteDesktop = (input: ConfigureRemoteDesktopInput) =>
@@ -4317,6 +4580,68 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         const res = yield* nearWalletBackup();
         return { _tag: "ok" as const, ok: res.ok, message: res.message, snapshot: snapshot() };
       }
+      case "nearWalletRefresh": {
+        yield* nearWalletRefresh();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletSetBudget": {
+        yield* nearWalletSetBudget(input.dailyBudgetUsd);
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletSetAgents": {
+        yield* nearWalletSetAgents({ allAgents: input.allAgents, agentIds: input.agentIds });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletRenewGrant": {
+        yield* nearWalletRenewGrant();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletFreeze": {
+        yield* nearWalletFreeze();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletUnfreeze": {
+        yield* nearWalletUnfreeze();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletDeposit": {
+        const deposit = yield* nearWalletDeposit(input.assetId);
+        return {
+          _tag: "nearDeposit" as const,
+          address: deposit.address,
+          memo: deposit.memo ?? null,
+          minAmount: deposit.minAmount ?? null,
+          expiresAt: deposit.expiresAt ?? null,
+          snapshot: snapshot(),
+        };
+      }
+      case "nearWalletSaveRule": {
+        yield* nearWalletSaveRule({
+          domain: input.domain,
+          recipients: input.recipients,
+          dailyUsd: input.dailyUsd,
+        });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletRemoveRule": {
+        yield* nearWalletRemoveRule(input.domain);
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletAllowPayment": {
+        yield* nearWalletAllowPayment({
+          requestId: input.requestId,
+          dailyUsd: input.dailyUsd,
+        });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletOpenSigning": {
+        yield* nearWalletOpenSigning();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletCancelSigning": {
+        yield* nearWalletCancelSigning();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
       case "submitNearSignature": {
         const res = yield* submitNearSignature(input.nonce, input.data);
         return { _tag: "ok" as const, ok: res.ok, message: res.message, snapshot: snapshot() };
@@ -4446,6 +4771,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     publishSite,
     deleteSite,
     readSiteFile,
+    siteVisibility,
     configureNearWallet,
     refreshNearBalance,
     requestNearSign,
@@ -4453,6 +4779,21 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     nearIntentsQuote,
     nearWalletCreate,
     nearWalletBackup,
+    nearWalletRefresh,
+    nearWalletSetBudget,
+    nearWalletSetAgents,
+    nearWalletRenewGrant,
+    nearWalletFreeze,
+    nearWalletUnfreeze,
+    nearWalletDeposit,
+    nearWalletSaveRule,
+    nearWalletRemoveRule,
+    nearWalletAllowPayment,
+    nearWalletOpenSigning,
+    nearWalletCancelSigning,
+    nearPaymentPrepare,
+    nearPaymentPay,
+    nearPaymentDrop,
     submitNearSignature,
     disconnectNearWallet,
     configureRemoteDesktop,
@@ -4471,6 +4812,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     createOrg,
     updateOrg,
     addOrgMember,
+    updateOrgMemberRole,
     removeOrgMember,
   };
 });

@@ -1,8 +1,12 @@
 import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import {
+  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   ChatAttachmentId,
+  MessageId,
+  ThreadId,
   isOwnOpenBotMessage,
+  type AssistantCitation,
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
@@ -10,6 +14,7 @@ import {
   type OpenBotChannelMessage,
   type OpenBotChannelRoutineRunStatus,
 } from "@t3tools/contracts";
+import { createAssistantTextSelector } from "@t3tools/shared/assistantCitations";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import {
   formatHandoffMarkdown,
@@ -23,6 +28,7 @@ import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -38,6 +44,7 @@ import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars";
 
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
+  readonly onCite?: (entry: OpenBotChannelMessage, citation: AssistantCitation) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onJumpToMessage?: (messageId: string) => void;
@@ -361,7 +368,7 @@ function MessageRow(props: {
   const styles = useMarkdownPreviewStyles();
   const openLink = useOpenPullRequest();
   const formatTime = useMessageTimeFormatter();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const { entry, continued } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
@@ -376,8 +383,36 @@ function MessageRow(props: {
   const collapsible = entry.author.kind === "agent" && !streaming && isLongChannelMessage(text);
   const collapsed = collapsible && !expanded;
   const readable = entry.author.kind == "agent" && !streaming && message.text.trim().length > 0;
+  const citeSelection = (rawSelection: string) => {
+    if (props.archived || !props.actions.onCite) return;
+    const excerpt = rawSelection.trim();
+    if (!excerpt) return;
+    if (excerpt.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) {
+      Dialog.alert(
+        gt`Quote is too long`,
+        gt`Select up to ${{ max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString() }} characters to cite.`,
+      );
+      return;
+    }
+    const index = text.indexOf(excerpt);
+    const selector =
+      index >= 0
+        ? createAssistantTextSelector(text, index, index + excerpt.length)
+        : { text: excerpt, start: 0, end: excerpt.length, prefix: "", suffix: "" };
+    if (!selector) return;
+    props.actions.onCite(entry, {
+      version: 1,
+      environmentId: props.environmentId,
+      threadId: ThreadId.make(`openbot-channel:${entry.channelId}`),
+      messageId: MessageId.make(entry.id),
+      ...selector,
+    });
+  };
   const actions = [
     ...(props.archived ? [] : [{ id: "reply", title: gt`Reply`, image: "arrow.uturn.backward" }]),
+    ...(!props.archived && text.trim().length > 0 && props.actions.onCite
+      ? [{ id: "quote", title: gt`Quote excerpt`, image: "text.quote" }]
+      : []),
     ...(text.length > 0 ? [{ id: "copy", title: gt`Copy`, image: "doc.on.doc" }] : []),
     ...(props.archived || streaming || (!own && !props.canAdmin)
       ? []
@@ -408,7 +443,10 @@ function MessageRow(props: {
           actions={actions}
           onPressAction={({ nativeEvent }) => {
             if (nativeEvent.event === "reply") props.actions.onReply(entry);
-            else if (nativeEvent.event === "copy") copyTextWithHaptic(text);
+            else if (nativeEvent.event === "quote") {
+              const snippet = openBotQuoteText(text).slice(0, 240).trim();
+              if (snippet) citeSelection(snippet);
+            } else if (nativeEvent.event === "copy") copyTextWithHaptic(text);
             else if (nativeEvent.event === "delete") props.actions.onDelete(entry);
           }}
         >
@@ -465,6 +503,7 @@ function MessageRow(props: {
       textStyle={styles.nativeTextStyle}
       preserveSoftBreaks={own}
       onLinkPress={(href) => void openLink(href)}
+      onCiteText={!props.archived && props.actions.onCite ? citeSelection : undefined}
     />
   );
 

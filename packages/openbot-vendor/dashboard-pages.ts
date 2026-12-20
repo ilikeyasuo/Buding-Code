@@ -21,6 +21,19 @@ export {
   type DashboardPageToolAccess,
 } from "./src/backend/agent/dashboard-page-tools";
 export {
+  DASHBOARD_PAGE_PROTECTED_TITLE,
+  createDashboardPageProtection,
+  protectedContentHash,
+  protectedDashboardPageHtml,
+} from "./src/main/dashboard-page-protection";
+export {
+  publishedDashboardPage,
+  withPageTheme,
+  type DashboardPageLanguage,
+  type PublishedDashboardPage,
+} from "./src/main/dashboard-page-static";
+export { sourceTranslateFor } from "@openbot/i18n/source";
+export {
   type DashboardPage,
   type DashboardPageAction,
   type DashboardPageSummary,

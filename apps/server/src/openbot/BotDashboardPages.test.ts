@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Local loopback relay test server for verifying encrypted uploads.
+import * as NodeHttp from "node:http";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -195,7 +197,8 @@ describe("BotDashboardPages", () => {
             _tag: "create",
             agentId: "bot-alpha",
             title: "Launch Status",
-            markdown: "# Launch\n\nAll systems **green**.",
+            markdown:
+              "# Launch\n\nAll systems **green**.\n\n| Service | Status |\n| --- | --- |\n| API | OK |\n\n![Badge](https://example.com/ok.png) ![Bad](javascript:alert(1))",
           });
           expect(created._tag).toBe("saved");
           if (created._tag !== "saved") return;
@@ -207,11 +210,20 @@ describe("BotDashboardPages", () => {
           expect(publicUrl.startsWith(`${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/`)).toBe(true);
           const slug = publicUrl.slice(`${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/`.length);
 
-          // Public GET serves rendered HTML
+          // Public GET serves rendered HTML with strict sandbox CSP & referrer policy
           const publicRes = makeMockRes();
           yield* pages.servePublishedPage(slug, { method: "GET" }, publicRes);
           expect(publicRes.statusCode).toBe(200);
-          expect(publicRes.readBody()).toContain("<strong>green</strong>");
+          const body = publicRes.readBody();
+          expect(body).toContain("<strong>green</strong>");
+          expect(body).toContain("<table>");
+          expect(body).toContain("<th>Service</th>");
+          expect(body).toContain("<td>API</td>");
+          expect(body).toContain('<img src="https://example.com/ok.png"');
+          expect(body).not.toContain('src="javascript:');
+          expect(publicRes.headers["content-security-policy"]).toContain("sandbox");
+          expect(publicRes.headers["content-security-policy"]).toContain("default-src 'none'");
+          expect(publicRes.headers["referrer-policy"]).toBe("no-referrer");
 
           // Protect with password
           const protectedList = yield* pages.action({
@@ -227,10 +239,11 @@ describe("BotDashboardPages", () => {
           expect(reloaded.read(pageId)?.publicUrl).toBe(publicUrl);
           expect(reloaded.read(pageId)?.protected).toBe(true);
 
-          // Unauthenticated GET returns 401 password gate and never leaks page content
+          // Unauthenticated GET returns 401 password gate with CSP and never leaks page content
           const lockedRes = makeMockRes();
           yield* reloaded.servePublishedPage(slug, { method: "GET" }, lockedRes);
           expect(lockedRes.statusCode).toBe(401);
+          expect(lockedRes.headers["content-security-policy"]).toContain("form-action 'self'");
           expect(lockedRes.readBody()).toContain('type="password"');
           expect(lockedRes.readBody()).not.toContain("<strong>green</strong>");
 
@@ -277,6 +290,110 @@ describe("BotDashboardPages", () => {
           const goneRes = makeMockRes();
           yield* reloaded.servePublishedPage(slug, { method: "GET" }, goneRes);
           expect(goneRes.statusCode).toBe(404);
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.live(
+    "renders SVG charts for chart blocks and encrypts password-protected HTML before uploading to Relay",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-pages-chart-relay-",
+          });
+          const uploadedToRelay: Array<{
+            readonly slug: string;
+            readonly title: string;
+            readonly html: string;
+            readonly protected: boolean;
+          }> = [];
+
+          const relayServer = yield* Effect.acquireRelease(
+            Effect.callback<{ readonly server: NodeHttp.Server; readonly url: string }>(
+              (resume) => {
+                const server = NodeHttp.createServer((req, res) => {
+                  const chunks: Buffer[] = [];
+                  req.on("data", (chunk: Buffer) => chunks.push(chunk));
+                  req.on("end", () => {
+                    if (req.method === "POST" && req.url === "/v1/openbot/pages") {
+                      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+                        slug: string;
+                        title: string;
+                        html: string;
+                        protected: boolean;
+                      };
+                      uploadedToRelay.push(parsed);
+                      res.writeHead(200, { "content-type": "application/json" });
+                      res.end(JSON.stringify({ url: `https://pages.example.test/${parsed.slug}` }));
+                      return;
+                    }
+                    res.writeHead(204);
+                    res.end();
+                  });
+                });
+                server.listen(0, "127.0.0.1", () => {
+                  const addr = server.address();
+                  const port = typeof addr === "object" && addr ? addr.port : 0;
+                  resume(Effect.succeed({ server, url: `http://127.0.0.1:${port}` }));
+                });
+              },
+            ),
+            ({ server }) =>
+              Effect.callback<void>((resume) => {
+                server.close(() => resume(Effect.void));
+              }),
+          );
+
+          const pages = yield* makeBotDashboardPages({
+            stateDir,
+            relayUrl: relayServer.url,
+            relayAuthToken: () => "test-relay-token",
+          });
+
+          const created = yield* pages.action({
+            _tag: "create",
+            agentId: "bot-alpha",
+            title: "Revenue Chart",
+            markdown: [
+              "# Quarterly Revenue",
+              "",
+              "SECRET_KPI_MARKER_98765",
+              "",
+              "```chart",
+              "type: bar",
+              "title: Revenue",
+              "Quarter, Revenue",
+              "Q1, 10",
+              "Q2, 25",
+              "```",
+            ].join("\n"),
+          });
+          expect(created._tag).toBe("saved");
+          if (created._tag !== "saved") return;
+          const pageId = created.pageId;
+
+          // Unprotected publish uploads rendered SVG chart HTML.
+          yield* pages.action({ _tag: "publish", pageId });
+          expect(uploadedToRelay).toHaveLength(1);
+          expect(uploadedToRelay[0]?.protected).toBe(false);
+          expect(uploadedToRelay[0]?.html).toContain("<svg");
+          expect(uploadedToRelay[0]?.html).toContain("SECRET_KPI_MARKER_98765");
+
+          // Adding password protection MUST encrypt the HTML before syncing to Relay.
+          yield* pages.action({
+            _tag: "setProtection",
+            pageId,
+            password: "relay-secret-password",
+          });
+          expect(uploadedToRelay).toHaveLength(2);
+          const sealedUpload = uploadedToRelay[1]!;
+          expect(sealedUpload.protected).toBe(true);
+          expect(sealedUpload.title).not.toContain("Revenue Chart");
+          expect(sealedUpload.html).toContain('id="sealed"');
+          expect(sealedUpload.html).not.toContain("SECRET_KPI_MARKER_98765");
+          expect(sealedUpload.html).not.toContain("Quarterly Revenue");
         }),
       ).pipe(Effect.provide(testLayer)),
   );

@@ -33,27 +33,31 @@ import {
   type WorkflowNode,
 } from "@t3tools/shared/openbotWorkflows";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
   CopyIcon,
   LockIcon,
   PlayIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
   Trash2Icon,
   UnlockIcon,
   UnplugIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { randomUUID } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import { WorkflowAnswerRows } from "./WorkflowAnswerRows";
 import { WorkflowAssetPicker } from "./WorkflowFiles";
 
-const answerSyntax = "summary: text\nscore: number";
 const conditionSyntax = "score >= 80";
 const FILTER_TEXT_LIMIT = 200;
 const GITHUB_PR_EVENTS = new Set([
@@ -291,6 +295,20 @@ export function WorkflowInspector({
     fields: WorkflowNode["fields"];
     quote: Extract<OpenBotWorkflowResult, { _tag: "quote" }>;
   }>();
+  const [githubCatalog, setGithubCatalog] = useState<Extract<
+    OpenBotWorkflowResult,
+    { _tag: "githubCatalog" }
+  > | null>(null);
+  const [githubOptionsState, setGithubOptionsState] = useState<{
+    readonly repo: string;
+    readonly data: Extract<OpenBotWorkflowResult, { _tag: "githubOptions" }>;
+  } | null>(null);
+  const [githubHistory, setGithubHistory] = useState<Extract<
+    OpenBotWorkflowResult,
+    { _tag: "githubHistory" }
+  > | null>(null);
+  const [githubRefreshing, setGithubRefreshing] = useState(false);
+  const [replayingLastEvent, setReplayingLastEvent] = useState(false);
   const messagingSnapshot = AsyncResult.getOrElse(
     useAtomValue(serverEnvironment.openbotMessaging({ environmentId, input: {} })),
     () => null,
@@ -300,7 +318,15 @@ export function WorkflowInspector({
     () => null,
   );
   const messagingConnections = messagingSnapshot?.connections ?? [];
-  const githubRepositories = githubSnapshot?.repositories ?? [];
+  const githubRepositories =
+    githubCatalog && githubCatalog.repositories.length > 0
+      ? githubCatalog.repositories
+      : (githubSnapshot?.repositories ?? []).map((repo) => ({
+          fullName: repo.fullName,
+          private: false,
+          canWrite: true,
+          events: [] as readonly string[],
+        }));
   const update = (next: WorkflowNode) =>
     change({ ...graph, nodes: graph.nodes.map((n) => (n.id == node.id ? next : n)) });
   const fields = workflowFields(node, bots, channels, m, models);
@@ -312,6 +338,83 @@ export function WorkflowInspector({
       : node.kind == "output"
         ? "notify"
         : null;
+  const isGithubNode = triggerType == "github" || outputTarget == "github";
+  const activeGithubRepo =
+    triggerType == "github"
+      ? (splitLines(node.fields.repositories)[0] ?? "")
+      : outputTarget == "github" &&
+          typeof node.fields.repository == "string" &&
+          node.fields.repository !== "trigger"
+        ? node.fields.repository.trim()
+        : "";
+
+  const githubOptions =
+    activeGithubRepo && githubOptionsState?.repo === activeGithubRepo
+      ? githubOptionsState.data
+      : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch live GitHub repository catalog and recent trigger events when inspecting a GitHub workflow node.
+  useEffect(() => {
+    if (!isGithubNode) return;
+    let cancelled = false;
+    const catalogPromise = act({ _tag: "githubCatalog" });
+    const historyPromise =
+      triggerType == "github"
+        ? act({ _tag: "githubHistory", workflowId: detail.summary.id, limit: 10 })
+        : Promise.resolve(undefined);
+    void Promise.all([catalogPromise, historyPromise]).then(([catalogRes, historyRes]) => {
+      if (cancelled) return;
+      if (catalogRes?._tag == "githubCatalog") {
+        setGithubCatalog(catalogRes);
+      }
+      if (historyRes?._tag == "githubHistory") {
+        setGithubHistory(historyRes);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [act, detail.summary.id, isGithubNode, triggerType]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch repository label and assignee hints when the selected GitHub repository changes.
+  useEffect(() => {
+    if (!isGithubNode || !activeGithubRepo) return;
+    let cancelled = false;
+    void act({ _tag: "githubOptions", repo: activeGithubRepo }).then((res) => {
+      if (cancelled) return;
+      if (res?._tag == "githubOptions") {
+        setGithubOptionsState({ repo: activeGithubRepo, data: res });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [act, activeGithubRepo, isGithubNode]);
+
+  async function refreshGithubHistory() {
+    setGithubRefreshing(true);
+    const res = await act({ _tag: "githubHistory", workflowId: detail.summary.id, limit: 10 });
+    setGithubRefreshing(false);
+    if (res?._tag == "githubHistory") {
+      setGithubHistory(res);
+    }
+  }
+
+  async function replayLastGithubEvent() {
+    if (replayingLastEvent || dirty) return;
+    setReplayingLastEvent(true);
+    const res = await act({
+      _tag: "githubRunLastEvent",
+      workflowId: detail.summary.id,
+      nodeId: node.id,
+      requestId: randomUUID(),
+    });
+    setReplayingLastEvent(false);
+    if (res) {
+      toastManager.add({ type: "success", title: gt`Replayed last GitHub event.` });
+      void refreshGithubHistory();
+    }
+  }
   const connectionId = typeof node.fields.connectionId == "string" ? node.fields.connectionId : "";
   const selectedConnection = messagingConnections.find((conn) => conn.id == connectionId);
   const emailFolder = typeof node.fields.folder == "string" ? node.fields.folder : "";
@@ -648,7 +751,14 @@ export function WorkflowInspector({
             const selectedRepos = splitLines(value);
             return (
               <div key={f.key} className="grid min-w-0 gap-1.5">
-                <span className="text-xs text-muted-foreground">{f.label}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">{f.label}</span>
+                  {githubCatalog?.connected && githubCatalog.login ? (
+                    <Badge size="sm" variant="secondary">
+                      @{githubCatalog.login}
+                    </Badge>
+                  ) : null}
+                </div>
                 {githubRepositories.length > 0 ? (
                   <div className="flex flex-wrap gap-1">
                     {githubRepositories.map((repo) => {
@@ -659,9 +769,15 @@ export function WorkflowInspector({
                           size="xs"
                           variant={active ? "default" : "outline"}
                           aria-pressed={active}
+                          title={
+                            repo.events.length > 0
+                              ? `${repo.fullName} (${repo.canWrite ? gt`write` : gt`read-only`}) · ${repo.events.join(", ")}`
+                              : repo.fullName
+                          }
                           onClick={() => toggleListValue("repositories", repo.fullName)}
                         >
                           {repo.fullName}
+                          {!repo.canWrite ? ` (${gt`RO`})` : ""}
                         </Button>
                       );
                     })}
@@ -802,7 +918,9 @@ export function WorkflowInspector({
           return (
             <div key={f.key} className="grid min-w-0 gap-1">
               <span className="text-xs text-muted-foreground">{f.label}</span>
-              {f.options ? (
+              {f.key == "answer" ? (
+                <WorkflowAnswerRows value={value} locked={Boolean(node.locked)} onChange={set} />
+              ) : f.options ? (
                 <WorkflowSelect
                   label={f.label}
                   value={value}
@@ -815,13 +933,7 @@ export function WorkflowInspector({
                   aria-label={f.label}
                   value={value}
                   rows={3}
-                  placeholder={
-                    f.key == "answer"
-                      ? answerSyntax
-                      : f.key == "check"
-                        ? conditionSyntax
-                        : undefined
-                  }
+                  placeholder={f.key == "check" ? conditionSyntax : undefined}
                   onChange={(e) => set(e.target.value)}
                 />
               ) : (
@@ -840,6 +952,109 @@ export function WorkflowInspector({
           );
         })}
         {node.fields.trigger == "schedule" ? <TriggerSchedule node={node} update={update} /> : null}
+        {triggerType == "github" ? (
+          <div className="grid gap-2 rounded-lg border bg-muted/25 p-2.5 text-xs">
+            {githubOptions &&
+            (githubOptions.labels.length > 0 || githubOptions.assignees.length > 0) ? (
+              <div className="grid gap-1.5">
+                {githubOptions.labels.length > 0 ? (
+                  <div className="grid gap-1">
+                    <span className="text-muted-foreground">
+                      <T>
+                        Labels in <Var>{activeGithubRepo}</Var>
+                      </T>
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {githubOptions.labels.slice(0, 12).map((label) => (
+                        <Badge key={label} size="sm" variant="outline">
+                          {label}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {githubOptions.assignees.length > 0 ? (
+                  <div className="grid gap-1">
+                    <span className="text-muted-foreground">
+                      <T>Assignees</T>
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {githubOptions.assignees.slice(0, 10).map((assignee) => (
+                        <Badge key={assignee} size="sm" variant="secondary">
+                          @{assignee}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="font-medium text-foreground">
+                <T>Recent GitHub events</T>
+              </span>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={githubRefreshing}
+                  onClick={() => void refreshGithubHistory()}
+                >
+                  <RefreshCwIcon className="size-3" aria-hidden />
+                  <T>Refresh</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={
+                    replayingLastEvent ||
+                    dirty ||
+                    !githubHistory ||
+                    githubHistory.events.length === 0
+                  }
+                  onClick={() => void replayLastGithubEvent()}
+                >
+                  <RotateCcwIcon className="size-3" aria-hidden />
+                  {replayingLastEvent ? <T>Replaying…</T> : <T>Replay last event</T>}
+                </Button>
+              </div>
+            </div>
+
+            {!githubHistory || githubHistory.events.length === 0 ? (
+              <p className="text-muted-foreground">
+                {githubRefreshing ? (
+                  <T>Loading recent events…</T>
+                ) : (
+                  <T>No GitHub events received yet.</T>
+                )}
+              </p>
+            ) : (
+              <ul className="grid gap-1.5">
+                {githubHistory.events.slice(0, 6).map((evt) => (
+                  <li
+                    key={evt.id}
+                    className="rounded-md border border-border/70 bg-background/80 p-2 space-y-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate font-medium text-foreground">
+                        {evt.event}
+                        {evt.action ? `.${evt.action}` : ""}
+                      </span>
+                      <span className="shrink-0 text-2xs text-muted-foreground">
+                        {new Date(evt.receivedAt).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="truncate text-muted-foreground">{evt.repo}</p>
+                    <p className="line-clamp-2 text-foreground/90">{evt.summary}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
         {node.fields.trigger == "webhook" ? (
           <div className="grid gap-2">
             {current?.webhookUrl ? (

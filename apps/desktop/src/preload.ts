@@ -173,6 +173,39 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     },
     command: (command) => ipcRenderer.invoke(IpcChannels.BOT_PANEL_COMMAND_CHANNEL, command),
   },
+  clientComputer: {
+    execute: (command) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_CLIENT_COMPUTER_EXECUTE_CHANNEL, command),
+    machineInfo: () => ipcRenderer.invoke(IpcChannels.OPENBOT_CLIENT_COMPUTER_MACHINE_INFO_CHANNEL),
+  },
+  screenAsk: {
+    openOverlay: () => ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_OPEN_OVERLAY_CHANNEL),
+    setShortcut: (accelerator) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_SET_SHORTCUT_CHANNEL, accelerator),
+    captureRegion: (bounds) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_CAPTURE_REGION_CHANNEL, bounds),
+    onTrigger: (listener) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        const candidate = payload as {
+          imageBase64?: unknown;
+          mimeType?: unknown;
+          windowTitle?: unknown;
+        };
+        if (typeof candidate.imageBase64 !== "string" || typeof candidate.mimeType !== "string") {
+          return;
+        }
+        listener({
+          imageBase64: candidate.imageBase64,
+          mimeType: candidate.mimeType,
+          windowTitle: typeof candidate.windowTitle === "string" ? candidate.windowTitle : null,
+        });
+      };
+      ipcRenderer.on(IpcChannels.OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, wrappedListener);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, wrappedListener);
+    },
+  },
   getPrimaryPasteEnabled: () => primaryPasteEnabled,
   getSystemLocale: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_SYSTEM_LOCALE_CHANNEL);

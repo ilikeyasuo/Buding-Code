@@ -94,14 +94,42 @@ export const decodeJsonReply = <S extends Schema.Top>(
 ) => {
   const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(request.outputSchema));
   return decodeOutput(extractJsonObject(text)).pipe(
-    Effect.mapError(
-      (cause) =>
+    Effect.catch((cause) => {
+      if (
+        request.operation === "generateTranscriptionPostProcessing" &&
+        (request.outputSchema as unknown) === TranscriptionPostProcessingOutput
+      ) {
+        const extracted = extractJsonObject(text);
+        try {
+          const parsed: unknown = JSON.parse(extracted);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const record = parsed as Record<string, unknown>;
+            if ("transcription" in record && record.transcription != null) {
+              return Effect.succeed({
+                transcription:
+                  typeof record.transcription === "string"
+                    ? record.transcription
+                    : JSON.stringify(record.transcription),
+              } as S["Type"]);
+            }
+            return Effect.succeed({ transcription: JSON.stringify(parsed) } as S["Type"]);
+          }
+        } catch {
+          // Non-schema runners (e.g. ACP) may reply with plain text instead of a JSON wrapper.
+        }
+        const trimmed = text.trim();
+        if (trimmed.length > 0) {
+          return Effect.succeed({ transcription: trimmed } as S["Type"]);
+        }
+      }
+      return Effect.fail(
         new TextGenerationError({
           operation: request.operation,
           detail: `${provider} returned invalid structured output.`,
           cause,
         }),
-    ),
+      );
+    }),
   );
 };
 

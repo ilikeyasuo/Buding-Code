@@ -8,13 +8,25 @@ export const OpenBotGitHubRepository = Schema.Struct({
 });
 export type OpenBotGitHubRepository = typeof OpenBotGitHubRepository.Type;
 
+export const OpenBotGitHubState = Schema.Literals([
+  "disconnected",
+  "pending",
+  "connected",
+  "expired",
+]);
+export type OpenBotGitHubState = typeof OpenBotGitHubState.Type;
+
 export const OpenBotGitHubSnapshot = Schema.Struct({
   connected: Schema.Boolean,
+  state: Schema.optionalKey(OpenBotGitHubState),
   login: Schema.NullOr(Schema.String),
   avatarUrl: Schema.NullOr(Schema.String),
+  userCode: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  verificationUri: Schema.optionalKey(Schema.NullOr(Schema.String)),
   webhookSecretSet: Schema.Boolean,
   webhookPath: Schema.String,
   repositories: Schema.Array(OpenBotGitHubRepository),
+  botRepos: Schema.optionalKey(Schema.Record(Id, Schema.Array(Schema.String))),
   error: Schema.NullOr(Schema.String),
 });
 export type OpenBotGitHubSnapshot = typeof OpenBotGitHubSnapshot.Type;
@@ -23,6 +35,14 @@ export const OpenBotGitHubAction = Schema.Union([
   Schema.TaggedStruct("connect", {
     token: Schema.NonEmptyString.check(Schema.isMaxLength(512)),
     webhookSecret: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("startDeviceFlow", {
+    clientId: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(128))),
+  }),
+  Schema.TaggedStruct("cancelDeviceFlow", {}),
+  Schema.TaggedStruct("setAgentRepos", {
+    agentId: Id,
+    repositories: Schema.Array(Schema.NonEmptyString.check(Schema.isMaxLength(200))),
   }),
   Schema.TaggedStruct("setWebhookSecret", {
     secret: Schema.String,

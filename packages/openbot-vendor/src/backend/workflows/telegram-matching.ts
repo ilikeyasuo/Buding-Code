@@ -100,7 +100,15 @@ export function telegramOutputPlan(
   const sameChat = trigger?.connectionId === connectionId ? trigger : null;
   if (action === "post") {
     if (onlyEvent) return eventOnly;
-    return { connectionId, chatId: sameChat?.chatId ?? "", send: { action, text: body } };
+    return {
+      connectionId,
+      chatId: sameChat?.chatId ?? "",
+      send: {
+        action,
+        ...(sameChat ? { chatId: sameChat.chatId, threadKey: sameChat.threadKey } : {}),
+        text: body,
+      },
+    };
   }
   if (!sameChat) return { error: sourceText("error.workflow.telegramNoMessage") };
   if (action === "reply") {
@@ -108,9 +116,19 @@ export function telegramOutputPlan(
     return {
       connectionId,
       chatId: sameChat.chatId,
-      send: { action, threadKey: sameChat.threadKey, messageId: sameChat.messageId, text: body },
+      send: {
+        action,
+        chatId: sameChat.chatId,
+        threadKey: sameChat.threadKey,
+        messageId: sameChat.messageId,
+        text: body,
+      },
     };
   }
   const emoji = isOneOf(WORKFLOW_TELEGRAM_EMOJI, node.fields.emoji) ? node.fields.emoji : WORKFLOW_TELEGRAM_EMOJI[0];
-  return { connectionId, chatId: sameChat.chatId, send: { action, messageId: sameChat.messageId, emoji } };
+  return {
+    connectionId,
+    chatId: sameChat.chatId,
+    send: { action, chatId: sameChat.chatId, messageId: sameChat.messageId, emoji },
+  };
 }

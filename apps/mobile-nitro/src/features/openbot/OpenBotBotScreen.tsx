@@ -736,6 +736,10 @@ function BotMemoriesSection({
     serverEnvironment.settingsValueAtom(environmentId),
     (s) => s?.openbotMemoryReviewInterval,
   );
+  const commitCoAuthor = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotCommitCoAuthor,
+  );
 
   const result = useAtomValue(
     serverEnvironment.openbotBotMemoriesLive({ environmentId, input: { botId: bot.id } }),
@@ -841,6 +845,29 @@ function BotMemoriesSection({
               value,
               label: value == 0 ? m(msg("Off")) : String(value),
             }))}
+          />
+        </View>
+      ) : null}
+      {canConfigure && commitCoAuthor != null ? (
+        <View layout={{ padding: 16, gap: 8 }}>
+          <Text fontSize={14} color={theme.primaryText}>
+            {m(msg("Git commit co-author"))}
+          </Text>
+          <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+            {m(msg("Add a Co-Authored-By trailer when bots commit changes on this server."))}
+          </Text>
+          <SegmentedControl
+            selected={commitCoAuthor ? "on" : "off"}
+            onSelect={(value) =>
+              void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
+                environmentId,
+                input: { patch: { openbotCommitCoAuthor: value === "on" } },
+              })
+            }
+            options={[
+              { value: "on", label: m(msg("On")) },
+              { value: "off", label: m(msg("Off")) },
+            ]}
           />
         </View>
       ) : null}

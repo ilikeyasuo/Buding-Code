@@ -621,6 +621,11 @@ function NearWalletSection({
   const [originAsset, setOriginAsset] = useState("nep141:wrap.near");
   const [destinationAsset, setDestinationAsset] = useState("nep141:usdc.near");
   const [quoteAmount, setQuoteAmount] = useState("1000000000000000000000000");
+  const [dailyBudgetUsd, setDailyBudgetUsd] = useState(wallet.dailyBudgetUsd ?? "25");
+  const [ruleDomain, setRuleDomain] = useState("");
+  const [depositAssetId, setDepositAssetId] = useState("nep141:usdc.near");
+  const [depositAddress, setDepositAddress] = useState<string | null>(null);
+  const isFrozen = wallet.frozen === true || wallet.intentsState === "frozen";
   const [quoteSummary, setQuoteSummary] = useState<string | null>(null);
 
   const network = networkDraft ?? wallet.network;
@@ -675,9 +680,16 @@ function NearWalletSection({
             : m(msg("Disconnected"))}
         </Text>
         {wallet.connected ? (
-          <Text color={theme.secondary} fontSize={12}>
-            {`${m(msg("Balance"))}: ${wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"}`}
-          </Text>
+          <>
+            <Text color={theme.secondary} fontSize={12}>
+              {`${m(msg("Balance"))}: ${wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"} · ${isFrozen ? m(msg("Frozen")) : m(msg("Active"))}`}
+            </Text>
+            {wallet.ownerBackupState ? (
+              <Text color={theme.secondary} fontSize={12}>
+                {`${m(msg("Backup"))}: ${wallet.ownerBackupState}`}
+              </Text>
+            ) : null}
+          </>
         ) : null}
         {wallet.lastTxHash ? (
           <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
@@ -685,30 +697,191 @@ function NearWalletSection({
           </Text>
         ) : null}
         {wallet.connected ? (
+          <View layout={{ gap: 8 }}>
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Refresh Balance"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "refreshNearBalance" });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Verify Backup"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "nearWalletBackup" });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                compact
+                tone={isFrozen ? "primary" : "danger"}
+                disabled={busy || !canManage}
+                label={isFrozen ? m(msg("Unfreeze Wallet")) : m(msg("Freeze Wallet"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({
+                    _tag: isFrozen ? "nearWalletUnfreeze" : "nearWalletFreeze",
+                  });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Renew Grant"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "nearWalletRenewGrant" });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                compact
+                tone="danger"
+                disabled={busy || !canManage}
+                label={m(msg("Disconnect"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "disconnectNearWallet" });
+                  setBusy(false);
+                  setAccountIdDraft(null);
+                  setNetworkDraft(null);
+                  setFormKey((k) => k + 1);
+                }}
+              />
+            </View>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <TextInput
+                defaultValue={dailyBudgetUsd}
+                onTextChanged={(event) => setDailyBudgetUsd(event.text)}
+                placeholder={m(msg("Daily spending limit (USD)"))}
+                layout={{ flex: 1, minHeight: 34 }}
+              />
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage || !dailyBudgetUsd.trim()}
+                label={m(msg("Update limit"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({
+                    _tag: "nearWalletSetBudget",
+                    dailyBudgetUsd: dailyBudgetUsd.trim(),
+                  });
+                  setBusy(false);
+                }}
+              />
+            </View>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <TextInput
+                defaultValue={ruleDomain}
+                onTextChanged={(event) => setRuleDomain(event.text)}
+                placeholder={m(msg("Rule domain (e.g. api.example.com)"))}
+                layout={{ flex: 1, minHeight: 34 }}
+              />
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage || !ruleDomain.trim()}
+                label={m(msg("Add rule"))}
+                onPress={async () => {
+                  setBusy(true);
+                  const res = await dispatch({
+                    _tag: "nearWalletSaveRule",
+                    domain: ruleDomain.trim(),
+                    recipients: [],
+                    dailyUsd: 25,
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success") setRuleDomain("");
+                }}
+              />
+            </View>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <TextInput
+                defaultValue={depositAssetId}
+                onTextChanged={(event) => setDepositAssetId(event.text)}
+                placeholder={m(msg("Deposit asset ID"))}
+                layout={{ flex: 1, minHeight: 34 }}
+              />
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage || !depositAssetId.trim()}
+                label={m(msg("Deposit address"))}
+                onPress={async () => {
+                  setBusy(true);
+                  const res = await dispatch({
+                    _tag: "nearWalletDeposit",
+                    assetId: depositAssetId.trim(),
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success" && res.value._tag === "nearDeposit") {
+                    setDepositAddress(res.value.address);
+                  }
+                }}
+              />
+            </View>
+            {depositAddress ? (
+              <Text color={theme.secondary} fontSize={12}>
+                {`${m(msg("Deposit address"))}: ${depositAddress}`}
+              </Text>
+            ) : null}
+          </View>
+        ) : (
+          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <TextInput
+              defaultValue={dailyBudgetUsd}
+              onTextChanged={(event) => setDailyBudgetUsd(event.text)}
+              placeholder={m(msg("Daily spending limit (USD)"))}
+              layout={{ flex: 1, minHeight: 34 }}
+            />
+            <Button
+              compact
+              tone="primary"
+              disabled={busy || !canManage || !dailyBudgetUsd.trim()}
+              label={m(msg("Create NEAR Wallet"))}
+              onPress={async () => {
+                setBusy(true);
+                await dispatch({
+                  _tag: "nearWalletCreate",
+                  dailyBudgetUsd: dailyBudgetUsd.trim(),
+                  passkey: "keep",
+                });
+                setBusy(false);
+              }}
+            />
+          </View>
+        )}
+        {wallet.signing || wallet.signingPageUrl ? (
           <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {wallet.signingPageUrl ? (
+              <Button
+                compact
+                tone="primary"
+                label={m(msg("Open signing page"))}
+                onPress={() => openUrl(wallet.signingPageUrl!)}
+              />
+            ) : null}
             <Button
               compact
               tone="secondary"
               disabled={busy || !canManage}
-              label={m(msg("Refresh Balance"))}
+              label={m(msg("Cancel signing"))}
               onPress={async () => {
                 setBusy(true);
-                await dispatch({ _tag: "refreshNearBalance" });
+                await dispatch({ _tag: "nearWalletCancelSigning" });
                 setBusy(false);
-              }}
-            />
-            <Button
-              compact
-              tone="danger"
-              disabled={busy || !canManage}
-              label={m(msg("Disconnect"))}
-              onPress={async () => {
-                setBusy(true);
-                await dispatch({ _tag: "disconnectNearWallet" });
-                setBusy(false);
-                setAccountIdDraft(null);
-                setNetworkDraft(null);
-                setFormKey((k) => k + 1);
               }}
             />
           </View>
@@ -1817,7 +1990,7 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
           {state.agents.length > 0 ? (
             <View layout={{ gap: 6 }}>
               <Text color={theme.secondary} fontSize={12} fontWeight="medium">
-                {m(msg("Agents (leave unselected for all)"))}
+                {m(msg("Authorized bots (select at least one)"))}
               </Text>
               <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 {state.agents.map((agent) => (
@@ -1835,7 +2008,13 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
           <Button
             compact
             tone="primary"
-            disabled={busy || !canManage || !keyName.trim() || selectedActions.length === 0}
+            disabled={
+              busy ||
+              !canManage ||
+              !keyName.trim() ||
+              selectedActions.length === 0 ||
+              (state.agents.length > 0 && selectedAgentIds.length === 0)
+            }
             label={m(msg("Create key"))}
             onPress={() => void handleCreateKey()}
           />
@@ -1879,6 +2058,193 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
           ))
         )}
       </View>
+
+      <McpInvitesAndLinksSection
+        grants={state.grants}
+        links={state.links}
+        canManage={canManage}
+        busy={busy}
+        dispatch={dispatch}
+      />
+    </View>
+  );
+}
+
+function McpInvitesAndLinksSection({
+  grants,
+  links,
+  canManage,
+  busy,
+  dispatch,
+}: {
+  readonly grants: ReadonlyArray<{ readonly name: string }>;
+  readonly links: ReadonlyArray<{
+    readonly hostId: string;
+    readonly name: string;
+    readonly enabled: boolean;
+    readonly connectedAt?: string | null | undefined;
+  }>;
+  readonly canManage: boolean;
+  readonly busy: boolean;
+  readonly dispatch: (
+    action: OpenBotMcpAccessAction,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [selectedGrant, setSelectedGrant] = useState(grants[0]?.name ?? "");
+  const [createdInvite, setCreatedInvite] = useState<string | null>(null);
+  const [redeemCode, setRedeemCode] = useState("");
+  const [redeemName, setRedeemName] = useState("");
+  const activeGrant = grants.some((g) => g.name === selectedGrant)
+    ? selectedGrant
+    : (grants[0]?.name ?? "");
+
+  return (
+    <View layout={{ gap: 10, paddingTop: 6 }}>
+      <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+        {m(msg("Invites & Server Links"))}
+      </Text>
+      {grants.length > 0 && canManage ? (
+        <View
+          layout={{ gap: 8, padding: 10 }}
+          style={{ background: theme.subtle, cornerRadius: 10 }}
+        >
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("Create invite from an existing key"))}
+          </Text>
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {grants.map((grant) => (
+              <Button
+                key={grant.name}
+                compact
+                tone={activeGrant === grant.name ? "primary" : "secondary"}
+                label={grant.name}
+                onPress={() => setSelectedGrant(grant.name)}
+              />
+            ))}
+          </View>
+          <Button
+            compact
+            tone="secondary"
+            disabled={busy || !activeGrant}
+            label={m(msg("Create invite"))}
+            onPress={() => {
+              void dispatch({ _tag: "createInvite", name: activeGrant }).then((res) => {
+                if (
+                  res._tag === "Success" &&
+                  typeof res.value === "object" &&
+                  res.value !== null &&
+                  "_tag" in res.value &&
+                  "invite" in res.value &&
+                  res.value._tag === "inviteCreated" &&
+                  typeof res.value.invite === "string"
+                ) {
+                  setCreatedInvite(res.value.invite);
+                }
+              });
+            }}
+          />
+          {createdInvite ? (
+            <View layout={{ gap: 6 }}>
+              <Text color={theme.secondary} fontSize={11}>
+                {createdInvite}
+              </Text>
+              <Button
+                compact
+                tone="secondary"
+                label={m(msg("Copy invite"))}
+                onPress={() => copyText(createdInvite)}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {canManage ? (
+        <View
+          layout={{ gap: 8, padding: 10 }}
+          style={{ background: theme.subtle, cornerRadius: 10 }}
+        >
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("Redeem invite from another OpenBot server"))}
+          </Text>
+          <TextInput
+            defaultValue={redeemCode}
+            onTextChanged={(event) => setRedeemCode(event.text)}
+            placeholder={m(msg("Paste invite token or URL"))}
+            layout={{ minHeight: 34 }}
+          />
+          <TextInput
+            defaultValue={redeemName}
+            onTextChanged={(event) => setRedeemName(event.text)}
+            placeholder={m(msg("Display name (optional)"))}
+            layout={{ minHeight: 34 }}
+          />
+          <Button
+            compact
+            tone="primary"
+            disabled={busy || !redeemCode.trim()}
+            label={m(msg("Redeem invite"))}
+            onPress={() => {
+              void dispatch({
+                _tag: "redeemInvite",
+                invite: redeemCode.trim(),
+                ...(redeemName.trim() ? { name: redeemName.trim() } : {}),
+              }).then((res) => {
+                if (res._tag === "Success") {
+                  setRedeemCode("");
+                  setRedeemName("");
+                }
+              });
+            }}
+          />
+        </View>
+      ) : null}
+
+      {links.length > 0 ? (
+        <View layout={{ gap: 8 }}>
+          {links.map((link) => (
+            <View
+              key={link.hostId}
+              layout={{ gap: 6, padding: 10 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
+            >
+              <Text color={theme.foreground} fontSize={13} fontWeight="medium">
+                {link.name}
+              </Text>
+              <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
+                {link.hostId}
+              </Text>
+              <View layout={{ flexDirection: "row", gap: 8 }}>
+                <Button
+                  compact
+                  tone={link.enabled ? "primary" : "secondary"}
+                  disabled={busy || !canManage}
+                  label={link.enabled ? m(msg("Enabled")) : m(msg("Disabled"))}
+                  onPress={() =>
+                    void dispatch({
+                      _tag: "toggleServerLink",
+                      peerHostId: link.hostId,
+                      peerName: link.name,
+                      enabled: !link.enabled,
+                    })
+                  }
+                />
+                <Button
+                  compact
+                  tone="danger"
+                  disabled={busy || !canManage}
+                  label={m(msg("Remove"))}
+                  onPress={() =>
+                    void dispatch({ _tag: "removeServerLink", peerHostId: link.hostId })
+                  }
+                />
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -2048,37 +2414,19 @@ function AgentExtrasSection({ environmentId }: { readonly environmentId: Environ
         ) : null}
 
         {extras.geminiLive.activeSessionId ? (
-          <View
-            layout={{
-              flexDirection: "row",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 8,
-              padding: 10,
-            }}
-            style={{ background: theme.groupedCard, cornerRadius: 8 }}
-          >
-            <View layout={{ flex: 1, gap: 2 }}>
-              <Text color={theme.foreground} fontSize={12} fontWeight="medium">
-                {m(msg("Active voice session"))}
-              </Text>
-              <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
-                {extras.geminiLive.activeAgentId ?? extras.geminiLive.activeSessionId}
-              </Text>
-            </View>
-            <Button
-              compact
-              tone="danger"
-              disabled={busy || !canManage}
-              label={m(msg("Stop"))}
-              onPress={() =>
-                void dispatch({
-                  _tag: "geminiLiveSessionStop",
-                  sessionId: extras.geminiLive.activeSessionId!,
-                })
-              }
-            />
-          </View>
+          <GeminiLiveActiveSessionBox
+            sessionId={extras.geminiLive.activeSessionId}
+            activeAgentId={extras.geminiLive.activeAgentId}
+            busy={busy}
+            canManage={canManage}
+            dispatch={dispatch}
+          />
+        ) : extras.geminiLive.configured && canManage ? (
+          <GeminiLiveSessionLauncher
+            environmentId={environmentId}
+            busy={busy}
+            dispatch={dispatch}
+          />
         ) : null}
 
         <TextInput
@@ -2106,6 +2454,136 @@ function AgentExtrasSection({ environmentId }: { readonly environmentId: Environ
           ) : null}
         </View>
       </View>
+    </View>
+  );
+}
+
+function GeminiLiveSessionLauncher({
+  environmentId,
+  busy,
+  dispatch,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly busy: boolean;
+  readonly dispatch: (
+    action: OpenBotAgentExtrasAction,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  const [selectedBotId, setSelectedBotId] = useState(bots[0]?.id ?? "");
+  const effectiveBotId = bots.some((b) => b.id === selectedBotId)
+    ? selectedBotId
+    : (bots[0]?.id ?? "");
+
+  if (bots.length === 0) return null;
+  return (
+    <View
+      layout={{ gap: 8, padding: 10 }}
+      style={{ background: theme.groupedCard, cornerRadius: 8 }}
+    >
+      <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+        {m(msg("Start Gemini Live session"))}
+      </Text>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {bots.map((bot) => (
+          <Button
+            key={bot.id}
+            compact
+            tone={effectiveBotId === bot.id ? "primary" : "secondary"}
+            label={bot.name}
+            onPress={() => setSelectedBotId(bot.id)}
+          />
+        ))}
+      </View>
+      <Button
+        compact
+        tone="primary"
+        disabled={busy || !effectiveBotId}
+        label={m(msg("Start Live Session"))}
+        onPress={() => void dispatch({ _tag: "geminiLiveSessionStart", agentId: effectiveBotId })}
+      />
+    </View>
+  );
+}
+
+function GeminiLiveActiveSessionBox({
+  sessionId,
+  activeAgentId,
+  busy,
+  canManage,
+  dispatch,
+}: {
+  readonly sessionId: string;
+  readonly activeAgentId: string | null;
+  readonly busy: boolean;
+  readonly canManage: boolean;
+  readonly dispatch: (
+    action: OpenBotAgentExtrasAction,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [askText, setAskText] = useState("");
+  return (
+    <View
+      layout={{ gap: 8, padding: 10 }}
+      style={{ background: theme.groupedCard, cornerRadius: 8 }}
+    >
+      <View
+        layout={{
+          flexDirection: "row",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 8,
+        }}
+      >
+        <View layout={{ flex: 1, gap: 2 }}>
+          <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+            {m(msg("Active voice session"))}
+          </Text>
+          <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
+            {activeAgentId ?? sessionId}
+          </Text>
+        </View>
+        <Button
+          compact
+          tone="danger"
+          disabled={busy || !canManage}
+          label={m(msg("Stop"))}
+          onPress={() => void dispatch({ _tag: "geminiLiveSessionStop", sessionId })}
+        />
+      </View>
+      {canManage ? (
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <TextInput
+            defaultValue={askText}
+            onTextChanged={(event) => setAskText(event.text)}
+            placeholder={m(msg("Send live prompt to bot…"))}
+            layout={{ flex: 1, minHeight: 34 }}
+          />
+          <Button
+            compact
+            tone="primary"
+            disabled={busy || !askText.trim()}
+            label={m(msg("Send"))}
+            onPress={() => {
+              const trimmed = askText.trim();
+              if (!trimmed) return;
+              void dispatch({
+                _tag: "geminiLiveAsk",
+                sessionId,
+                callId: `live-${Date.now()}`,
+                request: trimmed,
+              }).then((res) => {
+                if (res._tag === "Success") setAskText("");
+              });
+            }}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

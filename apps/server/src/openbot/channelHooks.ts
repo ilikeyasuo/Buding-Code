@@ -51,11 +51,14 @@ export type ChannelEvent =
   | { readonly type: "dashboardPages" }
   | { readonly type: "widgets" }
   | { readonly type: "agentExtras" }
+  | { readonly type: "askUi" }
+  | { readonly type: "agentTasks" }
   | { readonly type: "mcpAccess" }
   | { readonly type: "clientComputer" }
   | { readonly type: "routineResults"; readonly agentIds: readonly string[] }
   | { readonly type: "library" }
   | { readonly type: "adminPolicies" }
+  | { readonly type: "browserProfiles" }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }
@@ -79,6 +82,8 @@ export interface DeliveryPort {
   chatCleared: (botId: string, threadId: ThreadId) => Effect.Effect<void>;
   localAttention: ChannelThreads["Service"]["localAttention"];
   readReplies: ChannelThreads["Service"]["read"];
+  chatMessages: ChannelThreads["Service"]["chatMessages"];
+  searchBotDms: NonNullable<ChannelThreads["Service"]["searchBotDms"]>;
   routineChats: ChannelThreads["Service"]["routineChats"];
   reviewChat: ChannelThreads["Service"]["reviewChat"];
   awaitDrain(agentId: string): Effect.Effect<void>;
@@ -113,6 +118,8 @@ export const idleDeliveryPort: DeliveryPort = {
   chatCleared: () => Effect.void,
   localAttention: () => Effect.succeed([]),
   readReplies: () => Effect.succeed([]),
+  chatMessages: () => Effect.succeed(null),
+  searchBotDms: () => Effect.succeed([]),
   routineChats: () =>
     Effect.succeed({ threadId: undefined, prefix: "chat-", available: new Set<string>() }),
   reviewChat: () => Effect.succeed(null),

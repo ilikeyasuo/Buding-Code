@@ -1,10 +1,16 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
+export interface ScreenAskInitialImage {
+  readonly imageBase64: string;
+  readonly mimeType: string;
+}
+
 export interface ScreenAskOpenOptions {
   readonly environmentId?: EnvironmentId | null;
   readonly agentId?: string | null;
   readonly windowTitle?: string | null;
+  readonly initialImage?: ScreenAskInitialImage | null;
 }
 
 export interface ScreenAskState {
@@ -13,6 +19,29 @@ export interface ScreenAskState {
   readonly environmentId: EnvironmentId | null;
   readonly agentId: string | null;
   readonly windowTitle: string | null;
+  readonly initialImage: ScreenAskInitialImage | null;
+}
+
+const DEFAULT_DESKTOP_SCREEN_ASK_SHORTCUT = "CommandOrControl+Shift+A";
+const SHORTCUT_STORAGE_KEY = "t3:openbot-screen-ask-shortcut";
+
+export function getScreenAskShortcutPreference(): string | null {
+  if (typeof window === "undefined") return DEFAULT_DESKTOP_SCREEN_ASK_SHORTCUT;
+  try {
+    const raw = window.localStorage.getItem(SHORTCUT_STORAGE_KEY);
+    if (raw === null) return DEFAULT_DESKTOP_SCREEN_ASK_SHORTCUT;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return DEFAULT_DESKTOP_SCREEN_ASK_SHORTCUT;
+  }
+}
+
+export function setScreenAskShortcutPreference(accelerator: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SHORTCUT_STORAGE_KEY, accelerator?.trim() ?? "");
+  } catch {}
 }
 
 const INITIAL_STATE: ScreenAskState = {
@@ -21,6 +50,7 @@ const INITIAL_STATE: ScreenAskState = {
   environmentId: null,
   agentId: null,
   windowTitle: null,
+  initialImage: null,
 };
 
 let state: ScreenAskState = INITIAL_STATE;
@@ -37,6 +67,7 @@ export function openScreenAsk(options?: ScreenAskOpenOptions) {
     environmentId: options?.environmentId ?? null,
     agentId: options?.agentId ?? null,
     windowTitle: options?.windowTitle ?? null,
+    initialImage: options?.initialImage ?? null,
   };
   emit();
 }

@@ -4,7 +4,9 @@ import type {
   EnvironmentId,
   OpenBotEmailMessage,
   OpenBotEmailMessageRef,
+  OpenBotEmailRewrite,
   OpenBotEmailSecurity,
+  OpenBotEmailSuggestedReply,
   OpenBotEmailThreadSummary,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -18,6 +20,7 @@ import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { confirmAlert } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 function formatBytes(bytes: number): string {
@@ -48,10 +51,14 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
   const m = useMessages();
   const theme = useTheme();
   const email = useAtomValue(serverEnvironment.openbotEmail({ environmentId, input: {} }));
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const canManage = useAtomValue(
     serverEnvironment.openbotEmailAction.permissionAtom(environmentId),
   );
 
+  const [subTab, setSubTab] = useState<"mail" | "templates" | "signatures" | "bots" | "account">(
+    "mail",
+  );
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [selectedFolder, setSelectedFolder] = useState<string>("INBOX");
   const [threads, setThreads] = useState<readonly OpenBotEmailThreadSummary[]>([]);
@@ -74,16 +81,38 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
   const [detectHint, setDetectHint] = useState<string | null>(null);
   const [accountFormRev, setAccountFormRev] = useState(0);
 
-  // Compose state
+  // Compose & Drafts & AI Suggest state
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [replyTo, setReplyTo] = useState<OpenBotEmailMessageRef | null>(null);
+  const [activeDraftRef, setActiveDraftRef] = useState<OpenBotEmailMessageRef | null>(null);
+  const [suggestInstruction, setSuggestInstruction] = useState("");
+  const [suggestions, setSuggestions] = useState<readonly OpenBotEmailSuggestedReply[]>([]);
   const [composeRev, setComposeRev] = useState(0);
+  const [loadedPictures, setLoadedPictures] = useState<Record<string, string>>({});
+
+  // Templates & Signatures & Account Edit state
+  const [tplName, setTplName] = useState("");
+  const [tplSubject, setTplSubject] = useState("");
+  const [tplText, setTplText] = useState("");
+  const [sigName, setSigName] = useState("");
+  const [sigText, setSigText] = useState("");
+  const [cardFullName, setCardFullName] = useState("");
+  const [cardJobTitle, setCardJobTitle] = useState("");
+  const [cardLines, setCardLines] = useState("");
+  const [editAccountName, setEditAccountName] = useState("");
+  const [editAccountCatchAll, setEditAccountCatchAll] = useState(false);
 
   const snapshot = AsyncResult.getOrElse(email, () => null);
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const accounts = snapshot?.overview.accounts ?? [];
+  const templates = snapshot?.templates.templates ?? [];
+  const signatures = snapshot?.templates.signatures ?? [];
+  const signatureCards = snapshot?.signatureCards ?? [];
+  const defaultSignatures = snapshot?.templates.defaults ?? [];
+  const agentSendModes = snapshot?.agentSendModes ?? {};
   const account =
     accounts.find((a) => a.id === selectedAccountId) ??
     accounts.find((a) => a.id === snapshot?.overview.defaultAccountId) ??
@@ -430,6 +459,8 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                     label={acc.address}
                     onPress={() => {
                       setSelectedAccountId(acc.id);
+                      setEditAccountName(acc.name);
+                      setEditAccountCatchAll(Boolean(acc.catchAll));
                       setThreads([]);
                       setSelectedThread(null);
                       setThreadMessages([]);
@@ -438,7 +469,525 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                 ))}
               </View>
 
-              {account ? (
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {(
+                  [
+                    { id: "mail", label: m(msg("Mail")) },
+                    { id: "templates", label: m(msg("Templates")) },
+                    { id: "signatures", label: m(msg("Signatures")) },
+                    { id: "bots", label: m(msg("Bot modes")) },
+                    { id: "account", label: m(msg("Account")) },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.id}
+                    compact
+                    tone={subTab === item.id ? "primary" : "secondary"}
+                    label={item.label}
+                    onPress={() => {
+                      setSubTab(item.id);
+                      if (item.id === "account" && account) {
+                        setEditAccountName(account.name);
+                        setEditAccountCatchAll(Boolean(account.catchAll));
+                      }
+                    }}
+                  />
+                ))}
+              </View>
+
+              {subTab === "templates" ? (
+                <View layout={{ gap: 8 }}>
+                  {templates.map((tpl) => (
+                    <View key={tpl.id} layout={{ gap: 6, paddingVertical: 4 }}>
+                      <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                        {tpl.name}
+                      </Text>
+                      <Text color={theme.secondary} fontSize={12}>
+                        {tpl.subject}
+                      </Text>
+                      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        <Button
+                          compact
+                          tone="secondary"
+                          label={m(msg("Use in compose"))}
+                          onPress={() => {
+                            setSubject(tpl.subject);
+                            setBody(tpl.text);
+                            setComposeRev((prev) => prev + 1);
+                            setSubTab("mail");
+                          }}
+                        />
+                        {tpl.picture ? (
+                          <Button
+                            compact
+                            tone="secondary"
+                            disabled={busy}
+                            label={
+                              loadedPictures[tpl.picture.id]
+                                ? m(msg("Image loaded"))
+                                : m(msg("Read image"))
+                            }
+                            onPress={() => {
+                              const picId = tpl.picture?.id;
+                              if (!picId) return;
+                              setBusy(true);
+                              void runAtomCommand(
+                                appAtomRegistry,
+                                serverEnvironment.openbotEmailAction,
+                                {
+                                  environmentId,
+                                  input: { _tag: "picture", id: picId },
+                                },
+                              ).then((res) => {
+                                setBusy(false);
+                                if (res._tag === "Success" && res.value._tag === "pictureData") {
+                                  const picSummary = `${res.value.type ?? "image"} (${(res.value.dataBase64 ?? "").length} b64)`;
+                                  setLoadedPictures((prev) => ({
+                                    ...prev,
+                                    [picId]: picSummary,
+                                  }));
+                                } else if (res._tag !== "Success") {
+                                  reportOpenBotFailure(m(msg("Email Center")), res, m);
+                                }
+                              });
+                            }}
+                          />
+                        ) : null}
+                        {canManage ? (
+                          <Button
+                            compact
+                            tone="danger"
+                            disabled={busy}
+                            label={m(msg("Delete"))}
+                            onPress={() => {
+                              setBusy(true);
+                              void runAtomCommand(
+                                appAtomRegistry,
+                                serverEnvironment.openbotEmailAction,
+                                {
+                                  environmentId,
+                                  input: { _tag: "removeTemplate", id: tpl.id },
+                                },
+                              ).then((res) => {
+                                setBusy(false);
+                                if (res._tag !== "Success") {
+                                  reportOpenBotFailure(m(msg("Email Center")), res, m);
+                                }
+                              });
+                            }}
+                          />
+                        ) : null}
+                      </View>
+                      {tpl.picture && loadedPictures[tpl.picture.id] ? (
+                        <Text color={theme.secondary} fontSize={11}>
+                          {loadedPictures[tpl.picture.id]}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ))}
+                  {canManage ? (
+                    <View layout={{ gap: 6 }}>
+                      <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                        {m(msg("New template"))}
+                      </Text>
+                      <TextInput
+                        defaultValue={tplName}
+                        placeholder={m(msg("Template name"))}
+                        onTextChanged={(event) => setTplName(event.text)}
+                        layout={{ minHeight: 34 }}
+                      />
+                      <TextInput
+                        defaultValue={tplSubject}
+                        placeholder={m(msg("Subject"))}
+                        onTextChanged={(event) => setTplSubject(event.text)}
+                        layout={{ minHeight: 34 }}
+                      />
+                      <TextInput
+                        defaultValue={tplText}
+                        placeholder={m(msg("Template body"))}
+                        onTextChanged={(event) => setTplText(event.text)}
+                        layout={{ minHeight: 44 }}
+                      />
+                      <Button
+                        compact
+                        disabled={busy || !tplName.trim()}
+                        label={m(msg("Save template"))}
+                        onPress={() => {
+                          setBusy(true);
+                          void runAtomCommand(
+                            appAtomRegistry,
+                            serverEnvironment.openbotEmailAction,
+                            {
+                              environmentId,
+                              input: {
+                                _tag: "saveTemplate",
+                                id: null,
+                                name: tplName.trim(),
+                                subject: tplSubject,
+                                text: tplText,
+                                design: "card",
+                                color: "#2563eb",
+                              },
+                            },
+                          ).then((res) => {
+                            setBusy(false);
+                            if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("Email Center")), res, m);
+                            } else {
+                              setTplName("");
+                              setTplSubject("");
+                              setTplText("");
+                            }
+                          });
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              ) : subTab === "signatures" ? (
+                <View layout={{ gap: 8 }}>
+                  {signatures.map((sig) => {
+                    const isDefault =
+                      account &&
+                      defaultSignatures.some(
+                        (d) => d.accountId === account.id && d.signatureId === sig.id,
+                      );
+                    const hasCard = signatureCards.some((c) => c.signatureId === sig.id);
+                    return (
+                      <View key={sig.id} layout={{ gap: 4, paddingVertical: 4 }}>
+                        <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                          {`${sig.name}${hasCard ? ` (${m(msg("Card"))})` : ""}${isDefault ? ` · ${m(msg("Default"))}` : ""}`}
+                        </Text>
+                        <Text color={theme.secondary} fontSize={12}>
+                          {sig.text}
+                        </Text>
+                        {canManage ? (
+                          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                            {account ? (
+                              <Button
+                                compact
+                                tone="secondary"
+                                disabled={busy}
+                                label={
+                                  isDefault ? m(msg("Clear default")) : m(msg("Set as default"))
+                                }
+                                onPress={() => {
+                                  setBusy(true);
+                                  void runAtomCommand(
+                                    appAtomRegistry,
+                                    serverEnvironment.openbotEmailAction,
+                                    {
+                                      environmentId,
+                                      input: {
+                                        _tag: "setDefaultSignature",
+                                        accountId: account.id,
+                                        signatureId: isDefault ? null : sig.id,
+                                      },
+                                    },
+                                  ).then((res) => {
+                                    setBusy(false);
+                                    if (res._tag !== "Success") {
+                                      reportOpenBotFailure(m(msg("Email Center")), res, m);
+                                    }
+                                  });
+                                }}
+                              />
+                            ) : null}
+                            <Button
+                              compact
+                              tone="danger"
+                              disabled={busy}
+                              label={m(msg("Delete"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAtomCommand(
+                                  appAtomRegistry,
+                                  serverEnvironment.openbotEmailAction,
+                                  {
+                                    environmentId,
+                                    input: { _tag: "removeSignature", id: sig.id },
+                                  },
+                                ).then((res) => {
+                                  setBusy(false);
+                                  if (res._tag !== "Success") {
+                                    reportOpenBotFailure(m(msg("Email Center")), res, m);
+                                  }
+                                });
+                              }}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                  {canManage ? (
+                    <View layout={{ gap: 6 }}>
+                      <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                        {m(msg("Add signature or card"))}
+                      </Text>
+                      <TextInput
+                        defaultValue={sigName}
+                        placeholder={m(msg("Signature name"))}
+                        onTextChanged={(event) => setSigName(event.text)}
+                        layout={{ minHeight: 34 }}
+                      />
+                      <TextInput
+                        defaultValue={sigText}
+                        placeholder={m(msg("Plain text signature"))}
+                        onTextChanged={(event) => setSigText(event.text)}
+                        layout={{ minHeight: 40 }}
+                      />
+                      <Button
+                        compact
+                        disabled={busy || !sigName.trim()}
+                        label={m(msg("Save text signature"))}
+                        onPress={() => {
+                          setBusy(true);
+                          void runAtomCommand(
+                            appAtomRegistry,
+                            serverEnvironment.openbotEmailAction,
+                            {
+                              environmentId,
+                              input: {
+                                _tag: "saveSignature",
+                                id: null,
+                                name: sigName.trim(),
+                                text: sigText,
+                              },
+                            },
+                          ).then((res) => {
+                            setBusy(false);
+                            if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("Email Center")), res, m);
+                            } else {
+                              setSigName("");
+                              setSigText("");
+                            }
+                          });
+                        }}
+                      />
+                      <TextInput
+                        defaultValue={cardFullName}
+                        placeholder={m(msg("Signature card full name"))}
+                        onTextChanged={(event) => setCardFullName(event.text)}
+                        layout={{ minHeight: 34 }}
+                      />
+                      <TextInput
+                        defaultValue={cardJobTitle}
+                        placeholder={m(msg("Job title"))}
+                        onTextChanged={(event) => setCardJobTitle(event.text)}
+                        layout={{ minHeight: 34 }}
+                      />
+                      <TextInput
+                        defaultValue={cardLines}
+                        placeholder={m(msg("Extra lines (comma-separated)"))}
+                        onTextChanged={(event) => setCardLines(event.text)}
+                        layout={{ minHeight: 34 }}
+                      />
+                      <Button
+                        compact
+                        tone="secondary"
+                        disabled={busy || !sigName.trim() || !cardFullName.trim()}
+                        label={m(msg("Save signature card"))}
+                        onPress={() => {
+                          setBusy(true);
+                          void runAtomCommand(
+                            appAtomRegistry,
+                            serverEnvironment.openbotEmailAction,
+                            {
+                              environmentId,
+                              input: {
+                                _tag: "saveSignatureCard",
+                                id: null,
+                                name: sigName.trim(),
+                                card: {
+                                  color: "#2563eb",
+                                  logo: null,
+                                  fullName: cardFullName.trim(),
+                                  jobTitle: cardJobTitle.trim(),
+                                  lines: cardLines
+                                    .split(",")
+                                    .map((item) => item.trim())
+                                    .filter(Boolean),
+                                  links: [],
+                                },
+                              },
+                            },
+                          ).then((res) => {
+                            setBusy(false);
+                            if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("Email Center")), res, m);
+                            } else {
+                              setSigName("");
+                              setCardFullName("");
+                              setCardJobTitle("");
+                              setCardLines("");
+                            }
+                          });
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              ) : subTab === "bots" ? (
+                <View layout={{ gap: 8 }}>
+                  {bots.length === 0 ? (
+                    <Text color={theme.secondary} fontSize={12}>
+                      {m(msg("No bots configured."))}
+                    </Text>
+                  ) : (
+                    bots.map((bot) => {
+                      const mode = agentSendModes[bot.id] ?? "ask";
+                      return (
+                        <View
+                          key={bot.id}
+                          layout={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                          }}
+                        >
+                          <Text color={theme.foreground} fontSize={13} layout={{ flex: 1 }}>
+                            {bot.name}
+                          </Text>
+                          <View layout={{ flexDirection: "row", gap: 6 }}>
+                            <Button
+                              compact
+                              tone={mode === "ask" ? "primary" : "secondary"}
+                              disabled={!canManage || busy}
+                              label={m(msg("Ask"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAtomCommand(
+                                  appAtomRegistry,
+                                  serverEnvironment.openbotEmailAction,
+                                  {
+                                    environmentId,
+                                    input: {
+                                      _tag: "setAgentSendMode",
+                                      agentId: bot.id,
+                                      mode: "ask",
+                                    },
+                                  },
+                                ).finally(() => setBusy(false));
+                              }}
+                            />
+                            <Button
+                              compact
+                              tone={mode === "auto" ? "primary" : "secondary"}
+                              disabled={!canManage || busy}
+                              label={m(msg("Auto"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAtomCommand(
+                                  appAtomRegistry,
+                                  serverEnvironment.openbotEmailAction,
+                                  {
+                                    environmentId,
+                                    input: {
+                                      _tag: "setAgentSendMode",
+                                      agentId: bot.id,
+                                      mode: "auto",
+                                    },
+                                  },
+                                ).finally(() => setBusy(false));
+                              }}
+                            />
+                          </View>
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              ) : subTab === "account" && account ? (
+                <View layout={{ gap: 8 }}>
+                  <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                    {account.address}
+                  </Text>
+                  <TextInput
+                    defaultValue={editAccountName}
+                    placeholder={m(msg("Display name"))}
+                    onTextChanged={(event) => setEditAccountName(event.text)}
+                    layout={{ minHeight: 34 }}
+                  />
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <Text color={theme.foreground} fontSize={12}>
+                      {m(msg("Catch-all mailbox"))}
+                    </Text>
+                    <Button
+                      compact
+                      tone={editAccountCatchAll ? "primary" : "secondary"}
+                      disabled={!canManage || busy}
+                      label={editAccountCatchAll ? m(msg("On")) : m(msg("Off"))}
+                      onPress={() => setEditAccountCatchAll((prev) => !prev)}
+                    />
+                  </View>
+                  <View layout={{ flexDirection: "row", gap: 8 }}>
+                    <Button
+                      compact
+                      disabled={!canManage || busy}
+                      label={m(msg("Save account"))}
+                      onPress={() => {
+                        setBusy(true);
+                        void runAtomCommand(appAtomRegistry, serverEnvironment.openbotEmailAction, {
+                          environmentId,
+                          input: {
+                            _tag: "updateAccount",
+                            accountId: account.id,
+                            name: editAccountName.trim(),
+                            catchAll: editAccountCatchAll,
+                          },
+                        }).then((res) => {
+                          setBusy(false);
+                          if (res._tag !== "Success") {
+                            reportOpenBotFailure(m(msg("Email Center")), res, m);
+                          }
+                        });
+                      }}
+                    />
+                    <Button
+                      compact
+                      tone="danger"
+                      disabled={!canManage || busy}
+                      label={m(msg("Remove account"))}
+                      onPress={() => {
+                        void confirmAlert({
+                          title: m(msg("Remove mailbox?")),
+                          message: account.address,
+                          confirmTitle: m(msg("Remove")),
+                          destructive: true,
+                        }).then((confirmed) => {
+                          if (!confirmed) return;
+                          setBusy(true);
+                          void runAtomCommand(
+                            appAtomRegistry,
+                            serverEnvironment.openbotEmailAction,
+                            {
+                              environmentId,
+                              input: { _tag: "removeAccount", accountId: account.id },
+                            },
+                          ).then((res) => {
+                            setBusy(false);
+                            if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("Email Center")), res, m);
+                            } else {
+                              setSelectedAccountId("");
+                              setSubTab("mail");
+                            }
+                          });
+                        });
+                      }}
+                    />
+                  </View>
+                </View>
+              ) : account ? (
                 selectedThread ? (
                   /* Email Detail / Reading View */
                   <View layout={{ gap: 8 }}>
@@ -650,7 +1199,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                           onTextChanged={(event) => setBody(event.text)}
                           layout={{ minHeight: 44 }}
                         />
-                        <View layout={{ flexDirection: "row", gap: 6 }}>
+                        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                           <Button
                             compact
                             tone="secondary"
@@ -676,6 +1225,120 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                               });
                             }}
                           />
+                          {(["improve", "shorter", "friendlier", "formal"] as const).map((tone) => (
+                            <Button
+                              key={tone}
+                              compact
+                              tone="secondary"
+                              disabled={busy}
+                              label={
+                                tone === "improve"
+                                  ? m(msg("Suggest"))
+                                  : tone === "shorter"
+                                    ? m(msg("Shorter"))
+                                    : tone === "friendlier"
+                                      ? m(msg("Friendlier"))
+                                      : m(msg("Formal"))
+                              }
+                              onPress={() => {
+                                setBusy(true);
+                                const rewrite: OpenBotEmailRewrite = tone;
+                                void runAtomCommand(
+                                  appAtomRegistry,
+                                  serverEnvironment.openbotEmailAction,
+                                  {
+                                    environmentId,
+                                    input: {
+                                      _tag: "suggest",
+                                      accountId: account.id,
+                                      refs: replyTo ? [replyTo] : [],
+                                      from: account.address,
+                                      instruction: suggestInstruction.trim(),
+                                      draft: body,
+                                      rewrite,
+                                    },
+                                  },
+                                ).then((res) => {
+                                  setBusy(false);
+                                  if (res._tag === "Success" && res.value._tag === "suggested") {
+                                    setSuggestions(res.value.replies);
+                                  } else if (res._tag !== "Success") {
+                                    reportOpenBotFailure(m(msg("Email Center")), res, m);
+                                  }
+                                });
+                              }}
+                            />
+                          ))}
+                          <Button
+                            compact
+                            tone="secondary"
+                            disabled={busy || (!subject.trim() && !body.trim())}
+                            label={m(msg("Save draft"))}
+                            onPress={() => {
+                              setBusy(true);
+                              void runAtomCommand(
+                                appAtomRegistry,
+                                serverEnvironment.openbotEmailAction,
+                                {
+                                  environmentId,
+                                  input: {
+                                    _tag: "saveDraft",
+                                    accountId: account.id,
+                                    from: account.address,
+                                    to: to
+                                      .split(/[,;\s]+/u)
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
+                                    cc: cc
+                                      .split(/[,;\s]+/u)
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
+                                    subject,
+                                    text: body,
+                                    replyTo,
+                                    replaces: activeDraftRef,
+                                  },
+                                },
+                              ).then((res) => {
+                                setBusy(false);
+                                if (res._tag === "Success" && res.value._tag === "draft") {
+                                  setActiveDraftRef(res.value.ref ?? null);
+                                } else if (res._tag !== "Success") {
+                                  reportOpenBotFailure(m(msg("Email Center")), res, m);
+                                }
+                              });
+                            }}
+                          />
+                          {activeDraftRef ? (
+                            <Button
+                              compact
+                              tone="danger"
+                              disabled={busy}
+                              label={m(msg("Delete draft"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAtomCommand(
+                                  appAtomRegistry,
+                                  serverEnvironment.openbotEmailAction,
+                                  {
+                                    environmentId,
+                                    input: {
+                                      _tag: "deleteDraft",
+                                      accountId: account.id,
+                                      ref: activeDraftRef,
+                                    },
+                                  },
+                                ).then((res) => {
+                                  setBusy(false);
+                                  if (res._tag !== "Success") {
+                                    reportOpenBotFailure(m(msg("Email Center")), res, m);
+                                  } else {
+                                    setActiveDraftRef(null);
+                                  }
+                                });
+                              }}
+                            />
+                          ) : null}
                           <Button
                             compact
                             label={m(msg("Send email"))}
@@ -702,6 +1365,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                                     subject,
                                     text: body,
                                     replyTo,
+                                    ...(activeDraftRef ? { draft: activeDraftRef } : {}),
                                   },
                                 },
                               ).then((res) => {
@@ -714,12 +1378,41 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                                   setSubject("");
                                   setBody("");
                                   setReplyTo(null);
+                                  setActiveDraftRef(null);
+                                  setSuggestions([]);
                                   setComposeRev((prev) => prev + 1);
                                 }
                               });
                             }}
                           />
                         </View>
+                        <TextInput
+                          defaultValue={suggestInstruction}
+                          placeholder={m(msg("AI suggestion instruction (optional)"))}
+                          onTextChanged={(event) => setSuggestInstruction(event.text)}
+                          layout={{ minHeight: 34 }}
+                        />
+                        {suggestions.length > 0 ? (
+                          <View layout={{ gap: 6 }}>
+                            {suggestions.map((item) => (
+                              <Pressable
+                                key={item.label}
+                                onPress={() => {
+                                  setBody(item.text);
+                                  setComposeRev((prev) => prev + 1);
+                                }}
+                                layout={{ gap: 2, padding: 6 }}
+                              >
+                                <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                                  {item.label}
+                                </Text>
+                                <Text color={theme.secondary} fontSize={11} numberOfLines={2}>
+                                  {item.text}
+                                </Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                        ) : null}
                       </View>
                     ) : null}
                   </View>

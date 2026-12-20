@@ -94,6 +94,7 @@ export interface OpenBotAdminPoliciesSettingsProps {
   readonly agentAccessMatrix?: Readonly<Record<string, OpenBotAgentPolicyOverrides>>;
   readonly bots?: readonly OpenBotNamedEntity[];
   readonly channels?: readonly OpenBotNamedEntity[];
+  readonly browserProfiles?: readonly OpenBotNamedEntity[];
   readonly auditEntries?: readonly OpenBotAuditLogEntry[];
   readonly busy?: boolean;
   readonly saving?: boolean;
@@ -254,6 +255,7 @@ function AgentAccessMatrixRow({
   agentId,
   agentName,
   overrides,
+  browserProfiles,
   canManage,
   disabled,
   onSaveOverrides,
@@ -261,6 +263,7 @@ function AgentAccessMatrixRow({
   readonly agentId: string;
   readonly agentName: string;
   readonly overrides: OpenBotAgentPolicyOverrides | undefined;
+  readonly browserProfiles: readonly OpenBotNamedEntity[];
   readonly canManage: boolean;
   readonly disabled: boolean;
   readonly onSaveOverrides: (
@@ -472,16 +475,47 @@ function AgentAccessMatrixRow({
         <div className="mt-2 grid gap-2 sm:grid-cols-3">
           <div className="space-y-1">
             <div className="text-2xs font-medium text-muted-foreground">
-              <T>Browser Profile ID</T>
+              <T>Browser profile</T>
             </div>
-            <Input
-              size="sm"
-              value={browserProfileId}
+            <Select
+              value={browserProfileId || "__inherit__"}
               disabled={rowDisabled}
-              aria-label={gt`Browser Profile ID for ${{ agent: agentName }}`}
-              placeholder={gt`Inherit default`}
-              onChange={(event) => updateMetaField("browserProfileId", event.target.value)}
-            />
+              onValueChange={(value) => {
+                if (value === null) return;
+                updateMetaField("browserProfileId", value === "__inherit__" ? "" : value);
+              }}
+            >
+              <SelectTrigger
+                size="xs"
+                aria-label={gt`Browser Profile ID for ${{ agent: agentName }}`}
+              >
+                <SelectValue>
+                  {(value: string) => {
+                    if (value === "__inherit__" || value === "") return gt`Inherit default`;
+                    if (value === "shared") return gt`Shared browser`;
+                    if (value === "agent") return gt`Dedicated per bot`;
+                    const match = browserProfiles.find((profile) => profile.id === value);
+                    return match ? match.name : value;
+                  }}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="__inherit__">{gt`Inherit default`}</SelectItem>
+                <SelectItem value="shared">{gt`Shared browser`}</SelectItem>
+                <SelectItem value="agent">{gt`Dedicated per bot`}</SelectItem>
+                {browserProfiles.map((profile) => (
+                  <SelectItem key={profile.id} value={profile.id}>
+                    {profile.name}
+                  </SelectItem>
+                ))}
+                {browserProfileId &&
+                browserProfileId !== "shared" &&
+                browserProfileId !== "agent" &&
+                !browserProfiles.some((profile) => profile.id === browserProfileId) ? (
+                  <SelectItem value={browserProfileId}>{browserProfileId}</SelectItem>
+                ) : null}
+              </SelectPopup>
+            </Select>
           </div>
           <div className="space-y-1">
             <div className="text-2xs font-medium text-muted-foreground">
@@ -542,6 +576,7 @@ function OpenBotAdminPoliciesSettings({
   agentAccessMatrix,
   bots = EMPTY_ENTITIES,
   channels = EMPTY_ENTITIES,
+  browserProfiles = EMPTY_ENTITIES,
   auditEntries = EMPTY_AUDIT_ENTRIES,
   busy = false,
   saving = false,
@@ -1192,6 +1227,7 @@ function OpenBotAdminPoliciesSettings({
                   agentId={agent.id}
                   agentName={agent.name}
                   overrides={effectiveMatrix[agent.id]}
+                  browserProfiles={browserProfiles}
                   canManage={canManage}
                   disabled={busy}
                   onSaveOverrides={handleSaveAgentOverrides}
@@ -1444,6 +1480,14 @@ function ConnectedOpenBotAdminPoliciesSettings({
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotAdminPolicies({ environmentId, input: {} }),
   );
+  const browserProfilesResult = useAtomValue(
+    serverEnvironment.openbotBrowserProfiles({ environmentId, input: {} }),
+  );
+  const browserProfiles =
+    AsyncResult.getOrElse(browserProfilesResult, () => null)?.profiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+    })) ?? EMPTY_ENTITIES;
   const canManagePermission = useAtomValue(
     serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
   );
@@ -1640,6 +1684,7 @@ function ConnectedOpenBotAdminPoliciesSettings({
         agentAccessMatrix={overrides.agentAccessMatrix ?? agentAccessMatrix}
         bots={overrides.bots ?? bots}
         channels={overrides.channels ?? channels}
+        browserProfiles={overrides.browserProfiles ?? browserProfiles}
         auditEntries={overrides.auditEntries ?? auditEntries}
         busy={overrides.busy ?? (refreshingAudit || AsyncResult.isInitial(snapshotResult))}
         saving={overrides.saving ?? saving}

@@ -65,6 +65,7 @@ export function OpenBotChannelComposer(props: {
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly afterSequence: number;
   readonly replyTo: OpenBotChannelMessage | null;
+  readonly pendingCitation?: { readonly snippet: string; readonly nonce: number } | null;
   readonly onCancelReply: () => void;
   readonly onJumpToMessage?: (messageId: string) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
@@ -142,6 +143,22 @@ export function OpenBotChannelComposer(props: {
       setBody(next);
     }
   }, [props.replyTo, channel.members, props.bots]);
+
+  const lastCitationNonceRef = useRef<number>(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts a quoted passage from the channel timeline into the composer draft
+  useEffect(() => {
+    const citation = props.pendingCitation;
+    if (!citation || citation.nonce === lastCitationNonceRef.current) return;
+    lastCitationNonceRef.current = citation.nonce;
+    const current = bodyRef.current.text;
+    const prefix = current.length === 0 || /\s$/.test(current) ? "" : " ";
+    const next = editOpenBotMentionDraft(
+      bodyRef.current,
+      `${current}${prefix}${citation.snippet} `,
+    );
+    bodyRef.current = next;
+    setBody(next);
+  }, [props.pendingCitation]);
 
   const mention = (agentId: string | null, label: string) => {
     const next = appendOpenBotMention(

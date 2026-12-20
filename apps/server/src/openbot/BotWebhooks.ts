@@ -27,8 +27,10 @@ import {
   type OpenBotWebhookResult,
   type OpenBotWebhooks,
 } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import type { BotRoutines } from "./BotRoutines.ts";
@@ -63,6 +65,9 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
   const domains = hostWebhookDomain(path.join(stateDir, WEBHOOK_DOMAIN_PREFERENCE_FILE), fetch);
   yield* domains.load();
   yield* files.sweep();
+  yield* files
+    .sweep()
+    .pipe(Effect.ignoreCause, Effect.repeat(Schedule.spaced(Duration.hours(1))), Effect.forkScoped);
   const store = channels.records;
   const routines = new RoutineRecords({
     database,

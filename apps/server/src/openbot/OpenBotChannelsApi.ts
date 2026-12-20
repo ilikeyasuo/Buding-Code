@@ -83,6 +83,15 @@ import {
   type OpenBotAgentExtrasAction,
   type OpenBotAgentExtrasResult,
   type OpenBotAgentExtrasSnapshot,
+  type OpenBotAskUiAction,
+  type OpenBotAskUiResult,
+  type OpenBotAskUiSnapshot,
+  type OpenBotAgentTaskAction,
+  type OpenBotAgentTaskResult,
+  type OpenBotAgentTasksSnapshot,
+  type OpenBotConversationSearchHit,
+  type OpenBotConversationSearchInput,
+  type OpenBotConversationSearchResult,
   type OpenBotMcpAccessAction,
   type OpenBotMcpAccessResult,
   type OpenBotMcpAccessState,
@@ -97,6 +106,9 @@ import {
   type OpenBotAdminPoliciesAction,
   type OpenBotAdminPoliciesResult,
   type OpenBotAdminPoliciesSnapshot,
+  type OpenBotBrowserProfilesAction,
+  type OpenBotBrowserProfilesResult,
+  type OpenBotBrowserProfilesSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -251,6 +263,17 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly agentExtrasAction: (
       input: OpenBotAgentExtrasAction,
     ) => Effect.Effect<OpenBotAgentExtrasResult, OpenBotChannelError>;
+    readonly askUi: Stream.Stream<OpenBotAskUiSnapshot, OpenBotChannelError>;
+    readonly askUiAction: (
+      input: OpenBotAskUiAction,
+    ) => Effect.Effect<OpenBotAskUiResult, OpenBotChannelError>;
+    readonly agentTasks: Stream.Stream<OpenBotAgentTasksSnapshot, OpenBotChannelError>;
+    readonly agentTaskAction: (
+      input: OpenBotAgentTaskAction,
+    ) => Effect.Effect<OpenBotAgentTaskResult, OpenBotChannelError>;
+    readonly conversationSearch: (
+      input: OpenBotConversationSearchInput,
+    ) => Effect.Effect<OpenBotConversationSearchResult, OpenBotChannelError>;
     readonly mcpAccess: Stream.Stream<OpenBotMcpAccessState, OpenBotChannelError>;
     readonly mcpAccessAction: (
       input: OpenBotMcpAccessAction,
@@ -270,6 +293,10 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly adminPoliciesAction: (
       input: OpenBotAdminPoliciesAction,
     ) => Effect.Effect<OpenBotAdminPoliciesResult, OpenBotChannelError>;
+    readonly browserProfiles: Stream.Stream<OpenBotBrowserProfilesSnapshot, OpenBotChannelError>;
+    readonly browserProfilesAction: (
+      input: OpenBotBrowserProfilesAction,
+    ) => Effect.Effect<OpenBotBrowserProfilesResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -634,6 +661,7 @@ const make = Effect.gen(function* () {
   };
   const exists = (item: OpenBotSidebarPin) =>
     item.kind == "agent" ? channels.bots.has(item.id) : service.store.exists(item.id);
+  const messageActions = makeBotMessageActions(channels, threads, ChannelViewer, random, changes);
   return OpenBotChannelsApi.of({
     unread: Stream.unwrap(
       Effect.gen(function* () {
@@ -660,6 +688,11 @@ const make = Effect.gen(function* () {
       const key = yield* preferenceKey;
       const { botId, threadId } = input;
       if (input._tag == "read") {
+        if (input.lastReadMessageId) {
+          yield* messageActions
+            .markReadCursor(botId, threadId, input.lastReadMessageId)
+            .pipe(Effect.ignore);
+        }
         const cleared = yield* attempt(() =>
           db
             .prepare(
@@ -839,9 +872,206 @@ const make = Effect.gen(function* () {
     agentExtrasAction: Effect.fn("OpenBotChannelsApi.agentExtrasAction")((input) =>
       channels.agentExtras.action(input),
     ),
+    askUi: changes(
+      (event) => event.type == "askUi",
+      Effect.sync(() => channels.askUi.snapshot()),
+    ),
+    askUiAction: Effect.fn("OpenBotChannelsApi.askUiAction")((input) =>
+      channels.askUi.action(input),
+    ),
+    agentTasks: changes(
+      (event) => event.type == "agentTasks",
+      Effect.sync(() => channels.agentTasks.snapshot()),
+    ),
+    agentTaskAction: Effect.fn("OpenBotChannelsApi.agentTaskAction")(function* (input) {
+      if ((input._tag === "start" || input._tag === "message") && input.attachments?.length) {
+        const uploads = yield* claimPendingAttachments({
+          threadId: `openbot-task-${input.agentId}`,
+          attachments: input.attachments,
+        }).pipe(
+          Effect.provide(claiming),
+          Effect.mapError((error) => failure("failed", error.message)),
+        );
+        const ready = uploads.attachments.flatMap(uploadOf);
+        const mergedDraftIds = [...(input.attachmentDraftIds ?? [])];
+        for (const upload of ready) {
+          claimed.set(upload.id, upload);
+          if (!mergedDraftIds.includes(upload.id)) {
+            mergedDraftIds.push(upload.id);
+          }
+        }
+        return yield* channels.agentTasks
+          .action({
+            ...input,
+            attachmentDraftIds: mergedDraftIds,
+          })
+          .pipe(
+            Effect.onError(() =>
+              releaseClaimedAttachments(uploads.claimedPaths).pipe(Effect.provide(claiming)),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                for (const upload of ready) claimed.delete(upload.id);
+              }),
+            ),
+          );
+      }
+      return yield* channels.agentTasks.action(input);
+    }),
+    conversationSearch: Effect.fn("OpenBotChannelsApi.conversationSearch")(function* (input) {
+      const needle = input.query.trim().toLowerCase();
+      const cap = input.limit ?? 25;
+      const offset = input.cursor ? Math.max(0, Number.parseInt(input.cursor, 10) || 0) : 0;
+      const hits: OpenBotConversationSearchHit[] = [];
+      const snippetOf = (text: string) => {
+        const idx = text.toLowerCase().indexOf(needle);
+        if (idx < 0) return text.slice(0, 180);
+        const start = Math.max(0, idx - 60);
+        const end = Math.min(text.length, idx + needle.length + 100);
+        return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+      };
+
+      if (needle.length > 0) {
+        const channelIds = input.channelId ? [input.channelId] : service.store.ids();
+        for (const chId of channelIds) {
+          if (!service.store.exists(chId)) continue;
+          const ch = service.store.get(chId);
+          if (input.agentId && !ch.members.some((m) => m.agentId === input.agentId)) continue;
+          const page = service.store.pageWithoutExtent(chId, undefined, 250);
+          for (const entry of page.messages) {
+            const text = entry.message.text;
+            if (!text.toLowerCase().includes(needle)) continue;
+            hits.push({
+              kind: "channel",
+              conversationId: ch.id,
+              conversationTitle: ch.name,
+              agentId: entry.author.kind === "agent" ? entry.author.id : null,
+              messageId: entry.id,
+              authorName: entry.author.name,
+              text,
+              snippet: snippetOf(text),
+              createdAt: entry.message.createdAt,
+            });
+          }
+        }
+
+        if (!input.channelId) {
+          const targetBots = input.agentId
+            ? (() => {
+                const found = channels.bots.get(input.agentId);
+                return found ? [found] : [];
+              })()
+            : channels.bots.all();
+          const dbConn = channels.database.connection;
+          const hasDeletedMarks =
+            Boolean(
+              dbConn
+                .prepare(
+                  "SELECT 1 FROM sqlite_master WHERE type='table' AND name='t3_bot_message_marks'",
+                )
+                .get(),
+            ) &&
+            Boolean(
+              dbConn
+                .prepare(
+                  "SELECT 1 FROM pragma_table_info('t3_bot_message_marks') WHERE name='deleted_at'",
+                )
+                .get(),
+            );
+          for (const bot of targetBots) {
+            const deletedMessageIds = hasDeletedMarks
+              ? new Set(
+                  dbConn
+                    .prepare(
+                      "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND deleted_at IS NOT NULL",
+                    )
+                    .all(bot.id)
+                    .map((row) => String(row.message_id)),
+                )
+              : undefined;
+            const dmHits = threads.searchBotDms
+              ? yield* threads
+                  .searchBotDms({
+                    projectId: bot.projectId,
+                    query: input.query,
+                    limit: 100,
+                    ...(deletedMessageIds ? { deletedMessageIds } : {}),
+                  })
+                  .pipe(Effect.orElseSucceed(() => []))
+              : [];
+            for (const hit of dmHits) {
+              hits.push({
+                kind: "dm",
+                conversationId: hit.threadId,
+                conversationTitle: hit.threadTitle || bot.name,
+                agentId: bot.id,
+                messageId: hit.messageId,
+                authorName: hit.author === "assistant" ? bot.name : "You",
+                text: hit.text,
+                snippet: snippetOf(hit.text),
+                createdAt: hit.createdAt,
+              });
+            }
+          }
+
+          const allTasks = [
+            ...channels.agentTasks.snapshot().tasks,
+            ...(yield* channels.agentTasks
+              .action({
+                _tag: "listArchived",
+                ...(input.agentId ? { agentId: input.agentId } : {}),
+                limit: 50,
+              })
+              .pipe(
+                Effect.map((res) => (res._tag === "archivedPage" ? res.tasks : [])),
+                Effect.orElseSucceed(() => []),
+              )),
+          ];
+          const seenTaskIds = new Set<string>();
+          for (const task of allTasks) {
+            if (seenTaskIds.has(task.id)) continue;
+            seenTaskIds.add(task.id);
+            if (input.agentId && task.agentId !== input.agentId) continue;
+            const botName = channels.bots.get(task.agentId)?.name ?? task.agentId;
+            for (const msg of channels.agentTasks.messages(task.id)) {
+              if (!msg.text.toLowerCase().includes(needle)) continue;
+              hits.push({
+                kind: "task",
+                conversationId: task.id,
+                conversationTitle: task.title,
+                agentId: task.agentId,
+                messageId: msg.id,
+                authorName:
+                  msg.role === "assistant" ? botName : msg.role === "user" ? "You" : "System",
+                text: msg.text,
+                snippet: snippetOf(msg.text),
+                createdAt: msg.createdAt,
+              });
+            }
+          }
+        }
+      }
+
+      hits.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const sliced = hits.slice(offset, offset + cap);
+      const nextCursor = offset + cap < hits.length ? String(offset + cap) : null;
+      return {
+        results: sliced,
+        nextCursor,
+        total: hits.length,
+      };
+    }),
     mcpAccess: changes(
-      (event) => event.type == "mcpAccess",
-      Effect.sync(() => channels.mcpAccess.snapshot()),
+      (event) =>
+        event.type === "mcpAccess" ||
+        event.type === "bots" ||
+        (event.type === "changed" && !event.messagesOnly) ||
+        event.type === "workflow" ||
+        event.type === "library" ||
+        event.type === "dashboard" ||
+        event.type === "botRoutines" ||
+        event.type === "routines",
+      channels.mcpAccess.refresh().pipe(Effect.orElseSucceed(() => channels.mcpAccess.snapshot())),
     ),
     mcpAccessAction: Effect.fn("OpenBotChannelsApi.mcpAccessAction")((input) =>
       channels.mcpAccess.action(input),
@@ -877,6 +1107,13 @@ const make = Effect.gen(function* () {
         input._tag === "listAudit" ? input : { ...input, actor },
       );
     }),
+    browserProfiles: changes(
+      (event) => event.type == "browserProfiles",
+      Effect.sync(() => channels.browserProfiles.snapshot()),
+    ),
+    browserProfilesAction: Effect.fn("OpenBotChannelsApi.browserProfilesAction")((input) =>
+      channels.browserProfiles.action(input),
+    ),
     webhooks: (target) =>
       changes(
         (event) =>
@@ -982,7 +1219,7 @@ const make = Effect.gen(function* () {
       yield* PubSub.publish(channels.events, { type: "sidebarPins", key });
       return pinsFor(key);
     }, pinLock.withPermits(1)),
-    ...makeBotMessageActions(channels, threads, ChannelViewer, random, changes),
+    ...messageActions,
     list: Stream.unwrap(
       Effect.gen(function* () {
         const viewer = yield* ChannelViewer;

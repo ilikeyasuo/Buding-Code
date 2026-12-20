@@ -9,13 +9,14 @@ import {
   type OpenBotBot,
   type ThreadId,
 } from "@t3tools/contracts";
+import type { WorkflowCommand } from "@t3tools/shared/openbotWorkflowDraft";
 import {
   workflowNodeLabels,
   workflowStepName,
   type WorkflowGraph,
   type WorkflowNodeKind,
 } from "@t3tools/shared/openbotWorkflows";
-import { part, plural, T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   BotIcon,
@@ -78,11 +79,13 @@ type BuilderEntry =
       readonly text: string;
       readonly streaming: boolean;
       readonly error?: string;
+      readonly appliedRevision?: number | null;
       readonly changeCard?: BuilderChangeCard;
     };
 
 export interface WorkflowBuilderPanelProps {
   readonly environmentId: EnvironmentId;
+  readonly workflowId?: string;
   readonly workflowTitle: string;
   readonly graph: WorkflowGraph;
   readonly bots: readonly OpenBotBot[];
@@ -93,8 +96,10 @@ export interface WorkflowBuilderPanelProps {
   readonly onRemoveReferencedStep: (nodeId: string) => void;
   readonly onClearReferencedSteps: () => void;
   readonly onApplyGraph: (nextGraph: WorkflowGraph, highlightedNodeIds: readonly string[]) => void;
+  readonly onServerRevisionApplied?: (revision: number) => void;
   readonly onSelectNode: (nodeId: string) => void;
   readonly onClose: () => void;
+  readonly act?: WorkflowCommand;
   readonly disabled?: boolean;
 }
 
@@ -287,6 +292,7 @@ function ChangeSummaryCard({
 
 export function WorkflowBuilderPanel({
   environmentId,
+  workflowId,
   workflowTitle,
   graph,
   bots,
@@ -297,8 +303,10 @@ export function WorkflowBuilderPanel({
   onRemoveReferencedStep,
   onClearReferencedSteps,
   onApplyGraph,
+  onServerRevisionApplied,
   onSelectNode,
   onClose,
+  act,
   disabled = false,
 }: WorkflowBuilderPanelProps) {
   const gt = useGT();
@@ -323,9 +331,12 @@ export function WorkflowBuilderPanel({
     readonly botId: string;
     readonly threadId: ThreadId;
   } | null>(null);
+  const [serverBusy, setServerBusy] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const subscriptionRef = useRef<(() => void) | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const lastServerRevisionRef = useRef<number | null>(null);
 
   const resolvedBotId =
     pickedBotId && bots.some((bot) => bot.id === pickedBotId)
@@ -337,7 +348,62 @@ export function WorkflowBuilderPanel({
     resolveDefaultProviderModelSelection(providers, settings.defaultModelSelection);
   const runtimeMode = selectedBot?.runtimeMode ?? settings.defaultRuntimeMode;
 
-  const working = activeTurn !== null;
+  const working = activeTurn !== null || serverBusy;
+
+  const applyServerBuilderState = useStableCallback(
+    (state: {
+      readonly messages: ReadonlyArray<{
+        readonly id: string;
+        readonly role: "user" | "assistant";
+        readonly text: string;
+        readonly appliedRevision: number | null;
+      }>;
+      readonly running: boolean;
+      readonly error: string | null;
+    }) => {
+      setServerBusy(state.running);
+      setServerError(state.error);
+      setEntries(
+        state.messages.map((item) =>
+          item.role === "user"
+            ? { id: item.id, role: "user", text: item.text, steps: [] }
+            : {
+                id: item.id,
+                role: "assistant",
+                text: item.text,
+                streaming: false,
+                appliedRevision: item.appliedRevision,
+              },
+        ),
+      );
+      const latestRevision = state.messages.reduce<number | null>(
+        (max, item) =>
+          item.appliedRevision !== null
+            ? max === null
+              ? item.appliedRevision
+              : Math.max(max, item.appliedRevision)
+            : max,
+        null,
+      );
+      if (latestRevision !== null && latestRevision !== lastServerRevisionRef.current) {
+        lastServerRevisionRef.current = latestRevision;
+        onServerRevisionApplied?.(latestRevision);
+      }
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hydrate server-backed AI Builder session state whenever the builder drawer opens for a workflow.
+  useEffect(() => {
+    if (!workflowId || !act) return;
+    let cancelled = false;
+    void act({ _tag: "builderOpen", workflowId }).then((result) => {
+      if (cancelled || !result || result._tag !== "builderState") return;
+      applyServerBuilderState(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [act, applyServerBuilderState, workflowId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clean up the active thread reply subscription if the builder unmounts mid-turn.
   useEffect(() => {
@@ -460,17 +526,60 @@ export function WorkflowBuilderPanel({
     );
   });
 
+  const hasServerBuilder = Boolean(workflowId && act);
   const canSend =
     !disabled &&
     !working &&
-    canOperate &&
-    selectedBot !== null &&
-    modelSelection !== null &&
-    draft.trim().length > 0;
+    draft.trim().length > 0 &&
+    (hasServerBuilder || (canOperate && selectedBot !== null && modelSelection !== null));
 
   async function sendPrompt(overrideText?: string) {
     const text = (overrideText ?? draft).trim();
-    if (!text || disabled || working || !canOperate || !selectedBot || !modelSelection) return;
+    if (!text || disabled || working) return;
+
+    if (workflowId && act) {
+      const attachedSteps = referencedSteps;
+      const stepContext =
+        attachedSteps.length > 0
+          ? `[Steps: ${attachedSteps.map((step) => `${step.name} (${step.id})`).join(", ")}]\n${text}`
+          : text;
+      if (overrideText === undefined) setDraft("");
+      onClearReferencedSteps();
+      setServerError(null);
+      setServerBusy(true);
+      const userEntryId = randomUUID();
+      const assistantEntryId = randomUUID();
+      setEntries((current) => [
+        ...current,
+        { id: userEntryId, role: "user", text, steps: attachedSteps },
+        { id: assistantEntryId, role: "assistant", text: "", streaming: true },
+      ]);
+      const result = await act({
+        _tag: "builderSend",
+        workflowId,
+        text: stepContext,
+        ...(selectedBot ? { agentId: selectedBot.id } : {}),
+      });
+      setServerBusy(false);
+      if (result && result._tag === "builderState") {
+        applyServerBuilderState(result);
+        return;
+      }
+      setEntries((current) =>
+        current.map((entry) =>
+          entry.id === assistantEntryId && entry.role === "assistant"
+            ? {
+                ...entry,
+                streaming: false,
+                error: gt`Could not apply workflow builder request.`,
+              }
+            : entry,
+        ),
+      );
+      return;
+    }
+
+    if (!canOperate || !selectedBot || !modelSelection) return;
 
     const beforeGraph = graph;
     const attachedSteps = referencedSteps;
@@ -630,6 +739,14 @@ export function WorkflowBuilderPanel({
     subscriptionRef.current = null;
     setEntries([]);
     setSessionThread(null);
+    setServerError(null);
+    if (workflowId && act) {
+      void act({ _tag: "builderReset", workflowId }).then((result) => {
+        if (result && result._tag === "builderState") {
+          applyServerBuilderState(result);
+        }
+      });
+    }
   }
 
   const starterPrompts =
@@ -664,7 +781,9 @@ export function WorkflowBuilderPanel({
         ];
 
   const readyToSendStarter =
-    !disabled && !working && canOperate && selectedBot !== null && modelSelection !== null;
+    !disabled &&
+    !working &&
+    (hasServerBuilder || (canOperate && selectedBot !== null && modelSelection !== null));
 
   return (
     <section
@@ -732,17 +851,26 @@ export function WorkflowBuilderPanel({
         aria-live="polite"
         className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3"
       >
-        {bots.length === 0 ? (
+        {!hasServerBuilder && bots.length === 0 ? (
           <p className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
             <T>Create a bot on this environment to use the AI Workflow Builder.</T>
           </p>
-        ) : !canOperate ? (
+        ) : !hasServerBuilder && !canOperate ? (
           <p className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
             <T>You need permission to run bot turns on this environment.</T>
           </p>
-        ) : !modelSelection ? (
+        ) : !hasServerBuilder && !modelSelection ? (
           <p className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
             <T>Configure a ready model provider on this environment to use the AI Builder.</T>
+          </p>
+        ) : null}
+
+        {serverError ? (
+          <p
+            role="alert"
+            className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+          >
+            {serverError}
           </p>
         ) : null}
 
@@ -814,11 +942,29 @@ export function WorkflowBuilderPanel({
                       {entry.text ? (
                         <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
                       ) : null}
+                      {entry.appliedRevision != null ? (
+                        <div className="mt-1.5">
+                          <Badge size="sm" variant="success">
+                            <T>
+                              Applied revision <Var>{entry.appliedRevision}</Var>
+                            </T>
+                          </Badge>
+                        </div>
+                      ) : null}
                     </div>
                   ) : (
                     <>
                       {entry.text ? (
                         <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
+                      ) : null}
+                      {entry.appliedRevision != null ? (
+                        <div className="mt-1.5">
+                          <Badge size="sm" variant="success">
+                            <T>
+                              Applied revision <Var>{entry.appliedRevision}</Var>
+                            </T>
+                          </Badge>
+                        </div>
                       ) : null}
                       {entry.error ? (
                         <p role="alert" className="mt-1 text-destructive">

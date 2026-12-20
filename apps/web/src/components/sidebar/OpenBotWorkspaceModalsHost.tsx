@@ -15,6 +15,7 @@ import {
 
 export type OpenBotWorkspaceModal =
   | "tasks"
+  | "search"
   | "schedule"
   | "workflows"
   | "email"
@@ -26,28 +27,40 @@ export type OpenBotWorkspaceModal =
   | "marketplace"
   | "library";
 
+export interface OpenBotWorkspaceModalOptions {
+  readonly tab?: "live" | "agent-threads";
+  readonly taskId?: string | null;
+}
+
 interface OpenBotWorkspaceModalRequest {
   readonly modal: OpenBotWorkspaceModal | null;
+  readonly options: OpenBotWorkspaceModalOptions | null;
   readonly session: number;
 }
 
 const useOpenBotWorkspaceModalStore = create<OpenBotWorkspaceModalRequest>(() => ({
   modal: null,
+  options: null,
   session: 0,
 }));
 
-export function openOpenBotWorkspaceModal(modal: OpenBotWorkspaceModal) {
+export function openOpenBotWorkspaceModal(
+  modal: OpenBotWorkspaceModal,
+  options?: OpenBotWorkspaceModalOptions,
+) {
   useOpenBotWorkspaceModalStore.setState((state) => ({
     modal,
+    options: options ?? null,
     session: state.session + 1,
   }));
 }
 
 function closeOpenBotWorkspaceModal() {
-  useOpenBotWorkspaceModalStore.setState((state) => ({ ...state, modal: null }));
+  useOpenBotWorkspaceModalStore.setState((state) => ({ ...state, modal: null, options: null }));
 }
 
 const BotTasksPage = lazy(() => import("./BotTasksPage.tsx"));
+const OpenBotGlobalSearchModal = lazy(() => import("../channels/OpenBotGlobalSearchModal.tsx"));
 const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
 const BotWorkflows = lazy(() => import("./BotWorkflows.tsx"));
 const BotEmail = lazy(() => import("./BotEmail.tsx"));
@@ -193,7 +206,7 @@ function MarketplaceModal({
 }
 
 export function OpenBotWorkspaceModalsHost() {
-  const { modal, session } = useOpenBotWorkspaceModalStore();
+  const { modal, options, session } = useOpenBotWorkspaceModalStore();
   const environments = useOpenBotEnvironments();
 
   if (!modal || environments.length === 0) return null;
@@ -202,6 +215,14 @@ export function OpenBotWorkspaceModalsHost() {
     <Suspense fallback={null}>
       {modal === "tasks" ? (
         <BotTasksPage
+          key={session}
+          environments={environments}
+          close={closeOpenBotWorkspaceModal}
+          initialTab={options?.tab}
+          focusTaskId={options?.taskId ?? null}
+        />
+      ) : modal === "search" ? (
+        <OpenBotGlobalSearchModal
           key={session}
           environments={environments}
           close={closeOpenBotWorkspaceModal}

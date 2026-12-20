@@ -3,10 +3,12 @@ import {
   ChannelRequestReturns,
   ChannelService,
   DASHBOARD_FILE,
+  extractJsonObject,
   folderInside,
   MailboxStore,
   OpenBotDatabase,
   readAgentInstructionsFile,
+  redactSecrets,
   saveAgentInstructionsFile,
   SidebarLayoutStore,
   StoredStateFailure,
@@ -32,7 +34,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+
+const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 import * as Scope from "effect/Scope";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
@@ -45,8 +50,11 @@ import {
   OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
+  type OpenBotAvatarHue,
   OpenBotChannelError,
+  type OpenBotWorkflowGraph,
   ProjectId,
+  ThreadId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ServerSettingsError,
@@ -63,6 +71,7 @@ import { makeBotFolders } from "./BotFolders.ts";
 import { makeBotSkills } from "./BotSkills.ts";
 import { makeBotMessages } from "./BotMessages.ts";
 import { BotMemoryStore } from "./BotMemories.ts";
+import { type BotBrowsingStore, createBotBrowsingStore } from "./BotMemoryReviews.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { BotUsageLimits } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
@@ -70,6 +79,8 @@ import { makeBotWorkflows } from "./BotWorkflows.ts";
 import { makeBotVault } from "./BotVault.ts";
 import { makeBotCrm } from "./BotCrm.ts";
 import { makeBotGitHub } from "./BotGitHub.ts";
+import { makeGitHubMcpProxy } from "./BotGitHubMcpProxy.ts";
+import { makeBotAgentTasks } from "./BotAgentTasks.ts";
 import { makeBotMessaging, type PlatformOrchestratorPreset } from "./BotMessaging.ts";
 import { makeBotEmail } from "./BotEmail.ts";
 import { makeBotComputerUse } from "./BotComputerUse.ts";
@@ -77,11 +88,13 @@ import { makeBotExtensions } from "./BotExtensions.ts";
 import { makeBotDashboardPages } from "./BotDashboardPages.ts";
 import { makeBotWidgets } from "./BotWidgets.ts";
 import { makeBotAgentExtras } from "./BotAgentExtras.ts";
+import { makeBotAskUi } from "./BotAskUi.ts";
 import { createOpenBotMcpActionsHost, makeBotMcpAccess } from "./BotMcpAccess.ts";
 import { makeBotClientComputer } from "./BotClientComputer.ts";
 import { makeBotRoutineResults } from "./BotRoutineResults.ts";
 import { makeBotLibrary } from "./BotLibrary.ts";
 import { makeBotAdminPolicies, type AppendAuditInput } from "./BotAdminPolicies.ts";
+import { makeBotBrowserProfiles } from "./BotBrowserProfiles.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -91,6 +104,7 @@ import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
 import { ThreadLinks, type ThreadLink } from "./ThreadLinks.ts";
 import {
+  ANSWER_FRAME,
   type ChannelEvent,
   type DeliveryPort,
   idleDeliveryPort,
@@ -106,6 +120,8 @@ export class OpenBotChannels extends Context.Service<
     readonly vault: Effect.Success<ReturnType<typeof makeBotVault>>;
     readonly crm: Effect.Success<ReturnType<typeof makeBotCrm>>;
     readonly github: Effect.Success<ReturnType<typeof makeBotGitHub>>;
+    readonly githubMcpProxy: Effect.Success<ReturnType<typeof makeGitHubMcpProxy>>;
+    readonly agentTasks: Effect.Success<ReturnType<typeof makeBotAgentTasks>>;
     readonly messaging: Effect.Success<ReturnType<typeof makeBotMessaging>>;
     readonly email: Effect.Success<ReturnType<typeof makeBotEmail>>;
     readonly computerUse: Effect.Success<ReturnType<typeof makeBotComputerUse>>;
@@ -113,11 +129,13 @@ export class OpenBotChannels extends Context.Service<
     readonly dashboardPages: Effect.Success<ReturnType<typeof makeBotDashboardPages>>;
     readonly widgets: Effect.Success<ReturnType<typeof makeBotWidgets>>;
     readonly agentExtras: Effect.Success<ReturnType<typeof makeBotAgentExtras>>;
+    readonly askUi: Effect.Success<ReturnType<typeof makeBotAskUi>>;
     readonly mcpAccess: Effect.Success<ReturnType<typeof makeBotMcpAccess>>;
     readonly clientComputer: Effect.Success<ReturnType<typeof makeBotClientComputer>>;
     readonly routineResults: Effect.Success<ReturnType<typeof makeBotRoutineResults>>;
     readonly library: Effect.Success<ReturnType<typeof makeBotLibrary>>;
     readonly adminPolicies: Effect.Success<ReturnType<typeof makeBotAdminPolicies>>;
+    readonly browserProfiles: Effect.Success<ReturnType<typeof makeBotBrowserProfiles>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -135,6 +153,7 @@ export class OpenBotChannels extends Context.Service<
     readonly returns: ChannelRequestReturns;
     readonly skills: Effect.Success<ReturnType<typeof makeBotSkills>>;
     readonly botMemories: BotMemoryStore;
+    readonly browsingSteps: BotBrowsingStore;
     readonly reviewInterval: () => number;
     readonly folders: Effect.Success<ReturnType<typeof makeBotFolders>>;
     readonly memoriesForProject: (projectId: string) => string | null;
@@ -144,6 +163,7 @@ export class OpenBotChannels extends Context.Service<
     readonly bots: BotRegistry;
     readonly links: ThreadLinks;
     readonly clearThreadHistory: (threadId: string) => ReturnType<DeliveryPort["forgetThread"]>;
+    readonly chatCleared: (botId: string, threadId: ThreadId) => Effect.Effect<void>;
     readonly retireThread: (threadId: string) => void;
     readonly limits: BotUsageLimits;
     readonly turns: ChannelTurnState;
@@ -164,6 +184,36 @@ export class OpenBotChannels extends Context.Service<
         preset: PlatformOrchestratorPreset,
       ) => Effect.Effect<{ readonly botId: string }, OpenBotChannelError>,
     ) => void;
+    readonly bindCodeScreenAsk: (
+      handler: (input: {
+        readonly prompt: string;
+        readonly windowTitle?: string | null;
+        readonly attachmentDraftIds: readonly string[];
+        readonly attachments?: readonly AttachmentSummary[];
+      }) => Effect.Effect<
+        { readonly accepted: boolean; readonly deliveryId?: string },
+        OpenBotChannelError
+      >,
+    ) => void;
+    readonly bindMcpBotMutator: (mutator: {
+      readonly create: (input: {
+        readonly name: string;
+        readonly title: string;
+        readonly description: string;
+        readonly avatarSeed?: string | undefined;
+        readonly avatarHue?: OpenBotAvatarHue | null | undefined;
+        readonly workspaceOnly?: boolean | undefined;
+      }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
+      readonly update: (input: {
+        readonly agentId: string;
+        readonly name?: string;
+        readonly title?: string;
+        readonly description?: string;
+        readonly model?: string;
+        readonly reasoningEffort?: string | undefined;
+      }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
+    }) => void;
+    readonly recordTurnCost: (agentId: string, turnId: string, costUsd: number) => void;
     readonly recordDeliveryAnswer: (input: {
       readonly agentId: string;
       readonly deliveryId: string;
@@ -283,6 +333,27 @@ const make = Effect.gen(function* () {
     logError,
     () => adminPolicies.policies().browsingMemoryEnabled,
   );
+  const browsingSteps = createBotBrowsingStore(
+    database.connection,
+    () => adminPolicies.policies().browsingMemoryEnabled,
+  );
+  const readDeletedMessageIdsForBot = (botId: string): ReadonlySet<string> => {
+    const dbConn = database.connection;
+    const hasMarksTable = dbConn
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='t3_bot_message_marks'")
+      .get();
+    if (!hasMarksTable) return new Set();
+    const hasDeletedCol = dbConn
+      .prepare("SELECT 1 FROM pragma_table_info('t3_bot_message_marks') WHERE name='deleted_at'")
+      .get();
+    if (!hasDeletedCol) return new Set();
+    const rows = dbConn
+      .prepare(
+        "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND deleted_at IS NOT NULL",
+      )
+      .all(botId);
+    return new Set(rows.map((row) => String(row.message_id)));
+  };
   const routines = new ChannelRoutines(database, {
     service: () => channelService,
     usageLimited: (channelId) => {
@@ -647,21 +718,37 @@ const make = Effect.gen(function* () {
     isAgentExternalMessagingAllowed: (agentId) =>
       adminPolicies.agentOverrides(agentId).allowExternalMessaging !== false,
     onAudit: auditAdmin,
+    prepareImportedAttachments: (existing, attachments) =>
+      mailbox.prepareImportedAttachments(existing, attachments).pipe(
+        Effect.mapError(
+          (error) =>
+            new OpenBotChannelError({
+              reason: "failed",
+              message: `Could not import external attachments: ${String(error.cause)}`,
+            }),
+        ),
+      ),
     onSlackMention: (mention) =>
       workflowsHandle
-        ? workflowsHandle.runtime.receiveSlack(mention).pipe(Effect.asVoid, Effect.ignore)
-        : Effect.void,
+        ? workflowsHandle.runtime
+            .receiveSlack(mention)
+            .pipe(Effect.orElseSucceed(() => "none" as const))
+        : Effect.succeed("none" as const),
     onTelegramMention: (mention) =>
       workflowsHandle
-        ? workflowsHandle.runtime.receiveTelegram(mention).pipe(Effect.asVoid, Effect.ignore)
-        : Effect.void,
+        ? workflowsHandle.runtime
+            .receiveTelegram(mention)
+            .pipe(Effect.orElseSucceed(() => "none" as const))
+        : Effect.succeed("none" as const),
     onDiscordMention: (mention) =>
       workflowsHandle
-        ? workflowsHandle.runtime.receiveDiscord(mention).pipe(Effect.asVoid, Effect.ignore)
-        : Effect.void,
+        ? workflowsHandle.runtime
+            .receiveDiscord(mention)
+            .pipe(Effect.orElseSucceed(() => "none" as const))
+        : Effect.succeed("none" as const),
     onInboundMessage: Effect.fn("OpenBot.messagingInbound")(function* (msg) {
       if (workflowsHandle) {
-        yield* workflowsHandle
+        const wfOutcome = yield* workflowsHandle
           .receiveMessage({
             connectionId: msg.connectionId,
             platform: msg.platform,
@@ -672,8 +759,12 @@ const make = Effect.gen(function* () {
             text: msg.text,
             messageId: msg.replyToMessageId ?? null,
           })
-          .pipe(Effect.asVoid, Effect.ignore);
+          .pipe(Effect.orElseSucceed(() => "none" as const));
+        if (wfOutcome === "started" || wfOutcome === "queued") {
+          return;
+        }
       }
+      const attachmentDraftIds = [...(msg.attachmentDraftIds ?? [])];
       if (msg.channelId && service.store.exists(msg.channelId)) {
         const opId = yield* random.uuidV4();
         yield* service
@@ -685,7 +776,7 @@ const make = Effect.gen(function* () {
               text: `[${msg.platform}:${msg.senderName}] ${msg.text}`,
               recipientAgentId: msg.botId,
               replyToMessageId: null,
-              attachmentDraftIds: [],
+              attachmentDraftIds,
             },
             { id: `external:${msg.platform}:${msg.senderName}`, name: msg.senderName },
           )
@@ -697,7 +788,7 @@ const make = Effect.gen(function* () {
             sender: { kind: "user" },
             recipientAgentIds: [targetBotId],
             text: `[${msg.platform}:${msg.senderName}] ${msg.text}`,
-            draftIds: [],
+            draftIds: attachmentDraftIds,
             replyToMessageId: null,
           })
           .pipe(
@@ -767,6 +858,162 @@ const make = Effect.gen(function* () {
     {
       githubApp: github.login,
       githubApi: github.workflowApi,
+      github: {
+        catalog: () => github.catalog(),
+        options: (repo) => github.options(repo),
+      },
+      runBuilderTurn: Effect.fn("OpenBot.workflowBuilderTurn")(function* (builderInput) {
+        let selectedModel: { instanceId: string; model: string } | null = null;
+        const pickModelForBotId = (botId: string | undefined) => {
+          if (!botId) return null;
+          const profile = bots.profile(botId);
+          if (!profile) return null;
+          const choice = limits.choose(profile);
+          return choice._tag === "own" || choice._tag === "backup" ? choice.selection : null;
+        };
+        selectedModel = pickModelForBotId(builderInput.agentId);
+        if (selectedModel === null) {
+          for (const node of builderInput.graph.nodes) {
+            if (node.kind !== "agent") continue;
+            const nodeAgentId =
+              typeof node.fields.agentId === "string" ? node.fields.agentId : undefined;
+            selectedModel = pickModelForBotId(nodeAgentId);
+            if (selectedModel !== null) break;
+          }
+        }
+        if (selectedModel === null) {
+          for (const candidate of bots.all()) {
+            selectedModel = pickModelForBotId(candidate.id);
+            if (selectedModel !== null) break;
+          }
+        }
+        if (selectedModel === null) {
+          const firstReadyProvider = providers.find((provider) => provider.models.length > 0);
+          const firstModel = firstReadyProvider?.models[0];
+          if (firstReadyProvider && firstModel) {
+            selectedModel = {
+              instanceId: firstReadyProvider.instanceId,
+              model: firstModel.slug,
+            };
+          }
+        }
+        if (selectedModel === null) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message:
+              "No AI model is configured for Workflow AI Builder. Configure a model on any bot or provider first.",
+          });
+        }
+        const availableBots = bots
+          .all()
+          .map((bot) => ({ id: bot.id, name: bot.name, title: bot.title }));
+        const historyTranscript = builderInput.messages
+          .slice(-12)
+          .map((msg) => `${msg.role.toUpperCase()}: ${msg.text}`)
+          .join("\n");
+        const availableBotsJson = yield* encodeUnknownJson(availableBots).pipe(
+          Effect.orElseSucceed(() => "[]"),
+        );
+        const currentGraphJson = yield* encodeUnknownJson(builderInput.graph).pipe(
+          Effect.orElseSucceed(() => "{}"),
+        );
+        const builderPrompt =
+          ANSWER_FRAME +
+          [
+            "You are the OpenBot Visual Workflow AI Builder.",
+            "Given the current workflow graph JSON, conversation history, available bots, and the user's request, compose a JSON object:",
+            '{"reply": "<concise explanation of what you changed or answered>", "graph": <optional full updated workflow graph object>}',
+            "Rules for the optional `graph` object (only omit `graph` if the user only asked a question):",
+            "- Shape: { nodes: WorkflowNode[], edges: WorkflowEdge[], strokes: [] }",
+            "- Each node has { id: string, kind, at: { x: number, y: number }, fields: Record<string, unknown> }",
+            '- Allowed node kinds and required fields: "trigger" (fields.trigger: manual|schedule|webhook|github|slack|telegram|discord|email), "prompt" (fields.text), "agent" (fields.agentId, fields.task), "condition" (fields.rule: non-empty string; never use fields.check), "approval" (fields.question), "output" (fields.target: notify|channel|telegram|slack|discord|email|github), "note" (fields.text).',
+            '- Each edge has { id: string, from: string, to: string, type: "text", branch?: "yes" | "no" } (condition branches set branch: "yes" or "no").',
+            "- Preserve existing nodes/edges unless the user asked to modify or remove them. Express your entire answer as that JSON object (no extra commentary around it).",
+            `Available bots: ${availableBotsJson}`,
+            `Current workflow graph: ${currentGraphJson}`,
+            ...(historyTranscript ? [`Recent conversation:\n${historyTranscript}`] : []),
+            `User request: ${builderInput.prompt}`,
+          ].join("\n\n");
+        const generated = yield* textGeneration
+          .generateTranscriptionPostProcessing({
+            cwd: config.cwd,
+            prompt: builderPrompt,
+            modelSelection: selectedModel as Parameters<
+              typeof textGeneration.generateTranscriptionPostProcessing
+            >[0]["modelSelection"],
+          })
+          .pipe(
+            Effect.timeout("90 seconds"),
+            Effect.mapError(
+              (error) =>
+                new OpenBotChannelError({
+                  reason: "failed",
+                  message:
+                    error instanceof Error
+                      ? error.message
+                      : "Workflow AI Builder model call failed.",
+                }),
+            ),
+          );
+        const extracted = yield* Effect.try({
+          try: () => extractJsonObject(generated.transcription),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (extracted && typeof extracted === "object" && !Array.isArray(extracted)) {
+          const record = extracted as { reply?: unknown; graph?: unknown };
+          const reply =
+            typeof record.reply === "string" && record.reply.trim().length > 0
+              ? record.reply.trim()
+              : "Updated the workflow.";
+          let nextGraph: OpenBotWorkflowGraph | undefined;
+          if (record.graph && typeof record.graph === "object" && !Array.isArray(record.graph)) {
+            const rawGraph = record.graph as {
+              nodes?: unknown;
+              edges?: unknown;
+              strokes?: unknown;
+            };
+            if (Array.isArray(rawGraph.nodes) && Array.isArray(rawGraph.edges)) {
+              const normalizedNodes = rawGraph.nodes.map((node) => {
+                if (
+                  node &&
+                  typeof node === "object" &&
+                  (node as { kind?: unknown }).kind === "condition"
+                ) {
+                  const fields = ((node as { fields?: Record<string, unknown> }).fields ??
+                    {}) as Record<string, unknown>;
+                  if (typeof fields.rule !== "string" && typeof fields.check === "string") {
+                    const { check, ...rest } = fields;
+                    return {
+                      ...(node as Record<string, unknown>),
+                      fields: { ...rest, rule: check },
+                    };
+                  }
+                }
+                return node;
+              });
+              const normalizedEdges = rawGraph.edges.map((edge) => {
+                if (edge && typeof edge === "object") {
+                  const rec = edge as Record<string, unknown>;
+                  if (rec.type === "yes" || rec.type === "no") {
+                    return { ...rec, type: "text", branch: rec.type };
+                  }
+                }
+                return edge;
+              });
+              nextGraph = {
+                nodes: normalizedNodes,
+                edges: normalizedEdges,
+                strokes: Array.isArray(rawGraph.strokes) ? rawGraph.strokes : [],
+              } as OpenBotWorkflowGraph;
+            }
+          }
+          return nextGraph ? { reply, graph: nextGraph } : { reply };
+        }
+        const plain = generated.transcription.trim();
+        return {
+          reply: plain.length > 0 ? plain : "Could not produce a workflow update from the model.",
+        };
+      }),
       connectionOn: messaging.connectionOn,
       post: messaging.post,
       telegramSend: messaging.telegramSend,
@@ -837,26 +1084,247 @@ const make = Effect.gen(function* () {
     stateDir: config.stateDir,
     knownAgentIds: () => new Set(["code", ...bots.all().map((bot) => bot.id)]),
     routines: (agentId) => agentRoutines.list(agentId),
+    redact: redactSecrets,
     changed: () => runSync(PubSub.publish(events, { type: "dashboardPages" })),
   });
   const widgets = yield* Effect.acquireRelease(
     makeBotWidgets({
       stateDir: config.stateDir,
       knownAgentIds: () => new Set(["code", ...bots.all().map((bot) => bot.id)]),
-      workspaceForAgent: (agentId) =>
-        agentId === "code" ? config.cwd : bots.get(agentId)?.workspacePath,
+      workspaceForAgent: (agentId) => {
+        if (!fullAccessAllowed()) return undefined;
+        if (agentId === "code") return config.cwd;
+        const bot = bots.profile(agentId);
+        if (
+          !bot ||
+          bot.runtimeMode !== "full-access" ||
+          bot.access === "workspace" ||
+          (bot.excludedFolders?.length ?? 0) > 0
+        ) {
+          return undefined;
+        }
+        return bot.workspacePath;
+      },
       fullAccessAllowed,
       changed: () => runSync(PubSub.publish(events, { type: "widgets" })),
     }),
     (created) => created.close(),
   );
+  const browserProfiles = yield* makeBotBrowserProfiles(database, () =>
+    runSync(PubSub.publish(events, { type: "browserProfiles" })),
+  );
   const agentExtras = yield* Effect.acquireRelease(
     makeBotAgentExtras({
       stateDir: config.stateDir,
+      redact: redactSecrets,
       changed: () => runSync(PubSub.publish(events, { type: "agentExtras" })),
     }),
     (created) => created.close(),
   );
+  let libraryHandle: Effect.Success<ReturnType<typeof makeBotLibrary>> | null = null;
+  let cachedLibrarySnapshot: {
+    revision: number;
+    folders: Array<{
+      id: string;
+      agentId: string;
+      name: string;
+      parentId?: string;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    placement: Record<string, string>;
+  } = { revision: 0, folders: [], placement: {} };
+  const refreshCachedLibrary = () => {
+    if (!libraryHandle) return Effect.void;
+    return libraryHandle.snapshot().pipe(
+      Effect.tap((snap) =>
+        Effect.sync(() => {
+          const nowIso = DateTime.formatIso(DateTime.nowUnsafe());
+          cachedLibrarySnapshot = {
+            revision: snap.revision,
+            folders: snap.folders.map((folder) => ({
+              id: folder.id,
+              agentId: folder.ownerId,
+              name: folder.name,
+              ...(folder.parentId !== undefined ? { parentId: folder.parentId } : {}),
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            })),
+            placement: { ...snap.placement },
+          };
+        }),
+      ),
+      Effect.asVoid,
+      Effect.ignore,
+    );
+  };
+  let codeScreenAskHandler:
+    | ((input: {
+        readonly prompt: string;
+        readonly windowTitle?: string | null;
+        readonly attachmentDraftIds: readonly string[];
+        readonly attachments?: readonly AttachmentSummary[];
+      }) => Effect.Effect<
+        { readonly accepted: boolean; readonly deliveryId?: string },
+        OpenBotChannelError
+      >)
+    | null = null;
+  let mcpBotMutator: {
+    readonly create: (input: {
+      readonly name: string;
+      readonly title: string;
+      readonly description: string;
+      readonly avatarSeed?: string | undefined;
+      readonly avatarHue?: OpenBotAvatarHue | null | undefined;
+      readonly workspaceOnly?: boolean | undefined;
+    }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
+    readonly update: (input: {
+      readonly agentId: string;
+      readonly name?: string;
+      readonly title?: string;
+      readonly description?: string;
+      readonly model?: string;
+      readonly reasoningEffort?: string | undefined;
+    }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
+  } | null = null;
+  const mcpAgentEventListeners = new Set<() => void>();
+  const notifyMcpAgentEvent = () => {
+    for (const listener of mcpAgentEventListeners) {
+      try {
+        listener();
+      } catch {
+        // Listener errors must never disrupt delivery recording.
+      }
+    }
+  };
+  database.connection.exec(`CREATE TABLE IF NOT EXISTS t3_openbot_turn_costs (
+    agent_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    cost_usd REAL NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, turn_id)
+  )`);
+  const stmtUpsertTurnCost = database.connection.prepare(
+    `INSERT INTO t3_openbot_turn_costs (agent_id, turn_id, cost_usd, recorded_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(agent_id, turn_id) DO UPDATE SET cost_usd = excluded.cost_usd, recorded_at = excluded.recorded_at`,
+  );
+  const stmtReadTurnCost = database.connection.prepare(
+    `SELECT cost_usd FROM t3_openbot_turn_costs WHERE agent_id = ? AND turn_id = ?`,
+  );
+  const turnCosts = new Map<string, number>();
+  const recordTurnCost = (agentId: string, turnId: string, costUsd: number) => {
+    if (!Number.isFinite(costUsd) || costUsd < 0) return;
+    const key = `${agentId}:${turnId}`;
+    turnCosts.delete(key);
+    turnCosts.set(key, costUsd);
+    if (turnCosts.size > 2_000) {
+      const oldest = turnCosts.keys().next().value;
+      if (oldest !== undefined) turnCosts.delete(oldest);
+    }
+    try {
+      stmtUpsertTurnCost.run(agentId, turnId, costUsd, DateTime.formatIso(DateTime.nowUnsafe()));
+    } catch {
+      // Ignore persistence errors if database is closing.
+    }
+  };
+  const readTurnCost = (agentId: string, turnId: string): number | null => {
+    const key = `${agentId}:${turnId}`;
+    const cached = turnCosts.get(key);
+    if (cached !== undefined) return cached;
+    try {
+      const row = stmtReadTurnCost.get(agentId, turnId) as { cost_usd?: unknown } | undefined;
+      if (row && typeof row.cost_usd === "number" && Number.isFinite(row.cost_usd)) {
+        turnCosts.set(key, row.cost_usd);
+        return row.cost_usd;
+      }
+    } catch {
+      // Ignore read errors.
+    }
+    return null;
+  };
+  const askUi = yield* Effect.acquireRelease(
+    makeBotAskUi(() => {
+      runSync(PubSub.publish(events, { type: "askUi" }));
+      notifyMcpAgentEvent();
+    }),
+    (created) => created.close(),
+  );
+  const githubMcpProxy = yield* makeGitHubMcpProxy({
+    github,
+    allowedReposForAgent: (agentId) => {
+      const bot = bots.get(agentId);
+      if (!bot) return [];
+      return github.allowedReposForAgent(agentId);
+    },
+  });
+  github.onDisconnect(() => {
+    githubMcpProxy.clearPages();
+  });
+  const agentTasks = yield* makeBotAgentTasks(database, {
+    changed: () => runSync(PubSub.publish(events, { type: "agentTasks" })),
+    onTaskEvent: () => notifyMcpAgentEvent(),
+    agentExists: (agentId) => bots.has(agentId),
+    readSourceThreadMessages: Effect.fn("OpenBot.agentTaskReadSource")(
+      function* (sourceThreadId, agentId) {
+        const bot = bots.get(agentId);
+        if (!bot) return [];
+        const chat = yield* delivery
+          .chatMessages(bot.projectId, ThreadId.make(sourceThreadId), "latest")
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!chat) return [];
+        return chat.messages.map((item) => ({
+          id: item.id,
+          role: item.author === "assistant" ? ("assistant" as const) : ("user" as const),
+          text: item.text,
+          createdAt: item.createdAt,
+        }));
+      },
+    ),
+    enqueueTurn: Effect.fn("OpenBot.agentTaskEnqueue")(function* (input) {
+      const receipt = yield* mailbox
+        .enqueue({
+          sender: { kind: "user" },
+          recipientAgentIds: [input.agentId],
+          text: input.text,
+          draftIds: [...input.attachmentDraftIds],
+          replyToMessageId: null,
+          taskId: input.taskId,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OpenBotChannelError({
+                reason: "failed",
+                message: `Could not enqueue agent task turn: ${String(error.cause)}`,
+              }),
+          ),
+        );
+      delivery.schedule(input.agentId);
+      const first = receipt.deliveries[0];
+      return first?.id ? { deliveryId: first.id, messageId: receipt.messageId } : {};
+    }),
+    stopTurn: Effect.fn("OpenBot.agentTaskStop")(function* (input) {
+      const linkedThreadId = links.get(`openbot:task:${input.taskId}`)?.t3ThreadId;
+      const activeDeliveries = [...mailbox.unfinished(), ...mailbox.queued()].filter(
+        (ctx) =>
+          ctx.delivery.recipientAgentId === input.agentId &&
+          (ctx.taskId === input.taskId ||
+            ctx.delivery.id === input.taskId ||
+            (linkedThreadId !== undefined && ctx.taskId === linkedThreadId)),
+      );
+      for (const ctx of activeDeliveries) {
+        if (ctx.delivery.status === "queued") {
+          mailbox.cancelNow(input.agentId, ctx.delivery.id);
+        } else if (ctx.delivery.status === "running" && ctx.delivery.turnId) {
+          const targetThreadId = linkedThreadId ?? ctx.taskId;
+          if (targetThreadId) {
+            yield* delivery.interruptTask(targetThreadId, ctx.delivery.turnId).pipe(Effect.ignore);
+          }
+        }
+      }
+    }),
+  });
   const geminiLiveDeliveryIds = new Set<string>();
   const turnAnswers = new Map<string, string>();
   const recordTurnAnswer = (agentId: string, turnId: string, text: string) => {
@@ -1009,7 +1477,18 @@ const make = Effect.gen(function* () {
         return { accepted: true, deliveryId: opId };
       }
       if (input.agentId === "code") {
-        return { accepted: true };
+        if (codeScreenAskHandler) {
+          return yield* codeScreenAskHandler({
+            prompt: text,
+            windowTitle: input.windowTitle ?? null,
+            attachmentDraftIds: draftIds,
+            attachments: drafts,
+          });
+        }
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: "Code session Screen Ask handler is not available on this server.",
+        });
       }
       return yield* new OpenBotChannelError({
         reason: "not-found",
@@ -1031,6 +1510,9 @@ const make = Effect.gen(function* () {
     emitAgentEvent: () => {
       runSync(PubSub.publish(events, { type: "agentExtras" }));
     },
+    onGeminiLiveEvent: () => {
+      runSync(PubSub.publish(events, { type: "agentExtras" }));
+    },
   });
 
   const mcpAccess = yield* makeBotMcpAccess(
@@ -1042,9 +1524,38 @@ const make = Effect.gen(function* () {
       onAudit: auditAdmin,
     },
   );
+  database.connection.exec(`
+    CREATE TABLE IF NOT EXISTS t3_openbot_mcp_senders (
+      message_id TEXT PRIMARY KEY,
+      sender_id TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS t3_openbot_mcp_member_deliveries (
+      member_id TEXT NOT NULL,
+      delivery_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (member_id, delivery_id)
+    );
+  `);
   const mcpSenderMembers = new Map<string, { id: string; name: string }>();
   const mcpMemberDeliveries = new Map<string, string[]>();
-  const closedMcpTasks = new Set<string>();
+  for (const row of database.connection
+    .prepare("SELECT message_id, sender_id, sender_name FROM t3_openbot_mcp_senders")
+    .all() as Array<{ message_id: string; sender_id: string; sender_name: string }>) {
+    mcpSenderMembers.set(row.message_id, { id: row.sender_id, name: row.sender_name });
+  }
+  for (const row of database.connection
+    .prepare(
+      "SELECT member_id, delivery_id FROM t3_openbot_mcp_member_deliveries ORDER BY created_at ASC",
+    )
+    .all() as Array<{ member_id: string; delivery_id: string }>) {
+    const list = mcpMemberDeliveries.get(row.member_id) ?? [];
+    if (!list.includes(row.delivery_id)) {
+      list.push(row.delivery_id);
+      mcpMemberDeliveries.set(row.member_id, list);
+    }
+  }
   const recordMcpSender = (
     messageId: string,
     deliveryId: string,
@@ -1055,6 +1566,21 @@ const make = Effect.gen(function* () {
     if (!list.includes(deliveryId)) {
       list.push(deliveryId);
       mcpMemberDeliveries.set(sender.id, list);
+    }
+    const nowIso = DateTime.formatIso(DateTime.nowUnsafe());
+    try {
+      database.connection
+        .prepare(
+          "INSERT OR REPLACE INTO t3_openbot_mcp_senders (message_id, sender_id, sender_name, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .run(messageId, sender.id, sender.name, nowIso);
+      database.connection
+        .prepare(
+          "INSERT OR IGNORE INTO t3_openbot_mcp_member_deliveries (member_id, delivery_id, created_at) VALUES (?, ?, ?)",
+        )
+        .run(sender.id, deliveryId, nowIso);
+    } catch {
+      // In-memory map remains authoritative for the active process if disk write fails.
     }
   };
   const resolveTurnAnswer = (agentId: string, turnId: string): string | null => {
@@ -1109,6 +1635,29 @@ const make = Effect.gen(function* () {
       ? (mailbox.taskIdForDelivery(input.taskId) ??
         (mailbox.getDelivery(input.taskId) ? undefined : input.taskId))
       : undefined;
+    const existingAgentTask = resolvedTaskId ? agentTasks.get(resolvedTaskId) : null;
+    if (existingAgentTask && existingAgentTask.agentId === input.agentId) {
+      yield* agentTasks
+        .action({
+          _tag: "message",
+          agentId: input.agentId,
+          taskId: existingAgentTask.id,
+          text: input.text,
+          ...(input.attachmentDraftIds
+            ? { attachmentDraftIds: [...input.attachmentDraftIds] }
+            : {}),
+        })
+        .pipe(Effect.mapError((error) => ({ cause: new Error(error.message) })));
+      const tracked = agentTasks.latestDelivery(existingAgentTask.id);
+      const deliveryCtx = tracked ? mailbox.getDelivery(tracked.deliveryId) : null;
+      if (tracked && sender) {
+        recordMcpSender(tracked.messageId ?? tracked.deliveryId, tracked.deliveryId, sender);
+      }
+      return {
+        messageId: tracked?.messageId ?? deliveryCtx?.delivery.messageId ?? existingAgentTask.id,
+        deliveries: deliveryCtx ? [deliveryCtx.delivery] : [],
+      };
+    }
     const receipt = yield* mailbox
       .enqueue({
         sender: { kind: "user" },
@@ -1153,6 +1702,44 @@ const make = Effect.gen(function* () {
   const mcpActionsHost = createOpenBotMcpActionsHost({
     agents: {
       listAgents: () => bots.list(),
+      createAgentProfile: Effect.fn("OpenBot.mcpCreateAgentProfile")(function* (input) {
+        if (!mcpBotMutator) {
+          return yield* Effect.fail({
+            cause: new Error("Agent creation is not bound on this host."),
+          });
+        }
+        return yield* mcpBotMutator
+          .create({
+            name: input.name,
+            title: input.title ?? "",
+            description: input.description ?? "",
+            ...(input.avatarSeed ? { avatarSeed: input.avatarSeed } : {}),
+            ...(input.avatarHue !== undefined
+              ? { avatarHue: input.avatarHue as OpenBotAvatarHue | null }
+              : {}),
+            workspaceOnly: input.workspaceOnly ?? true,
+          })
+          .pipe(Effect.mapError((error) => ({ cause: error })));
+      }),
+      updateAgent: Effect.fn("OpenBot.mcpUpdateAgent")(function* (input) {
+        if (!mcpBotMutator) {
+          return yield* Effect.fail({
+            cause: new Error("Agent updates are not bound on this host."),
+          });
+        }
+        return yield* mcpBotMutator
+          .update({
+            agentId: input.agentId,
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            ...(input.model !== undefined ? { model: input.model } : {}),
+            ...(input.reasoningEffort !== undefined
+              ? { reasoningEffort: input.reasoningEffort }
+              : {}),
+          })
+          .pipe(Effect.mapError((error) => ({ cause: error })));
+      }),
       agentModels: () =>
         bots.workflowModels().map((model) => ({
           provider: model.provider,
@@ -1232,10 +1819,69 @@ const make = Effect.gen(function* () {
     },
     chats: {
       sendMessage: mcpSendMessage,
+      searchConversationMessages: Effect.fn("OpenBot.mcpSearchConversationMessages")(
+        function* (query, agentId, cursor, limit) {
+          const needle = query.trim();
+          const cap = Math.max(1, Math.min(limit ?? 20, 50));
+          const offset = cursor ? Math.max(0, Number.parseInt(cursor, 10) || 0) : 0;
+          const matches: Array<{
+            agentId: string;
+            taskId?: string;
+            message: {
+              id: string;
+              turnId?: string;
+              author: "user" | "assistant" | "system";
+              text: string;
+              status: "completed";
+              createdAt: string;
+            };
+          }> = [];
+          if (needle.length > 0) {
+            const targetBots = agentId
+              ? (() => {
+                  const found = bots.get(agentId);
+                  return found ? [found] : [];
+                })()
+              : bots.all();
+            for (const bot of targetBots) {
+              const deletedMessageIds = readDeletedMessageIdsForBot(bot.id);
+              const dmHits = yield* delivery
+                .searchBotDms({
+                  projectId: bot.projectId,
+                  query: needle,
+                  limit: offset + cap + 50,
+                  deletedMessageIds,
+                })
+                .pipe(Effect.orElseSucceed(() => []));
+              for (const hit of dmHits) {
+                matches.push({
+                  agentId: bot.id,
+                  message: {
+                    id: hit.messageId,
+                    ...(hit.turnId ? { turnId: hit.turnId } : {}),
+                    author: hit.author,
+                    text: hit.text,
+                    status: "completed",
+                    createdAt: hit.createdAt,
+                  },
+                });
+              }
+            }
+          }
+          matches.sort((a, b) => b.message.createdAt.localeCompare(a.message.createdAt));
+          const sliced = matches.slice(offset, offset + cap);
+          const nextCursor = offset + cap < matches.length ? String(offset + cap) : null;
+          return {
+            results: sliced,
+            nextCursor,
+            total: matches.length,
+          };
+        },
+      ),
     },
     channels: {
       store: service.store,
-      command: (cmd, author) => service.command(cmd, author),
+      command: (cmd, author, beforeApply) => service.command(cmd, author, beforeApply),
     },
     memory: {
       listMemories: (agentId) => botMemories.list(agentId),
@@ -1270,9 +1916,117 @@ const make = Effect.gen(function* () {
       settings: crm.handle.settings,
       apply: crm.handle.apply,
     },
+    library: {
+      snapshot: () => ({
+        revision: cachedLibrarySnapshot.revision,
+        folders: cachedLibrarySnapshot.folders.map((folder) => ({ ...folder })),
+        placement: { ...cachedLibrarySnapshot.placement },
+      }),
+      change: Effect.fn("OpenBot.mcpLibraryChange")(function* (change, assert) {
+        if (!libraryHandle) {
+          return yield* Effect.fail({ cause: new Error("Library is not ready.") });
+        }
+        const snap = yield* libraryHandle.snapshot();
+        if (change.type === "rename") {
+          const folder = snap.folders.find((f) => f.id === change.folderId);
+          if (!folder) return yield* Effect.fail({ cause: new Error("Folder not found.") });
+          assert?.({ agentIds: new Set([folder.ownerId]) });
+          yield* libraryHandle
+            .action({ _tag: "renameFolder", folderId: change.folderId, name: change.name })
+            .pipe(Effect.mapError((error) => ({ cause: error })));
+        } else if (change.type === "create") {
+          assert?.({ agentIds: new Set([change.agentId]) });
+          yield* libraryHandle
+            .action({
+              _tag: "createFolder",
+              ownerId: change.agentId,
+              name: change.name,
+              ...(change.parentId ? { parentId: change.parentId } : {}),
+            })
+            .pipe(Effect.mapError((error) => ({ cause: error })));
+        } else if (change.type === "delete") {
+          const folder = snap.folders.find((f) => f.id === change.folderId);
+          if (!folder) return yield* Effect.fail({ cause: new Error("Folder not found.") });
+          assert?.({ agentIds: new Set([folder.ownerId]) });
+          yield* libraryHandle
+            .action({ _tag: "deleteFolder", folderId: change.folderId })
+            .pipe(Effect.mapError((error) => ({ cause: error })));
+        }
+        yield* refreshCachedLibrary();
+        return {
+          revision: cachedLibrarySnapshot.revision,
+          folders: cachedLibrarySnapshot.folders.map((folder) => ({ ...folder })),
+          placement: { ...cachedLibrarySnapshot.placement },
+        };
+      }),
+    },
+    admin: {
+      listMembers: () =>
+        Effect.sync(() => {
+          const ext = extensions.snapshot();
+          return ext.orgs.flatMap((org) =>
+            org.members.map((member) => ({
+              id: member.id,
+              username: member.email,
+              email: member.email,
+              name: member.displayName || member.email,
+              role:
+                member.role === "owner"
+                  ? ("owner" as const)
+                  : member.role === "admin"
+                    ? ("admin" as const)
+                    : ("member" as const),
+              createdAt: member.joinedAt,
+              disabled: false,
+            })),
+          );
+        }),
+      updateMember: Effect.fn("OpenBot.mcpUpdateMember")(function* (input) {
+        const ext = extensions.snapshot();
+        for (const org of ext.orgs) {
+          const found = org.members.find((m) => m.id === input.memberId);
+          if (found) {
+            if (found.role === "owner") {
+              return yield* Effect.fail({
+                cause: new Error("Cannot demote or modify the organization owner."),
+              });
+            }
+            const nextRole = input.role === "admin" ? "admin" : "member";
+            yield* extensions
+              .updateOrgMemberRole({
+                orgId: org.id,
+                memberId: found.id,
+                role: nextRole,
+              })
+              .pipe(Effect.mapError((error) => ({ cause: error })));
+            return {
+              id: found.id,
+              username: found.email,
+              email: found.email,
+              name: found.displayName || found.email,
+              role: nextRole,
+              createdAt: found.joinedAt,
+              disabled: input.disabled ?? false,
+            };
+          }
+        }
+        return yield* Effect.fail({ cause: new Error(`Unknown team member: ${input.memberId}`) });
+      }),
+    },
   });
+  const vendorMcpCliPath = yield* Effect.try({
+    try: () => new URL(import.meta.resolve("@t3tools/openbot-vendor")),
+    catch: () => null,
+  }).pipe(
+    Effect.flatMap((url) => path.fromFileUrl(url)),
+    Effect.map((vendorEntry) =>
+      path.resolve(path.dirname(vendorEntry), "..", "resources", "cli", "openbot-mcp.mjs"),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
   yield* mcpAccess
     .bindRuntime({
+      ...(vendorMcpCliPath ? { cli: vendorMcpCliPath } : {}),
       agents: {
         listAgents: () => bots.list(),
         listQueue: (agentId) => ({
@@ -1286,48 +2040,102 @@ const make = Effect.gen(function* () {
               cause: new Error("New chats are disabled for this agent by host admin policy."),
             });
           }
-          const receipt = yield* mcpSendMessage(input, sender);
-          const first = receipt.deliveries[0];
-          if (!first) {
-            return yield* Effect.fail({ cause: new Error("Failed to enqueue MCP task.") });
+          const created = yield* agentTasks
+            .action({
+              _tag: "start",
+              agentId: input.agentId,
+              title: input.text.trim().slice(0, 80) || "Task",
+              brief: input.text,
+              origin: "user",
+              ...(input.attachmentDraftIds
+                ? { attachmentDraftIds: [...input.attachmentDraftIds] }
+                : {}),
+            })
+            .pipe(Effect.mapError((error) => ({ cause: new Error(error.message) })));
+          if (created._tag !== "task") {
+            return yield* Effect.fail({
+              cause: new Error("Failed to start persistent agent task."),
+            });
           }
-          const nowIso = DateTime.formatIso(yield* DateTime.now);
-          const taskId = mailbox.taskIdForDelivery(first.id) ?? first.id;
+          const tracked = agentTasks.latestDelivery(created.task.id);
+          if (tracked && sender) {
+            recordMcpSender(tracked.messageId ?? tracked.deliveryId, tracked.deliveryId, sender);
+          }
           return {
-            id: taskId,
-            agentId: input.agentId,
-            threadId: taskId,
-            origin: "user" as const,
-            title: input.text.slice(0, 80),
-            state: "queued" as const,
-            outcome: null,
+            id: created.task.id,
+            agentId: created.task.agentId,
+            threadId: created.task.threadId,
+            origin: created.task.origin === "agent" ? ("agent" as const) : ("user" as const),
+            title: created.task.title,
+            state: created.task.state,
+            outcome: created.task.outcome,
             hold: null,
-            activeTurnId: null,
-            progress: null,
-            error: null,
-            queuedMessages: [
-              {
-                deliveryId: first.id,
-                text: input.text,
-                createdAt: nowIso,
-              },
-            ],
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            closedAt: null,
+            activeTurnId: created.task.activeTurnId,
+            progress: created.task.progress,
+            error: created.task.error,
+            queuedMessages: tracked
+              ? [
+                  {
+                    deliveryId: tracked.deliveryId,
+                    text: input.text,
+                    createdAt: created.task.createdAt,
+                  },
+                ]
+              : [],
+            createdAt: created.task.createdAt,
+            updatedAt: created.task.updatedAt,
+            closedAt: created.task.closedAt,
           };
         }),
         sendMessage: mcpSendMessage,
-        stopTask: stopMcpTask,
-        closeTask: Effect.fn("OpenBot.mcpCloseTask")(function* (input) {
-          closedMcpTasks.add(`${input.agentId}:${input.taskId}`);
+        stopTask: Effect.fn("OpenBot.mcpStopTaskUnified")(function* (input) {
+          const existing = agentTasks.get(input.taskId);
+          if (existing && existing.agentId === input.agentId) {
+            yield* agentTasks
+              .action({ _tag: "stop", agentId: input.agentId, taskId: input.taskId })
+              .pipe(Effect.ignore);
+            return;
+          }
           yield* stopMcpTask(input);
         }),
+        closeTask: Effect.fn("OpenBot.mcpCloseTask")(function* (input) {
+          const existing = agentTasks.get(input.taskId);
+          if (existing && existing.agentId === input.agentId) {
+            yield* agentTasks
+              .action({ _tag: "close", agentId: input.agentId, taskId: input.taskId })
+              .pipe(Effect.ignore);
+          } else {
+            yield* stopMcpTask(input);
+          }
+          notifyMcpAgentEvent();
+        }),
         reopenTask: (input) => {
-          closedMcpTasks.delete(`${input.agentId}:${input.taskId}`);
+          const existing = agentTasks.get(input.taskId);
+          if (existing && existing.agentId === input.agentId) {
+            runSync(
+              agentTasks
+                .action({ _tag: "reopen", agentId: input.agentId, taskId: input.taskId })
+                .pipe(Effect.ignore),
+            );
+          }
+          notifyMcpAgentEvent();
         },
-        taskWaitsForPerson: () => false,
+        taskWaitsForPerson: (agentId, taskId) =>
+          askUi
+            .snapshot()
+            .pendingRequests.some(
+              (req) => req.agentId === agentId && (!taskId || req.threadId === taskId),
+            ),
+        on: (_event, listener) => {
+          mcpAgentEventListeners.add(listener as () => void);
+          return undefined as never;
+        },
+        off: (_event, listener) => {
+          mcpAgentEventListeners.delete(listener as () => void);
+          return undefined as never;
+        },
       },
+      cost: (agentId, turnId) => readTurnCost(agentId, turnId),
       mailbox: {
         getDelivery: (id) => mailbox.getDelivery(id),
         deliveryForKey: (key) => mailbox.deliveryForKey(key),
@@ -1364,6 +2172,59 @@ const make = Effect.gen(function* () {
       turnAnswer: resolveTurnAnswer,
       files: resolveTurnFiles,
       actions: mcpActionsHost,
+      resources: () => [
+        ...cachedLibrarySnapshot.folders.map(({ id, name }) => ({ id, name, action: "library" })),
+        ...workflowReadStore.list().map(({ id, title }) => ({
+          id,
+          name: title,
+          action: "workflows",
+        })),
+        ...bots
+          .all()
+          .flatMap((bot) =>
+            agentRoutines
+              .list(bot.id)
+              .map(({ id, name }) => ({ id, name: `${bot.name} · ${name}`, action: "routines" })),
+          ),
+        ...service.store
+          .list("")
+          .filter((item) => !item.archived)
+          .map(({ id, name }) => ({ id, name, action: "channels" })),
+        ...dashboard.service
+          .snapshot()
+          .cards.map(({ id, title }) => ({ id, name: title, action: "dashboard" })),
+        ...(() => {
+          const peers = new Map<string, { id: string; name: string; action: string }>();
+          for (const entry of mcpAccess.peerServers()) {
+            if (entry.enabled && entry.name.startsWith("peer-")) {
+              peers.set(entry.id, { id: entry.id, name: entry.name, action: "delegate" });
+            }
+          }
+          for (const [name, entry] of Object.entries(settings.mcpServers)) {
+            if (entry.enabled && name.startsWith("peer-")) {
+              peers.set(name, { id: name, name, action: "delegate" });
+            }
+          }
+          return [...peers.values()];
+        })(),
+      ],
+      resolvePeerOrigin: (hostId) => {
+        for (const [name, entry] of Object.entries(settings.mcpServers)) {
+          if (entry.transport.type !== "http") continue;
+          if (
+            name === hostId ||
+            name === `peer-${hostId}` ||
+            entry.transport.url.includes(hostId)
+          ) {
+            try {
+              return new URL(entry.transport.url).origin;
+            } catch {
+              return null;
+            }
+          }
+        }
+        return null;
+      },
       savePeer: Effect.fn("OpenBot.mcpSavePeer")(function* (input) {
         const name = sanitizeMcpServerName(input.config.name || input.config.id || "peer");
         const entry = {
@@ -1477,7 +2338,18 @@ const make = Effect.gen(function* () {
     stateDir: config.stateDir,
     roots: () => [
       { ownerId: "code", label: "Code", path: config.cwd, source: "workspace" as const },
-      { ownerId: "state", label: "State", path: config.stateDir, source: "generated" as const },
+      {
+        ownerId: "attachments",
+        label: "Attachments",
+        path: config.attachmentsDir,
+        source: "attachment" as const,
+      },
+      {
+        ownerId: "shared",
+        label: "Shared",
+        path: path.join(config.stateDir, "openbot-shared"),
+        source: "generated" as const,
+      },
       ...bots
         .all()
         .filter((bot) => bot.workspacePath.length > 0)
@@ -1490,6 +2362,8 @@ const make = Effect.gen(function* () {
     ],
     changed: () => runSync(PubSub.publish(events, { type: "library" })),
   });
+  libraryHandle = library;
+  yield* refreshCachedLibrary();
   const webhooks = yield* makeBotWebhooks(
     database,
     config.stateDir,
@@ -1608,6 +2482,8 @@ const make = Effect.gen(function* () {
     vault,
     crm,
     github,
+    githubMcpProxy,
+    agentTasks,
     messaging,
     email,
     computerUse,
@@ -1615,11 +2491,13 @@ const make = Effect.gen(function* () {
     dashboardPages,
     widgets,
     agentExtras,
+    askUi,
     mcpAccess,
     clientComputer,
     routineResults,
     library,
     adminPolicies,
+    browserProfiles,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,
@@ -1631,6 +2509,7 @@ const make = Effect.gen(function* () {
     routines,
     returns,
     botMemories,
+    browsingSteps,
     skills,
     reviewInterval: () => settings.openbotMemoryReviewInterval,
     folders,
@@ -1645,6 +2524,9 @@ const make = Effect.gen(function* () {
     links,
     clearThreadHistory: Effect.fn("OpenBotChannels.clearThreadHistory")((threadId) =>
       delivery.forgetThread(threadId, true),
+    ),
+    chatCleared: Effect.fn("OpenBotChannels.chatCleared")((botId, threadId) =>
+      delivery.chatCleared(botId, threadId),
     ),
     retireThread: (threadId) => {
       const current = links.get(threadId);
@@ -1665,6 +2547,13 @@ const make = Effect.gen(function* () {
     bindOrchestratorBotCreator: (creator) => {
       orchestratorBotCreator = creator;
     },
+    bindCodeScreenAsk: (handler) => {
+      codeScreenAskHandler = handler;
+    },
+    bindMcpBotMutator: (mutator) => {
+      mcpBotMutator = mutator;
+    },
+    recordTurnCost,
     recordDeliveryAnswer: ({ agentId, deliveryId, turnId, text, status }) => {
       if (text !== null && text.trim().length > 0) {
         recordTurnAnswer(agentId, turnId, text);
@@ -1677,6 +2566,24 @@ const make = Effect.gen(function* () {
           turnId,
         });
       }
+      const linkedTaskId = mailbox.taskIdForDelivery(deliveryId);
+      if (linkedTaskId && agentTasks.get(linkedTaskId)) {
+        if (text !== null && text.trim().length > 0) {
+          agentTasks.recordAssistantMessage(linkedTaskId, text, turnId);
+        }
+        const outcome =
+          status === "completed"
+            ? "completed"
+            : status === "cancelled" || status === "interrupted"
+              ? "interrupted"
+              : "failed";
+        agentTasks.markCompleted(
+          linkedTaskId,
+          outcome,
+          outcome === "failed" ? (text ?? "Task failed.") : null,
+        );
+      }
+      notifyMcpAgentEvent();
     },
   });
 });

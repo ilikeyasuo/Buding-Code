@@ -1,5 +1,5 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Type-only Node HTTP signature for handleIncomingLinkRequest.
-import type * as NodeHttp from "node:http";
+import * as NodeHttp from "node:http";
 import type { AppendAuditInput } from "./BotAdminPolicies.ts";
 import * as NodeNet from "node:net";
 import { OpenBotChannelError } from "@t3tools/contracts";
@@ -22,9 +22,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import {
   OPENBOT_MCP_ACCESS_ACTIONS,
@@ -113,6 +115,9 @@ const OutboundLinkResultSchema = Schema.fromJsonString(
 );
 const decodeOutboundLinkResult = Schema.decodeUnknownSync(OutboundLinkResultSchema);
 const encodeOutboundLinkResult = Schema.encodeSync(OutboundLinkResultSchema);
+const encodeProxyError = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
 
 const isPermissionAction = Schema.is(OpenBotMcpAccessPermissionAction);
 const isOpenBotChannelError = Schema.is(OpenBotChannelError);
@@ -934,7 +939,9 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
       ...(actionsFactory ? { actions: actionsFactory } : {}),
       ...(runtime.resources ? { resources: runtime.resources } : {}),
       ...(runtime.cli ? { cli: runtime.cli } : {}),
-      ...(config.publicOrigin ? { publicOrigin: config.publicOrigin } : {}),
+      ...(config.publicOrigin
+        ? { publicOrigin: config.publicOrigin, publicPathPrefix: "/openbot-mcp" }
+        : {}),
       hostId: runtime.hostId ?? (() => DEFAULT_HOST_ID),
       savePeer: runtime.savePeer ?? defaultSavePeer,
       removeServer: runtime.removeServer ?? defaultRemoveServer,
@@ -1657,6 +1664,7 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
   const receiveLinkRequest = Effect.fn("OpenBot.mcpAccessReceiveLinkRequest")(function* (
     headers: Readonly<Record<string, string | string[] | undefined>>,
     rawBody: Uint8Array | string,
+    requestOptions?: { readonly authenticated?: boolean },
   ): Effect.fn.Return<{ readonly status: number; readonly body: McpLinkResponse | null }> {
     const byteLength =
       typeof rawBody === "string" ? Buffer.byteLength(rawBody, "utf8") : rawBody.byteLength;
@@ -1680,6 +1688,8 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
       if (!verified) {
         return { status: 401, body: null };
       }
+    } else if (requestOptions?.authenticated !== true) {
+      return { status: 401, body: null };
     }
     if (!(yield* linkAllowed(peerHostId))) {
       return { status: 403, body: null };
@@ -1740,6 +1750,264 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
   const peerServers = (): readonly StoredPeerMcpServer[] =>
     config.peerServers.map((entry) => ({ ...entry }));
 
+  const loopbackBaseUrl = (): string | null =>
+    running && boundPort !== null ? `http://127.0.0.1:${boundPort}` : null;
+
+  const buildProxyRequestContext = (input: {
+    readonly method: string;
+    readonly targetPath: string;
+    readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+    readonly body: Uint8Array | null;
+  }) => {
+    const normalizedPath = input.targetPath.startsWith("/")
+      ? input.targetPath
+      : `/${input.targetPath}`;
+    const forwardHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(input.headers)) {
+      const lower = key.toLowerCase();
+      if (
+        lower === "host" ||
+        lower === "connection" ||
+        lower === "keep-alive" ||
+        lower === "transfer-encoding" ||
+        lower === "content-length" ||
+        lower === "accept-encoding"
+      ) {
+        continue;
+      }
+      if (typeof value === "string") {
+        forwardHeaders[key] = value;
+      } else if (Array.isArray(value) && value.length > 0) {
+        forwardHeaders[key] = value.join(", ");
+      }
+    }
+    const publicHost = config.publicOrigin ? (URL.parse(config.publicOrigin)?.host ?? null) : null;
+    const incomingHost = headerString(input.headers, "host");
+    const isRemoteOnlyPath =
+      normalizedPath.startsWith("/mcp/invite") ||
+      normalizedPath.startsWith("/oauth/") ||
+      normalizedPath.startsWith("/.well-known/");
+    if (publicHost && (incomingHost === publicHost || isRemoteOnlyPath)) {
+      forwardHeaders.host = publicHost;
+    }
+    const hasBody =
+      input.body !== null &&
+      input.body.byteLength > 0 &&
+      input.method !== "GET" &&
+      input.method !== "HEAD";
+    if (hasBody && input.body) {
+      forwardHeaders["content-length"] = String(input.body.byteLength);
+    }
+    return { normalizedPath, forwardHeaders, hasBody };
+  };
+
+  const collectProxyResponseHeaders = (headers: NodeHttp.IncomingHttpHeaders) => {
+    const responseHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      const lower = k.toLowerCase();
+      if (
+        lower === "transfer-encoding" ||
+        lower === "connection" ||
+        lower === "content-length" ||
+        v === undefined
+      ) {
+        continue;
+      }
+      responseHeaders[k] = Array.isArray(v) ? v.join(", ") : v;
+    }
+    return responseHeaders;
+  };
+
+  const proxyHttpRequestStream = Effect.fn("OpenBot.mcpAccessProxyHttpStream")(function* (input: {
+    readonly method: string;
+    readonly targetPath: string;
+    readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+    readonly body: Uint8Array | null;
+  }): Effect.fn.Return<
+    | {
+        readonly kind: "buffered";
+        readonly status: number;
+        readonly headers: Record<string, string>;
+        readonly body: Uint8Array;
+      }
+    | {
+        readonly kind: "stream";
+        readonly status: number;
+        readonly headers: Record<string, string>;
+        readonly stream: Stream.Stream<Uint8Array>;
+      }
+  > {
+    if (!running || boundPort === null) {
+      return {
+        kind: "buffered" as const,
+        status: 503,
+        headers: { "content-type": "application/json", "cache-control": "no-store" } as Record<
+          string,
+          string
+        >,
+        body: new TextEncoder().encode(
+          encodeProxyError({ error: "OpenBot MCP access server is not running." }),
+        ),
+      };
+    }
+    const targetPort = boundPort;
+    const { normalizedPath, forwardHeaders, hasBody } = buildProxyRequestContext(input);
+    const proxied = yield* Effect.callback<
+      | {
+          readonly kind: "buffered";
+          readonly status: number;
+          readonly headers: Record<string, string>;
+          readonly body: Uint8Array;
+        }
+      | {
+          readonly kind: "stream";
+          readonly status: number;
+          readonly headers: Record<string, string>;
+          readonly stream: Stream.Stream<Uint8Array>;
+        }
+      | null
+    >((resume) => {
+      let settled = false;
+      const finish = (
+        value:
+          | {
+              readonly kind: "buffered";
+              readonly status: number;
+              readonly headers: Record<string, string>;
+              readonly body: Uint8Array;
+            }
+          | {
+              readonly kind: "stream";
+              readonly status: number;
+              readonly headers: Record<string, string>;
+              readonly stream: Stream.Stream<Uint8Array>;
+            }
+          | null,
+      ) => {
+        if (settled) return;
+        settled = true;
+        resume(Effect.succeed(value));
+      };
+      const req = NodeHttp.request(
+        {
+          hostname: "127.0.0.1",
+          port: targetPort,
+          path: normalizedPath,
+          method: input.method,
+          headers: forwardHeaders,
+        },
+        (res) => {
+          const responseHeaders = collectProxyResponseHeaders(res.headers);
+          const contentType = (
+            responseHeaders["content-type"] ??
+            responseHeaders["Content-Type"] ??
+            ""
+          ).toLowerCase();
+          if (contentType.includes("text/event-stream")) {
+            res.pause();
+            responseHeaders["cache-control"] = "no-store, no-transform";
+            const stream = Stream.callback<Uint8Array>((queue) =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  const onData = (chunk: Buffer | string) => {
+                    const bytes =
+                      typeof chunk === "string"
+                        ? new TextEncoder().encode(chunk)
+                        : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+                    Queue.offerUnsafe(queue, bytes);
+                  };
+                  const onEnd = () => {
+                    Queue.endUnsafe(queue);
+                  };
+                  res.on("data", onData);
+                  res.on("end", onEnd);
+                  res.on("close", onEnd);
+                  res.on("error", onEnd);
+                  res.resume();
+                  return () => {
+                    res.off("data", onData);
+                    res.off("end", onEnd);
+                    res.off("close", onEnd);
+                    res.off("error", onEnd);
+                    res.destroy();
+                    req.destroy();
+                  };
+                }),
+                (cleanup) => Effect.sync(cleanup),
+              ),
+            );
+            finish({
+              kind: "stream" as const,
+              status: res.statusCode ?? 200,
+              headers: responseHeaders,
+              stream,
+            });
+            return;
+          }
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer | string) => {
+            chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+          });
+          res.on("end", () => {
+            finish({
+              kind: "buffered" as const,
+              status: res.statusCode ?? 502,
+              headers: responseHeaders,
+              body: new Uint8Array(Buffer.concat(chunks)),
+            });
+          });
+          res.on("error", () => finish(null));
+        },
+      );
+      req.on("error", () => finish(null));
+      if (hasBody && input.body) {
+        req.write(Buffer.from(input.body));
+      }
+      req.end();
+      return Effect.sync(() => {
+        if (!settled) {
+          req.destroy();
+        }
+      });
+    });
+    if (!proxied) {
+      return {
+        kind: "buffered" as const,
+        status: 502,
+        headers: { "content-type": "application/json", "cache-control": "no-store" } as Record<
+          string,
+          string
+        >,
+        body: new TextEncoder().encode(
+          encodeProxyError({ error: "Failed to reach local OpenBot MCP server." }),
+        ),
+      };
+    }
+    return proxied;
+  });
+
+  const proxyHttpRequest = Effect.fn("OpenBot.mcpAccessProxyHttp")(function* (input: {
+    readonly method: string;
+    readonly targetPath: string;
+    readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+    readonly body: Uint8Array | null;
+  }) {
+    const proxied = yield* proxyHttpRequestStream(input);
+    if (proxied.kind === "buffered") {
+      return {
+        status: proxied.status,
+        headers: proxied.headers,
+        body: proxied.body,
+      };
+    }
+    const collected = yield* Stream.runCollect(proxied.stream);
+    return {
+      status: proxied.status,
+      headers: proxied.headers,
+      body: new Uint8Array(Buffer.concat([...collected])),
+    };
+  });
+
   return {
     mcpRoot,
     snapshot,
@@ -1753,5 +2021,8 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     handleIncomingLinkRequest: handleIncomingLinkRequestMethod,
     createToolsServer,
     peerServers,
+    loopbackBaseUrl,
+    proxyHttpRequest,
+    proxyHttpRequestStream,
   };
 });

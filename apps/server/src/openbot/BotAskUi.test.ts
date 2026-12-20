@@ -1,0 +1,92 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+
+import { makeBotAskUi } from "./BotAskUi.ts";
+
+describe("BotAskUi", () => {
+  it.effect("blocks until user responds, validates required/select fields, and supports skip", () =>
+    Effect.gen(function* () {
+      let changes = 0;
+      const askUi = yield* makeBotAskUi(() => {
+        changes += 1;
+      });
+
+      const fiber = yield* Effect.forkChild(
+        askUi.requestInput({
+          kind: "ask_ui",
+          agentId: "bot-alpha",
+          agentName: "Alpha",
+          threadId: "thread-1",
+          title: "Deploy to production?",
+          message: "Select target region before deploying.",
+          danger: true,
+          fields: [
+            {
+              id: "region",
+              label: "Region",
+              kind: "select",
+              options: ["us-east-1", "eu-west-1"],
+              required: true,
+            },
+          ],
+        }),
+      );
+      yield* Effect.yieldNow;
+
+      const snap = askUi.snapshot();
+      expect(snap.pendingRequests).toHaveLength(1);
+      const req = snap.pendingRequests[0]!;
+      expect(req.danger).toBe(true);
+      expect(changes).toBeGreaterThan(0);
+
+      // Missing required field is refused
+      const missingField = yield* askUi
+        .action({
+          _tag: "respond",
+          requestId: req.requestId,
+          actionId: "confirm",
+          values: {},
+        })
+        .pipe(Effect.flip);
+      expect(missingField.reason).toBe("refused");
+
+      // Valid response unblocks waiting fiber
+      const afterRespond = yield* askUi.action({
+        _tag: "respond",
+        requestId: req.requestId,
+        actionId: "confirm",
+        values: { region: "eu-west-1" },
+      });
+      expect(afterRespond.snapshot.pendingRequests).toEqual([]);
+
+      const decision = yield* Fiber.join(fiber);
+      expect(decision).toEqual({
+        status: "answered",
+        requestId: req.requestId,
+        actionId: "confirm",
+        values: { region: "eu-west-1" },
+      });
+
+      // Skip flow
+      const skipFiber = yield* Effect.forkChild(
+        askUi.requestInput({
+          kind: "acknowledge_request",
+          agentId: "bot-alpha",
+          agentName: "Alpha",
+          title: "Refactor auth",
+          message: "Plan steps",
+          steps: ["Step 1", "Step 2"],
+        }),
+      );
+      yield* Effect.yieldNow;
+      const skipReq = askUi.snapshot().pendingRequests[0]!;
+      yield* askUi.action({ _tag: "skip", requestId: skipReq.requestId });
+      const skipDecision = yield* Fiber.join(skipFiber);
+      expect(skipDecision).toEqual({ status: "skipped", requestId: skipReq.requestId });
+
+      yield* askUi.close();
+    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  );
+});

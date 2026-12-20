@@ -5,20 +5,34 @@ import {
   pickSpreadPoolAccount,
   type PoolCandidate,
 } from "@t3tools/openbot-vendor";
+import * as Schema from "effect/Schema";
 
 import type { BotProfile, BotRegistry } from "./BotRegistry.ts";
+
+const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const DEFAULT_USAGE_LIMIT_COOLDOWN_MS = 15 * 60_000;
 const DEFAULT_CONTEXT_CHARACTERS = 120_000;
 
 const USAGE_LIMIT_ERROR_PATTERN =
   /(?:\b429\b|\busage[_ ]?limit|\brate[_ ]?limit|\btoo many requests\b|\bquota\b|\binsufficient[_ ]?quota\b|\bresource[_ ]?exhausted\b)/i;
+const EARLY_TRANSIENT_PROVIDER_ERROR_PATTERN =
+  /(?:\b502\b|\b503\b|\b504\b|\b529\b|\boverloaded\b|\brate[_ ]?limit|\bservice unavailable\b|\btemporarily unavailable\b|\bbad gateway\b|\bgateway timeout\b)/i;
 const ISO_TIMESTAMP_PATTERN =
   /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/;
 
 export function isUsageLimitError(message: string | null | undefined): boolean {
   return (
     typeof message === "string" && message.length > 0 && USAGE_LIMIT_ERROR_PATTERN.test(message)
+  );
+}
+
+export function isEarlyTransientProviderError(message: string | null | undefined): boolean {
+  return (
+    typeof message === "string" &&
+    message.length > 0 &&
+    EARLY_TRANSIENT_PROVIDER_ERROR_PATTERN.test(message)
   );
 }
 
@@ -68,28 +82,75 @@ function poolCandidate(provider: ServerProvider, model: string): PoolCandidate {
   };
 }
 
+interface ActiveBackupState {
+  readonly selection: ModelSelection;
+  readonly own: ModelSelection;
+  readonly until: number;
+}
+
+const parseModelSelection = (raw: unknown): ModelSelection | null => {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  try {
+    const parsed = parseJsonUnknown(raw) as Partial<ModelSelection> | null;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.instanceId === "string" &&
+      typeof parsed.model === "string"
+    ) {
+      return parsed as ModelSelection;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
 /** A T3 instance identifies the account. Its models may have independent reset windows. */
 export class BotUsageLimits {
   readonly #until = new Map<string, number>();
   readonly #tries = new Map<string, { key: string; until: number }>();
   readonly #now: () => number;
-  readonly #db: NodeSqlite.DatabaseSync;
+  readonly #db: NodeSqlite.DatabaseSync | null;
   readonly #bots: BotRegistry;
   readonly #assigned = new Map<string, ModelSelection>();
   readonly #inUse = new Map<string, string>();
+  readonly #onBackup = new Map<string, ActiveBackupState>();
   readonly #contextChars = new Map<string, ThreadContextCharacters>();
 
-  constructor(now: () => number, database: NodeSqlite.DatabaseSync, bots: BotRegistry) {
+  constructor(
+    now: () => number,
+    database: NodeSqlite.DatabaseSync | null | undefined,
+    bots: BotRegistry,
+  ) {
     this.#bots = bots;
     this.#now = now;
-    this.#db = database;
-    database.exec(`CREATE TABLE IF NOT EXISTS t3_bot_model_limits (
-      instance_id TEXT NOT NULL, model TEXT NOT NULL, reset_at INTEGER NOT NULL,
-      PRIMARY KEY(instance_id, model)
-    )`);
-    database.prepare("DELETE FROM t3_bot_model_limits WHERE reset_at <= ?").run(now());
-    for (const row of database.prepare("SELECT * FROM t3_bot_model_limits").all()) {
-      this.#until.set(`${row.instance_id}\u0000${row.model}`, Number(row.reset_at));
+    this.#db = database ?? null;
+    if (this.#db) {
+      this.#db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_model_limits (
+        instance_id TEXT NOT NULL, model TEXT NOT NULL, reset_at INTEGER NOT NULL,
+        PRIMARY KEY(instance_id, model)
+      );
+      CREATE TABLE IF NOT EXISTS t3_openbot_usage_backup_state (
+        bot_id TEXT PRIMARY KEY,
+        backup_json TEXT NOT NULL,
+        own_json TEXT NOT NULL,
+        until_ms INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      this.#db.prepare("DELETE FROM t3_bot_model_limits WHERE reset_at <= ?").run(now());
+      for (const row of this.#db.prepare("SELECT * FROM t3_bot_model_limits").all()) {
+        this.#until.set(`${row.instance_id}\u0000${row.model}`, Number(row.reset_at));
+      }
+      this.#db.prepare("DELETE FROM t3_openbot_usage_backup_state WHERE until_ms <= ?").run(now());
+      for (const row of this.#db.prepare("SELECT * FROM t3_openbot_usage_backup_state").all()) {
+        const selection = parseModelSelection(row.backup_json);
+        const own = parseModelSelection(row.own_json);
+        const until = Number(row.until_ms);
+        if (selection && own && Number.isFinite(until) && until > now()) {
+          this.#onBackup.set(String(row.bot_id), { selection, own, until });
+        }
+      }
     }
   }
 
@@ -102,7 +163,7 @@ export class BotUsageLimits {
     )
       return;
     this.#db
-      .prepare("INSERT OR REPLACE INTO t3_bot_model_limits VALUES (?, ?, ?)")
+      ?.prepare("INSERT OR REPLACE INTO t3_bot_model_limits VALUES (?, ?, ?)")
       .run(choice.instanceId, choice.model, resetAt);
     this.#until.set(key, resetAt);
     for (const [driver, instanceId] of this.#inUse) {
@@ -140,21 +201,85 @@ export class BotUsageLimits {
     return this.choose(bot, true)._tag === "held";
   }
 
+  /** Persist an active backup model assignment for a bot across restarts. */
+  activateBackup(bot: BotProfile, selection: ModelSelection, until: number): void {
+    const own = bot.modelSelection;
+    if (!own) return;
+    const now = this.#now();
+    const effectiveUntil =
+      Number.isFinite(until) && until > now ? until : now + DEFAULT_USAGE_LIMIT_COOLDOWN_MS;
+    this.#onBackup.set(bot.id, { selection, own, until: effectiveUntil });
+    this.#db
+      ?.prepare(
+        `INSERT OR REPLACE INTO t3_openbot_usage_backup_state (
+           bot_id, backup_json, own_json, until_ms, updated_at
+         ) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(bot.id, encodeJsonUnknown(selection), encodeJsonUnknown(own), effectiveUntil, now);
+    this.#recordAssignment(bot, selection);
+  }
+
+  activeBackup(botId: string): ActiveBackupState | null {
+    const entry = this.#onBackup.get(botId);
+    if (!entry) return null;
+    if (entry.until <= this.#now()) {
+      this.clearBackup(botId);
+      return null;
+    }
+    return entry;
+  }
+
+  clearBackup(botId: string): boolean {
+    const existed = this.#onBackup.delete(botId);
+    this.#db?.prepare("DELETE FROM t3_openbot_usage_backup_state WHERE bot_id = ?").run(botId);
+    return existed;
+  }
+
+  /** Pick a healthy backup candidate for manual user-approved failover even when automatic is false. */
+  chooseManualBackup(bot: BotProfile, tried?: ReadonlySet<string>): ModelSelection | null {
+    const own = bot.modelSelection;
+    if (own === null || !bot.backupModels?.order.length) return null;
+    for (const backup of bot.backupModels.order) {
+      const candidate = this.selectHealthyPoolAccount(bot, backup) ?? backup;
+      if (
+        keyOf(candidate) != keyOf(own) &&
+        !tried?.has(keyOf(candidate)) &&
+        this.#limited(candidate) === null
+      ) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   /** Pick a healthy automatic backup model or alternate pool account for fallback retries. */
-  chooseBackup(bot: BotProfile): ModelSelection | null {
+  chooseBackup(bot: BotProfile, tried?: ReadonlySet<string>): ModelSelection | null {
     const own = bot.modelSelection;
     if (own === null) return null;
     if (bot.backupModels?.automatic) {
       for (const backup of bot.backupModels.order) {
         const candidate = this.selectHealthyPoolAccount(bot, backup) ?? backup;
-        if (keyOf(candidate) != keyOf(own) && this.#limited(candidate) === null) {
+        if (
+          keyOf(candidate) != keyOf(own) &&
+          !tried?.has(keyOf(candidate)) &&
+          this.#limited(candidate) === null
+        ) {
           this.#recordAssignment(bot, candidate);
           return candidate;
         }
       }
     }
-    const otherPool = this.selectHealthyPoolAccount(bot, own, new Set([own.instanceId]));
-    if (otherPool !== null) {
+    const excluded = new Set<string>([own.instanceId]);
+    if (tried) {
+      for (const entry of tried) {
+        const sep = entry.indexOf("\u0000");
+        if (sep > 0 && entry.slice(sep + 1) == own.model) {
+          excluded.add(entry.slice(0, sep));
+        }
+      }
+    }
+    const otherPool = this.selectHealthyPoolAccount(bot, own, excluded);
+    if (otherPool !== null && !tried?.has(keyOf(otherPool))) {
       this.#recordAssignment(bot, otherPool);
       return otherPool;
     }
@@ -233,7 +358,7 @@ export class BotUsageLimits {
     };
     addWithPool(selection);
     addWithPool(bot.modelSelection);
-    if (bot.backupModels?.automatic) {
+    if (bot.backupModels?.order.length) {
       for (const backup of bot.backupModels.order) addWithPool(backup);
     }
     return Math.max(1, candidates.size);
@@ -248,7 +373,7 @@ export class BotUsageLimits {
       readonly tried?: ReadonlySet<string>;
     },
   ): ModelSelection | null {
-    this.recordUsageLimit(failed, options?.resetAt);
+    const until = this.recordUsageLimit(failed, options?.resetAt);
     const triedKeys = new Set(options?.tried);
     triedKeys.add(keyOf(failed));
     const excludedInstancesFor = (model: string) => {
@@ -295,7 +420,7 @@ export class BotUsageLimits {
         const candidate =
           this.selectHealthyPoolAccount(bot, backup, excludedInstancesFor(backup.model)) ?? backup;
         if (!triedKeys.has(keyOf(candidate)) && this.#limited(candidate) === null) {
-          this.#recordAssignment(bot, candidate);
+          this.activateBackup(bot, candidate, until);
           return candidate;
         }
       }
@@ -345,7 +470,7 @@ export class BotUsageLimits {
     if (until > this.#now()) return until;
     this.#until.delete(key);
     this.#db
-      .prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ? AND model = ?")
+      ?.prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ? AND model = ?")
       .run(selection.instanceId, selection.model);
     for (const [id, attempt] of this.#tries) {
       if (attempt.key == key) this.#tries.delete(id);
@@ -391,7 +516,19 @@ export class BotUsageLimits {
       effectiveUntil === null ||
       (!background && until !== null && retry?.key == keyOf(own) && retry.until == until)
     ) {
+      if (effectiveUntil === null) {
+        this.clearBackup(bot.id);
+      }
       return { _tag: "own", selection: own };
+    }
+    const persisted = this.activeBackup(bot.id);
+    if (
+      persisted &&
+      keyOf(persisted.own) == keyOf(own) &&
+      keyOf(persisted.selection) != keyOf(own) &&
+      this.#limited(persisted.selection) === null
+    ) {
+      return { _tag: "backup", selection: persisted.selection, own };
     }
     const backups = bot.backupModels;
     const backup = backups?.automatic
@@ -399,9 +536,11 @@ export class BotUsageLimits {
           .map((choice) => this.selectHealthyPoolAccount(bot, choice) ?? choice)
           .find((choice) => keyOf(choice) != keyOf(own) && this.#limited(choice) === null)
       : undefined;
-    return backup
-      ? { _tag: "backup", selection: backup, own }
-      : { _tag: "held", until: effectiveUntil };
+    if (backup) {
+      this.activateBackup(bot, backup, effectiveUntil);
+      return { _tag: "backup", selection: backup, own };
+    }
+    return { _tag: "held", until: effectiveUntil };
   }
 
   resets(): readonly number[] {

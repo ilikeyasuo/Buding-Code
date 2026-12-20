@@ -10,7 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { Image, Text, View } from "nitro-ui-renderer";
+import { Image, Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -40,6 +40,10 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
   );
   const [busy, setBusy] = useState(false);
   const [apps, setApps] = useState<readonly string[]>([]);
+  const [debugX, setDebugX] = useState("400");
+  const [debugY, setDebugY] = useState("300");
+  const [debugScrollY, setDebugScrollY] = useState("-240");
+  const [treeSummary, setTreeSummary] = useState<string | null>(null);
   const [screenshot, setScreenshot] = useState<{
     readonly uri: string;
     readonly path: string;
@@ -382,6 +386,96 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
                     />
                   ))}
                 </View>
+              ) : null}
+            </View>
+
+            <View layout={{ gap: 8 }}>
+              <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                {m(msg("Manual Debug Actions"))}
+              </Text>
+              <View layout={{ flexDirection: "row", gap: 6 }}>
+                <TextInput
+                  defaultValue={debugX}
+                  placeholder={m(msg("X"))}
+                  onTextChanged={(event) => setDebugX(event.text)}
+                  layout={{ flex: 1, minHeight: 34 }}
+                />
+                <TextInput
+                  defaultValue={debugY}
+                  placeholder={m(msg("Y"))}
+                  onTextChanged={(event) => setDebugY(event.text)}
+                  layout={{ flex: 1, minHeight: 34 }}
+                />
+                <TextInput
+                  defaultValue={debugScrollY}
+                  placeholder={m(msg("Scroll ΔY"))}
+                  onTextChanged={(event) => setDebugScrollY(event.text)}
+                  layout={{ flex: 1, minHeight: 34 }}
+                />
+              </View>
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={
+                    busy || !canManage || !snapshot.allowInputControl || snapshot.emergencyStopped
+                  }
+                  label={m(msg("Click"))}
+                  onPress={() => {
+                    const x = Number(debugX) || 0;
+                    const y = Number(debugY) || 0;
+                    void dispatch({ _tag: "mouseClick", x, y, button: "left", clicks: 1 });
+                  }}
+                />
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={
+                    busy || !canManage || !snapshot.allowInputControl || snapshot.emergencyStopped
+                  }
+                  label={m(msg("Move"))}
+                  onPress={() => {
+                    const x = Number(debugX) || 0;
+                    const y = Number(debugY) || 0;
+                    void dispatch({ _tag: "mouseMove", x, y });
+                  }}
+                />
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={
+                    busy || !canManage || !snapshot.allowInputControl || snapshot.emergencyStopped
+                  }
+                  label={m(msg("Scroll"))}
+                  onPress={() => {
+                    const x = Number(debugX) || 0;
+                    const y = Number(debugY) || 0;
+                    const deltaY = Number(debugScrollY) || 0;
+                    void dispatch({ _tag: "mouseScroll", x, y, deltaX: 0, deltaY });
+                  }}
+                />
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={busy || !canManage || snapshot.emergencyStopped}
+                  label={m(msg("Read UI tree"))}
+                  onPress={() => {
+                    void dispatch({
+                      _tag: "readStructuredTree",
+                      ...(snapshot.targetApp ? { app: snapshot.targetApp } : {}),
+                      maxElements: 40,
+                    }).then((res) => {
+                      if (res._tag === "Success" && res.value._tag === "structuredTree") {
+                        setTreeSummary(`${res.value.source} · ${res.value.text.slice(0, 120)}`);
+                      }
+                    });
+                  }}
+                />
+              </View>
+              {treeSummary ? (
+                <Text color={theme.secondary} fontSize={12}>
+                  {treeSummary}
+                </Text>
               ) : null}
             </View>
 

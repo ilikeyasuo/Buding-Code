@@ -4,6 +4,7 @@ import type {
   EnvironmentId,
   OpenBotDiscordRole,
   OpenBotMessagingConnection,
+  OpenBotMessagingHistoryEntry,
   OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
   OpenBotWhatsAppGroup,
@@ -14,6 +15,7 @@ import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
+import { copyText, openUrl } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -118,6 +120,9 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     Record<string, { id: string; name: string; kind: "contact" | "group" }>
   >({});
   const [waGroups, setWaGroups] = useState<Record<string, readonly OpenBotWhatsAppGroup[]>>({});
+  const [waHistory, setWaHistory] = useState<
+    Record<string, readonly OpenBotMessagingHistoryEntry[]>
+  >({});
   const [discordRoles, setDiscordRoles] = useState<Record<string, readonly OpenBotDiscordRole[]>>(
     {},
   );
@@ -529,10 +534,32 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
       {AsyncResult.isSuccess(github) ? (
         github.value.connected ? (
           <View layout={{ gap: 8 }}>
+            {github.value.state === "expired" ? (
+              <View
+                layout={{ gap: 6, padding: 10 }}
+                style={{ background: theme.dangerBackground, cornerRadius: 10 }}
+              >
+                <Text color={theme.danger} fontSize={12}>
+                  {m(msg("GitHub authorization expired. Reconnect to resume triggers and MCP."))}
+                </Text>
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={!canGitHub || busy}
+                  label={m(msg("Reconnect with GitHub"))}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotGitHubAction, {
+                      environmentId,
+                      input: { _tag: "startDeviceFlow" },
+                    })
+                  }
+                />
+              </View>
+            ) : null}
             <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <View layout={{ flex: 1, gap: 2 }}>
                 <Text color={theme.foreground} fontSize={15}>
-                  {`@${github.value.login}`}
+                  {`@${github.value.login} (${github.value.repositories.length})`}
                 </Text>
                 <Text color={theme.secondary} fontSize={12}>
                   {github.value.webhookSecretSet
@@ -573,9 +600,120 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 />
               </View>
             ) : null}
+            {canGitHub && bots.length > 0 && github.value.repositories.length > 0 ? (
+              <View layout={{ gap: 8, paddingTop: 4 }}>
+                <Text color={theme.secondary} fontSize={12} fontWeight="semibold">
+                  {m(msg("Per-bot repository access"))}
+                </Text>
+                {bots.map((bot) => {
+                  const allowed = github.value.botRepos?.[bot.id] ?? [];
+                  return (
+                    <View
+                      key={bot.id}
+                      layout={{ gap: 6, padding: 8 }}
+                      style={{ background: theme.subtle, cornerRadius: 8 }}
+                    >
+                      <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+                        {`${bot.name} (${allowed.length === 0 ? m(msg("All repos")) : `${allowed.length}`})`}
+                      </Text>
+                      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                        {github.value.repositories.slice(0, 12).map((repo) => {
+                          const selected = allowed.includes(repo.fullName);
+                          return (
+                            <Button
+                              key={repo.fullName}
+                              compact
+                              tone={selected ? "primary" : "secondary"}
+                              disabled={busy}
+                              label={repo.fullName}
+                              onPress={() => {
+                                const next = selected
+                                  ? allowed.filter((r) => r !== repo.fullName)
+                                  : [...allowed, repo.fullName];
+                                void runAtomCommand(
+                                  appAtomRegistry,
+                                  serverEnvironment.openbotGitHubAction,
+                                  {
+                                    environmentId,
+                                    input: {
+                                      _tag: "setAgentRepos",
+                                      agentId: bot.id,
+                                      repositories: next,
+                                    },
+                                  },
+                                );
+                              }}
+                            />
+                          );
+                        })}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
           </View>
         ) : (
           <View key={`gh-connect-${formKey}`} layout={{ gap: 8 }}>
+            {github.value.state === "pending" &&
+            (github.value.userCode || github.value.verificationUri) ? (
+              <View
+                layout={{ gap: 6, padding: 10 }}
+                style={{ background: theme.subtle, cornerRadius: 10 }}
+              >
+                <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                  {m(msg("Complete GitHub device authorization"))}
+                </Text>
+                {github.value.userCode ? (
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text color={theme.foreground} fontSize={14} fontWeight="semibold">
+                      {github.value.userCode}
+                    </Text>
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Copy code"))}
+                      onPress={() => copyText(github.value.userCode ?? "")}
+                    />
+                  </View>
+                ) : null}
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {github.value.verificationUri ? (
+                    <Button
+                      compact
+                      tone="primary"
+                      label={m(msg("Open GitHub verification"))}
+                      onPress={() => openUrl(github.value.verificationUri!)}
+                    />
+                  ) : null}
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={!canGitHub || busy}
+                    label={m(msg("Cancel"))}
+                    onPress={() =>
+                      void runAtomCommand(appAtomRegistry, serverEnvironment.openbotGitHubAction, {
+                        environmentId,
+                        input: { _tag: "cancelDeviceFlow" },
+                      })
+                    }
+                  />
+                </View>
+              </View>
+            ) : (
+              <Button
+                compact
+                tone="primary"
+                disabled={!canGitHub || busy}
+                label={m(msg("Sign in with GitHub"))}
+                onPress={() =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.openbotGitHubAction, {
+                    environmentId,
+                    input: { _tag: "startDeviceFlow" },
+                  })
+                }
+              />
+            )}
             <TextInput
               defaultValue={ghToken}
               onTextChanged={(event) => setGhToken(event.text)}
@@ -590,6 +728,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
             />
             <Button
               compact
+              tone="secondary"
               disabled={!canGitHub}
               label={m(msg("Connect GitHub"))}
               onPress={() => void connectGitHub()}
@@ -1273,6 +1412,61 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                     layout={{ gap: 8, padding: 10 }}
                     style={{ background: theme.subtle, cornerRadius: 10 }}
                   >
+                    <View
+                      layout={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                        {m(msg("WhatsApp History"))}
+                      </Text>
+                      <Button
+                        compact
+                        tone="secondary"
+                        disabled={busy}
+                        label={m(msg("Load history"))}
+                        onPress={() => {
+                          setBusy(true);
+                          void runAtomCommand(
+                            appAtomRegistry,
+                            serverEnvironment.openbotMessagingAction,
+                            {
+                              environmentId,
+                              input: {
+                                _tag: "whatsappListHistory",
+                                connectionId: conn.id,
+                                limit: 20,
+                              },
+                            },
+                          ).then((res) => {
+                            setBusy(false);
+                            if (res._tag === "Success" && res.value._tag === "whatsappHistory") {
+                              const historyMessages = res.value.messages;
+                              setWaHistory((prev) => ({ ...prev, [conn.id]: historyMessages }));
+                            } else if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("WhatsApp History")), res, m);
+                            }
+                          });
+                        }}
+                      />
+                    </View>
+                    {(waHistory[conn.id] ?? []).length > 0 ? (
+                      <View layout={{ gap: 6 }}>
+                        {(waHistory[conn.id] ?? []).slice(0, 15).map((entry) => (
+                          <View key={entry.id} layout={{ gap: 2 }}>
+                            <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+                              {`${entry.authorName || entry.authorId} (${entry.direction})`}
+                            </Text>
+                            <Text color={theme.secondary} fontSize={11} numberOfLines={3}>
+                              {entry.text}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
                     <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
                       {m(msg("Allowed senders & groups"))}
                     </Text>

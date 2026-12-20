@@ -169,6 +169,8 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
   const [busy, setBusy] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderName, setRenameFolderName] = useState("");
   const [preview, setPreview] = useState<OpenBotLibraryFilePreview | null>(null);
   const [refreshedStorage, setRefreshedStorage] = useState<OpenBotLibraryStorageBreakdown | null>(
     null,
@@ -302,6 +304,13 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
       readonly run: () => void;
       readonly destructive?: boolean;
     }> = [];
+    actions.push({
+      title: m(msg("Rename folder")),
+      run: () => {
+        setRenamingFolderId(folder.id);
+        setRenameFolderName(folder.name);
+      },
+    });
     const branch = collectFolderBranch(folders, folder.id);
     const height = folderSubtreeHeight(folders, folder.id);
     if (folder.parentId) {
@@ -553,6 +562,47 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
         <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
           {m(msg("Folders"))}
         </Text>
+        {renamingFolderId && canManage ? (
+          <View layout={{ gap: 6, paddingVertical: 4 }}>
+            <TextInput
+              defaultValue={renameFolderName}
+              placeholder={m(msg("New folder name"))}
+              onTextChanged={(event) => setRenameFolderName(event.text)}
+              layout={{ minHeight: 34 }}
+            />
+            <View layout={{ flexDirection: "row", gap: 6 }}>
+              <Button
+                compact
+                disabled={busy || !renameFolderName.trim()}
+                label={m(msg("Save"))}
+                onPress={() => {
+                  const trimmed = renameFolderName.trim();
+                  if (!trimmed) return;
+                  void dispatch(m(msg("Could not rename folder")), {
+                    _tag: "renameFolder",
+                    folderId: renamingFolderId,
+                    name: trimmed,
+                  }).then((res) => {
+                    if (res) {
+                      setRenamingFolderId(null);
+                      setRenameFolderName("");
+                    }
+                  });
+                }}
+              />
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy}
+                label={m(msg("Cancel"))}
+                onPress={() => {
+                  setRenamingFolderId(null);
+                  setRenameFolderName("");
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
         <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Button
             compact

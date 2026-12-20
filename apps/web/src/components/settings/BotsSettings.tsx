@@ -98,6 +98,10 @@ function EnvironmentBots({
     serverEnvironment.settingsValueAtom(environmentId),
     (s) => s?.openbotSkillLearning,
   );
+  const commitCoAuthor = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotCommitCoAuthor,
+  );
   const update = useAtomCommand(serverEnvironment.updateSettings);
   const poolSettings = useAtomValue(
     serverEnvironment.settingsValueAtom(environmentId),
@@ -234,6 +238,24 @@ function EnvironmentBots({
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
+          }
+        />
+      ) : null}
+      {canConfigure && commitCoAuthor != null ? (
+        <SettingsRow
+          title={gt`Git commit co-author`}
+          description={gt`Add a Co-authored-by trailer when bots author git commits on this server.`}
+          control={
+            <Switch
+              aria-label={gt`Git commit co-author`}
+              checked={commitCoAuthor}
+              onCheckedChange={(checked) =>
+                void update({
+                  environmentId,
+                  input: { patch: { openbotCommitCoAuthor: Boolean(checked) } },
+                })
+              }
+            />
           }
         />
       ) : null}

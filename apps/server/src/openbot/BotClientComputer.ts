@@ -34,6 +34,67 @@ const DEFAULT_PRESENCE_TTL_MS = 75_000;
 const DEFAULT_RECONNECT_WAIT_MS = 10_000;
 const DEFAULT_COMMAND_WAIT_BASE_MS = 135_000;
 
+function readImageDimensions(data: Buffer): { readonly width: number; readonly height: number } {
+  // PNG: 8-byte signature + 4-byte length + "IHDR" + 4-byte width + 4-byte height
+  if (
+    data.length >= 24 &&
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47 &&
+    data.subarray(12, 16).toString("ascii") === "IHDR"
+  ) {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  // JPEG: SOI (0xFFD8) followed by segments until SOF0/SOF1/SOF2
+  if (data.length >= 4 && data[0] === 0xff && data[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < data.length) {
+      if (data[offset] !== 0xff) break;
+      const marker = data[offset + 1] ?? 0;
+      if (marker === 0xd9 || marker === 0xda) break;
+      const segLength = data.readUInt16BE(offset + 2);
+      if (segLength < 2) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        return {
+          height: data.readUInt16BE(offset + 5),
+          width: data.readUInt16BE(offset + 7),
+        };
+      }
+      offset += 2 + segLength;
+    }
+  }
+  // WebP: RIFF....WEBP (VP8X / VP8L / VP8 )
+  if (
+    data.length >= 30 &&
+    data.subarray(0, 4).toString("ascii") === "RIFF" &&
+    data.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    const chunk = data.subarray(12, 16).toString("ascii");
+    if (chunk === "VP8X" && data.length >= 30) {
+      const width = 1 + (data[24]! | (data[25]! << 8) | (data[26]! << 16));
+      const height = 1 + (data[27]! | (data[28]! << 8) | (data[29]! << 16));
+      return { width, height };
+    }
+    if (chunk === "VP8L" && data.length >= 25) {
+      const bits = data.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8 " && data.length >= 30) {
+      return {
+        width: data.readUInt16LE(26) & 0x3fff,
+        height: data.readUInt16LE(28) & 0x3fff,
+      };
+    }
+  }
+  return { width: 0, height: 0 };
+}
+
 export interface BotClientComputerOptions {
   readonly timing?: ClientComputerHubTiming;
   readonly commandTimeoutMs?: number;
@@ -192,13 +253,16 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
       Effect.sync(() => {
         activeHubRemoteSessions.delete(tapId);
       }),
-    encodeImage: (data) => ({
-      base64: data.toString("base64"),
-      width: 0,
-      height: 0,
-      sourceWidth: 0,
-      sourceHeight: 0,
-    }),
+    encodeImage: (data) => {
+      const dims = readImageDimensions(data);
+      return {
+        base64: data.toString("base64"),
+        width: dims.width,
+        height: dims.height,
+        sourceWidth: dims.width,
+        sourceHeight: dims.height,
+      };
+    },
   };
 
   const remote = new RemoteComputerUse(options?.remoteDriver ?? hubBackedRemoteDriver);

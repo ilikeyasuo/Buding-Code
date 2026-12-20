@@ -38,4 +38,36 @@ describe("generateTranscriptionPostProcessing", () => {
       "Clean up the transcript.",
     );
   });
+
+  it("tolerates direct JSON objects and plain text replies from non-schema runners", async () => {
+    const decode = async (reply: string) => {
+      const textGeneration = fromRunner("acp-test", (request) =>
+        decodeJsonReply(request, "ACP agent", reply),
+      );
+      return await textGeneration
+        .generateTranscriptionPostProcessing({
+          cwd: "/",
+          prompt: "Build a workflow graph.",
+          modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
+        })
+        .pipe(Effect.runPromise);
+    };
+
+    const directJson = await decode(
+      '{"reply":"Added triage branch","graph":{"nodes":[],"edges":[]}}',
+    );
+    expect(JSON.parse(directJson.transcription)).toEqual({
+      reply: "Added triage branch",
+      graph: { nodes: [], edges: [] },
+    });
+
+    const nestedObj = await decode('{"transcription":{"reply":"Nested","graph":{"nodes":[]}}}');
+    expect(JSON.parse(nestedObj.transcription)).toEqual({
+      reply: "Nested",
+      graph: { nodes: [] },
+    });
+
+    const plainText = await decode("Updated the workflow directly.");
+    expect(plainText.transcription).toBe("Updated the workflow directly.");
+  });
 });

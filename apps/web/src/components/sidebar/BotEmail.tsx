@@ -57,6 +57,11 @@ import type { OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  TextFieldDictationCover,
+  TextFieldSpeechControls,
+  useTextFieldSpeech,
+} from "../../speech/useTextFieldSpeech";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -565,6 +570,16 @@ export function BotEmailPanel({
     [],
   );
   const [aiPolishing, setAiPolishing] = useState(false);
+  const composeTextRef = useRef<HTMLTextAreaElement | null>(null);
+  const composeSpeech = useTextFieldSpeech({
+    environmentId,
+    ownerKey: `openbot-email-compose:${environmentId}`,
+    label: gt`Email draft`,
+    text: composeText,
+    textareaRef: composeTextRef,
+    onTextChange: setComposeText,
+    disabled: !composing || aiPolishing,
+  });
   const composeFileInputRef = useRef<HTMLInputElement | null>(null);
   const composeCcInputRef = useRef<HTMLInputElement | null>(null);
   const composeBccInputRef = useRef<HTMLInputElement | null>(null);
@@ -3541,15 +3556,19 @@ export function BotEmailPanel({
                   onChange={(e) => setComposeSubject(e.target.value)}
                   placeholder={gt`Subject`}
                 />
-                <Textarea
-                  value={composeText}
-                  onChange={(e) => setComposeText(e.target.value)}
-                  placeholder={gt`Write your message…`}
-                  rows={6}
-                />
+                <TextFieldDictationCover speech={composeSpeech}>
+                  <Textarea
+                    ref={composeTextRef}
+                    value={composeText}
+                    onChange={(e) => setComposeText(e.target.value)}
+                    placeholder={gt`Write your message…`}
+                    rows={6}
+                  />
+                </TextFieldDictationCover>
 
                 {/* Reply bar & AI Polish / Rewrite toolbar */}
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <TextFieldSpeechControls speech={composeSpeech} disabled={aiPolishing} />
                   {composeReplyTo && composeReplyAllCandidates.length > 0 ? (
                     <Button
                       size="xs"

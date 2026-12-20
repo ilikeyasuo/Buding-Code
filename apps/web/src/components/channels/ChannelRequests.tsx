@@ -11,7 +11,7 @@ import {
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { channelTaskInlineInstruction } from "@t3tools/shared/openbotChannelPresentation";
 import { useParams } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useLocale, Var } from "gt-react";
@@ -28,6 +28,8 @@ import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotEmailConfirmCard } from "../chat/BotEmailConfirmCard";
+import { BotAskUiCard } from "../chat/BotAskUiCard";
+import { BotNearSignCard } from "../chat/BotNearSignCard";
 import { BotVaultApprovalCard } from "../chat/BotVaultApprovalCard";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
@@ -89,7 +91,14 @@ export function ChannelRequests({
         />
       ) : null}
       <BrowserTakeoverCard target={{ environmentId, threads, members }} />
+      <BotAskUiCard
+        environmentId={environmentId}
+        channelId={resolvedChannelId ?? null}
+        threadIds={threads.map((thread) => thread.threadId)}
+        agentIds={members.map((bot) => bot.id)}
+      />
       <BotVaultApprovalCard environmentId={environmentId} />
+      <BotNearSignCard environmentId={environmentId} />
       <BotEmailConfirmCard environmentId={environmentId} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
@@ -256,6 +265,9 @@ function ScheduledRetryCardList({
       {tasks.map((task) => {
         const { retry } = task;
         const ownerName = ownerNameOf(task.ownerAgentId);
+        const instructionText = task.instruction
+          ? channelTaskInlineInstruction(task.instruction, task.ownerAgentId, ownerName)
+          : "";
         const canControlRetry = canOperate && busyTaskId === null && !pausingAll;
         return (
           <section
@@ -287,10 +299,8 @@ function ScheduledRetryCardList({
                   </Badge>
                 ) : null}
               </div>
-              {task.instruction ? (
-                <p className="truncate text-xs text-muted-foreground">
-                  {expandChatTagReferences(task.instruction)}
-                </p>
+              {instructionText ? (
+                <p className="truncate text-xs text-muted-foreground">{instructionText}</p>
               ) : null}
               {task.error ? (
                 <p className="truncate text-xs text-muted-foreground">{task.error}</p>

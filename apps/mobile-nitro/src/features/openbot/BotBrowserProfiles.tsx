@@ -1,0 +1,385 @@
+import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentId,
+  OpenBotAgentBrowserProfile,
+  OpenBotBot,
+  OpenBotBrowserProfilesAction,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { msg } from "gt-i18n";
+import { useState } from "react";
+import { Text, TextInput, View } from "nitro-ui-renderer";
+
+import { useMessages } from "../../i18n/messages.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { Button } from "../../ui/Button.tsx";
+import { GroupedSection } from "../../ui/Grouped.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { useTheme } from "../../ui/theme.ts";
+import { confirmAlert } from "../../ui/uikit.ts";
+import { reportOpenBotFailure } from "./openbotHelpers.ts";
+
+function agentProfileKey(profile: OpenBotAgentBrowserProfile | undefined): string {
+  if (!profile || profile.kind === "shared") return "shared";
+  if (profile.kind === "agent") return "agent";
+  return `profile:${profile.profileId}`;
+}
+
+export function BotBrowserProfiles({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <GroupedSection title={m(msg("Browser profiles"))}>
+      <View layout={{ padding: 14, gap: 10 }}>
+        <Pressable onPress={() => setOpen((value) => !value)}>
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <View layout={{ flex: 1, gap: 2 }}>
+              <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+                {m(msg("Host browser profiles & proxies"))}
+              </Text>
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {m(msg("Manage shared or dedicated browser profiles and per-profile proxies."))}
+              </Text>
+            </View>
+            <Text fontSize={12} color={theme.primaryText}>
+              {open ? m(msg("Hide")) : m(msg("Open"))}
+            </Text>
+          </View>
+        </Pressable>
+        {open ? <BrowserProfilesBody environmentId={environmentId} bots={bots} /> : null}
+      </View>
+    </GroupedSection>
+  );
+}
+
+function BrowserProfilesBody({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const snapshotResult = useAtomValue(
+    serverEnvironment.openbotBrowserProfiles({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotBrowserProfilesAction.permissionAtom(environmentId),
+  );
+
+  const [busy, setBusy] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [proxyAddress, setProxyAddress] = useState("");
+  const [inputRev, setInputRev] = useState(0);
+
+  if (AsyncResult.isFailure(snapshotResult)) {
+    return (
+      <Text fontSize={12} color={theme.secondary}>
+        {m(msg("Could not load browser profiles."))}
+      </Text>
+    );
+  }
+  if (!AsyncResult.isSuccess(snapshotResult)) {
+    return (
+      <Text fontSize={12} color={theme.secondary}>
+        {m(msg("Loading…"))}
+      </Text>
+    );
+  }
+
+  const snapshot = snapshotResult.value;
+
+  const exec = async (input: OpenBotBrowserProfilesAction) => {
+    setBusy(true);
+    const res = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.openbotBrowserProfilesAction,
+      { environmentId, input },
+    ).finally(() => setBusy(false));
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Browser profiles")), res, m);
+      return false;
+    }
+    return true;
+  };
+
+  return (
+    <View layout={{ gap: 12, paddingTop: 4 }}>
+      <View layout={{ gap: 6 }}>
+        <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+          {m(msg("Profiles"))}
+        </Text>
+        {snapshot.profiles.length === 0 ? (
+          <Text fontSize={12} color={theme.secondary}>
+            {m(msg("No named browser profiles yet."))}
+          </Text>
+        ) : (
+          snapshot.profiles.map((profile) => {
+            const assignedProxyId = snapshot.assignments[profile.id] ?? profile.proxyId ?? null;
+            return (
+              <View
+                key={profile.id}
+                layout={{ gap: 6, padding: 10 }}
+                style={{ background: theme.subtle, cornerRadius: 10 }}
+              >
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
+                    {profile.name}
+                  </Text>
+                  <Button
+                    compact
+                    tone="danger"
+                    disabled={!canManage || busy}
+                    label={m(msg("Delete"))}
+                    onPress={() => {
+                      void confirmAlert({
+                        title: m(msg("Delete browser profile?")),
+                        message: profile.name,
+                        confirmTitle: m(msg("Delete")),
+                        destructive: true,
+                      }).then((confirmed) => {
+                        if (confirmed) void exec({ _tag: "deleteProfile", profileId: profile.id });
+                      });
+                    }}
+                  />
+                </View>
+                {snapshot.proxies.length > 0 ? (
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <Text fontSize={11} color={theme.secondary}>
+                      {m(msg("Proxy:"))}
+                    </Text>
+                    <Button
+                      compact
+                      tone={assignedProxyId === null ? "primary" : "secondary"}
+                      disabled={!canManage || busy}
+                      label={m(msg("Direct"))}
+                      onPress={() =>
+                        void exec({
+                          _tag: "assignProfileProxy",
+                          profileId: profile.id,
+                          proxyId: null,
+                        })
+                      }
+                    />
+                    {snapshot.proxies.map((proxy) => (
+                      <Button
+                        key={proxy.id}
+                        compact
+                        tone={assignedProxyId === proxy.id ? "primary" : "secondary"}
+                        disabled={!canManage || busy}
+                        label={proxy.kind === "address" ? `${proxy.host}:${proxy.port}` : proxy.id}
+                        onPress={() =>
+                          void exec({
+                            _tag: "assignProfileProxy",
+                            profileId: profile.id,
+                            proxyId: proxy.id,
+                          })
+                        }
+                      />
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View
+            layout={{ flex: 1, paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
+            style={{ background: theme.screen, cornerRadius: 8 }}
+          >
+            <TextInput
+              key={`profile-${inputRev}`}
+              defaultValue={profileName}
+              placeholder={m(msg("New profile name"))}
+              onTextChanged={(event) => setProfileName(event.text)}
+              layout={{ minHeight: 30 }}
+            />
+          </View>
+          <Button
+            compact
+            tone="primary"
+            disabled={!canManage || busy || !profileName.trim()}
+            label={m(msg("Add"))}
+            onPress={() => {
+              const name = profileName.trim();
+              if (!name) return;
+              void exec({ _tag: "createProfile", name }).then((ok) => {
+                if (ok) {
+                  setProfileName("");
+                  setInputRev((rev) => rev + 1);
+                }
+              });
+            }}
+          />
+        </View>
+      </View>
+
+      <View layout={{ gap: 6 }}>
+        <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+          {m(msg("Proxies"))}
+        </Text>
+        {snapshot.proxies.length === 0 ? (
+          <Text fontSize={12} color={theme.secondary}>
+            {m(msg("No proxies configured."))}
+          </Text>
+        ) : (
+          snapshot.proxies.map((proxy) => (
+            <View
+              key={proxy.id}
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: 8,
+              }}
+              style={{ background: theme.subtle, cornerRadius: 8 }}
+            >
+              <Text fontSize={12} color={theme.foreground} numberOfLines={1} layout={{ flex: 1 }}>
+                {proxy.kind === "address"
+                  ? `${proxy.scheme}://${proxy.host}:${proxy.port}`
+                  : `${m(msg("Computer"))} (${proxy.memberId})`}
+              </Text>
+              <Button
+                compact
+                tone="danger"
+                disabled={!canManage || busy}
+                label={m(msg("Delete"))}
+                onPress={() => void exec({ _tag: "deleteProxy", proxyId: proxy.id })}
+              />
+            </View>
+          ))
+        )}
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View
+            layout={{ flex: 1, paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
+            style={{ background: theme.screen, cornerRadius: 8 }}
+          >
+            <TextInput
+              key={`proxy-${inputRev}`}
+              defaultValue={proxyAddress}
+              placeholder={m(msg("http://host:port or socks5://host:port"))}
+              onTextChanged={(event) => setProxyAddress(event.text)}
+              layout={{ minHeight: 30 }}
+            />
+          </View>
+          <Button
+            compact
+            tone="secondary"
+            disabled={!canManage || busy || !proxyAddress.trim()}
+            label={m(msg("Add"))}
+            onPress={() => {
+              const address = proxyAddress.trim();
+              if (!address) return;
+              void exec({ _tag: "saveProxy", address }).then((ok) => {
+                if (ok) {
+                  setProxyAddress("");
+                  setInputRev((rev) => rev + 1);
+                }
+              });
+            }}
+          />
+        </View>
+      </View>
+
+      {bots.length > 0 ? (
+        <View layout={{ gap: 6 }}>
+          <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+            {m(msg("Bot browser assignments"))}
+          </Text>
+          {bots.map((bot) => {
+            const currentKey = agentProfileKey(snapshot.agentProfiles[bot.id]);
+            return (
+              <View
+                key={bot.id}
+                layout={{ gap: 6, padding: 10 }}
+                style={{ background: theme.subtle, cornerRadius: 10 }}
+              >
+                <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
+                  {bot.name}
+                </Text>
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  <Button
+                    compact
+                    tone={currentKey === "shared" ? "primary" : "secondary"}
+                    disabled={!canManage || busy}
+                    label={m(msg("Shared"))}
+                    onPress={() =>
+                      void exec({
+                        _tag: "setAgentProfile",
+                        agentId: bot.id,
+                        profile: { kind: "shared" },
+                      })
+                    }
+                  />
+                  <Button
+                    compact
+                    tone={currentKey === "agent" ? "primary" : "secondary"}
+                    disabled={!canManage || busy}
+                    label={m(msg("Dedicated"))}
+                    onPress={() =>
+                      void exec({
+                        _tag: "setAgentProfile",
+                        agentId: bot.id,
+                        profile: { kind: "agent" },
+                      })
+                    }
+                  />
+                  {snapshot.profiles.map((profile) => (
+                    <Button
+                      key={profile.id}
+                      compact
+                      tone={currentKey === `profile:${profile.id}` ? "primary" : "secondary"}
+                      disabled={!canManage || busy}
+                      label={profile.name}
+                      onPress={() =>
+                        void exec({
+                          _tag: "setAgentProfile",
+                          agentId: bot.id,
+                          profile: { kind: "profile", profileId: profile.id },
+                        })
+                      }
+                    />
+                  ))}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+    </View>
+  );
+}

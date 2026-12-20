@@ -188,6 +188,7 @@ export const UsageMachineMetrics = Schema.Struct({
   platform: TrimmedNonEmptyString,
   cpuCount: NonNegativeInt,
   cpuLoad1m: Schema.Number,
+  cpuUsagePercent: Schema.optionalKey(Schema.Number),
   memoryTotalBytes: NonNegativeInt,
   memoryUsedBytes: NonNegativeInt,
   uptimeSeconds: NonNegativeInt,

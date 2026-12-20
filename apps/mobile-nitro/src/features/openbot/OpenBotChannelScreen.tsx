@@ -9,6 +9,7 @@ import {
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
   ThreadId,
+  type AssistantCitation,
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
@@ -22,10 +23,12 @@ import {
   type OpenBotChannelWorkStep,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
   awaitingChannelReplies,
   channelRows,
+  channelTaskInlineInstruction,
   channelTaskInstructionPreview,
   stoppedChannelTasks,
   type ChannelRow,
@@ -216,6 +219,10 @@ function ChannelView(props: {
   const [older, setOlder] = useState<OpenBotChannelPage | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
+  const [pendingCitation, setPendingCitation] = useState<{
+    readonly snippet: string;
+    readonly nonce: number;
+  } | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [nearBottom, setNearBottom] = useState(true);
@@ -448,10 +455,25 @@ function ChannelView(props: {
     }
   };
 
+  const handleCite = (entry: OpenBotChannelMessage, citation: AssistantCitation) => {
+    handleReply(entry);
+    const label =
+      citation.text
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[\\[\]]/g, "\\$&") || "Assistant quote";
+    const { comment, ...baseCitation } = citation;
+    const snippet = comment
+      ? `[${label}](${formatAssistantCitationHref(baseCitation)}) ${comment}`
+      : `[${label}](${formatAssistantCitationHref(citation)})`;
+    setPendingCitation((prev) => ({ snippet, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
+
   const [listDataSource] = useState(() => new ListDataSource<ChannelListRows>());
   useEffect(() => {
     const timelineActions: ChannelTimelineActions = {
       onReply: handleReply,
+      onCite: handleCite,
       onDelete: (entry) => void onDelete(entry),
       onJumpToMessage: jumpToMessage,
     };
@@ -814,14 +836,16 @@ function ChannelView(props: {
             ),
           );
           const others = members.filter((member) => member.id !== task.ownerAgentId);
+          const ownerName = nameOf(task.ownerAgentId);
+          const instructionText = channelTaskInlineInstruction(
+            task.instruction,
+            task.ownerAgentId,
+            ownerName,
+          );
           return (
             <View key={task.id} layout={cardLayout} style={card}>
               <Text fontSize={12} color={theme.foreground} numberOfLines={2}>
-                {`${nameOf(task.ownerAgentId)} ${channelTaskInstructionPreview(
-                  task.instruction,
-                  task.ownerAgentId,
-                  nameOf(task.ownerAgentId),
-                )}`}
+                {instructionText ? `${ownerName} ${instructionText}` : ownerName}
               </Text>
               {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
                 <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
@@ -894,6 +918,7 @@ function ChannelView(props: {
           channel={channel}
           bots={bots}
           replyTo={replyTo}
+          pendingCitation={pendingCitation}
           onCancelReply={() => setReplyTo(null)}
           onJumpToMessage={jumpToMessage}
           autoMentionRef={autoMentionRef}
@@ -941,6 +966,7 @@ function ChannelComposer(props: {
   readonly channel: OpenBotChannel;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly replyTo: OpenBotChannelMessage | null;
+  readonly pendingCitation: { readonly snippet: string; readonly nonce: number } | null;
   readonly afterSequence: number;
   readonly onCancelReply: () => void;
   readonly onJumpToMessage?: (messageId: string) => void;
@@ -1019,6 +1045,18 @@ function ChannelComposer(props: {
       ref.current = null;
     };
   }, [props.autoMentionRef]);
+
+  const lastCitationNonceRef = useRef<number>(0);
+  useEffect(() => {
+    const citation = props.pendingCitation;
+    if (!citation || citation.nonce === lastCitationNonceRef.current) return;
+    lastCitationNonceRef.current = citation.nonce;
+    setBody((current) => {
+      const prefix = current.text.length === 0 || /\s$/.test(current.text) ? "" : " ";
+      return editOpenBotMentionDraft(current, `${current.text}${prefix}${citation.snippet} `);
+    });
+    setInputResetKey((key) => key + 1);
+  }, [props.pendingCitation]);
 
   const appendMention = (agentId: string | null, label: string) => {
     const next = appendOpenBotMention(body, agentId == null ? null : { id: agentId, name: label });

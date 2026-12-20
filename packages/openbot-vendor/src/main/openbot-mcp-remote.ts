@@ -64,27 +64,34 @@ function consent(response: ServerResponse, grant: McpTaskGrant, redirect: string
 
 export class OpenBotMcpRemote {
   readonly origin: string;
+  readonly mountPrefix: string;
   readonly challenge: string;
   readonly #issue: Issue;
   readonly #pending = new Map<string, Pending>();
 
-  static configure(origin: string, issue: Issue) {
+  static configure(origin: string, issue: Issue, mountPrefix = "") {
+    const normalizedPrefix = mountPrefix.trim().replace(/\/+$/u, "");
+    const prefix = normalizedPrefix && !normalizedPrefix.startsWith("/") ? `/${normalizedPrefix}` : normalizedPrefix;
+    const invitePath = prefix ? `${prefix}/invite` : INVITE;
     const url = URL.parse(origin);
-    if (url?.protocol !== "https:" || url.origin !== origin || origin.length + INVITE.length > INPUT_LIMITS.mcpUrl) {
+    if (url?.protocol !== "https:" || url.origin !== origin || origin.length + invitePath.length > INPUT_LIMITS.mcpUrl) {
       createOpenBotLogger("openbot-mcp").warn("The OpenBot MCP HTTPS origin is invalid. Remote access stays off.");
       return undefined;
     }
-    return new OpenBotMcpRemote(origin, issue);
+    return new OpenBotMcpRemote(origin, issue, prefix);
   }
 
-  private constructor(origin: string, issue: Issue) {
+  private constructor(origin: string, issue: Issue, mountPrefix: string) {
     this.origin = origin;
-    this.challenge = `Bearer resource_metadata="${origin}${RESOURCE_METADATA}", scope="openbot"`;
+    this.mountPrefix = mountPrefix;
+    const resourceMetadataPath = `/.well-known/oauth-protected-resource${mountPrefix}/mcp`;
+    this.challenge = `Bearer resource_metadata="${origin}${resourceMetadataPath}", scope="openbot"`;
     this.#issue = issue;
   }
 
   invite(grant: McpTaskGrant): string {
-    return `${this.origin}${INVITE}#${this.#prepare(grant, { kind: "invite" })}`;
+    const invitePath = this.mountPrefix ? `${this.mountPrefix}/invite` : INVITE;
+    return `${this.origin}${invitePath}#${this.#prepare(grant, { kind: "invite" })}`;
   }
 
   register(redirectUri: string, grant: McpTaskGrant): string {
@@ -121,16 +128,27 @@ export class OpenBotMcpRemote {
     response: ServerResponse,
   ) {
     const path = request.url?.split("?")[0];
-    const resource = `${this.origin}/mcp`;
+    const mcpPath = `${this.mountPrefix}/mcp`;
+    const resource = `${this.origin}${mcpPath}`;
+    const issuer = `${this.origin}${this.mountPrefix}`;
+    const authorizeEndpoint = `${this.origin}${this.mountPrefix}${AUTHORIZE}`;
+    const tokenEndpoint = `${this.origin}${this.mountPrefix}${TOKEN}`;
     response.setHeader("cache-control", "no-store");
     if (request.method === "GET") {
-      if (path === RESOURCE_METADATA || path === "/.well-known/oauth-protected-resource")
-        return json(response, { resource, authorization_servers: [this.origin], scopes_supported: ["openbot"] });
-      if (path === "/.well-known/oauth-authorization-server")
+      if (
+        path === RESOURCE_METADATA ||
+        path === `/.well-known/oauth-protected-resource${mcpPath}` ||
+        path === "/.well-known/oauth-protected-resource"
+      )
+        return json(response, { resource, authorization_servers: [issuer], scopes_supported: ["openbot"] });
+      if (
+        path === "/.well-known/oauth-authorization-server" ||
+        (this.mountPrefix && path === `/.well-known/oauth-authorization-server${this.mountPrefix}`)
+      )
         return json(response, {
-          issuer: this.origin,
-          authorization_endpoint: this.origin + AUTHORIZE,
-          token_endpoint: this.origin + TOKEN,
+          issuer,
+          authorization_endpoint: authorizeEndpoint,
+          token_endpoint: tokenEndpoint,
           token_endpoint_auth_methods_supported: ["none"],
           code_challenge_methods_supported: ["S256"],
           response_types_supported: ["code"],
@@ -177,7 +195,7 @@ export class OpenBotMcpRemote {
       const redirect = new URL(pending.redirect);
       const state = query.get("state");
       if (state !== null) redirect.searchParams.set("state", state);
-      redirect.searchParams.set("iss", this.origin);
+      redirect.searchParams.set("iss", issuer);
       const owner = digest(form.get("approval") ?? "") === pending.digest;
       if (form.get("decision") === "deny") {
         if (owner) this.invalidate(client);
@@ -247,17 +265,19 @@ export const redeemOpenBotMcpInvite = Effect.fn("redeemOpenBotMcpInvite")(functi
 ): Effect.fn.Return<SaveMcpServerInput, McpOperationError> {
   const failure = () => mcpFailure(new Error("MCP invite unavailable."));
   const url = URL.parse(link);
+  const invitePath = url?.pathname === "/openbot-mcp/invite" ? "/openbot-mcp/invite" : INVITE;
+  const mcpEndpointPath = invitePath === "/openbot-mcp/invite" ? "/openbot-mcp/mcp" : "/mcp";
   if (
     url?.protocol !== "https:" ||
-    link !== url.origin + INVITE + url.hash ||
+    link !== url.origin + invitePath + url.hash ||
     !SECRET.test(url.hash.slice(1)) ||
-    url.origin.length + INVITE.length > INPUT_LIMITS.mcpUrl
+    url.origin.length + invitePath.length > INPUT_LIMITS.mcpUrl
   )
     return yield* Effect.fail(failure());
   const config: SaveMcpServerInput["config"] = {
     id: "",
     name,
-    url: `${url.origin}/mcp`,
+    url: `${url.origin}${mcpEndpointPath}`,
     enabled: false,
     transport: "http",
     command: "",
@@ -270,7 +290,7 @@ export const redeemOpenBotMcpInvite = Effect.fn("redeemOpenBotMcpInvite")(functi
   if (!mcpConfigIsValid(config)) return yield* Effect.fail(failure());
   const response = yield* Effect.tryPromise({
     try: (signal) =>
-      fetch(url.origin + INVITE, {
+      fetch(url.origin + invitePath, {
         method: "POST",
         redirect: "error",
         body: new URLSearchParams({ invite: url.hash.slice(1) }),

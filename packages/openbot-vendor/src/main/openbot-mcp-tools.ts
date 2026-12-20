@@ -81,6 +81,7 @@ export interface OpenBotMcpOptions {
   resources?: () => { id: string; name: string; action: string }[];
   cli?: string;
   publicOrigin?: string | undefined;
+  publicPathPrefix?: string | undefined;
   savePeer?: AgentService["saveMcpServer"];
   removeServer?: AgentService["removeMcpServer"];
   listServers?: () => McpServerConfig[];

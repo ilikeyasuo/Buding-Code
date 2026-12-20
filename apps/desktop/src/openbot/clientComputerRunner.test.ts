@@ -1,0 +1,353 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Unit test exercises local temp directories against the Node desktop runner.
+
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  capHeadTailText,
+  executeClientComputerCommand,
+  getClientComputerMachineInfo,
+  mapClientComputerPlatform,
+} from "./clientComputerRunner.ts";
+
+describe("clientComputerRunner", () => {
+  let tempDir = "";
+  const testPlatform: NodeJS.Platform = "darwin";
+
+  beforeEach(async () => {
+    tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "openbot-cc-runner-"));
+  });
+
+  afterEach(async () => {
+    if (tempDir) {
+      await NodeFSP.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("maps machineInfo with platform, home, shell, and displays", async () => {
+    expect(mapClientComputerPlatform("darwin")).toBe("darwin");
+    expect(mapClientComputerPlatform("win32")).toBe("win32");
+    expect(mapClientComputerPlatform("linux")).toBe("linux");
+    expect(mapClientComputerPlatform("freebsd")).toBe("linux");
+
+    const info = await getClientComputerMachineInfo({
+      platform: "darwin",
+      home: tempDir,
+      shell: "/bin/zsh",
+      getDisplays: () => [{ id: "1", width: 2560, height: 1440, scaleFactor: 2, primary: true }],
+    });
+    expect(info).toEqual({
+      platform: "darwin",
+      home: tempDir,
+      shell: "/bin/zsh",
+      displays: [{ id: "1", width: 2560, height: 1440, scaleFactor: 2, primary: true }],
+    });
+  });
+
+  it("writes, appends, reads text, detects binary, and reads image files", async () => {
+    const deps = {
+      platform: testPlatform,
+      home: tempDir,
+      shell: "/bin/sh",
+      readImageFile: async () => ({ base64: "aW1hZ2U=", width: 64, height: 32 }),
+    };
+
+    const writeRes = await executeClientComputerCommand(
+      { kind: "write_file", path: "nested/hello.txt", text: "Hello", append: false },
+      deps,
+    );
+    expect(writeRes.ok).toBe(true);
+
+    const appendRes = await executeClientComputerCommand(
+      { kind: "write_file", path: "nested/hello.txt", text: " World", append: true },
+      deps,
+    );
+    expect(appendRes.ok).toBe(true);
+
+    const readRes = await executeClientComputerCommand(
+      { kind: "read_file", path: "nested/hello.txt" },
+      deps,
+    );
+    expect(readRes).toEqual({ ok: true, text: "Hello World", image: null });
+
+    await NodeFSP.writeFile(
+      NodePath.join(tempDir, "bin.dat"),
+      Buffer.from([0x89, 0x50, 0x00, 0x47]),
+    );
+    const binaryRes = await executeClientComputerCommand(
+      { kind: "read_file", path: "bin.dat" },
+      deps,
+    );
+    expect(binaryRes.ok).toBe(true);
+    if (binaryRes.ok) {
+      expect(binaryRes.text).toContain("binary file");
+      expect(binaryRes.image).toBeNull();
+    }
+
+    await NodeFSP.writeFile(NodePath.join(tempDir, "pic.png"), Buffer.from([1, 2, 3]));
+    const imgRes = await executeClientComputerCommand({ kind: "read_file", path: "pic.png" }, deps);
+    expect(imgRes.ok).toBe(true);
+    if (imgRes.ok) {
+      expect(imgRes.image).toBe("aW1hZ2U=");
+      expect(imgRes.text).toContain("(64x32)");
+    }
+
+    const missingRes = await executeClientComputerCommand(
+      { kind: "read_file", path: "does-not-exist.txt" },
+      deps,
+    );
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.code).toBe("not-found");
+    }
+  });
+
+  it("lists directories sorted with folders first", async () => {
+    await NodeFSP.mkdir(NodePath.join(tempDir, "beta-dir"));
+    await NodeFSP.writeFile(NodePath.join(tempDir, "alpha.txt"), "abc", "utf8");
+
+    const res = await executeClientComputerCommand(
+      { kind: "list_directory", path: "." },
+      { platform: testPlatform, home: tempDir, shell: "/bin/sh" },
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      const lines = res.text.split("\n");
+      expect(lines[0]).toContain("(2 entries)");
+      expect(lines[1]).toBe("beta-dir/");
+      expect(lines[2]).toContain("alpha.txt");
+    }
+  });
+
+  it("runs shell commands, handles missing cwd, and enforces timeout", async () => {
+    const deps = { platform: testPlatform, home: tempDir, shell: "/bin/sh" };
+
+    const okRes = await executeClientComputerCommand(
+      { kind: "run", command: "printf 'hi-runner'", cwd: ".", timeoutMs: 5_000 },
+      deps,
+    );
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.text).toContain("Exit code: 0");
+      expect(okRes.text).toContain("hi-runner");
+    }
+
+    const badCwd = await executeClientComputerCommand(
+      { kind: "run", command: "echo nope", cwd: "missing-dir", timeoutMs: 5_000 },
+      deps,
+    );
+    expect(badCwd.ok).toBe(false);
+    if (!badCwd.ok) {
+      expect(badCwd.code).toBe("not-found");
+    }
+
+    const timedOut = await executeClientComputerCommand(
+      { kind: "run", command: "sleep 5", cwd: ".", timeoutMs: 1_000 },
+      deps,
+    );
+    expect(timedOut.ok).toBe(false);
+    if (!timedOut.ok) {
+      expect(timedOut.code).toBe("timeout");
+    }
+  });
+
+  it("truncates large output keeping head and tail", () => {
+    const large = `${"A".repeat(100_000)}${"B".repeat(100_000)}`;
+    const capped = capHeadTailText(large, 150_000);
+    expect(capped).toContain("bytes left out");
+    expect(capped.startsWith("AAAA")).toBe(true);
+    expect(capped.endsWith("BBBB")).toBe(true);
+  });
+
+  it("handles open, screenshot, rename, computer_tools, and computer_use", async () => {
+    const openedUrls: string[] = [];
+    const openedPaths: string[] = [];
+    let clip = "";
+
+    const deps = {
+      platform: testPlatform,
+      home: tempDir,
+      shell: "/bin/sh",
+      openExternal: async (url: string) => {
+        openedUrls.push(url);
+      },
+      openPath: async (targetPath: string) => {
+        openedPaths.push(targetPath);
+        return "";
+      },
+      captureScreenshot: async () => ({ base64: "c2hvdA==", width: 1280, height: 720 }),
+      readClipboardText: () => clip,
+      writeClipboardText: (value: string) => {
+        clip = value;
+      },
+    };
+
+    const webOpen = await executeClientComputerCommand(
+      { kind: "open", target: "https://example.com" },
+      deps,
+    );
+    expect(webOpen.ok).toBe(true);
+    expect(openedUrls).toEqual(["https://example.com"]);
+
+    const fileOpen = await executeClientComputerCommand(
+      { kind: "open", target: "docs/spec.pdf" },
+      deps,
+    );
+    expect(fileOpen.ok).toBe(true);
+    expect(openedPaths).toEqual([NodePath.join(tempDir, "docs/spec.pdf")]);
+
+    const shot = await executeClientComputerCommand({ kind: "screenshot" }, deps);
+    expect(shot).toEqual({
+      ok: true,
+      text: "Screenshot of the main display (1280x720)",
+      image: "c2hvdA==",
+    });
+
+    const renamed = await executeClientComputerCommand({ kind: "rename", name: "Work Mac" }, deps);
+    expect(renamed.ok).toBe(true);
+
+    const tools = await executeClientComputerCommand({ kind: "computer_tools", tool: null }, deps);
+    expect(tools.ok).toBe(true);
+    if (tools.ok) {
+      expect(tools.text).toContain("screenshot");
+      expect(tools.text).toContain("clipboard_read");
+    }
+
+    const writeClip = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "clipboard_write", arguments: { text: "hello-clip" } },
+      deps,
+    );
+    expect(writeClip.ok).toBe(true);
+
+    const readClip = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "clipboard_read", arguments: {} },
+      deps,
+    );
+    expect(readClip).toEqual({ ok: true, text: "hello-clip", image: null });
+
+    const unsupported = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "teleport_mouse", arguments: {} },
+      deps,
+    );
+    expect(unsupported.ok).toBe(false);
+  });
+
+  it("supports mouse, typing, window list, UI tree, idle time, and releases display awake guard", async () => {
+    const jxaCalls: Array<{ script: string; args: readonly string[] }> = [];
+    const appleCalls: string[] = [];
+    let awakeAcquired = 0;
+    let awakeReleased = 0;
+
+    const deps = {
+      platform: testPlatform,
+      home: tempDir,
+      shell: "/bin/sh",
+      runAppleScript: async (script: string) => {
+        appleCalls.push(script);
+        return "ok";
+      },
+      runJxaScript: async (script: string, args: readonly string[] = []) => {
+        jxaCalls.push({ script, args });
+        return JSON.stringify({ args });
+      },
+      getSystemIdleTime: () => 17,
+      acquireDisplayAwake: () => {
+        awakeAcquired += 1;
+        return () => {
+          awakeReleased += 1;
+        };
+      },
+    };
+
+    const moveRes = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "mouse_move", arguments: { x: 120, y: 240 } },
+      deps,
+    );
+    expect(moveRes.ok).toBe(true);
+
+    const clickRes = await executeClientComputerCommand(
+      {
+        kind: "computer_use",
+        tool: "mouse_click",
+        arguments: { x: 300, y: 400, button: "right", clicks: 2 },
+      },
+      deps,
+    );
+    expect(clickRes.ok).toBe(true);
+
+    const dragRes = await executeClientComputerCommand(
+      {
+        kind: "computer_use",
+        tool: "mouse_drag",
+        arguments: { fromX: 10, fromY: 20, toX: 200, toY: 250 },
+      },
+      deps,
+    );
+    expect(dragRes.ok).toBe(true);
+
+    const scrollRes = await executeClientComputerCommand(
+      {
+        kind: "computer_use",
+        tool: "mouse_scroll",
+        arguments: { x: 50, y: 60, deltaX: 0, deltaY: -4 },
+      },
+      deps,
+    );
+    expect(scrollRes.ok).toBe(true);
+
+    const typeRes = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "type_text", arguments: { text: "Hello Bud" } },
+      deps,
+    );
+    expect(typeRes.ok).toBe(true);
+    expect(appleCalls.at(-1)).toContain('keystroke "Hello Bud"');
+
+    const windowsRes = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "list_windows", arguments: { app: "Safari" } },
+      deps,
+    );
+    expect(windowsRes.ok).toBe(true);
+
+    const treeRes = await executeClientComputerCommand(
+      {
+        kind: "computer_use",
+        tool: "read_structured_tree",
+        arguments: { app: "Safari", query: "Search", maxElements: 40 },
+      },
+      deps,
+    );
+    expect(treeRes.ok).toBe(true);
+
+    const idleRes = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "get_idle_time", arguments: {} },
+      deps,
+    );
+    expect(idleRes).toEqual({ ok: true, text: "17", image: null });
+
+    expect(jxaCalls.map((call) => call.args)).toEqual([
+      ["120", "240"],
+      ["300", "400", "right", "2"],
+      ["10", "20", "200", "250"],
+      ["50", "60", "-4", "0"],
+      ["Safari"],
+      ["Safari", "Search", "40"],
+    ]);
+    expect(awakeAcquired).toBe(8);
+    expect(awakeReleased).toBe(8);
+
+    const catalogRes = await executeClientComputerCommand(
+      { kind: "computer_tools", tool: null },
+      deps,
+    );
+    expect(catalogRes.ok).toBe(true);
+    if (catalogRes.ok) {
+      expect(catalogRes.text).toContain("mouse_click");
+      expect(catalogRes.text).toContain("mouse_drag");
+      expect(catalogRes.text).toContain("read_structured_tree");
+      expect(catalogRes.text).toContain("list_windows");
+    }
+  });
+});

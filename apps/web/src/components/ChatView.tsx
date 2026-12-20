@@ -4,6 +4,8 @@ import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { BrowserTakeoverCard } from "./preview/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "./chat/BotEmailConfirmCard";
 import { BotFolderDropOverlay } from "./chat/BotFolderDropOverlay";
+import { BotAskUiCard } from "./chat/BotAskUiCard";
+import { BotNearSignCard } from "./chat/BotNearSignCard";
 import { BotVaultApprovalCard } from "./chat/BotVaultApprovalCard";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -4397,7 +4399,12 @@ export default function ChatView(props: ChatViewProps) {
                     {activeThreadRef ? (
                       <>
                         <BrowserTakeoverCard target={activeThreadRef} />
+                        <BotAskUiCard
+                          environmentId={activeThreadRef.environmentId}
+                          threadId={activeThreadRef.threadId}
+                        />
                         <BotVaultApprovalCard environmentId={activeThreadRef.environmentId} />
+                        <BotNearSignCard environmentId={activeThreadRef.environmentId} />
                         <BotEmailConfirmCard environmentId={activeThreadRef.environmentId} />
                       </>
                     ) : null}

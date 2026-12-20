@@ -109,12 +109,33 @@ export const OpenBotNearWalletSnapshot = Schema.Struct({
   pendingRequests: Schema.Array(OpenBotNearSignRequest),
   intentsState: Schema.optionalKey(Schema.Literals(["signed-out", "no-wallet", "ready", "frozen"])),
   dailyBudgetUsd: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  spentTodayUsd: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  ownerApproval: Schema.optionalKey(Schema.Boolean),
+  frozen: Schema.optionalKey(Schema.Boolean),
+  grantExpiresAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  policyChangeAvailableAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  allAgents: Schema.optionalKey(Schema.Boolean),
+  agentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  balances: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  depositAssets: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  rules: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  payments: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  signing: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        action: Schema.String,
+        requestId: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
   ownerBackupState: Schema.optionalKey(
     Schema.NullOr(Schema.Literals(["synced", "notSynced", "deviceOnly"])),
   ),
+  ownerBackupCheckedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   signingPageUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
   signingNonce: Schema.optionalKey(Schema.NullOr(Schema.String)),
   lastTxHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  error: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type OpenBotNearWalletSnapshot = typeof OpenBotNearWalletSnapshot.Type;
 
@@ -339,6 +360,34 @@ export const OpenBotExtensionsAction = Schema.Union([
     passkey: Schema.optionalKey(Schema.Literals(["keep", "replace"])),
   }),
   Schema.TaggedStruct("nearWalletBackup", {}),
+  Schema.TaggedStruct("nearWalletRefresh", {}),
+  Schema.TaggedStruct("nearWalletSetBudget", {
+    dailyBudgetUsd: Schema.NonEmptyString,
+  }),
+  Schema.TaggedStruct("nearWalletSetAgents", {
+    allAgents: Schema.Boolean,
+    agentIds: Schema.Array(Schema.NonEmptyString),
+  }),
+  Schema.TaggedStruct("nearWalletRenewGrant", {}),
+  Schema.TaggedStruct("nearWalletFreeze", {}),
+  Schema.TaggedStruct("nearWalletUnfreeze", {}),
+  Schema.TaggedStruct("nearWalletDeposit", {
+    assetId: Schema.NonEmptyString,
+  }),
+  Schema.TaggedStruct("nearWalletSaveRule", {
+    domain: Schema.NonEmptyString,
+    recipients: Schema.Array(Schema.NonEmptyString),
+    dailyUsd: Schema.Literals([5, 10, 25, 50, 100]),
+  }),
+  Schema.TaggedStruct("nearWalletRemoveRule", {
+    domain: Schema.NonEmptyString,
+  }),
+  Schema.TaggedStruct("nearWalletAllowPayment", {
+    requestId: Schema.NonEmptyString,
+    dailyUsd: Schema.Literals([5, 10, 25, 50, 100]),
+  }),
+  Schema.TaggedStruct("nearWalletOpenSigning", {}),
+  Schema.TaggedStruct("nearWalletCancelSigning", {}),
   Schema.TaggedStruct("submitNearSignature", {
     nonce: Schema.NonEmptyString,
     data: Schema.NonEmptyString,
@@ -454,6 +503,13 @@ export const OpenBotExtensionsResult = Schema.Union([
     deadline: Schema.NullOr(Schema.String),
     dryRun: Schema.Boolean,
     txHash: Schema.NullOr(Schema.String),
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
+  Schema.TaggedStruct("nearDeposit", {
+    address: Schema.String,
+    memo: Schema.NullOr(Schema.String),
+    minAmount: Schema.NullOr(Schema.String),
+    expiresAt: Schema.NullOr(Schema.String),
     snapshot: OpenBotExtensionsSnapshot,
   }),
   Schema.TaggedStruct("processLogs", {

@@ -21,6 +21,12 @@ import type {
   DesktopAppActivationRequest,
   DesktopAppActivationResponse,
 } from "./desktopAppActivation.ts";
+import type {
+  OpenBotClientComputerCommand,
+  OpenBotClientComputerDisplay,
+  OpenBotClientComputerFailureCode,
+  OpenBotClientComputerPlatform,
+} from "./openbotClientComputer.ts";
 
 export interface ContextMenuItem<T extends string = string> {
   id: T;
@@ -1339,6 +1345,45 @@ export interface DesktopBridge {
     setXWayland: (enabled: boolean) => Promise<void>;
     onDisplaysChanged: (listener: () => void) => () => void;
     command: (command: DesktopBotPanelCommand) => Promise<void>;
+  };
+  readonly clientComputer?: {
+    execute: (command: OpenBotClientComputerCommand) => Promise<
+      | { readonly ok: true; readonly text: string; readonly image: string | null }
+      | {
+          readonly ok: false;
+          readonly code: OpenBotClientComputerFailureCode;
+          readonly message: string;
+        }
+    >;
+    machineInfo: () => Promise<{
+      readonly platform: OpenBotClientComputerPlatform;
+      readonly home: string;
+      readonly shell: string;
+      readonly displays: readonly OpenBotClientComputerDisplay[];
+    }>;
+  };
+  readonly screenAsk?: {
+    openOverlay: () => Promise<void>;
+    setShortcut: (
+      accelerator: string | null,
+    ) => Promise<{ readonly registered: boolean; readonly accelerator: string | null }>;
+    captureRegion: (bounds?: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }) => Promise<{
+      readonly imageBase64: string;
+      readonly mimeType: string;
+      readonly windowTitle: string | null;
+    } | null>;
+    onTrigger: (
+      listener: (payload: {
+        readonly imageBase64: string;
+        readonly mimeType: string;
+        readonly windowTitle: string | null;
+      }) => void,
+    ) => () => void;
   };
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:

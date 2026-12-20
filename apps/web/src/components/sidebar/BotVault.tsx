@@ -56,6 +56,7 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { VaultLinkedAccounts } from "./VaultLinkedAccounts";
 
 type FilterKind = "all" | "login" | "card" | "contact" | "apiKey";
 type ItemKind = "login" | "card" | "contact" | "apiKey";
@@ -663,11 +664,15 @@ function VaultEnvironmentPanel({
   const [codesOpen, setCodesOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [bitwardenOpen, setBitwardenOpen] = useState(false);
+  const [bwMode, setBwMode] = useState<"api" | "cli">("api");
   const [bwServerUrl, setBwServerUrl] = useState("https://vault.bitwarden.com");
   const [bwClientId, setBwClientId] = useState("");
   const [bwClientSecret, setBwClientSecret] = useState("");
   const [bwMasterPassword, setBwMasterPassword] = useState("");
+  const [bwSessionKey, setBwSessionKey] = useState("");
   const [opOpen, setOpOpen] = useState(false);
+  const [opMode, setOpMode] = useState<"desktop" | "token">("desktop");
+  const [opDesktopAccount, setOpDesktopAccount] = useState("");
   const [opToken, setOpToken] = useState("");
   const [ppOpen, setPpOpen] = useState(false);
   const [ppConnectOpen, setPpConnectOpen] = useState(false);
@@ -793,24 +798,60 @@ function VaultEnvironmentPanel({
 
   const handleBitwardenConnect = () => {
     setSaving(true);
+    const input =
+      bwMode === "cli"
+        ? {
+            _tag: "bitwardenConnectCli" as const,
+            sessionKey: bwSessionKey.trim(),
+            ...(bwServerUrl.trim() ? { serverUrl: bwServerUrl.trim() } : {}),
+          }
+        : {
+            _tag: "bitwardenConnect" as const,
+            serverUrl: bwServerUrl,
+            clientId: bwClientId,
+            clientSecret: bwClientSecret,
+            masterPassword: bwMasterPassword,
+          };
     void runAction({
       environmentId,
-      input: {
-        _tag: "bitwardenConnect",
-        serverUrl: bwServerUrl,
-        clientId: bwClientId,
-        clientSecret: bwClientSecret,
-        masterPassword: bwMasterPassword,
-      },
+      input,
     })
       .then((res) => {
         if (res._tag === "Success") {
           setBitwardenOpen(false);
           setBwMasterPassword("");
           setBwClientSecret("");
+          setBwSessionKey("");
         }
       })
       .finally(() => setSaving(false));
+  };
+
+  const handleOnePasswordDesktopConnect = () => {
+    setSaving(true);
+    const account = opDesktopAccount.trim();
+    void runAction({
+      environmentId,
+      input: {
+        _tag: "onePasswordDesktopConnect",
+        ...(account ? { account } : {}),
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setOpOpen(false);
+          setOpDesktopAccount("");
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const handleOnePasswordDesktopCancel = () => {
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: { _tag: "onePasswordDesktopCancel" },
+    }).finally(() => setSaving(false));
   };
 
   const secretDraftFor = (req: OpenBotVaultSecretRequest): SecretRequestDraft =>
@@ -1371,16 +1412,28 @@ function VaultEnvironmentPanel({
           </div>
           <div className="flex items-center gap-1.5">
             {snapshot.bitwarden.connected ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!canManage}
-                onClick={() =>
-                  void runAction({ environmentId, input: { _tag: "bitwardenDisconnect" } })
-                }
-              >
-                <T>Disconnect</T>
-              </Button>
+              <>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!canManage}
+                  onClick={() =>
+                    void runAction({ environmentId, input: { _tag: "bitwardenRefresh" } })
+                  }
+                >
+                  <T>Refresh</T>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!canManage}
+                  onClick={() =>
+                    void runAction({ environmentId, input: { _tag: "bitwardenDisconnect" } })
+                  }
+                >
+                  <T>Disconnect</T>
+                </Button>
+              </>
             ) : (
               <Button
                 size="xs"
@@ -1395,34 +1448,69 @@ function VaultEnvironmentPanel({
         </div>
         {bitwardenOpen && !snapshot.bitwarden.connected ? (
           <div className="mt-3 grid gap-2 border-t pt-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant={bwMode === "api" ? "secondary" : "ghost"}
+                aria-pressed={bwMode === "api"}
+                onClick={() => setBwMode("api")}
+              >
+                <T>API key</T>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={bwMode === "cli" ? "secondary" : "ghost"}
+                aria-pressed={bwMode === "cli"}
+                onClick={() => setBwMode("cli")}
+              >
+                <T>CLI session key</T>
+              </Button>
+            </div>
             <Input
               value={bwServerUrl}
               onChange={(event) => setBwServerUrl(event.target.value)}
               placeholder="https://vault.bitwarden.com"
             />
-            <Input
-              value={bwClientId}
-              onChange={(event) => setBwClientId(event.target.value)}
-              placeholder={gt`API Client ID (user.…)`}
-            />
-            <Input
-              type="password"
-              value={bwClientSecret}
-              onChange={(event) => setBwClientSecret(event.target.value)}
-              placeholder={gt`API Client Secret`}
-            />
-            <Input
-              type="password"
-              value={bwMasterPassword}
-              onChange={(event) => setBwMasterPassword(event.target.value)}
-              placeholder={gt`Master password`}
-            />
+            {bwMode === "cli" ? (
+              <Input
+                type="password"
+                value={bwSessionKey}
+                onChange={(event) => setBwSessionKey(event.target.value)}
+                placeholder={gt`Bitwarden CLI session key (BW_SESSION)`}
+              />
+            ) : (
+              <>
+                <Input
+                  value={bwClientId}
+                  onChange={(event) => setBwClientId(event.target.value)}
+                  placeholder={gt`API Client ID (user.…)`}
+                />
+                <Input
+                  type="password"
+                  value={bwClientSecret}
+                  onChange={(event) => setBwClientSecret(event.target.value)}
+                  placeholder={gt`API Client Secret`}
+                />
+                <Input
+                  type="password"
+                  value={bwMasterPassword}
+                  onChange={(event) => setBwMasterPassword(event.target.value)}
+                  placeholder={gt`Master password`}
+                />
+              </>
+            )}
             <div className="flex justify-end gap-2">
               <Button size="xs" variant="ghost" onClick={() => setBitwardenOpen(false)}>
                 <T>Cancel</T>
               </Button>
-              <Button size="xs" disabled={saving} onClick={handleBitwardenConnect}>
-                <T>Connect Bitwarden</T>
+              <Button
+                size="xs"
+                disabled={saving || (bwMode === "cli" && !bwSessionKey.trim())}
+                onClick={handleBitwardenConnect}
+              >
+                {bwMode === "cli" ? <T>Connect Bitwarden CLI</T> : <T>Connect Bitwarden</T>}
               </Button>
             </div>
           </div>
@@ -1501,15 +1589,34 @@ function VaultEnvironmentPanel({
               >
                 <T>Disconnect</T>
               </Button>
-            ) : (
+            ) : snapshot.onePassword?.connecting ? (
               <Button
                 size="xs"
                 variant="outline"
-                disabled={!canManage}
-                onClick={() => setOpOpen((open) => !open)}
+                disabled={!canManage || saving}
+                onClick={handleOnePasswordDesktopCancel}
               >
-                <T>Connect</T>
+                <T>Cancel connection</T>
               </Button>
+            ) : (
+              <>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!canManage || saving}
+                  onClick={handleOnePasswordDesktopConnect}
+                >
+                  <T>Connect desktop app</T>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!canManage}
+                  onClick={() => setOpOpen((open) => !open)}
+                >
+                  <T>Connect</T>
+                </Button>
+              </>
             )}
           </div>
         </div>
@@ -1552,37 +1659,91 @@ function VaultEnvironmentPanel({
         ) : null}
         {opOpen && !snapshot.onePassword?.connected ? (
           <div className="mt-3 grid gap-2 border-t pt-3">
-            <Input
-              type="password"
-              value={opToken}
-              onChange={(event) => setOpToken(event.target.value)}
-              placeholder={gt`1Password service account token (ops_…)`}
-            />
-            <div className="flex justify-end gap-2">
-              <Button size="xs" variant="ghost" onClick={() => setOpOpen(false)}>
-                <T>Cancel</T>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant={opMode === "desktop" ? "secondary" : "ghost"}
+                aria-pressed={opMode === "desktop"}
+                onClick={() => setOpMode("desktop")}
+              >
+                <T>Desktop app</T>
               </Button>
               <Button
+                type="button"
                 size="xs"
-                disabled={saving || !opToken.trim()}
-                onClick={() => {
-                  setSaving(true);
-                  void runAction({
-                    environmentId,
-                    input: { _tag: "onePasswordConnect", serviceAccountToken: opToken.trim() },
-                  })
-                    .then((res) => {
-                      if (res._tag === "Success") {
-                        setOpOpen(false);
-                        setOpToken("");
-                      }
-                    })
-                    .finally(() => setSaving(false));
-                }}
+                variant={opMode === "token" ? "secondary" : "ghost"}
+                aria-pressed={opMode === "token"}
+                onClick={() => setOpMode("token")}
               >
-                <T>Connect 1Password</T>
+                <T>Service account token</T>
               </Button>
             </div>
+            {opMode === "desktop" ? (
+              <>
+                <Input
+                  value={opDesktopAccount}
+                  onChange={(event) => setOpDesktopAccount(event.target.value)}
+                  placeholder={gt`Account shorthand (optional)`}
+                />
+                <div className="flex justify-end gap-2">
+                  {snapshot.onePassword?.connecting ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={saving}
+                      onClick={handleOnePasswordDesktopCancel}
+                    >
+                      <T>Cancel connection</T>
+                    </Button>
+                  ) : null}
+                  <Button size="xs" variant="ghost" onClick={() => setOpOpen(false)}>
+                    <T>Cancel</T>
+                  </Button>
+                  <Button
+                    size="xs"
+                    disabled={saving || Boolean(snapshot.onePassword?.connecting)}
+                    onClick={handleOnePasswordDesktopConnect}
+                  >
+                    <T>Connect desktop app</T>
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <Input
+                  type="password"
+                  value={opToken}
+                  onChange={(event) => setOpToken(event.target.value)}
+                  placeholder={gt`1Password service account token (ops_…)`}
+                />
+                <div className="flex justify-end gap-2">
+                  <Button size="xs" variant="ghost" onClick={() => setOpOpen(false)}>
+                    <T>Cancel</T>
+                  </Button>
+                  <Button
+                    size="xs"
+                    disabled={saving || !opToken.trim()}
+                    onClick={() => {
+                      setSaving(true);
+                      void runAction({
+                        environmentId,
+                        input: { _tag: "onePasswordConnect", serviceAccountToken: opToken.trim() },
+                      })
+                        .then((res) => {
+                          if (res._tag === "Success") {
+                            setOpOpen(false);
+                            setOpToken("");
+                          }
+                        })
+                        .finally(() => setSaving(false));
+                    }}
+                  >
+                    <T>Connect 1Password</T>
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
         ) : null}
       </div>
@@ -1783,6 +1944,8 @@ function VaultEnvironmentPanel({
           </div>
         ) : null}
       </div>
+
+      <VaultLinkedAccounts environmentId={environmentId} />
 
       {draft ? (
         <Dialog

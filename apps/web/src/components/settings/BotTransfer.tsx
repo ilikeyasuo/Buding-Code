@@ -396,7 +396,7 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
           <input
             ref={fileInputRef}
             type="file"
-            accept=".zip,application/zip"
+            accept=".openbot,.zip,application/zip"
             className="hidden"
             onChange={(event) => {
               const file = event.target.files?.[0];

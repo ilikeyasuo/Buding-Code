@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema, Tool } from "effect/ai";
 
 import * as ServerSettingsModule from "../../../serverSettings.ts";
+import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
@@ -97,12 +98,19 @@ const invokeTool = <Name extends keyof typeof OpenBotExtraToolkit.tools>(
   );
 
 describe("OpenBot P2 Extra Tools", () => {
-  it("annotates every extra tool with hiddenFromOutsideClients and exports object schemas", () => {
-    expect(OPENBOT_EXTRA_TOOLS).toHaveLength(6);
+  it("annotates every extra tool with an OpenBot visibility gate and exports object schemas", () => {
+    expect(OPENBOT_EXTRA_TOOLS).toHaveLength(24);
+    const allowedPredicates: ReadonlySet<unknown> = new Set([
+      McpInvocationContext.hiddenFromOutsideClients,
+      McpInvocationContext.hiddenUnlessOpenBotBot,
+      McpInvocationContext.hiddenUnlessOpenBotBotDm,
+    ]);
     for (const tool of Object.values(OpenBotExtraToolkit.tools)) {
-      expect(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen)).toBe(
-        McpInvocationContext.hiddenFromOutsideClients,
-      );
+      const gate = Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen);
+      expect(
+        gate !== undefined && allowedPredicates.has(gate),
+        `${tool.name} must declare an OpenBot EnabledWhen predicate`,
+      ).toBe(true);
       const schema = Tool.getJsonSchema(tool) as {
         readonly type?: unknown;
         readonly anyOf?: unknown;
@@ -581,72 +589,126 @@ describe("OpenBot P2 Extra Tools", () => {
   });
 
   describe("openbot_acknowledge_request & openbot_ask_ui", () => {
-    it.effect("formats plan acknowledgement card payload", () =>
-      Effect.gen(function* () {
-        const toolkit = yield* OpenBotExtraToolkit;
-        const ack = yield* invokeTool(toolkit, "openbot_acknowledge_request", {
-          summary: "Migrate settings routes",
-          steps: ["Audit existing routes", "Update navigation", "Run typecheck"],
-          estimatedMinutes: 5,
-        });
-        expect(ack.isFailure).toBe(false);
-        expect(ack.result).toEqual({
-          status: "acknowledged",
-          summary: "Migrate settings routes",
-          steps: ["Audit existing routes", "Update navigation", "Run typecheck"],
-          estimatedMinutes: 5,
-          formatted:
-            "**Plan:** Migrate settings routes\n\n1. Audit existing routes\n2. Update navigation\n3. Run typecheck\n\n_Estimated time: ~5 min_",
-        });
-      }).pipe(withCodeThread()),
+    it.effect(
+      "blocks for user confirmation on openbot_acknowledge_request and fails closed without askUi",
+      () =>
+        Effect.gen(function* () {
+          const noCardToolkit = yield* OpenBotExtraToolkit;
+          const refusedAck = yield* invokeTool(noCardToolkit, "openbot_acknowledge_request", {
+            summary: "Migrate settings routes",
+            steps: ["Audit existing routes"],
+          });
+          expect(refusedAck.isFailure).toBe(true);
+
+          const answeredLayer = makeOpenBotExtraLayer({
+            askUi: {
+              requestInput: () =>
+                Effect.succeed({
+                  status: "answered",
+                  requestId: "req-ack-1",
+                  actionId: "start",
+                  values: {},
+                }),
+            },
+          });
+          const ack = yield* Effect.gen(function* () {
+            const toolkit = yield* OpenBotExtraToolkit;
+            return yield* invokeTool(toolkit, "openbot_acknowledge_request", {
+              summary: "Migrate settings routes",
+              steps: ["Audit existing routes", "Update navigation", "Run typecheck"],
+              estimatedMinutes: 5,
+            });
+          }).pipe(Effect.provide(McpToolAccess.HandlersLayer.layer(answeredLayer)));
+          expect(ack.isFailure).toBe(false);
+          expect(ack.result).toEqual({
+            status: "answered",
+            requestId: "req-ack-1",
+            actionId: "start",
+            summary: "Migrate settings routes",
+            steps: ["Audit existing routes", "Update navigation", "Run typecheck"],
+            estimatedMinutes: 5,
+            formatted:
+              "**Plan:** Migrate settings routes\n\n1. Audit existing routes\n2. Update navigation\n3. Run typecheck\n\n_Estimated time: ~5 min_",
+          });
+        }).pipe(withCodeThread()),
     );
 
-    it.effect("builds structured ask_ui confirmation payload and rejects duplicate field ids", () =>
-      Effect.gen(function* () {
-        const toolkit = yield* OpenBotExtraToolkit;
-        const prompt = yield* invokeTool(toolkit, "openbot_ask_ui", {
-          title: "Deploy to production?",
-          message: "Choose target region and confirm deployment.",
-          danger: true,
-          fields: [
-            { id: "region", label: "Region", options: ["us-east-1", "eu-west-1"], required: true },
-            { id: "reason", label: "Release note" },
-          ],
-        });
-        expect(prompt.isFailure).toBe(false);
-        expect(prompt.result).toEqual({
-          kind: "ask_ui",
-          status: "awaiting_response",
-          title: "Deploy to production?",
-          message: "Choose target region and confirm deployment.",
-          danger: true,
-          fields: [
-            {
-              id: "region",
-              label: "Region",
-              kind: "select",
-              options: ["us-east-1", "eu-west-1"],
-              required: true,
-            },
-            {
-              id: "reason",
-              label: "Release note",
-              kind: "text",
-              required: false,
-            },
-          ],
-        });
+    it.effect(
+      "blocks for structured ask_ui response, rejects duplicate field ids, and fails closed without askUi",
+      () =>
+        Effect.gen(function* () {
+          const noCardToolkit = yield* OpenBotExtraToolkit;
+          const refusedPrompt = yield* invokeTool(noCardToolkit, "openbot_ask_ui", {
+            title: "Deploy to production?",
+            message: "Choose target region and confirm deployment.",
+          });
+          expect(refusedPrompt.isFailure).toBe(true);
 
-        const dup = yield* invokeTool(toolkit, "openbot_ask_ui", {
-          title: "Duplicate",
-          message: "Duplicate ids",
-          fields: [
-            { id: "x", label: "First" },
-            { id: "x", label: "Second" },
-          ],
-        });
-        expect(dup.isFailure).toBe(true);
-      }).pipe(withCodeThread()),
+          const answeredLayer = makeOpenBotExtraLayer({
+            askUi: {
+              requestInput: () =>
+                Effect.succeed({
+                  status: "answered",
+                  requestId: "req-ui-1",
+                  actionId: "confirm",
+                  values: { region: "us-east-1", reason: "v2.0" },
+                }),
+            },
+          });
+          const prompt = yield* Effect.gen(function* () {
+            const toolkit = yield* OpenBotExtraToolkit;
+            return yield* invokeTool(toolkit, "openbot_ask_ui", {
+              title: "Deploy to production?",
+              message: "Choose target region and confirm deployment.",
+              danger: true,
+              fields: [
+                {
+                  id: "region",
+                  label: "Region",
+                  options: ["us-east-1", "eu-west-1"],
+                  required: true,
+                },
+                { id: "reason", label: "Release note" },
+              ],
+            });
+          }).pipe(Effect.provide(McpToolAccess.HandlersLayer.layer(answeredLayer)));
+          expect(prompt.isFailure).toBe(false);
+          expect(prompt.result).toEqual({
+            kind: "ask_ui",
+            status: "answered",
+            requestId: "req-ui-1",
+            actionId: "confirm",
+            values: { region: "us-east-1", reason: "v2.0" },
+            title: "Deploy to production?",
+            message: "Choose target region and confirm deployment.",
+            danger: true,
+            fields: [
+              {
+                id: "region",
+                label: "Region",
+                kind: "select",
+                options: ["us-east-1", "eu-west-1"],
+                required: true,
+              },
+              {
+                id: "reason",
+                label: "Release note",
+                kind: "text",
+                required: false,
+              },
+            ],
+          });
+
+          const dup = yield* invokeTool(noCardToolkit, "openbot_ask_ui", {
+            title: "Duplicate",
+            message: "Duplicate ids",
+            fields: [
+              { id: "x", label: "First" },
+              { id: "x", label: "Second" },
+            ],
+          });
+          expect(dup.isFailure).toBe(true);
+        }).pipe(withCodeThread()),
     );
   });
 });
@@ -896,4 +958,120 @@ describe("Preview batch tools: preview_fill_fields & preview_run_script", () => 
         expect(invalidStep.message).toContain("waitFor");
       }).pipe(withPreviewScope),
   );
+
+  describe("openbot_send_gmail_draft security gate", () => {
+    it.effect(
+      "blocks sending when email is disabled and gates on send confirmation card when in ask mode",
+      () => {
+        let emailEnabled = false;
+        let sendsWithoutAsking = false;
+        let nextConfirmation: "send" | "cancel" = "cancel";
+        const confirmationCalls: Array<{ to: readonly string[]; subject: string }> = [];
+        const sentDrafts: string[] = [];
+
+        const fakeChannels = {
+          bots: { forProject: () => undefined },
+          email: {
+            snapshot: () =>
+              Effect.succeed({
+                enabled: emailEnabled,
+                overview: { accounts: [{ id: "acc-1", address: "owner@example.com" }] },
+              }),
+            emailTools: {
+              sendsWithoutAsking: () => Effect.succeed(sendsWithoutAsking),
+            },
+            requestSendConfirmation: (input: {
+              to: readonly string[];
+              subject: string;
+              body: string;
+            }) =>
+              Effect.sync(() => {
+                confirmationCalls.push({ to: input.to, subject: input.subject });
+                return {
+                  decision: nextConfirmation,
+                  subject: input.subject,
+                  body: input.body,
+                };
+              }),
+            action: (input: { _tag: string; draft?: { uid: number } }) =>
+              Effect.sync(() => {
+                if (input._tag === "send" && input.draft !== undefined) {
+                  sentDrafts.push(String(input.draft.uid));
+                }
+                return { _tag: "sent" as const, messageId: "gmail-sent-1" };
+              }),
+          },
+        };
+
+        const layer = Layer.mergeAll(
+          liveThreadsLayer,
+          McpToolAccess.HandlersLayer.layer(makeOpenBotExtraLayer()),
+        ).pipe(Layer.provideMerge(Layer.succeed(OpenBotChannels, fakeChannels as never)));
+
+        return Effect.gen(function* () {
+          const toolkit = yield* OpenBotExtraToolkit;
+
+          // 1. Disabled email center refuses immediately without sending or confirming.
+          const disabledRes = yield* invokeTool(toolkit, "openbot_send_gmail_draft", {
+            accountId: "acc-1",
+            folderPath: "[Gmail]/Drafts",
+            uid: 101,
+            to: ["alice@example.com"],
+            subject: "Launch update",
+            text: "Ready to launch.",
+          });
+          expect(disabledRes.isFailure).toBe(true);
+          expect(sentDrafts).toEqual([]);
+          expect(confirmationCalls).toEqual([]);
+
+          // 2. Enabled in ask mode: cancel stops send and returns cancelled: true.
+          emailEnabled = true;
+          nextConfirmation = "cancel";
+          const cancelledRes = yield* invokeTool(toolkit, "openbot_send_gmail_draft", {
+            accountId: "acc-1",
+            folderPath: "[Gmail]/Drafts",
+            uid: 101,
+            to: ["alice@example.com"],
+            subject: "Launch update",
+            text: "Ready to launch.",
+          });
+          expect(cancelledRes.isFailure).toBe(false);
+          expect(cancelledRes.result).toMatchObject({ sent: false, cancelled: true });
+          expect(confirmationCalls).toHaveLength(1);
+          expect(sentDrafts).toEqual([]);
+
+          // 3. Enabled in ask mode: approve sends the draft.
+          nextConfirmation = "send";
+          const approvedRes = yield* invokeTool(toolkit, "openbot_send_gmail_draft", {
+            accountId: "acc-1",
+            folderPath: "[Gmail]/Drafts",
+            uid: 101,
+            to: ["alice@example.com"],
+            subject: "Launch update",
+            text: "Ready to launch.",
+          });
+          expect(approvedRes.isFailure).toBe(false);
+          expect(approvedRes.result).toMatchObject({ sent: true, accountId: "acc-1", uid: 101 });
+          expect(sentDrafts).toEqual(["101"]);
+
+          // 4. sendsWithoutAsking bypasses confirmation card.
+          sendsWithoutAsking = true;
+          const autoRes = yield* invokeTool(toolkit, "openbot_send_gmail_draft", {
+            accountId: "acc-1",
+            folderPath: "[Gmail]/Drafts",
+            uid: 102,
+            to: ["bob@example.com"],
+            subject: "Follow-up",
+            text: "Auto-sent.",
+          });
+          expect(autoRes.isFailure).toBe(false);
+          expect(confirmationCalls).toHaveLength(2);
+          expect(sentDrafts).toEqual(["101", "102"]);
+        }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, makeThreadScope()),
+          Effect.provide(layer),
+        );
+      },
+    );
+  });
 });

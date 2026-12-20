@@ -16,6 +16,7 @@ import {
   CameraIcon,
   CheckIcon,
   ClipboardPasteIcon,
+  CropIcon,
   ExternalLinkIcon,
   EyeOffIcon,
   HighlighterIcon,
@@ -57,7 +58,15 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
 import { usePanelEnvironments, type DockSeat, type PanelEnvironment } from "./activity";
-import { closeScreenAsk, toggleScreenAsk, useScreenAskState } from "./screenAskStore";
+import {
+  closeScreenAsk,
+  getScreenAskShortcutPreference,
+  openScreenAsk,
+  type ScreenAskInitialImage,
+  setScreenAskShortcutPreference,
+  toggleScreenAsk,
+  useScreenAskState,
+} from "./screenAskStore";
 
 type MarkupTool = "arrow" | "box" | "pen" | "highlight" | "cover";
 
@@ -406,11 +415,13 @@ function ScreenAskModalContent({
   initialEnvironmentId,
   initialAgentId,
   initialWindowTitle,
+  initialImage,
   onClose,
 }: {
   readonly initialEnvironmentId: EnvironmentId | null;
   readonly initialAgentId: string | null;
   readonly initialWindowTitle: string | null;
+  readonly initialImage: ScreenAskInitialImage | null;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -437,6 +448,9 @@ function ScreenAskModalContent({
   const [undone, setUndone] = useState<readonly ScreenMark[]>([]);
   const [loadedImage, setLoadedImage] = useState<LoadedImage | null>(null);
   const [windowTitle, setWindowTitle] = useState<string | null>(initialWindowTitle);
+  const [desktopShortcut, setDesktopShortcut] = useState<string>(
+    () => getScreenAskShortcutPreference() ?? "off",
+  );
   const [capturing, setCapturing] = useState(false);
   const [captureNote, setCaptureNote] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -534,8 +548,38 @@ function ScreenAskModalContent({
     setSendError(null);
   });
 
+  const desktopScreenAsk =
+    typeof window !== "undefined" ? window.desktopBridge?.screenAsk : undefined;
+
   const captureFromHost = useStableCallback(async (silentUnavailable: boolean) => {
-    if (!envId || capturing) return;
+    if (capturing) return;
+    if (desktopScreenAsk && (!envId || !canCaptureScreen)) {
+      setCapturing(true);
+      setCaptureNote(null);
+      const nativeShot = await desktopScreenAsk.captureRegion().catch(() => null);
+      setCapturing(false);
+      if (nativeShot) {
+        const dataUrl = `data:${nativeShot.mimeType};base64,${nativeShot.imageBase64}`;
+        const next = await loadImageFromDataUrl(dataUrl);
+        if (next) {
+          setLoadedImage(next);
+          if (nativeShot.windowTitle && !initialWindowTitle) {
+            setWindowTitle(nativeShot.windowTitle);
+          }
+          setMarks([]);
+          setUndone([]);
+          setSendError(null);
+          return;
+        }
+      }
+      if (!silentUnavailable) {
+        setCaptureNote(
+          gt`Live screen capture is disabled or unavailable. Paste (Cmd/Ctrl+V), drop, or choose a screenshot image instead.`,
+        );
+      }
+      return;
+    }
+    if (!envId) return;
     if (!canCaptureScreen) {
       if (!silentUnavailable) {
         setCaptureNote(
@@ -570,9 +614,59 @@ function ScreenAskModalContent({
         return;
       }
     }
+    if (desktopScreenAsk) {
+      const fallbackShot = await desktopScreenAsk.captureRegion().catch(() => null);
+      if (fallbackShot) {
+        const dataUrl = `data:${fallbackShot.mimeType};base64,${fallbackShot.imageBase64}`;
+        const next = await loadImageFromDataUrl(dataUrl);
+        if (next) {
+          setLoadedImage(next);
+          if (fallbackShot.windowTitle && !initialWindowTitle) {
+            setWindowTitle(fallbackShot.windowTitle);
+          }
+          setMarks([]);
+          setUndone([]);
+          setSendError(null);
+          return;
+        }
+      }
+    }
     setCaptureNote(
       gt`Live screen capture is disabled or unavailable. Paste (Cmd/Ctrl+V), drop, or choose a screenshot image instead.`,
     );
+  });
+
+  const handleDesktopSelectRegion = useStableCallback(() => {
+    if (!desktopScreenAsk || sending) return;
+    onClose();
+    void desktopScreenAsk.openOverlay();
+  });
+
+  const handleDesktopShortcutChange = useStableCallback(async (nextValue: string) => {
+    if (!desktopScreenAsk) return;
+    const accelerator = nextValue === "off" ? null : nextValue;
+    const result = await desktopScreenAsk
+      .setShortcut(accelerator)
+      .catch(() => ({ registered: false, accelerator: null }));
+    if (accelerator === null) {
+      setScreenAskShortcutPreference(null);
+      setDesktopShortcut("off");
+      toastManager.add({ type: "success", title: gt`Global Screen Ask hotkey disabled.` });
+      return;
+    }
+    if (result.registered && result.accelerator) {
+      setScreenAskShortcutPreference(result.accelerator);
+      setDesktopShortcut(result.accelerator);
+      toastManager.add({
+        type: "success",
+        title: gt`Global Screen Ask hotkey set to ${{ shortcut: result.accelerator }}.`,
+      });
+      return;
+    }
+    toastManager.add({
+      type: "error",
+      title: gt`Could not register ${{ shortcut: accelerator }}. It may be used by another app.`,
+    });
   });
 
   const captureDisabledByHost = Boolean(
@@ -580,13 +674,27 @@ function ScreenAskModalContent({
     (!computerUseSnapshot.allowScreenCapture || computerUseSnapshot.emergencyStopped),
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Trigger an initial host screen capture once when the modal opens.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Decode pre-captured desktop overlay image or trigger initial host capture once when opened.
   useEffect(() => {
-    if (autoCapturedRef.current || !envId) return;
+    if (autoCapturedRef.current) return;
+    if (initialImage) {
+      autoCapturedRef.current = true;
+      const dataUrl = `data:${initialImage.mimeType};base64,${initialImage.imageBase64}`;
+      void loadImageFromDataUrl(dataUrl).then((decoded) => {
+        if (!decoded) return;
+        setLoadedImage(decoded);
+        setMarks([]);
+        setUndone([]);
+        setCaptureNote(null);
+        setSendError(null);
+      });
+      return;
+    }
+    if (!envId && !desktopScreenAsk) return;
     autoCapturedRef.current = true;
-    if (captureDisabledByHost) return;
+    if (captureDisabledByHost && !desktopScreenAsk) return;
     void captureFromHost(true);
-  }, [envId, captureDisabledByHost, captureFromHost]);
+  }, [envId, initialImage, captureDisabledByHost, desktopScreenAsk, captureFromHost]);
 
   const undoMark = useStableCallback(() => {
     setMarks((current) => {
@@ -934,12 +1042,56 @@ function ScreenAskModalContent({
           ) : null}
           <div className="min-w-0 flex-1" />
           {!sent ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {desktopScreenAsk ? (
+                <>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={capturing || sending}
+                    onClick={handleDesktopSelectRegion}
+                  >
+                    <CropIcon aria-hidden />
+                    <T>Select region</T>
+                  </Button>
+                  <Select
+                    value={desktopShortcut}
+                    onValueChange={(value) => {
+                      if (value !== null) {
+                        void handleDesktopShortcutChange(value);
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="w-auto min-w-0"
+                      aria-label={gt`Global Screen Ask hotkey`}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="CommandOrControl+Shift+A">
+                        {isMacPlatform(navigator.platform) ? "⌘⇧A" : "Ctrl+Shift+A"}
+                      </SelectItem>
+                      <SelectItem value="CommandOrControl+Shift+S">
+                        {isMacPlatform(navigator.platform) ? "⌘⇧S" : "Ctrl+Shift+S"}
+                      </SelectItem>
+                      <SelectItem value="Alt+Shift+A">
+                        {isMacPlatform(navigator.platform) ? "⌥⇧A" : "Alt+Shift+A"}
+                      </SelectItem>
+                      <SelectItem value="off">
+                        <T>Hotkey off</T>
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                </>
+              ) : null}
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                disabled={capturing || sending || !envId}
+                disabled={capturing || sending || (!envId && !desktopScreenAsk)}
                 onClick={() => void captureFromHost(false)}
               >
                 <CameraIcon aria-hidden />
@@ -1324,13 +1476,14 @@ function ScreenAskModal() {
       initialEnvironmentId={screenAsk.environmentId}
       initialAgentId={screenAsk.agentId}
       initialWindowTitle={screenAsk.windowTitle}
+      initialImage={screenAsk.initialImage}
       onClose={closeScreenAsk}
     />
   );
 }
 
 export function ScreenAskHost() {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register global Cmd+Shift+A / Ctrl+Shift+A shortcut for Screen Ask.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register in-app Cmd+Shift+A / Ctrl+Shift+A shortcut and Electron desktop Screen Ask global hotkey + overlay trigger listener.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey) return;
@@ -1342,7 +1495,27 @@ export function ScreenAskHost() {
       toggleScreenAsk();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+
+    const desktopScreenAsk = window.desktopBridge?.screenAsk;
+    let disposeTrigger: (() => void) | undefined;
+    if (desktopScreenAsk) {
+      const preferred = getScreenAskShortcutPreference();
+      void desktopScreenAsk.setShortcut(preferred).catch(() => {});
+      disposeTrigger = desktopScreenAsk.onTrigger((payload) => {
+        openScreenAsk({
+          windowTitle: payload.windowTitle,
+          initialImage: {
+            imageBase64: payload.imageBase64,
+            mimeType: payload.mimeType,
+          },
+        });
+      });
+    }
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      disposeTrigger?.();
+    };
   }, []);
 
   return <ScreenAskModal />;

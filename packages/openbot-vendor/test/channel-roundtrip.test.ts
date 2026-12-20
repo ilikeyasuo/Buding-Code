@@ -118,4 +118,63 @@ describe("vendored channel service on T3 seams", () => {
       }),
     ),
   );
+
+  it.effect(
+    "prepareImportedAttachments persists inline and path files and discardDraft removes them",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { mailbox, directory } = yield* channelService;
+          const sourceFile = NodePath.join(directory, "report.txt");
+          NodeFS.writeFileSync(sourceFile, "quarterly metrics");
+          const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+          const drafts = yield* mailbox.prepareImportedAttachments(
+            [sourceFile],
+            [{ name: "screen.png", bytes: pngBytes, mimeType: "image/png" }],
+          );
+          expect(drafts).toHaveLength(2);
+          expect(drafts[0]).toMatchObject({
+            name: "report.txt",
+            mimeType: "text/plain",
+            kind: "file",
+            previewKind: "text",
+          });
+          expect(drafts[1]).toMatchObject({
+            name: "screen.png",
+            mimeType: "image/png",
+            size: pngBytes.byteLength,
+            kind: "image",
+            previewKind: "image",
+          });
+
+          const resolvedReport = yield* mailbox.resolveAttachment(drafts[0]!.id);
+          const resolvedScreen = yield* mailbox.resolveAttachment(drafts[1]!.id);
+          expect(resolvedReport).not.toBeNull();
+          expect(resolvedScreen).not.toBeNull();
+          expect(NodeFS.readFileSync(resolvedReport!.path, "utf8")).toBe("quarterly metrics");
+          expect(NodeFS.readFileSync(resolvedScreen!.path).equals(pngBytes)).toBe(true);
+
+          const receipt = yield* mailbox.enqueue({
+            sender: { kind: "user" },
+            recipientAgentIds: ["bot-a"],
+            text: "Review attached files",
+            draftIds: drafts.map((draft) => draft.id),
+          });
+          const deliveryId = receipt.deliveries[0]!.id;
+          const delivery = mailbox.getDelivery(deliveryId);
+          expect(delivery?.managedAttachments.map((item) => item.id)).toEqual(
+            drafts.map((draft) => draft.id),
+          );
+          expect(mailbox.deliveryAttachments(deliveryId).map((item) => item.id)).toEqual(
+            drafts.map((draft) => draft.id),
+          );
+
+          yield* mailbox.discardDraft(drafts[1]!.id);
+          expect(yield* mailbox.resolveAttachment(drafts[1]!.id)).toBeNull();
+          expect(NodeFS.existsSync(resolvedScreen!.path)).toBe(false);
+          expect(NodeFS.existsSync(resolvedReport!.path)).toBe(true);
+        }),
+      ),
+  );
 });

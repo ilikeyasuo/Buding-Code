@@ -73,12 +73,15 @@ export function githubEventFacts(name: string, body: unknown, bot: string | null
   const actor = text(sender?.login);
   if (!actor) return null;
   const action = text(body.action);
-  const botLogin = bot ? `${bot}[bot]`.toLowerCase() : null;
+  const normalizedBot = bot ? bot.toLowerCase().replace(/\[bot\]$/u, "") : null;
+  const botLogin = normalizedBot ? `${normalizedBot}[bot]` : null;
+  const actorLower = actor.toLowerCase();
   const base = {
     repository: fullName,
     actor,
     actorIsBot: isBotAccount(sender),
-    causedByBot: botLogin !== null && actor.toLowerCase() === botLogin,
+    causedByBot:
+      normalizedBot !== null && (actorLower === botLogin || actorLower === normalizedBot),
   };
   const mentions = (value: unknown) => bot !== null && isString(value) && mentionPattern(bot).test(value);
 

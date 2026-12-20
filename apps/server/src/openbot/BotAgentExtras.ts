@@ -18,6 +18,7 @@ import {
   voiceAudioControl,
   type GeminiLiveVoiceHooks,
 } from "@t3tools/openbot-vendor/gemini-live";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -32,6 +33,7 @@ import type {
   OpenBotAgentExtrasResult,
   OpenBotAgentExtrasSnapshot,
   OpenBotGeminiLiveKeySource,
+  OpenBotGeminiLiveToolResult,
 } from "@t3tools/contracts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -581,6 +583,35 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
 
   const pendingGeminiReplies = new Map<string, GeminiLiveAgentReply>();
 
+  const recentGeminiToolResults: OpenBotGeminiLiveToolResult[] = [];
+  const recordGeminiToolEvent = (event: Parameters<GeminiLiveVoiceHooks["emit"]>[0]) => {
+    if (event.type === "ended") {
+      clearSessionIfActive(event.sessionId);
+      return;
+    }
+    if (event.type === "answer") {
+      const existingIndex = recentGeminiToolResults.findIndex(
+        (entry) => entry.sessionId === event.sessionId && entry.callId === event.callId,
+      );
+      const next: OpenBotGeminiLiveToolResult = {
+        sessionId: event.sessionId,
+        callId: event.callId,
+        ok: event.success,
+        ...(event.success ? { result: event.text } : { error: event.text }),
+        createdAt: DateTime.formatIso(DateTime.nowUnsafe()),
+      };
+      if (existingIndex >= 0) {
+        recentGeminiToolResults[existingIndex] = next;
+      } else {
+        recentGeminiToolResults.push(next);
+        if (recentGeminiToolResults.length > 32) {
+          recentGeminiToolResults.shift();
+        }
+      }
+      options.changed?.();
+    }
+  };
+
   const defaultGeminiHooks: GeminiLiveVoiceHooks = {
     agent: (agentId) => {
       const resolved = boundHooks.resolveAgent?.(agentId);
@@ -632,7 +663,7 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
       return boundHooks.readAgentReply?.(agentId, deliveryId) ?? null;
     },
     emit: (event, memberId) => {
-      if (event.type === "ended") clearSessionIfActive(event.sessionId);
+      recordGeminiToolEvent(event);
       boundHooks.onGeminiLiveEvent?.(event, memberId);
     },
     redact,
@@ -644,7 +675,7 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
     ? {
         ...options.geminiLiveHooks,
         emit: (event, memberId) => {
-          if (event.type === "ended") clearSessionIfActive(event.sessionId);
+          recordGeminiToolEvent(event);
           options.geminiLiveHooks?.emit(event, memberId);
         },
       }
@@ -679,6 +710,7 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
         keySource,
         activeSessionId: activeGeminiSessionId,
         activeAgentId: activeGeminiAgentId,
+        recentToolResults: [...recentGeminiToolResults],
       },
       apiReference: {
         enabled: persisted.apiReferenceEnabled,

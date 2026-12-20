@@ -26,13 +26,14 @@ import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-ta
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { PaperclipIcon, SearchIcon, Settings2Icon, UsersRoundIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
+import { resolveEffectiveReadAloudSettings } from "../../speech/dictatedBotReply";
 import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -53,6 +54,11 @@ import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspa
 import { ChannelActivityBar } from "./ChannelActivityBar";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { channelCitationThreadId, isChannelCitation } from "./channelCitations";
+import {
+  clearChannelMessageJump,
+  peekChannelMessageJump,
+  subscribeChannelMessageJump,
+} from "./channelMessageJumpStore";
 import { ChannelRequests } from "./ChannelRequests";
 import { ChannelComposer, stageAndUploadChannelFiles } from "./ChannelComposer";
 import { reportChannelFailure, useChannelLifecycle, useEnvironmentBots } from "./ChannelDialog";
@@ -76,6 +82,7 @@ import {
   awaitingChannelReplies,
   channelReadAloudId,
   channelRows,
+  channelTaskInlineInstruction,
   channelTaskInstructionPreview,
   isLongChannelMessage,
   stoppedChannelTasks,
@@ -338,7 +345,13 @@ function ChannelView(props: {
     setLatchedUnread(summary.unreadCount);
   }
   const unreadAtOpen = latchedUnread ?? 0;
-  const readAloud = useClientSettings((settings) => settings.readAloud);
+  const readAloudSetting = useClientSettings((settings) => settings.readAloud);
+  const agentExtrasResult = useAtomValue(
+    serverEnvironment.openbotAgentExtras({ environmentId, input: {} }),
+  );
+  const serverReadRepliesAloud =
+    AsyncResult.getOrElse(agentExtrasResult, () => null)?.voiceAudio.readRepliesAloud === true;
+  const readAloud = resolveEffectiveReadAloudSettings(readAloudSetting, serverReadRepliesAloud);
   // A message sent by dictation, found among the person's own once it lands, whose reply is read.
   const [dictated, setDictated] = useState<{
     readonly afterSequence: number;
@@ -770,7 +783,11 @@ function ChannelView(props: {
     citation?: AssistantCitation,
     fromMessageId?: string,
   ) => {
-    const target = document.getElementById(`channel-row-${messageId}`);
+    const resolvedEntry = allMessages.find(
+      (entry) => entry.id === messageId || entry.message.id === messageId,
+    );
+    const targetRowId = resolvedEntry?.id ?? messageId;
+    const target = document.getElementById(`channel-row-${targetRowId}`);
     if (!target) {
       toastManager.add({
         type: "warning",
@@ -782,7 +799,7 @@ function ChannelView(props: {
       });
       return;
     }
-    if (fromMessageId && fromMessageId !== messageId) {
+    if (fromMessageId && fromMessageId !== targetRowId) {
       setReplyReturn({
         fromMessageId,
         scrollTop: timelineViewport?.scrollTop ?? 0,
@@ -790,13 +807,17 @@ function ChannelView(props: {
     }
 
     const reveal = () => {
-      const liveTarget = document.getElementById(`channel-row-${messageId}`);
+      const liveTarget = document.getElementById(`channel-row-${targetRowId}`);
       if (!liveTarget) return;
       highlightCleanupRef.current?.();
       const source = citation
         ? Array.from(
             liveTarget.querySelectorAll<HTMLElement>("[data-assistant-citation-source]"),
-          ).find((element) => element.dataset.assistantCitationSource === messageId)
+          ).find(
+            (element) =>
+              element.dataset.assistantCitationSource === targetRowId ||
+              element.dataset.assistantCitationSource === messageId,
+          )
         : undefined;
       const dispose = revealCitationTarget({
         target: liveTarget,
@@ -817,19 +838,19 @@ function ChannelView(props: {
       jumpFrameRef.current = null;
     }
 
-    const targetEntry = allMessages.find((entry) => entry.id === messageId);
+    const targetEntry = resolvedEntry;
     const mayBeCollapsed =
       targetEntry !== undefined &&
       targetEntry.author.kind === "agent" &&
       targetEntry.message.status !== "streaming" &&
       isLongChannelMessage(expandChatTagReferences(targetEntry.message.text)) &&
-      !expandedMessageIds.has(messageId);
+      !expandedMessageIds.has(targetRowId);
 
     if (mayBeCollapsed) {
       setExpandedMessageIds((current) => {
-        if (current.has(messageId)) return current;
+        if (current.has(targetRowId)) return current;
         const next = new Set(current);
-        next.add(messageId);
+        next.add(targetRowId);
         return next;
       });
       jumpFrameRef.current = requestAnimationFrame(() => {
@@ -841,6 +862,31 @@ function ChannelView(props: {
 
     reveal();
   };
+
+  const applyPendingSearchJump = useEffectEvent(() => {
+    const pending = peekChannelMessageJump(environmentId, channel.id);
+    if (!pending) return;
+    const matched = allMessages.find(
+      (entry) => entry.id === pending.messageId || entry.message.id === pending.messageId,
+    );
+    const targetRowId = matched?.id ?? pending.messageId;
+    if (!document.getElementById(`channel-row-${targetRowId}`)) return;
+    clearChannelMessageJump(environmentId, channel.id, pending.messageId);
+    jumpToMessage(targetRowId);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to external global-search jump store and reveal the row once mounted.
+  useEffect(() => {
+    const schedule = () => {
+      queueMicrotask(() => {
+        applyPendingSearchJump();
+      });
+    };
+    if (allMessages.length >= 0 && environmentId && channel.id) {
+      schedule();
+    }
+    return subscribeChannelMessageJump(schedule);
+  }, [environmentId, channel.id, allMessages.length]);
 
   const handleOpenChannelCitation = (citation: AssistantCitation): boolean => {
     if (!isChannelCitation(citation, environmentId, channel.id)) return false;
@@ -1276,6 +1322,12 @@ function ChannelView(props: {
             </div>
           ) : null}
           {stopped.map((task) => {
+            const ownerName = nameOf(task.ownerAgentId);
+            const instructionText = channelTaskInlineInstruction(
+              task.instruction,
+              task.ownerAgentId,
+              ownerName,
+            );
             const owners = new Set(
               page.tasks.flatMap((item) =>
                 item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
@@ -1284,17 +1336,13 @@ function ChannelView(props: {
             return (
               <section
                 key={task.id}
-                aria-label={gt`${{ name: nameOf(task.ownerAgentId) }}'s task stopped`}
+                aria-label={gt`${{ name: ownerName }}'s task stopped`}
                 className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2"
               >
                 <div className="min-w-0 flex-1 text-xs">
                   <p className="truncate">
-                    <span className="font-semibold">{nameOf(task.ownerAgentId)}</span>{" "}
-                    {channelTaskInstructionPreview(
-                      task.instruction,
-                      task.ownerAgentId,
-                      nameOf(task.ownerAgentId),
-                    )}
+                    <span className="font-semibold">{ownerName}</span>
+                    {instructionText ? ` ${instructionText}` : null}
                   </p>
                   {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
                     <p className="text-muted-foreground">

@@ -41,9 +41,11 @@ import {
 
 import { cn } from "~/lib/utils";
 import { requestConfirmDialog } from "../../confirmDialog";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useOpenBotEnvironments, useProjectBot } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
+import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ChannelAvatar } from "../channels/ChannelAvatar";
 import { reportChannelFailure } from "../channels/ChannelDialog";
@@ -182,12 +184,19 @@ function BotSession({
     const marker = markers.value.find((item) => item.botId == botId && item.threadId == threadId);
     if (!marker) return;
     jumpTo(threadId, marker.messageId);
-    if (canOperate)
+    if (canOperate) {
+      const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(thread));
+      const deletedIds = new Set<MessageId>(state?.deletedMessageIds ?? []);
+      const latestVisibleMessage = detail?.projection.messages
+        .filter((msg) => !deletedIds.has(msg.id))
+        .at(-1);
+      const lastReadMessageId = latestVisibleMessage?.id ?? marker.messageId;
       void changeUnread({
         environmentId,
-        input: { _tag: "read", botId, threadId, token: marker.token },
+        input: { _tag: "read", botId, threadId, token: marker.token, lastReadMessageId },
       });
-  }, [environmentId, threadId, botId, markers, canOperate, changeUnread, jumpTo]);
+    }
+  }, [environmentId, threadId, botId, markers, canOperate, changeUnread, jumpTo, state, thread]);
 
   const apply = async (messageId: MessageId, change: Action, source = threadId) => {
     if (!canOperate) return;

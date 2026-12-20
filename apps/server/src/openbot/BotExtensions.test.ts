@@ -193,6 +193,26 @@ describe("OpenBot Extensions Platform", () => {
           expect(traversalPublish._tag).toBe("Failure");
           expect(ext.snapshot().sites.some((s) => s.slug === "evil-site")).toBe(false);
 
+          // Private hosted sites require authenticated access
+          yield* ext.action({
+            _tag: "publishSite",
+            slug: "internal-board",
+            title: "Internal Board",
+            visibility: "private",
+            files: [{ path: "index.html", content: "<h1>Secret Board</h1>" }],
+          });
+          expect(ext.siteVisibility("status-page")).toBe("public");
+          expect(ext.siteVisibility("internal-board")).toBe("private");
+          const unauthPrivate = yield* ext
+            .readSiteFile("internal-board", "index.html")
+            .pipe(Effect.flip);
+          expect(unauthPrivate.reason).toBe("refused");
+          const authPrivate = yield* ext.readSiteFile("internal-board", "index.html", {
+            authenticated: true,
+          });
+          expect(new TextDecoder().decode(authPrivate.bytes)).toContain("Secret Board");
+          yield* ext.action({ _tag: "deleteSite", slug: "internal-board" });
+
           // Delete site removes files and metadata
           yield* ext.action({ _tag: "deleteSite", slug: "status-page" });
           expect(ext.snapshot().sites).toEqual([]);

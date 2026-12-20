@@ -27,7 +27,9 @@ import {
   useRef,
 } from "react";
 import { botProjects } from "../../state/botProjects";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
+import { environmentThreadDetails } from "../../state/threads";
 import { reportOpenBotFailure } from "./openbotHelpers";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { msg, useMessages } from "gt-react-native";
@@ -112,12 +114,19 @@ function BotSession({
     const marker = markers.value.find((item) => item.botId == botId && item.threadId == threadId);
     if (!marker) return;
     requestThreadMessageJump(scopedThreadKey(thread), marker.messageId);
-    if (canOperate)
+    if (canOperate) {
+      const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(thread));
+      const deletedIds = new Set<MessageId>(state?.deletedMessageIds ?? []);
+      const latestVisibleMessage = detail?.projection.messages
+        .filter((entry) => !deletedIds.has(entry.id))
+        .at(-1);
+      const lastReadMessageId = latestVisibleMessage?.id ?? marker.messageId;
       void changeUnread({
         environmentId,
-        input: { _tag: "read", botId, threadId, token: marker.token },
+        input: { _tag: "read", botId, threadId, token: marker.token, lastReadMessageId },
       });
-  }, [environmentId, threadId, botId, markers, canOperate, changeUnread, thread, focused]);
+    }
+  }, [environmentId, threadId, botId, markers, canOperate, changeUnread, thread, focused, state]);
   const apply = async (messageId: MessageId, change: Action, source = threadId) => {
     if (!canOperate) return;
     const result = await update({

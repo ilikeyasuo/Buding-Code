@@ -4233,6 +4233,19 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAgentExtrasAction]: (input) =>
             withChannels((api) => api.agentExtrasAction(input)),
+          [WS_METHODS.openbotAskUi]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.askUi
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotAskUiAction]: (input) => withChannels((api) => api.askUiAction(input)),
+          [WS_METHODS.openbotAgentTasks]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.agentTasks
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotAgentTaskAction]: (input) =>
+            withChannels((api) => api.agentTaskAction(input)),
+          [WS_METHODS.openbotConversationSearch]: (input) =>
+            withChannels((api) => api.conversationSearch(input)),
           [WS_METHODS.openbotMcpAccess]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.mcpAccess
@@ -4259,6 +4272,12 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAdminPoliciesAction]: (input) =>
             withChannels((api) => api.adminPoliciesAction(input)),
+          [WS_METHODS.openbotBrowserProfiles]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.browserProfiles
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotBrowserProfilesAction]: (input) =>
+            withChannels((api) => api.browserProfilesAction(input)),
           [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)

@@ -1,4 +1,5 @@
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { isOpenBotDeepLink } from "../openbot/deepLinkRouter.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -248,7 +249,10 @@ export const make = DesktopLifecycle.of({
           : args
               .slice(1)
               .filter(
-                (arg) => !arg.toLowerCase().startsWith(appLinkPrefix) && !openBotMarketLink(arg),
+                (arg) =>
+                  !arg.toLowerCase().startsWith(appLinkPrefix) &&
+                  !openBotMarketLink(arg) &&
+                  !isOpenBotDeepLink(arg),
               ),
       });
       yield* electronApp.exit(0);

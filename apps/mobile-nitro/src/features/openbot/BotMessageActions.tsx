@@ -34,6 +34,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
+import { environmentThreadDetails } from "../../state/threads.ts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { confirmAlert, showAlert } from "../../ui/uikit.ts";
 import { useTheme } from "../../ui/theme.ts";
@@ -112,12 +113,19 @@ function BotSession({
     const marker = markers.value.find((item) => item.botId == botId && item.threadId == threadId);
     if (!marker) return;
     onUnread(marker.messageId);
-    if (canOperate)
+    if (canOperate) {
+      const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(thread));
+      const deletedIds = new Set<MessageId>(state?.deletedMessageIds ?? []);
+      const latestVisibleMessage = detail?.projection.messages
+        .filter((entry) => !deletedIds.has(entry.id))
+        .at(-1);
+      const lastReadMessageId = latestVisibleMessage?.id ?? marker.messageId;
       void runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotUnread, {
         environmentId,
-        input: { _tag: "read", botId, threadId, token: marker.token },
+        input: { _tag: "read", botId, threadId, token: marker.token, lastReadMessageId },
       });
-  }, [environmentId, threadId, botId, markers, canOperate, focused, onUnread]);
+    }
+  }, [environmentId, threadId, botId, markers, canOperate, focused, onUnread, state, thread]);
   const markUnread = async (messageId: MessageId) => {
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotUnread, {
       environmentId,

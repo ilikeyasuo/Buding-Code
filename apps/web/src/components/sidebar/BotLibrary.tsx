@@ -46,6 +46,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -747,6 +748,57 @@ function BotLibraryPanel({
   const [newFolderOwnerId, setNewFolderOwnerId] = useState<string>(CODE_OWNER_SENTINEL);
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameFolderValue, setRenameFolderValue] = useState("");
+  const [selectedFileIds, setSelectedFileIds] = useState<readonly string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const itemIdSet = new Set(items.map((item) => item.id));
+  const activeSelectedFileIds = selectedFileIds.filter((id) => itemIdSet.has(id));
+  const selectedFileSet = new Set(activeSelectedFileIds);
+  const selectedFiles = items.filter((item) => selectedFileSet.has(item.id));
+
+  const toggleFileSelected = (fileId: string) => {
+    setSelectedFileIds((current) =>
+      current.includes(fileId) ? current.filter((id) => id !== fileId) : [...current, fileId],
+    );
+  };
+
+  const clearSelectedFiles = () => {
+    setSelectedFileIds([]);
+  };
+
+  const handleBatchMove = async (targetFolderId: string | null) => {
+    if (!onPlaceFile || selectedFiles.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    await (async () => {
+      for (const item of selectedFiles) {
+        await onPlaceFile(item.id, targetFolderId);
+      }
+      clearSelectedFiles();
+    })().finally(() => {
+      setBatchBusy(false);
+    });
+  };
+
+  const handleBatchDelete = async (deleteFromDisk: boolean) => {
+    if (!onDeleteFile || selectedFiles.length === 0 || batchBusy) return;
+    const count = selectedFiles.length;
+    const message = deleteFromDisk
+      ? gt`Permanently delete ${{ count }} selected files from disk? This cannot be undone.`
+      : gt`Remove ${{ count }} selected files from the library? Files will remain on disk.`;
+    const confirmed = await Promise.resolve(
+      requestConfirmDialog(message, { variant: "destructive" }),
+    );
+    if (!confirmed) return;
+    setBatchBusy(true);
+    await (async () => {
+      for (const item of selectedFiles) {
+        await onDeleteFile(item, deleteFromDisk);
+      }
+      clearSelectedFiles();
+    })().finally(() => {
+      setBatchBusy(false);
+    });
+  };
 
   const folderTree = buildFolderTree(folders);
   const folderById = new Map(folders.map((folder) => [folder.id, folder]));
@@ -1291,7 +1343,105 @@ function BotLibraryPanel({
                 {title}
               </Button>
             ))}
+            {canManage && visibleItems.length > 0 ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="ml-auto"
+                disabled={busy || batchBusy}
+                onClick={() => {
+                  const allVisibleSelected = visibleItems.every((item) =>
+                    selectedFileSet.has(item.id),
+                  );
+                  if (allVisibleSelected) {
+                    clearSelectedFiles();
+                  } else {
+                    setSelectedFileIds(visibleItems.map((item) => item.id));
+                  }
+                }}
+              >
+                {visibleItems.every((item) => selectedFileSet.has(item.id)) ? (
+                  <T>Deselect all</T>
+                ) : (
+                  <T>Select all</T>
+                )}
+              </Button>
+            ) : null}
           </div>
+
+          {canManage && selectedFiles.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+              <span className="font-medium text-foreground tabular-nums">
+                <T>
+                  <Var>{selectedFiles.length}</Var> selected
+                </T>
+              </span>
+              {onPlaceFile ? (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={busy || batchBusy}
+                      >
+                        <FolderInputIcon className="size-3.5" aria-hidden />
+                        <T>Move selected</T>
+                      </Button>
+                    }
+                  />
+                  <MenuPopup align="start">
+                    <MenuItem onClick={() => void handleBatchMove(null)}>
+                      <T>Remove from folder</T>
+                    </MenuItem>
+                    {folderTree.length > 0 ? <MenuSeparator /> : null}
+                    {folderTree.map(({ folder }) => (
+                      <MenuItem key={folder.id} onClick={() => void handleBatchMove(folder.id)}>
+                        <FolderIcon className="size-3.5" aria-hidden />
+                        <span>{folderPathLabel(folders, folder.id)}</span>
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              ) : null}
+              {onDeleteFile ? (
+                <>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busy || batchBusy}
+                    onClick={() => void handleBatchDelete(false)}
+                  >
+                    <Trash2Icon className="size-3.5" aria-hidden />
+                    <T>Remove from library</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive-outline"
+                    disabled={busy || batchBusy}
+                    onClick={() => void handleBatchDelete(true)}
+                  >
+                    <Trash2Icon className="size-3.5" aria-hidden />
+                    <T>Delete from disk</T>
+                  </Button>
+                </>
+              ) : null}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="ml-auto"
+                disabled={batchBusy}
+                onClick={clearSelectedFiles}
+              >
+                <T>Clear selection</T>
+              </Button>
+            </div>
+          ) : null}
 
           {/* File list / grid */}
           {busy && items.length === 0 ? (
@@ -1319,6 +1469,14 @@ function BotLibraryPanel({
                     className="flex flex-col justify-between gap-2 rounded-lg border p-2.5 transition-colors hover:bg-accent/25"
                   >
                     <div className="flex items-start justify-between gap-1.5">
+                      {canManage ? (
+                        <Checkbox
+                          checked={selectedFileSet.has(item.id)}
+                          disabled={busy || batchBusy}
+                          aria-label={gt`Select ${{ name: item.name }}`}
+                          onCheckedChange={() => toggleFileSelected(item.id)}
+                        />
+                      ) : null}
                       <button
                         type="button"
                         disabled={!onOpenFile}
@@ -1382,6 +1540,16 @@ function BotLibraryPanel({
                     key={item.id}
                     className="flex items-center gap-1 pr-2 transition-colors hover:bg-accent/25"
                   >
+                    {canManage ? (
+                      <div className="pl-2.5">
+                        <Checkbox
+                          checked={selectedFileSet.has(item.id)}
+                          disabled={busy || batchBusy}
+                          aria-label={gt`Select ${{ name: item.name }}`}
+                          onCheckedChange={() => toggleFileSelected(item.id)}
+                        />
+                      </div>
+                    ) : null}
                     <button
                       type="button"
                       disabled={!onOpenFile}

@@ -3,7 +3,9 @@ import type {
   EnvironmentId,
   OpenBotEmailMessage,
   OpenBotEmailMessageRef,
+  OpenBotEmailRewrite,
   OpenBotEmailSecurity,
+  OpenBotEmailSuggestedReply,
   OpenBotEmailThreadSummary,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -12,6 +14,7 @@ import { useState } from "react";
 import { Pressable, Switch, TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -44,11 +47,15 @@ export function BotEmail({ environmentId }: { readonly environmentId: Environmen
 function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   const email = useAtomValue(serverEnvironment.openbotEmail({ environmentId, input: {} }));
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const canManage = useAtomValue(
     serverEnvironment.openbotEmailAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotEmailAction, { reportFailure: false });
 
+  const [subTab, setSubTab] = useState<"mail" | "templates" | "signatures" | "bots" | "account">(
+    "mail",
+  );
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [selectedFolder, setSelectedFolder] = useState<string>("INBOX");
   const [threads, setThreads] = useState<readonly OpenBotEmailThreadSummary[]>([]);
@@ -70,15 +77,36 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
   const [smtpSec, setSmtpSec] = useState<OpenBotEmailSecurity>("tls");
   const [detectHint, setDetectHint] = useState<string | null>(null);
 
-  // Compose state
+  // Compose & Drafts & AI Suggest state
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [replyTo, setReplyTo] = useState<OpenBotEmailMessageRef | null>(null);
+  const [activeDraftRef, setActiveDraftRef] = useState<OpenBotEmailMessageRef | null>(null);
+  const [suggestInstruction, setSuggestInstruction] = useState("");
+  const [suggestions, setSuggestions] = useState<readonly OpenBotEmailSuggestedReply[]>([]);
+
+  // Templates & Signatures & Account Edit state
+  const [tplName, setTplName] = useState("");
+  const [tplSubject, setTplSubject] = useState("");
+  const [tplText, setTplText] = useState("");
+  const [sigName, setSigName] = useState("");
+  const [sigText, setSigText] = useState("");
+  const [cardFullName, setCardFullName] = useState("");
+  const [cardJobTitle, setCardJobTitle] = useState("");
+  const [cardLines, setCardLines] = useState("");
+  const [editAccountName, setEditAccountName] = useState("");
+  const [editAccountCatchAll, setEditAccountCatchAll] = useState(false);
 
   const snapshot = AsyncResult.getOrElse(email, () => null);
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const accounts = snapshot?.overview.accounts ?? [];
+  const templates = snapshot?.templates.templates ?? [];
+  const signatures = snapshot?.templates.signatures ?? [];
+  const signatureCards = snapshot?.signatureCards ?? [];
+  const defaultSignatures = snapshot?.templates.defaults ?? [];
+  const agentSendModes = snapshot?.agentSendModes ?? {};
   const account =
     accounts.find((a) => a.id === selectedAccountId) ??
     accounts.find((a) => a.id === snapshot?.overview.defaultAccountId) ??
@@ -409,6 +437,8 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                     label={acc.address}
                     onPress={() => {
                       setSelectedAccountId(acc.id);
+                      setEditAccountName(acc.name);
+                      setEditAccountCatchAll(Boolean(acc.catchAll));
                       setThreads([]);
                       setSelectedThread(null);
                       setThreadMessages([]);
@@ -417,7 +447,425 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                 ))}
               </View>
 
-              {account ? (
+              <View className="flex-row flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: "mail", label: m(msg("Mail")) },
+                    { id: "templates", label: m(msg("Templates")) },
+                    { id: "signatures", label: m(msg("Signatures")) },
+                    { id: "bots", label: m(msg("Bot modes")) },
+                    { id: "account", label: m(msg("Account")) },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.id}
+                    size="compact"
+                    tone={subTab === item.id ? "primary" : "secondary"}
+                    label={item.label}
+                    onPress={() => {
+                      setSubTab(item.id);
+                      if (item.id === "account" && account) {
+                        setEditAccountName(account.name);
+                        setEditAccountCatchAll(Boolean(account.catchAll));
+                      }
+                    }}
+                  />
+                ))}
+              </View>
+
+              {subTab === "templates" ? (
+                <View className="gap-2">
+                  {templates.map((tpl) => (
+                    <View key={tpl.id} className="gap-1.5 rounded-lg border border-border/50 p-2.5">
+                      <Text className="text-xs font-semibold">{tpl.name}</Text>
+                      <Text className="text-xs opacity-75">{tpl.subject}</Text>
+                      <View className="flex-row gap-2">
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          label={m(msg("Use in compose"))}
+                          onPress={() => {
+                            setSubject(tpl.subject);
+                            setBody(tpl.text);
+                            setSubTab("mail");
+                          }}
+                        />
+                        {canManage ? (
+                          <Button
+                            size="compact"
+                            tone="danger"
+                            disabled={busy}
+                            label={m(msg("Delete"))}
+                            onPress={() => {
+                              setBusy(true);
+                              void runAction({
+                                environmentId,
+                                input: { _tag: "removeTemplate", id: tpl.id },
+                              }).then((res) => {
+                                setBusy(false);
+                                if (res._tag !== "Success") {
+                                  reportOpenBotFailure(m(msg("Email Center")), res);
+                                }
+                              });
+                            }}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  ))}
+                  {canManage ? (
+                    <View className="gap-1.5 rounded-lg border border-border/60 p-2.5">
+                      <Text className="text-xs font-semibold">{m(msg("New template"))}</Text>
+                      <TextInput
+                        value={tplName}
+                        onChangeText={setTplName}
+                        placeholder={m(msg("Template name"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <TextInput
+                        value={tplSubject}
+                        onChangeText={setTplSubject}
+                        placeholder={m(msg("Subject"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <TextInput
+                        value={tplText}
+                        onChangeText={setTplText}
+                        multiline
+                        placeholder={m(msg("Template body"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <Button
+                        size="compact"
+                        disabled={busy || !tplName.trim()}
+                        label={m(msg("Save template"))}
+                        onPress={() => {
+                          setBusy(true);
+                          void runAction({
+                            environmentId,
+                            input: {
+                              _tag: "saveTemplate",
+                              id: null,
+                              name: tplName.trim(),
+                              subject: tplSubject,
+                              text: tplText,
+                              design: "card",
+                              color: "#2563eb",
+                            },
+                          }).then((res) => {
+                            setBusy(false);
+                            if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("Email Center")), res);
+                            } else {
+                              setTplName("");
+                              setTplSubject("");
+                              setTplText("");
+                            }
+                          });
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              ) : subTab === "signatures" ? (
+                <View className="gap-2">
+                  {signatures.map((sig) => {
+                    const isDefault =
+                      account &&
+                      defaultSignatures.some(
+                        (d) => d.accountId === account.id && d.signatureId === sig.id,
+                      );
+                    const hasCard = signatureCards.some((c) => c.signatureId === sig.id);
+                    return (
+                      <View
+                        key={sig.id}
+                        className="gap-1.5 rounded-lg border border-border/50 p-2.5"
+                      >
+                        <Text className="text-xs font-semibold">
+                          {`${sig.name}${hasCard ? ` (${m(msg("Card"))})` : ""}${isDefault ? ` · ${m(msg("Default"))}` : ""}`}
+                        </Text>
+                        <Text className="text-xs opacity-75" numberOfLines={3}>
+                          {sig.text}
+                        </Text>
+                        {canManage ? (
+                          <View className="flex-row flex-wrap gap-1.5">
+                            {account ? (
+                              <Button
+                                size="compact"
+                                tone="secondary"
+                                disabled={busy}
+                                label={
+                                  isDefault ? m(msg("Clear default")) : m(msg("Set as default"))
+                                }
+                                onPress={() => {
+                                  setBusy(true);
+                                  void runAction({
+                                    environmentId,
+                                    input: {
+                                      _tag: "setDefaultSignature",
+                                      accountId: account.id,
+                                      signatureId: isDefault ? null : sig.id,
+                                    },
+                                  }).then((res) => {
+                                    setBusy(false);
+                                    if (res._tag !== "Success") {
+                                      reportOpenBotFailure(m(msg("Email Center")), res);
+                                    }
+                                  });
+                                }}
+                              />
+                            ) : null}
+                            <Button
+                              size="compact"
+                              tone="danger"
+                              disabled={busy}
+                              label={m(msg("Delete"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAction({
+                                  environmentId,
+                                  input: { _tag: "removeSignature", id: sig.id },
+                                }).then((res) => {
+                                  setBusy(false);
+                                  if (res._tag !== "Success") {
+                                    reportOpenBotFailure(m(msg("Email Center")), res);
+                                  }
+                                });
+                              }}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                  {canManage ? (
+                    <View className="gap-2 rounded-lg border border-border/60 p-2.5">
+                      <Text className="text-xs font-semibold">
+                        {m(msg("Add signature or card"))}
+                      </Text>
+                      <TextInput
+                        value={sigName}
+                        onChangeText={setSigName}
+                        placeholder={m(msg("Signature name"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <TextInput
+                        value={sigText}
+                        onChangeText={setSigText}
+                        multiline
+                        placeholder={m(msg("Plain text signature"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <Button
+                        size="compact"
+                        disabled={busy || !sigName.trim()}
+                        label={m(msg("Save text signature"))}
+                        onPress={() => {
+                          setBusy(true);
+                          void runAction({
+                            environmentId,
+                            input: {
+                              _tag: "saveSignature",
+                              id: null,
+                              name: sigName.trim(),
+                              text: sigText,
+                            },
+                          }).then((res) => {
+                            setBusy(false);
+                            if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("Email Center")), res);
+                            } else {
+                              setSigName("");
+                              setSigText("");
+                            }
+                          });
+                        }}
+                      />
+                      <TextInput
+                        value={cardFullName}
+                        onChangeText={setCardFullName}
+                        placeholder={m(msg("Signature card full name"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <TextInput
+                        value={cardJobTitle}
+                        onChangeText={setCardJobTitle}
+                        placeholder={m(msg("Job title"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <TextInput
+                        value={cardLines}
+                        onChangeText={setCardLines}
+                        placeholder={m(msg("Extra lines (comma-separated)"))}
+                        className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                      />
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        disabled={busy || !sigName.trim() || !cardFullName.trim()}
+                        label={m(msg("Save signature card"))}
+                        onPress={() => {
+                          setBusy(true);
+                          void runAction({
+                            environmentId,
+                            input: {
+                              _tag: "saveSignatureCard",
+                              id: null,
+                              name: sigName.trim(),
+                              card: {
+                                color: "#2563eb",
+                                logo: null,
+                                fullName: cardFullName.trim(),
+                                jobTitle: cardJobTitle.trim(),
+                                lines: cardLines
+                                  .split(",")
+                                  .map((item) => item.trim())
+                                  .filter(Boolean),
+                                links: [],
+                              },
+                            },
+                          }).then((res) => {
+                            setBusy(false);
+                            if (res._tag !== "Success") {
+                              reportOpenBotFailure(m(msg("Email Center")), res);
+                            } else {
+                              setSigName("");
+                              setCardFullName("");
+                              setCardJobTitle("");
+                              setCardLines("");
+                            }
+                          });
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              ) : subTab === "bots" ? (
+                <View className="gap-2">
+                  {bots.length === 0 ? (
+                    <Text className="text-xs opacity-60">{m(msg("No bots configured."))}</Text>
+                  ) : (
+                    bots.map((bot) => {
+                      const mode = agentSendModes[bot.id] ?? "ask";
+                      return (
+                        <View
+                          key={bot.id}
+                          className="flex-row items-center justify-between gap-2 rounded-lg border border-border/50 p-2.5"
+                        >
+                          <Text className="flex-1 text-xs font-medium">{bot.name}</Text>
+                          <View className="flex-row gap-1.5">
+                            <Button
+                              size="compact"
+                              tone={mode === "ask" ? "primary" : "secondary"}
+                              disabled={!canManage || busy}
+                              label={m(msg("Ask"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAction({
+                                  environmentId,
+                                  input: {
+                                    _tag: "setAgentSendMode",
+                                    agentId: bot.id,
+                                    mode: "ask",
+                                  },
+                                }).finally(() => setBusy(false));
+                              }}
+                            />
+                            <Button
+                              size="compact"
+                              tone={mode === "auto" ? "primary" : "secondary"}
+                              disabled={!canManage || busy}
+                              label={m(msg("Auto"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAction({
+                                  environmentId,
+                                  input: {
+                                    _tag: "setAgentSendMode",
+                                    agentId: bot.id,
+                                    mode: "auto",
+                                  },
+                                }).finally(() => setBusy(false));
+                              }}
+                            />
+                          </View>
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              ) : subTab === "account" && account ? (
+                <View className="gap-2 rounded-lg border border-border/60 p-2.5">
+                  <Text className="text-xs font-semibold">{account.address}</Text>
+                  <TextInput
+                    value={editAccountName}
+                    onChangeText={setEditAccountName}
+                    placeholder={m(msg("Display name"))}
+                    className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                  />
+                  <View className="flex-row items-center justify-between">
+                    <Text className="text-xs">{m(msg("Catch-all mailbox"))}</Text>
+                    <Switch
+                      value={editAccountCatchAll}
+                      disabled={!canManage || busy}
+                      onValueChange={setEditAccountCatchAll}
+                    />
+                  </View>
+                  <View className="flex-row gap-2">
+                    <Button
+                      size="compact"
+                      disabled={!canManage || busy}
+                      label={m(msg("Save account"))}
+                      onPress={() => {
+                        setBusy(true);
+                        void runAction({
+                          environmentId,
+                          input: {
+                            _tag: "updateAccount",
+                            accountId: account.id,
+                            name: editAccountName.trim(),
+                            catchAll: editAccountCatchAll,
+                          },
+                        }).then((res) => {
+                          setBusy(false);
+                          if (res._tag !== "Success") {
+                            reportOpenBotFailure(m(msg("Email Center")), res);
+                          }
+                        });
+                      }}
+                    />
+                    <Button
+                      size="compact"
+                      tone="danger"
+                      disabled={!canManage || busy}
+                      label={m(msg("Remove account"))}
+                      onPress={() => {
+                        Dialog.confirm({
+                          title: m(msg("Remove mailbox?")),
+                          message: account.address,
+                          confirmText: m(msg("Remove")),
+                          destructive: true,
+                          onConfirm: () => {
+                            setBusy(true);
+                            void runAction({
+                              environmentId,
+                              input: { _tag: "removeAccount", accountId: account.id },
+                            }).then((res) => {
+                              setBusy(false);
+                              if (res._tag !== "Success") {
+                                reportOpenBotFailure(m(msg("Email Center")), res);
+                              } else {
+                                setSelectedAccountId("");
+                                setSubTab("mail");
+                              }
+                            });
+                          },
+                        });
+                      }}
+                    />
+                  </View>
+                </View>
+              ) : account ? (
                 selectedThread ? (
                   /* Email Detail / Reading View */
                   <View className="gap-2.5 rounded-lg border border-border/60 p-3">
@@ -619,7 +1067,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                           multiline
                           className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                         />
-                        <View className="flex-row gap-2">
+                        <View className="flex-row flex-wrap gap-2">
                           <Button
                             size="compact"
                             tone="secondary"
@@ -640,6 +1088,108 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                               });
                             }}
                           />
+                          {(["improve", "shorter", "friendlier", "formal"] as const).map((tone) => (
+                            <Button
+                              key={tone}
+                              size="compact"
+                              tone="secondary"
+                              disabled={busy}
+                              label={
+                                tone === "improve"
+                                  ? m(msg("Suggest"))
+                                  : tone === "shorter"
+                                    ? m(msg("Shorter"))
+                                    : tone === "friendlier"
+                                      ? m(msg("Friendlier"))
+                                      : m(msg("Formal"))
+                              }
+                              onPress={() => {
+                                setBusy(true);
+                                const rewrite: OpenBotEmailRewrite = tone;
+                                void runAction({
+                                  environmentId,
+                                  input: {
+                                    _tag: "suggest",
+                                    accountId: account.id,
+                                    refs: replyTo ? [replyTo] : [],
+                                    from: account.address,
+                                    instruction: suggestInstruction.trim(),
+                                    draft: body,
+                                    rewrite,
+                                  },
+                                }).then((res) => {
+                                  setBusy(false);
+                                  if (res._tag === "Success" && res.value._tag === "suggested") {
+                                    setSuggestions(res.value.replies);
+                                  } else if (res._tag !== "Success") {
+                                    reportOpenBotFailure(m(msg("Email Center")), res);
+                                  }
+                                });
+                              }}
+                            />
+                          ))}
+                          <Button
+                            size="compact"
+                            tone="secondary"
+                            disabled={busy || (!subject.trim() && !body.trim())}
+                            label={m(msg("Save draft"))}
+                            onPress={() => {
+                              setBusy(true);
+                              void runAction({
+                                environmentId,
+                                input: {
+                                  _tag: "saveDraft",
+                                  accountId: account.id,
+                                  from: account.address,
+                                  to: to
+                                    .split(/[,;\s]+/u)
+                                    .map((s) => s.trim())
+                                    .filter(Boolean),
+                                  cc: cc
+                                    .split(/[,;\s]+/u)
+                                    .map((s) => s.trim())
+                                    .filter(Boolean),
+                                  subject,
+                                  text: body,
+                                  replyTo,
+                                  replaces: activeDraftRef,
+                                },
+                              }).then((res) => {
+                                setBusy(false);
+                                if (res._tag === "Success" && res.value._tag === "draft") {
+                                  setActiveDraftRef(res.value.ref ?? null);
+                                } else if (res._tag !== "Success") {
+                                  reportOpenBotFailure(m(msg("Email Center")), res);
+                                }
+                              });
+                            }}
+                          />
+                          {activeDraftRef ? (
+                            <Button
+                              size="compact"
+                              tone="danger"
+                              disabled={busy}
+                              label={m(msg("Delete draft"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAction({
+                                  environmentId,
+                                  input: {
+                                    _tag: "deleteDraft",
+                                    accountId: account.id,
+                                    ref: activeDraftRef,
+                                  },
+                                }).then((res) => {
+                                  setBusy(false);
+                                  if (res._tag !== "Success") {
+                                    reportOpenBotFailure(m(msg("Email Center")), res);
+                                  } else {
+                                    setActiveDraftRef(null);
+                                  }
+                                });
+                              }}
+                            />
+                          ) : null}
                           <Button
                             size="compact"
                             label={m(msg("Send email"))}
@@ -663,6 +1213,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                                   subject,
                                   text: body,
                                   replyTo,
+                                  ...(activeDraftRef ? { draft: activeDraftRef } : {}),
                                 },
                               }).then((res) => {
                                 setBusy(false);
@@ -674,11 +1225,35 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                                   setSubject("");
                                   setBody("");
                                   setReplyTo(null);
+                                  setActiveDraftRef(null);
+                                  setSuggestions([]);
                                 }
                               });
                             }}
                           />
                         </View>
+                        <TextInput
+                          value={suggestInstruction}
+                          onChangeText={setSuggestInstruction}
+                          placeholder={m(msg("AI suggestion instruction (optional)"))}
+                          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                        />
+                        {suggestions.length > 0 ? (
+                          <View className="gap-1.5">
+                            {suggestions.map((item) => (
+                              <Pressable
+                                key={item.label}
+                                onPress={() => setBody(item.text)}
+                                className="rounded-lg border border-border/60 p-2"
+                              >
+                                <Text className="text-xs font-semibold">{item.label}</Text>
+                                <Text className="text-xs opacity-75" numberOfLines={2}>
+                                  {item.text}
+                                </Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                        ) : null}
                       </View>
                     ) : null}
                   </View>

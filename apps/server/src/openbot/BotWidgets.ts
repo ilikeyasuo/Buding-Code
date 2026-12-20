@@ -1,3 +1,4 @@
+import * as NodeZlib from "node:zlib";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import { dashboardCommandEnvironment } from "@t3tools/openbot-vendor";
 import {
@@ -36,45 +37,124 @@ import type {
 export type CustomWidgetToolResponse = Effect.Success<ReturnType<typeof runCustomWidgetTool>>;
 export type BotWidgetPreviewCapture = NonNullable<CustomWidgetToolContext["capture"]>;
 
-const PREVIEW_BG: Readonly<Record<"light" | "dark", string>> = {
-  light: "#E5E5EA",
-  dark: "#000000",
+const crc32Table = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+const pngCrc32 = (data: Uint8Array): number => {
+  let c = 0xffffffff;
+  for (let i = 0; i < data.length; i += 1) {
+    c = (crc32Table[(c ^ (data[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
 };
 
-const extractHtmlBodyAndStyles = (
+const pngChunk = (type: string, payload: Uint8Array): Buffer => {
+  const typeBytes = Buffer.from(type, "ascii");
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(payload.length, 0);
+  const crcInput = Buffer.concat([typeBytes, payload]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(crcInput), 0);
+  return Buffer.concat([len, typeBytes, payload, crc]);
+};
+
+const renderStructuredFallbackPng = (
   html: string,
-): { readonly styles: string; readonly body: string } => {
-  const styles: string[] = [];
-  for (const match of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/giu)) {
-    if (match[1]) styles.push(match[1]);
+  width: number,
+  height: number,
+  appearance: "light" | "dark",
+): string => {
+  const isDark = appearance === "dark";
+  const canvasBg = isDark ? [18, 18, 22] : [245, 246, 250];
+  const cardBg = isDark ? [30, 31, 38] : [255, 255, 255];
+  const border = isDark ? [56, 58, 68] : [214, 218, 226];
+  const hexMatch = html.match(/#([0-9a-f]{6})/iu);
+  const accent = hexMatch
+    ? [
+        Number.parseInt(hexMatch[1]!.slice(0, 2), 16),
+        Number.parseInt(hexMatch[1]!.slice(2, 4), 16),
+        Number.parseInt(hexMatch[1]!.slice(4, 6), 16),
+      ]
+    : isDark
+      ? [96, 165, 250]
+      : [37, 99, 235];
+  const textTone = isDark ? [226, 232, 240] : [30, 41, 59];
+  const mutedTone = isDark ? [148, 163, 184] : [100, 116, 139];
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  const pad = Math.max(8, Math.round(width * 0.05));
+  const cardRight = width - pad;
+  const cardBottom = height - pad;
+  const headerBottom = pad + Math.max(14, Math.round(height * 0.14));
+  const bar1Top = headerBottom + 12;
+  const bar1Bottom = bar1Top + 10;
+  const bar2Top = bar1Bottom + 8;
+  const bar2Bottom = bar2Top + 8;
+  const bar3Top = bar2Bottom + 10;
+  const bar3Bottom = Math.min(cardBottom - 10, bar3Top + Math.max(16, Math.round(height * 0.2)));
+  const strippedLen = html
+    .replace(/<[^>]+>/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim().length;
+  const bar1Width = Math.max(32, Math.min(cardRight - pad - 24, 48 + (strippedLen % 120)));
+  const bar2Width = Math.max(24, Math.round(bar1Width * 0.68));
+
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (width * 3 + 1);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x += 1) {
+      let pixel = canvasBg;
+      const inCard = x >= pad && x < cardRight && y >= pad && y < cardBottom;
+      if (inCard) {
+        const onCardBorder = x === pad || x === cardRight - 1 || y === pad || y === cardBottom - 1;
+        if (onCardBorder) {
+          pixel = border;
+        } else if (y < headerBottom) {
+          pixel = accent;
+        } else if (y >= bar1Top && y < bar1Bottom && x >= pad + 12 && x < pad + 12 + bar1Width) {
+          pixel = textTone;
+        } else if (y >= bar2Top && y < bar2Bottom && x >= pad + 12 && x < pad + 12 + bar2Width) {
+          pixel = mutedTone;
+        } else if (y >= bar3Top && y < bar3Bottom && x >= pad + 12 && x < cardRight - 12) {
+          pixel = (x - pad) % 16 < 10 ? accent : border;
+        } else {
+          pixel = cardBg;
+        }
+      }
+      const offset = rowStart + 1 + x * 3;
+      raw[offset] = pixel[0] ?? 255;
+      raw[offset + 1] = pixel[1] ?? 255;
+      raw[offset + 2] = pixel[2] ?? 255;
+    }
   }
-  const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/iu.exec(html);
-  const rawBody = bodyMatch?.[1] ?? html;
-  // Close common HTML void elements so embedded XHTML inside SVG foreignObject stays well-formed XML.
-  const xhtmlBody = rawBody
-    .replace(/<(img|br|hr|input|meta|link)(\b[^>]*?)(?<!\/)>/giu, "<$1$2 />")
-    .replace(/&(?!(?:[a-zA-Z]+|#\d+|#x[\da-fA-F]+);)/gu, "&amp;");
-  return { styles: styles.join("\n"), body: xhtmlBody };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const png = Buffer.concat([
+    signature,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", NodeZlib.deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+  return `data:image/png;base64,${png.toString("base64")}`;
 };
 
 const captureWidgetPreviewSvg: BotWidgetPreviewCapture = (html, width, appearance) =>
   Effect.sync(() => {
-    const safeWidth = Math.max(120, Math.min(2048, Math.round(width)));
-    const safeHeight = Math.round(safeWidth * 1.15);
-    const { styles, body } = extractHtmlBodyAndStyles(html);
-    const safeCss = styles.replaceAll("]]>", "]]&gt;");
-    const svg = [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${safeWidth}" height="${safeHeight}" viewBox="0 0 ${safeWidth} ${safeHeight}">`,
-      `<rect width="100%" height="100%" fill="${PREVIEW_BG[appearance]}" />`,
-      `<foreignObject x="0" y="0" width="${safeWidth}" height="${safeHeight}">`,
-      `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${safeWidth}px;height:${safeHeight}px;overflow:hidden;background:${PREVIEW_BG[appearance]};">`,
-      ...(safeCss ? [`<style><![CDATA[${safeCss}]]></style>`] : []),
-      body,
-      "</div>",
-      "</foreignObject>",
-      "</svg>",
-    ].join("");
-    return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
+    const safeWidth = Math.max(64, Math.min(320, Math.round(width / 2)));
+    const safeHeight = Math.max(64, Math.min(360, Math.round(safeWidth * 1.15)));
+    return renderStructuredFallbackPng(html, safeWidth, safeHeight, appearance);
   });
 
 export interface BotWidgetsOptions {
@@ -406,8 +486,23 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
     bindCapture: (capture: CustomWidgetToolContext["capture"]) => {
       boundCapture = capture;
     },
+    bindHtmlPreviewCapture: (
+      preview: (input: {
+        readonly html: string;
+        readonly width: number;
+        readonly appearance: "light" | "dark";
+        readonly localImages: false;
+      }) => Effect.Effect<{ readonly png: string }, { readonly message: string }>,
+    ) => {
+      boundCapture = (html, width, appearance) =>
+        preview({ html, width, appearance, localImages: false }).pipe(
+          Effect.map((shot) => `data:image/png;base64,${shot.png}`),
+          Effect.catch(() => captureWidgetPreviewSvg(html, width, appearance)),
+        );
+    },
     removeAgent,
     reconcileAgents,
+    canRefresh: canRefreshAgent,
     permissionsChanged: () => syncRefresher?.(),
     close,
   };

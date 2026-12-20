@@ -138,11 +138,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotDashboardPagesAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotWidgetsAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotAgentExtrasAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotAskUiAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotAgentTaskAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotMcpAccessAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotClientComputerAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineResultsAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotLibraryAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotAdminPoliciesAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotBrowserProfilesAction]: AuthAccessWriteScope,
   [WS_METHODS.remoteDesktopAction]: AuthAccessWriteScope,
   [WS_METHODS.deviceManagementAction]: AuthAccessWriteScope,
   [WS_METHODS.agentSkillsAction]: AuthAccessWriteScope,
@@ -234,6 +237,8 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotLibraryAction ||
     method == WS_METHODS.openbotAdminPolicies ||
     method == WS_METHODS.openbotAdminPoliciesAction ||
+    method == WS_METHODS.openbotBrowserProfiles ||
+    method == WS_METHODS.openbotBrowserProfilesAction ||
     method == WS_METHODS.openbotWebhooks ||
     method == WS_METHODS.openbotWebhookChange ||
     method == WS_METHODS.openbotRoutineAutomation ||

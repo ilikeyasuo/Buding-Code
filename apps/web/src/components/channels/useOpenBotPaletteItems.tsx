@@ -14,9 +14,12 @@ import {
   KeyRoundIcon,
   LayoutDashboardIcon,
   Link2Icon,
+  ListTodoIcon,
   MailIcon,
   MonitorIcon,
   PlugIcon,
+  ScanIcon,
+  SearchIcon,
   ServerIcon,
   StoreIcon,
   Table2Icon,
@@ -33,6 +36,7 @@ import {
   ITEM_ICON_CLASS,
 } from "../CommandPalette.logic";
 import { openBotDashboard } from "../sidebar/BotDashboard";
+import { openScreenAsk } from "../desktop/bots/screenAskStore";
 import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { channelItemKey, useBotsSidebarStore } from "../sidebar/botsSidebarStore";
@@ -178,6 +182,66 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
       icon: <FileTextIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openBotDashboard("pages");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:conversation-search",
+      searchTerms: [
+        "search",
+        "find",
+        "messages",
+        "conversations",
+        "channels",
+        "dm",
+        "bots",
+        "tasks",
+        "openbot",
+        "code",
+      ],
+      title: gt`Search all bot and channel conversations`,
+      description: gt`Search messages across channels, bot DMs, and task threads.`,
+      icon: <SearchIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("search");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:tasks",
+      searchTerms: [
+        "tasks",
+        "bot tasks",
+        "channel tasks",
+        "dispatch",
+        "triage",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Tasks`,
+      description: gt`Dispatch tasks and triage live work across all bots and channels.`,
+      icon: <ListTodoIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("tasks");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:screen-ask",
+      searchTerms: [
+        "screen ask",
+        "screenshot",
+        "capture screen",
+        "ask screen",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Screen Ask`,
+      icon: <ScanIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openScreenAsk();
       },
     },
     {

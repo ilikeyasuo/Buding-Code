@@ -74,8 +74,11 @@ export class McpAccess {
     this.options = options;
     const origin = options.publicOrigin;
     if (origin)
-      this.remote = OpenBotMcpRemote.configure(origin, (grant, current) =>
-        this.writes.withPermit(Effect.suspend(() => (current() ? this.#exchange(grant) : Effect.fail(invalid())))),
+      this.remote = OpenBotMcpRemote.configure(
+        origin,
+        (grant, current) =>
+          this.writes.withPermit(Effect.suspend(() => (current() ? this.#exchange(grant) : Effect.fail(invalid())))),
+        options.publicPathPrefix ?? "",
       );
   }
 
@@ -345,9 +348,17 @@ export class McpAccess {
             }).pipe(Effect.ignore),
           ),
         );
-        state.config = JSON.stringify({ url: `${remote.origin}/mcp`, clientId: grant.name, code }, null, 2);
+        state.config = JSON.stringify(
+          { url: `${remote.origin}${remote.mountPrefix}/mcp`, clientId: grant.name, code },
+          null,
+          2,
+        );
       } else {
-        state.connection = { url: `${grant.remoteOrigin ?? `http://127.0.0.1:${port}`}/mcp`, apiKey: token };
+        const remotePrefix = grant.remoteOrigin ? (this.remote?.mountPrefix ?? "") : "";
+        state.connection = {
+          url: `${grant.remoteOrigin ? `${grant.remoteOrigin}${remotePrefix}` : `http://127.0.0.1:${port}`}/mcp`,
+          apiKey: token,
+        };
       }
       if (!redirectUri && !remoteKey) {
         const cli = this.options.cli ?? resolve("resources/cli/openbot-mcp.mjs");

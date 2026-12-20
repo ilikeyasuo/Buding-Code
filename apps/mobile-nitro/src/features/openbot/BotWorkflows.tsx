@@ -574,7 +574,7 @@ function WorkflowDetail(
   const detail = useAtomValue(serverEnvironment.openbotWorkflowDetail({ environmentId, input }));
   const runs = useAtomValue(serverEnvironment.openbotWorkflowRuns({ environmentId, input }));
   const [editing, edit] = useState(props.mode == "edit");
-  const [pane, setPane] = useState<"flow" | "list" | "runs" | "queue" | "versions">(
+  const [pane, setPane] = useState<"flow" | "list" | "builder" | "runs" | "queue" | "versions">(
     props.mode == "runs" ? "runs" : "flow",
   );
   const info = AsyncResult.getOrElse(detail, () => null);
@@ -614,6 +614,7 @@ function WorkflowDetail(
   const concurrencyMode: OpenBotWorkflowConcurrencyMode = summary.concurrency?.mode ?? "skip";
   const concurrencyLimit = summary.concurrency?.limit ?? 2;
   const graph = workflowGraph(info.graph);
+  const collaboratorCount = info.spots ? Object.keys(info.spots).length : 0;
   return (
     <>
       <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
@@ -707,11 +708,15 @@ function WorkflowDetail(
           ) : null}
         </Path>
       ) : null}
+      {collaboratorCount > 0 ? (
+        <Caption>{`${m(msg("Active viewers on canvas"))}: ${collaboratorCount}`}</Caption>
+      ) : null}
       <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
         {(
           [
             ["flow", m(msg("Flow"))],
             ["list", m(msg("List"))],
+            ...(editable ? ([["builder", m(msg("AI Builder"))]] as const) : []),
             ["runs", m(msg("Runs"))],
             ["queue", queuedCount > 0 ? `${m(msg("Queue"))} (${queuedCount})` : m(msg("Queue"))],
             ["versions", m(msg("Versions"))],
@@ -726,7 +731,9 @@ function WorkflowDetail(
           />
         ))}
       </View>
-      {pane == "versions" ? (
+      {pane == "builder" ? (
+        <WorkflowAiBuilder {...props} workflowId={workflowId} />
+      ) : pane == "versions" ? (
         <Versions {...props} detail={info} />
       ) : pane == "queue" ? (
         <WaitingQueue {...props} workflowId={workflowId} live={live} />
@@ -996,6 +1003,125 @@ function WaitingQueue({
   );
 }
 
+function WorkflowAiBuilder({
+  workflowId,
+  bots,
+  act,
+  busy,
+  allowed,
+}: Session & { workflowId: string }) {
+  const m = useMessages();
+  const [selectedBotId, setSelectedBotId] = useState<string>(bots[0]?.id ?? "");
+  const [prompt, setPrompt] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [messages, setMessages] = useState<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly appliedRevision: number | null;
+    }>
+  >([]);
+
+  const applyState = (result: Awaited<ReturnType<typeof act>>) => {
+    if (result?._tag == "builderState") {
+      setLoaded(true);
+      setMessages(result.messages);
+      setError(result.error);
+    }
+  };
+
+  const openBuilder = async () => {
+    const res = await act({ _tag: "builderOpen", workflowId });
+    applyState(res);
+  };
+
+  const sendBuilder = async () => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    setPrompt("");
+    const res = await act({
+      _tag: "builderSend",
+      workflowId,
+      text: trimmed,
+      ...(selectedBotId ? { agentId: selectedBotId } : {}),
+    });
+    applyState(res);
+  };
+
+  const resetBuilder = async () => {
+    const res = await act({ _tag: "builderReset", workflowId });
+    applyState(res);
+  };
+
+  return (
+    <Path flow>
+      <Caption tone="title">{m(msg("AI Workflow Builder"))}</Caption>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        <Button
+          compact
+          tone="secondary"
+          disabled={busy}
+          label={loaded ? m(msg("Refresh conversation")) : m(msg("Load conversation"))}
+          onPress={() => void openBuilder()}
+        />
+        {allowed && messages.length > 0 ? (
+          <Button
+            compact
+            tone="secondary"
+            disabled={busy}
+            label={m(msg("Reset"))}
+            onPress={() => void resetBuilder()}
+          />
+        ) : null}
+      </View>
+      {bots.length > 0 ? (
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {bots.map((bot) => (
+            <Button
+              key={bot.id}
+              compact
+              tone={selectedBotId === bot.id ? "primary" : "secondary"}
+              label={bot.name}
+              onPress={() => setSelectedBotId(bot.id)}
+            />
+          ))}
+        </View>
+      ) : null}
+      {error ? <Caption tone="danger">{error}</Caption> : null}
+      {messages.map((entry) => (
+        <View key={entry.id} layout={{ gap: 4, paddingVertical: 4 }}>
+          <Caption tone="title">
+            {entry.role === "user" ? m(msg("You")) : m(msg("AI Builder"))}
+          </Caption>
+          <Caption tone="body">{entry.text}</Caption>
+          {entry.appliedRevision !== null ? (
+            <Caption>{`${m(msg("Applied revision"))} #${entry.appliedRevision}`}</Caption>
+          ) : null}
+        </View>
+      ))}
+      {allowed ? (
+        <View layout={{ gap: 8 }}>
+          <Field
+            label={m(msg("Describe workflow changes"))}
+            value={prompt}
+            change={setPrompt}
+            multi
+          />
+          <Button
+            compact
+            tone="primary"
+            disabled={busy || !prompt.trim()}
+            label={m(msg("Send to AI Builder"))}
+            onPress={() => void sendBuilder()}
+          />
+        </View>
+      ) : null}
+    </Path>
+  );
+}
+
 function Trigger({
   trigger,
   workflowId,
@@ -1006,9 +1132,31 @@ function Trigger({
   const m = useMessages();
   const locale = useLocale();
   const [secret, show] = useState<string | null>(null);
+  const [githubEvents, setGithubEvents] = useState<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly event: string;
+      readonly repo: string;
+      readonly summary: string;
+      readonly receivedAt: string;
+    }>
+  >([]);
   const rotate = async () => {
     const result = await act({ _tag: "rotate", workflowId, nodeId: trigger.nodeId });
     if (result?._tag == "rotated") show(result.secret);
+  };
+  const loadGithubHistory = async () => {
+    const result = await act({ _tag: "githubHistory", workflowId, limit: 10 });
+    if (result?._tag == "githubHistory") setGithubEvents(result.events);
+  };
+  const replayGithubEvent = async () => {
+    await act({
+      _tag: "githubRunLastEvent",
+      workflowId,
+      nodeId: trigger.nodeId,
+      requestId: uuid(),
+    });
+    await loadGithubHistory();
   };
   return (
     <Path flow>
@@ -1026,6 +1174,33 @@ function Trigger({
           label={m(msg("Copy webhook URL"))}
           onPress={() => void copyText(trigger.webhookUrl!)}
         />
+      ) : null}
+      {trigger.type == "github" ? (
+        <View layout={{ gap: 8 }}>
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            <Button
+              compact
+              tone="secondary"
+              disabled={busy}
+              label={m(msg("GitHub history"))}
+              onPress={() => void loadGithubHistory()}
+            />
+            {allowed ? (
+              <Button
+                compact
+                tone="primary"
+                disabled={busy}
+                label={m(msg("Replay last event"))}
+                onPress={() => void replayGithubEvent()}
+              />
+            ) : null}
+          </View>
+          {githubEvents.map((ev) => (
+            <Caption key={ev.id}>
+              {`${ev.repo} · ${ev.event}: ${ev.summary} (${new Date(ev.receivedAt).toLocaleString(locale)})`}
+            </Caption>
+          ))}
+        </View>
       ) : null}
       {trigger.type == "webhook" && allowed ? (
         secret ? (
@@ -1528,6 +1703,84 @@ function Editor(
   );
 }
 
+function GitHubTriggerPicker({
+  node,
+  act,
+  busy,
+  update,
+}: {
+  node: WorkflowNode;
+  act: WorkflowCommand;
+  busy: boolean;
+  update: (next: WorkflowNode) => void;
+}) {
+  const m = useMessages();
+  const [repos, setRepos] = useState<
+    ReadonlyArray<{ readonly fullName: string; readonly canWrite: boolean }>
+  >([]);
+  const [labels, setLabels] = useState<readonly string[]>([]);
+  const [assignees, setAssignees] = useState<readonly string[]>([]);
+  const activeRepo = typeof node.fields.repo === "string" ? node.fields.repo.trim() : "";
+
+  const loadCatalog = async () => {
+    const res = await act({ _tag: "githubCatalog" });
+    if (res?._tag == "githubCatalog") {
+      setRepos(res.repositories);
+    }
+  };
+
+  const loadOptions = async () => {
+    if (!activeRepo) return;
+    const res = await act({ _tag: "githubOptions", repo: activeRepo });
+    if (res?._tag == "githubOptions") {
+      setLabels(res.labels);
+      setAssignees(res.assignees);
+    }
+  };
+
+  return (
+    <View layout={{ gap: 8, paddingVertical: 4 }}>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        <Button
+          compact
+          tone="secondary"
+          disabled={busy}
+          label={m(msg("Load GitHub repos"))}
+          onPress={() => void loadCatalog()}
+        />
+        {activeRepo ? (
+          <Button
+            compact
+            tone="secondary"
+            disabled={busy}
+            label={m(msg("Load labels & assignees"))}
+            onPress={() => void loadOptions()}
+          />
+        ) : null}
+      </View>
+      {repos.length > 0 ? (
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {repos.slice(0, 12).map((repo) => (
+            <Button
+              key={repo.fullName}
+              compact
+              tone={activeRepo === repo.fullName ? "primary" : "secondary"}
+              label={repo.fullName}
+              onPress={() => update(setWorkflowField(node, "repo", repo.fullName))}
+            />
+          ))}
+        </View>
+      ) : null}
+      {labels.length > 0 ? (
+        <Caption>{`${m(msg("Labels"))}: ${labels.slice(0, 12).join(", ")}`}</Caption>
+      ) : null}
+      {assignees.length > 0 ? (
+        <Caption>{`${m(msg("Assignees"))}: ${assignees.slice(0, 12).join(", ")}`}</Caption>
+      ) : null}
+    </View>
+  );
+}
+
 function NodeEditor(
   props: Session & {
     selection: EditedNode;
@@ -1608,6 +1861,9 @@ function NodeEditor(
   return (
     <>
       <Caption tone="title">{workflowStepName(node, m)}</Caption>
+      {node.kind == "trigger" && node.fields.trigger == "github" ? (
+        <GitHubTriggerPicker node={node} act={act} busy={busy} update={update} />
+      ) : null}
       {node.kind == "llm" || node.kind == "condition" || node.kind == "image" ? (
         <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           <Button

@@ -10,7 +10,7 @@ import {
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { channelTaskInlineInstruction } from "@t3tools/shared/openbotChannelPresentation";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
@@ -31,6 +31,7 @@ import { SecretRequestCard } from "../threads/SecretRequestCard";
 
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "./BotEmailConfirmCard";
+import { BotAskUiCard } from "./BotAskUiCard";
 import { BotVaultApprovalCard } from "./BotVaultApprovalCard";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
@@ -79,6 +80,12 @@ export function OpenBotChannelRequests(props: {
         />
       ) : null}
       <BrowserTakeoverCard target={{ environmentId, threads, members: props.members }} />
+      <BotAskUiCard
+        environmentId={environmentId}
+        channelId={channelId ?? null}
+        threadIds={threads.map((thread) => thread.threadId)}
+        agentIds={props.members.map((bot) => bot.id)}
+      />
       <BotVaultApprovalCard environmentId={environmentId} />
       <BotEmailConfirmCard environmentId={environmentId} />
       {request && member ? (
@@ -210,11 +217,16 @@ function RetryingTaskCardsList({
                 <Text className="text-xs text-foreground-muted">{m(msg("Channel lead"))}</Text>
               ) : null}
             </View>
-            {task.instruction ? (
-              <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-                {expandChatTagReferences(task.instruction)}
-              </Text>
-            ) : null}
+            {(() => {
+              const instructionText = task.instruction
+                ? channelTaskInlineInstruction(task.instruction, task.ownerAgentId, ownerName)
+                : "";
+              return instructionText ? (
+                <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                  {instructionText}
+                </Text>
+              ) : null;
+            })()}
             {task.error ? (
               <Text className="text-xs text-foreground-muted" numberOfLines={2}>
                 {task.error}

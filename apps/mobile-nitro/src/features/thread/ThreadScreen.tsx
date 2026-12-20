@@ -149,6 +149,7 @@ import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
 import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard.tsx";
+import { BotAskUiCard } from "../openbot/BotAskUiCard.tsx";
 import { BotVaultApprovalCard } from "../openbot/BotVaultApprovalCard.tsx";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
@@ -1783,6 +1784,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           />
         ) : null}
         <BrowserTakeoverCard target={threadRef} />
+        <BotAskUiCard environmentId={threadRef.environmentId} threadId={threadRef.threadId} />
         <BotVaultApprovalCard environmentId={threadRef.environmentId} />
         <BotEmailConfirmCard environmentId={threadRef.environmentId} />
         <ChildThreadApprovals threadRef={threadRef} />
@@ -1957,6 +1959,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               >
                 <ThreadHandoffCard thread={shell} />
                 <BrowserTakeoverCard target={threadRef} />
+                <BotAskUiCard
+                  environmentId={threadRef.environmentId}
+                  threadId={threadRef.threadId}
+                />
                 <BotVaultApprovalCard environmentId={threadRef.environmentId} />
                 <BotEmailConfirmCard environmentId={threadRef.environmentId} />
                 <ChildThreadApprovals threadRef={threadRef} />

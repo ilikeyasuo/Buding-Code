@@ -54,6 +54,9 @@ export interface FinishedRoutineRun {
   readonly agentId: string;
   readonly routineName: string;
   readonly answer: string | null;
+  readonly turnId?: string | null;
+  readonly quiet?: boolean;
+  readonly status?: "completed" | "failed" | "cancelled" | "interrupted";
   readonly endedAt?: string;
 }
 
@@ -175,6 +178,19 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
   options: BotRoutineResultsOptions,
 ) {
   const db = database.connection;
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_routine_result_answers (
+    run_id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    turn_id TEXT,
+    routine_id TEXT NOT NULL,
+    routine_name TEXT NOT NULL,
+    answer TEXT,
+    quiet INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'completed',
+    ended_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS t3_routine_result_answers_turn
+    ON t3_routine_result_answers(agent_id, turn_id);`);
   const lock = yield* Semaphore.make(1);
   const nowMs = () => (options.now ?? (() => DateTime.toEpochMillis(DateTime.nowUnsafe())))();
   let sweeping = false;
@@ -325,6 +341,26 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
   const runsWithoutDelivery = (sinceIso: string): PendingRunRow[] => {
     const hasDestination = db.prepare("SELECT 1 FROM routine_result_destinations LIMIT 1").get();
     if (!hasDestination) return [];
+    const hasMailboxTable = Boolean(
+      db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 't3_mailbox_deliveries'",
+        )
+        .get(),
+    );
+    const completedDeliveryClause = hasMailboxTable
+      ? `(EXISTS (
+          SELECT 1 FROM t3_mailbox_deliveries AS queued
+           WHERE queued.delivery_id = run.delivery_id
+             AND json_extract(queued.delivery_json, '$.context.delivery.status') = 'completed'
+        ) OR EXISTS (
+          SELECT 1 FROM projection_deliveries AS legacy
+           WHERE legacy.delivery_id = run.delivery_id AND legacy.status = 'completed'
+        ))`
+      : `EXISTS (
+          SELECT 1 FROM projection_deliveries AS legacy
+           WHERE legacy.delivery_id = run.delivery_id AND legacy.status = 'completed'
+        )`;
     return asSqlRows(
       db
         .prepare(
@@ -334,10 +370,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
              JOIN routine_result_destinations AS destination ON destination.routine_id = run.routine_id
             WHERE run.status IN ('succeeded', 'failed')
               AND (run.status = 'succeeded'
-                OR (run.status = 'failed' AND EXISTS (
-                  SELECT 1 FROM projection_deliveries AS queued
-                   WHERE queued.delivery_id = run.delivery_id AND queued.status = 'completed'
-                )))
+                OR (run.status = 'failed' AND ${completedDeliveryClause}))
               AND run.updated_at >= ?
               AND run.updated_at >= destination.updated_at
               AND NOT EXISTS (
@@ -440,22 +473,91 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     return agents;
   };
 
+  const isQuietRun = (run: FinishedRoutineRun): boolean =>
+    run.quiet === true ||
+    run.status === "failed" ||
+    run.status === "cancelled" ||
+    run.status === "interrupted" ||
+    run.answer === null ||
+    isRoutineResultNoUpdate(run.answer);
+
+  const persistAnswerSummary = (run: FinishedRoutineRun, isoNow: string): void => {
+    const quiet = isQuietRun(run);
+    db.prepare(
+      `INSERT OR REPLACE INTO t3_routine_result_answers
+         (run_id, agent_id, turn_id, routine_id, routine_name, answer, quiet, status, ended_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      run.runId,
+      run.agentId,
+      run.turnId ?? null,
+      run.routineId,
+      run.routineName,
+      quiet ? null : run.answer,
+      quiet ? 1 : 0,
+      run.status ?? "completed",
+      isoNow,
+    );
+  };
+
+  const readPersistedAnswer = (
+    runId: string,
+    agentId: string,
+    turnIds: readonly string[],
+  ):
+    | { readonly found: true; readonly answer: string | null; readonly quiet: boolean }
+    | { readonly found: false } => {
+    const byRun = asSqlRow(
+      db.prepare("SELECT answer, quiet FROM t3_routine_result_answers WHERE run_id = ?").get(runId),
+    );
+    if (byRun) {
+      return {
+        found: true,
+        answer: nullableString(byRun.answer),
+        quiet: Number(byRun.quiet) === 1,
+      };
+    }
+    for (const turnId of turnIds) {
+      const byTurn = asSqlRow(
+        db
+          .prepare(
+            "SELECT answer, quiet FROM t3_routine_result_answers WHERE agent_id = ? AND turn_id = ? ORDER BY ended_at DESC LIMIT 1",
+          )
+          .get(agentId, turnId),
+      );
+      if (byTurn) {
+        return {
+          found: true,
+          answer: nullableString(byTurn.answer),
+          quiet: Number(byTurn.quiet) === 1,
+        };
+      }
+    }
+    return { found: false };
+  };
+
   const recordPendingAnswers = (sinceIso: string, isoNow: string): Set<string> => {
     const touched = new Set<string>();
-    if (!options.runTurns || !options.turnAnswer) return touched;
     const waitedSince = isoFromMs(parseIsoMs(isoNow) - TEAMMATE_ANSWER_WAIT_MS);
     waitEndsAt = null;
     for (const run of runsWithoutDelivery(sinceIso)) {
-      const turns = run.deliveryId ? options.runTurns(run.deliveryId) : null;
+      const turns = run.deliveryId && options.runTurns ? options.runTurns(run.deliveryId) : null;
       if (turns?.waiting && run.endedAt > waitedSince) {
         const endsAt = isoFromMs(parseIsoMs(run.endedAt) + TEAMMATE_ANSWER_WAIT_MS);
         if (!waitEndsAt || endsAt < waitEndsAt) waitEndsAt = endsAt;
         continue;
       }
+      const persisted = readPersistedAnswer(run.runId, run.agentId, turns?.turnIds ?? []);
       let output: string | null = null;
-      for (const turnId of turns?.turnIds ?? []) {
-        output = options.turnAnswer(run.agentId, turnId);
-        if (output) break;
+      if (persisted.found) {
+        output = persisted.quiet ? null : persisted.answer;
+      } else if (options.turnAnswer) {
+        for (const turnId of turns?.turnIds ?? []) {
+          output = options.turnAnswer(run.agentId, turnId);
+          if (output) break;
+        }
+      } else {
+        continue;
       }
       const answer = output && !isRoutineResultNoUpdate(output) ? output : null;
       insertDeliveryRow(
@@ -722,18 +824,33 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     return accepted;
   });
 
+  const recordAnswer = Effect.fn("OpenBot.routineResultsRecordAnswer")(function* (
+    run: FinishedRoutineRun,
+  ): Effect.fn.Return<void, OpenBotChannelError> {
+    const isoNow = run.endedAt ?? isoFromMs(nowMs());
+    yield* Effect.try({
+      try: () => persistAnswerSummary(run, isoNow),
+      catch: (error) => failed(error, "Could not persist routine result answer."),
+    });
+  });
+
   const onRoutineFinished = Effect.fn("OpenBot.routineResultsOnFinished")(function* (
     run: FinishedRoutineRun,
   ): Effect.fn.Return<OpenBotRoutineResultDelivery | null, OpenBotChannelError> {
+    const isoNow = run.endedAt ?? isoFromMs(nowMs());
+    yield* Effect.try({
+      try: () => persistAnswerSummary(run, isoNow),
+      catch: (error) => failed(error, "Could not persist routine result answer."),
+    });
+
     const dest = yield* Effect.try({
       try: () => readDestination(run.routineId),
       catch: (error) => failed(error, "Could not check routine result destination."),
     });
     if (!dest) return null;
 
-    const isoNow = run.endedAt ?? isoFromMs(nowMs());
     const text =
-      run.answer !== null && !isRoutineResultNoUpdate(run.answer)
+      !isQuietRun(run) && run.answer !== null
         ? formatRoutineResultText(run.routineName, run.answer)
         : null;
 
@@ -815,6 +932,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     setDestination,
     deliveries,
     resend,
+    recordAnswer,
     onRoutineFinished,
     recover,
     sweep,

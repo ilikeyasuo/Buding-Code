@@ -218,7 +218,10 @@ vi.mock(import("../../state/server"), async (original) => {
       openbotWorkflowRuns: () => runs,
       openbotWorkflowAction: {
         ...actual.serverEnvironment.openbotWorkflowAction,
-        run: visibility.workflow,
+        run: (ctx: unknown, args: { readonly input?: { readonly _tag?: string } }) =>
+          args?.input?._tag === "setSpot"
+            ? Effect.succeed({ _tag: "done" })
+            : visibility.workflow(ctx, args),
         permissionAtom: () => allowed,
       },
       openbotDashboard: () => dashboard,
@@ -543,7 +546,12 @@ describe("BotsSidebar", () => {
     await vi.waitFor(() =>
       expect(visibility.read.mock.calls[1]?.[1]).toEqual({
         environmentId: laptop,
-        input: { ...ref, _tag: "read", token: "v1" },
+        input: {
+          ...ref,
+          _tag: "read",
+          token: "v1",
+          lastReadMessageId: MessageId.make("answer"),
+        },
       }),
     );
   });

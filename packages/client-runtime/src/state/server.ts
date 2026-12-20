@@ -2465,6 +2465,32 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotAskUi: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-ask-ui",
+      tag: WS_METHODS.openbotAskUi,
+    }),
+    openbotAskUiAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-ask-ui.action",
+      tag: WS_METHODS.openbotAskUiAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotAgentTasks: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-agent-tasks",
+      tag: WS_METHODS.openbotAgentTasks,
+    }),
+    openbotAgentTaskAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-agent-tasks.action",
+      tag: WS_METHODS.openbotAgentTaskAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotConversationSearch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-conversation-search",
+      tag: WS_METHODS.openbotConversationSearch,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotMcpAccess: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-mcp-access",
       tag: WS_METHODS.openbotMcpAccess,
@@ -2508,6 +2534,16 @@ export function createServerEnvironmentAtoms<R, E>(
     openbotAdminPoliciesAction: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-admin-policies.action",
       tag: WS_METHODS.openbotAdminPoliciesAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotBrowserProfiles: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-browser-profiles",
+      tag: WS_METHODS.openbotBrowserProfiles,
+    }),
+    openbotBrowserProfilesAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-browser-profiles.action",
+      tag: WS_METHODS.openbotBrowserProfilesAction,
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),

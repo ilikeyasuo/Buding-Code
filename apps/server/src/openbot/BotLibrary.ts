@@ -1,14 +1,6 @@
-import { OpenBotChannelError } from "@t3tools/contracts";
-import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
-
 import {
   OPENBOT_LIBRARY_LIMITS,
+  OpenBotChannelError,
   OpenBotLibraryFileSource,
   OpenBotLibraryFolder,
   type OpenBotLibraryAction,
@@ -19,7 +11,14 @@ import {
   type OpenBotLibrarySearchResult,
   type OpenBotLibrarySnapshot,
   type OpenBotLibraryStorageBreakdown,
-} from "../../../../packages/contracts/src/openbotLibrary.ts";
+} from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 export const BOT_LIBRARY_FILE = "openbot-library-v1.json";
 
@@ -33,7 +32,17 @@ const SKIPPED_DIRECTORY_NAMES = new Set([
   ".cache",
   "dist",
   ".DS_Store",
+  "secrets",
 ]);
+const SAFE_STATE_SUBDIRECTORIES = new Set(["attachments", "openbot-shared", "bots"]);
+const SENSITIVE_FILE_PATTERNS = [
+  /^(?:statev?\d*|openbot)\.(?:sqlite|db)(?:-(?:wal|shm|journal))?$/iu,
+  /^openbot-vault/iu,
+  /-secrets\.json$/iu,
+];
+
+const isSensitiveFileName = (name: string): boolean =>
+  SENSITIVE_FILE_PATTERNS.some((pattern) => pattern.test(name));
 
 export interface BotLibraryRoot {
   readonly ownerId: string;
@@ -348,6 +357,24 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     return resolved;
   });
 
+  const stateRealDir = yield* fs
+    .realPath(options.stateDir)
+    .pipe(Effect.orElseSucceed(() => path.resolve(options.stateDir)));
+
+  const isRestrictedInternalPath = (realTarget: string): boolean => {
+    const base = path.basename(realTarget);
+    if (isSensitiveFileName(base)) return true;
+    const segments = toPosixRelative(path, realTarget).split("/");
+    if (segments.includes("secrets")) return true;
+    if (isPathWithin(path, stateRealDir, realTarget)) {
+      const rel = toPosixRelative(path, path.relative(stateRealDir, realTarget));
+      if (!rel) return true;
+      const topSegment = rel.split("/")[0] ?? "";
+      if (!SAFE_STATE_SUBDIRECTORIES.has(topSegment)) return true;
+    }
+    return false;
+  };
+
   const resolveWithinAllowedRoots = Effect.fn("OpenBot.libraryResolveWithinRoots")(function* (
     candidatePath: string,
     allowedRoots: readonly ResolvedRoot[],
@@ -364,6 +391,7 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
       .realPath(lexicalTarget)
       .pipe(Effect.orElseSucceed(() => null as string | null));
     if (!realTarget) return null;
+    if (isRestrictedInternalPath(realTarget)) return null;
 
     for (const root of matchingLexical) {
       if (isPathWithin(path, root.realPath, realTarget)) {
@@ -403,10 +431,16 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
           const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => null));
           if (!info) continue;
           if (info.type === "Directory") {
+            if (isPathWithin(path, stateRealDir, real)) {
+              const rel = toPosixRelative(path, path.relative(stateRealDir, real));
+              const topSegment = rel.split("/")[0] ?? "";
+              if (rel && !SAFE_STATE_SUBDIRECTORIES.has(topSegment)) continue;
+            }
             yield* walk(root, real, depth + 1);
             continue;
           }
           if (info.type !== "File") continue;
+          if (isRestrictedInternalPath(real)) continue;
           const relPosix = toPosixRelative(path, path.relative(root.realPath, real));
           if (!relPosix || relPosix.startsWith("..")) continue;
           const fileId = `${root.ownerId}:${root.source}:${relPosix}`;
@@ -971,9 +1005,6 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
       return yield* refused("Only regular files can be previewed.");
     }
 
-    const bytes = yield* fs
-      .readFile(verified.realTarget)
-      .pipe(Effect.mapError((error) => failed(error, "Could not read file contents.")));
     const maxBytes = Math.max(
       1,
       Math.min(
@@ -981,15 +1012,36 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
         input.maxBytes ?? OPENBOT_LIBRARY_LIMITS.defaultPreviewBytes,
       ),
     );
-    const truncated = bytes.byteLength > maxBytes;
-    const slice = truncated ? bytes.subarray(0, maxBytes) : bytes;
+    const sizeBytes = Number(info.size);
+    const bytesToRead = Math.min(sizeBytes, maxBytes + 1);
+    const slice = yield* Effect.scoped(
+      Effect.gen(function* () {
+        if (bytesToRead <= 0) return new Uint8Array(0);
+        const handle = yield* fs
+          .open(verified.realTarget, { flag: "r" })
+          .pipe(Effect.mapError((error) => failed(error, "Could not open file for preview.")));
+        const buffer = new Uint8Array(bytesToRead);
+        let offset = 0;
+        while (offset < bytesToRead) {
+          const read = yield* handle
+            .read(buffer.subarray(offset))
+            .pipe(Effect.mapError((error) => failed(error, "Could not read file contents.")));
+          const count = Number(read);
+          if (count <= 0) break;
+          offset += count;
+        }
+        return offset < buffer.byteLength ? buffer.subarray(0, offset) : buffer;
+      }),
+    );
+    const truncated = sizeBytes > maxBytes || slice.byteLength > maxBytes;
+    const boundedSlice = slice.byteLength > maxBytes ? slice.subarray(0, maxBytes) : slice;
     const name = path.basename(verified.realTarget);
     const relativePath = toPosixRelative(
       path,
       path.relative(verified.root.realPath, verified.realTarget),
     );
     const mimeType = inferMimeType(name);
-    const isText = isLikelyTextContent(mimeType, slice);
+    const isText = isLikelyTextContent(mimeType, boundedSlice);
 
     return {
       fileId,
@@ -997,9 +1049,11 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
       name,
       relativePath,
       mimeType,
-      sizeBytes: bytes.byteLength,
+      sizeBytes,
       encoding: isText ? "utf8" : "base64",
-      content: isText ? Buffer.from(slice).toString("utf8") : Buffer.from(slice).toString("base64"),
+      content: isText
+        ? Buffer.from(boundedSlice).toString("utf8")
+        : Buffer.from(boundedSlice).toString("base64"),
       truncated,
     };
   });

@@ -27,6 +27,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { SettingsSection } from "./settingsLayout";
@@ -100,8 +101,11 @@ export function OpenBotMcpAccessSettings({
   const [selectedActions, setSelectedActions] =
     useState<readonly OpenBotMcpAccessPermissionAction[]>(DEFAULT_ACTIONS);
   const [selectedAgentIds, setSelectedAgentIds] = useState<readonly string[]>([]);
+  const [selectedResourceIds, setSelectedResourceIds] = useState<readonly string[]>([]);
+  const [redirectUriDraft, setRedirectUriDraft] = useState("");
+  const [remoteKeyDraft, setRemoteKeyDraft] = useState(false);
   const [createdKey, setCreatedKey] = useState<CreatedKeyBanner | null>(null);
-  const [inviteName, setInviteName] = useState("");
+  const [inviteGrantName, setInviteGrantName] = useState("");
   const [createdInvite, setCreatedInvite] = useState<string | null>(null);
   const [redeemToken, setRedeemToken] = useState("");
   const [redeemName, setRedeemName] = useState("");
@@ -158,9 +162,27 @@ export function OpenBotMcpAccessSettings({
   }
 
   const availableActions = state.actions.length > 0 ? state.actions : OPENBOT_MCP_ACCESS_ACTIONS;
+  const localGrants = state.grants.filter((grant) => !grant.remote);
+  const effectiveInviteGrantName =
+    inviteGrantName && localGrants.some((grant) => grant.name === inviteGrantName)
+      ? inviteGrantName
+      : (localGrants[0]?.name ?? "");
   const originValue = publicOriginDraft ?? state.publicOrigin ?? "";
   const originDirty =
     publicOriginDraft !== null && publicOriginDraft !== (state.publicOrigin ?? "");
+  const normalizedPublicOrigin = state.publicOrigin
+    ? state.publicOrigin.replace(/\/+$/u, "")
+    : null;
+  const oauthDiscoveryUrl = normalizedPublicOrigin
+    ? `${normalizedPublicOrigin}/openbot-mcp/.well-known/oauth-authorization-server`
+    : state.endpointUrl
+      ? `${state.endpointUrl.replace(/\/mcp\/?$/u, "").replace(/\/+$/u, "")}/.well-known/oauth-authorization-server`
+      : null;
+  const oauthAuthorizeUrl = normalizedPublicOrigin
+    ? `${normalizedPublicOrigin}/openbot-mcp/oauth/authorize`
+    : state.endpointUrl
+      ? `${state.endpointUrl.replace(/\/mcp\/?$/u, "").replace(/\/+$/u, "")}/oauth/authorize`
+      : null;
 
   const toggleActionSelection = (action: OpenBotMcpAccessPermissionAction, checked: boolean) => {
     setSelectedActions((prev) => {
@@ -177,6 +199,15 @@ export function OpenBotMcpAccessSettings({
         return prev.includes(agentId) ? prev : [...prev, agentId];
       }
       return prev.filter((item) => item !== agentId);
+    });
+  };
+
+  const toggleResourceSelection = (resourceId: string, checked: boolean) => {
+    setSelectedResourceIds((prev) => {
+      if (checked) {
+        return prev.includes(resourceId) ? prev : [...prev, resourceId];
+      }
+      return prev.filter((item) => item !== resourceId);
     });
   };
 
@@ -230,7 +261,8 @@ export function OpenBotMcpAccessSettings({
 
   const handleCreateKey = async () => {
     const trimmedName = keyName.trim();
-    if (!trimmedName || selectedActions.length === 0) return;
+    if (!trimmedName || selectedActions.length === 0 || selectedAgentIds.length === 0) return;
+    const trimmedRedirect = redirectUriDraft.trim();
     setBusy(true);
     const res = await runAction({
       environmentId,
@@ -239,6 +271,9 @@ export function OpenBotMcpAccessSettings({
         name: trimmedName,
         agentIds: [...selectedAgentIds],
         actions: [...selectedActions],
+        ...(selectedResourceIds.length > 0 ? { resourceIds: [...selectedResourceIds] } : {}),
+        ...(trimmedRedirect.length > 0 ? { redirectUri: trimmedRedirect } : {}),
+        ...(remoteKeyDraft ? { remoteKey: true } : {}),
       },
     });
     setBusy(false);
@@ -251,6 +286,9 @@ export function OpenBotMcpAccessSettings({
       setKeyName("");
       setSelectedActions(DEFAULT_ACTIONS);
       setSelectedAgentIds([]);
+      setSelectedResourceIds([]);
+      setRedirectUriDraft("");
+      setRemoteKeyDraft(false);
       toastManager.add({
         type: "success",
         title: gt`API key ${{ name: trimmedName }} created`,
@@ -275,7 +313,7 @@ export function OpenBotMcpAccessSettings({
   };
 
   const handleCreateInvite = async () => {
-    const trimmedName = inviteName.trim();
+    const trimmedName = effectiveInviteGrantName.trim();
     if (!trimmedName) return;
     setBusy(true);
     const res = await runAction({
@@ -285,7 +323,6 @@ export function OpenBotMcpAccessSettings({
     setBusy(false);
     if (res._tag === "Success" && res.value._tag === "inviteCreated") {
       setCreatedInvite(res.value.invite);
-      setInviteName("");
       toastManager.add({ type: "success", title: gt`Server link invite created` });
     } else if (res._tag === "Failure") {
       notifyActionFailure(res.cause, gt`Could not create server link invite`);
@@ -371,26 +408,67 @@ export function OpenBotMcpAccessSettings({
         />
       </div>
 
-      {state.endpointUrl ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-xs font-medium text-muted-foreground">
-              <T>Endpoint URL</T>
-            </p>
-            <p className="truncate font-mono text-xs text-foreground">{state.endpointUrl}</p>
-          </div>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              if (state.endpointUrl) {
-                copyToClipboard(state.endpointUrl, gt`Endpoint URL`);
-              }
-            }}
-          >
-            <CopyIcon className="size-3.5" />
-            <T>Copy</T>
-          </Button>
+      {state.endpointUrl || oauthDiscoveryUrl ? (
+        <div className="space-y-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+          {state.endpointUrl ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-medium text-muted-foreground">
+                  <T>Endpoint URL</T>
+                </p>
+                <p className="truncate font-mono text-xs text-foreground">{state.endpointUrl}</p>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  if (state.endpointUrl) {
+                    copyToClipboard(state.endpointUrl, gt`Endpoint URL`);
+                  }
+                }}
+              >
+                <CopyIcon className="size-3.5" />
+                <T>Copy</T>
+              </Button>
+            </div>
+          ) : null}
+          {oauthDiscoveryUrl ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-medium text-muted-foreground">
+                  <T>OAuth metadata URL</T>
+                </p>
+                <p className="truncate font-mono text-xs text-foreground">{oauthDiscoveryUrl}</p>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => copyToClipboard(oauthDiscoveryUrl, gt`OAuth metadata URL`)}
+              >
+                <CopyIcon className="size-3.5" />
+                <T>Copy</T>
+              </Button>
+            </div>
+          ) : null}
+          {oauthAuthorizeUrl ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-medium text-muted-foreground">
+                  <T>OAuth authorize endpoint &amp; desktop callback</T>
+                </p>
+                <p className="truncate font-mono text-xs text-foreground">{oauthAuthorizeUrl}</p>
+                <p className="font-mono text-2xs text-muted-foreground">openbot://mcp-auth</p>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => copyToClipboard("openbot://mcp-auth", gt`OAuth redirect URI`)}
+              >
+                <CopyIcon className="size-3.5" />
+                <T>Copy callback</T>
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -485,7 +563,11 @@ export function OpenBotMcpAccessSettings({
               size="xs"
               variant="default"
               disabled={
-                busy || !canManage || keyName.trim().length === 0 || selectedActions.length === 0
+                busy ||
+                !canManage ||
+                keyName.trim().length === 0 ||
+                selectedActions.length === 0 ||
+                selectedAgentIds.length === 0
               }
               onClick={() => {
                 void handleCreateKey();
@@ -520,11 +602,39 @@ export function OpenBotMcpAccessSettings({
             </div>
           </div>
 
-          {state.agents.length > 0 ? (
-            <div className="space-y-1.5">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-medium text-muted-foreground">
-                <T>Agent scope (optional - leave empty for all agents)</T>
+                <T>Authorized bots (select at least one; empty grants access to 0 bots)</T>
               </p>
+              {state.agents.length > 0 ? (
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy || !canManage}
+                    onClick={() => setSelectedAgentIds(state.agents.map((agent) => agent.id))}
+                  >
+                    <T>Select all</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy || !canManage || selectedAgentIds.length === 0}
+                    onClick={() => setSelectedAgentIds([])}
+                  >
+                    <T>Clear</T>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+            {state.agents.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                <T>No eligible bots available on this environment yet.</T>
+              </p>
+            ) : (
               <div className="flex flex-wrap gap-1.5">
                 {state.agents.map((agent) => {
                   const checked = selectedAgentIds.includes(agent.id);
@@ -543,8 +653,85 @@ export function OpenBotMcpAccessSettings({
                   );
                 })}
               </div>
+            )}
+          </div>
+
+          {state.resources.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-muted-foreground">
+                  <T>Resource scope (optional)</T>
+                </p>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy || !canManage}
+                    onClick={() =>
+                      setSelectedResourceIds(state.resources.map((resource) => resource.id))
+                    }
+                  >
+                    <T>Select all</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy || !canManage || selectedResourceIds.length === 0}
+                    onClick={() => setSelectedResourceIds([])}
+                  >
+                    <T>Clear</T>
+                  </Button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {state.resources.map((resource) => {
+                  const checked = selectedResourceIds.includes(resource.id);
+                  return (
+                    <label
+                      key={resource.id}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border/60 px-2 py-1 text-xs text-foreground"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        disabled={busy || !canManage}
+                        onCheckedChange={(next) =>
+                          toggleResourceSelection(resource.id, next === true)
+                        }
+                      />
+                      <span>{resource.name}</span>
+                      <Badge size="sm" variant="outline">
+                        {resource.action}
+                      </Badge>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
           ) : null}
+
+          <div className="grid gap-2 border-t border-border/60 pt-2 sm:grid-cols-2">
+            <Input
+              size="compact"
+              font="mono"
+              value={redirectUriDraft}
+              disabled={busy || !canManage}
+              placeholder={gt`OAuth redirect URI (optional, e.g. openbot://mcp-auth)`}
+              aria-label={gt`OAuth redirect URI`}
+              onValueChange={(value) => setRedirectUriDraft(value)}
+            />
+            <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border/60 px-2.5 py-1.5 text-xs text-foreground">
+              <Checkbox
+                checked={remoteKeyDraft}
+                disabled={busy || !canManage}
+                onCheckedChange={(next) => setRemoteKeyDraft(next === true)}
+              />
+              <span>
+                <T>Remote MCP key (for HTTPS / relay clients)</T>
+              </span>
+            </label>
+          </div>
         </div>
 
         {createdKey ? (
@@ -648,14 +835,23 @@ export function OpenBotMcpAccessSettings({
                   <p className="text-xs text-muted-foreground">
                     {grant.agentIds.length > 0 ? (
                       <T>
-                        <Var>{grant.agentIds.length}</Var> scoped agents · <Var>{grant.used}</Var>/
-                        <Var>{grant.runsPerHour}</Var> runs/hr
+                        <Var>{grant.agentIds.length}</Var> authorized bots · <Var>{grant.used}</Var>
+                        /<Var>{grant.runsPerHour}</Var> runs/hr
                       </T>
                     ) : (
                       <T>
-                        All agents · <Var>{grant.used}</Var>/<Var>{grant.runsPerHour}</Var> runs/hr
+                        0 authorized bots · <Var>{grant.used}</Var>/<Var>{grant.runsPerHour}</Var>{" "}
+                        runs/hr
                       </T>
                     )}
+                    {grant.resourceIds.length > 0 ? (
+                      <>
+                        {" · "}
+                        <T>
+                          <Var>{grant.resourceIds.length}</Var> scoped resources
+                        </T>
+                      </>
+                    ) : null}
                   </p>
                 </div>
                 <Button
@@ -689,18 +885,37 @@ export function OpenBotMcpAccessSettings({
               <T>Create invite</T>
             </p>
             <p className="text-xs text-muted-foreground">
-              <T>Share an invite so another server can link to this MCP endpoint.</T>
+              <T>Choose an existing local API key grant to share a server link invite.</T>
             </p>
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1">
-                <Input
-                  size="compact"
-                  value={inviteName}
-                  disabled={busy || !canManage}
-                  placeholder={gt`Invite label (e.g. studio-mac)`}
-                  aria-label={gt`Server link invite label`}
-                  onValueChange={(value) => setInviteName(value)}
-                />
+                {localGrants.length > 0 ? (
+                  <Select
+                    value={effectiveInviteGrantName}
+                    onValueChange={(value) => {
+                      if (value !== null) setInviteGrantName(value);
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      disabled={busy || !canManage}
+                      aria-label={gt`Local grant for server invite`}
+                    >
+                      <SelectValue placeholder={gt`Select local grant`} />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {localGrants.map((grant) => (
+                        <SelectItem key={grant.name} value={grant.name}>
+                          {grant.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Create a local API key above before creating an invite.</T>
+                  </p>
+                )}
               </div>
               <Button
                 size="xs"
@@ -710,7 +925,7 @@ export function OpenBotMcpAccessSettings({
                   !canManage ||
                   !state.enabled ||
                   !state.publicOrigin ||
-                  inviteName.trim().length === 0
+                  effectiveInviteGrantName.length === 0
                 }
                 onClick={() => {
                   void handleCreateInvite();

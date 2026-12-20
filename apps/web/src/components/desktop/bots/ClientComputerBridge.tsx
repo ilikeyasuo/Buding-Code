@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type {
+  DesktopBridge,
   EnvironmentId,
   OpenBotClientComputerCommand,
   OpenBotClientComputerCommandResult,
@@ -645,30 +646,68 @@ async function executeComputerUseTool(
   };
 }
 
-async function executeClientComputerCommand(
+export async function executeClientComputerCommand(
   command: OpenBotClientComputerCommand,
   localEnvironmentId: EnvironmentId | null,
   canRunLocalComputerUse: boolean,
   runComputerUse: RunComputerUseCommand,
+  nativeRunner: DesktopBridge["clientComputer"] = typeof window !== "undefined"
+    ? window.desktopBridge?.clientComputer
+    : undefined,
 ): Promise<ExecutionOutcome> {
-  switch (command.kind) {
-    case "rename": {
-      const previous = getClientComputerSettings().deviceName;
-      const trimmed = command.name.trim();
-      if (!trimmed) {
-        return { ok: false, errorCode: "failed", error: "Device name cannot be empty." };
-      }
-      setClientComputerSettings({ deviceName: trimmed });
-      const updated = getClientComputerSettings().deviceName;
+  if (command.kind === "rename") {
+    const previous = getClientComputerSettings().deviceName;
+    const trimmed = command.name.trim();
+    if (!trimmed) {
+      return { ok: false, errorCode: "failed", error: "Device name cannot be empty." };
+    }
+    setClientComputerSettings({ deviceName: trimmed });
+    const updated = getClientComputerSettings().deviceName;
+    return {
+      ok: true,
+      result: {
+        text: `Renamed the computer "${previous}" to "${updated}".`,
+        image: null,
+      },
+      detail: updated,
+    };
+  }
+
+  if (
+    nativeRunner &&
+    (command.kind === "run" ||
+      command.kind === "read_file" ||
+      command.kind === "write_file" ||
+      command.kind === "list_directory" ||
+      command.kind === "open" ||
+      command.kind === "screenshot")
+  ) {
+    const res = await settlePromise(() => nativeRunner.execute(command));
+    if (res._tag === "Failure") {
       return {
-        ok: true,
-        result: {
-          text: `Renamed the computer "${previous}" to "${updated}".`,
-          image: null,
-        },
-        detail: updated,
+        ok: false,
+        errorCode: "failed",
+        error: formatCauseMessage(res.cause, `Native desktop command "${command.kind}" failed.`),
       };
     }
+    if (!res.value.ok) {
+      return {
+        ok: false,
+        errorCode: res.value.code,
+        error: res.value.message,
+      };
+    }
+    return {
+      ok: true,
+      result: {
+        text: res.value.text,
+        image: res.value.image,
+      },
+      detail: command.kind,
+    };
+  }
+
+  switch (command.kind) {
     case "screenshot": {
       return executeComputerUseTool(
         "captureScreen",
@@ -714,9 +753,48 @@ async function executeClientComputerCommand(
       return { ok: false, errorCode: "failed", error: "No browser window is available." };
     }
     case "computer_tools": {
+      if (!canRunLocalComputerUse && nativeRunner) {
+        const res = await settlePromise(() => nativeRunner.execute(command));
+        if (res._tag === "Success" && res.value.ok) {
+          return {
+            ok: true,
+            result: { text: res.value.text, image: res.value.image },
+            detail: command.tool ?? "native",
+          };
+        }
+      }
       return describeComputerTools(command.tool);
     }
     case "computer_use": {
+      if (canRunLocalComputerUse) {
+        const hostOutcome = await executeComputerUseTool(
+          command.tool,
+          command.arguments,
+          localEnvironmentId,
+          canRunLocalComputerUse,
+          runComputerUse,
+        );
+        if (hostOutcome.ok || !nativeRunner) {
+          return hostOutcome;
+        }
+      }
+      if (nativeRunner) {
+        const res = await settlePromise(() => nativeRunner.execute(command));
+        if (res._tag === "Success") {
+          if (res.value.ok) {
+            return {
+              ok: true,
+              result: { text: res.value.text, image: res.value.image },
+              detail: command.tool,
+            };
+          }
+          return {
+            ok: false,
+            errorCode: res.value.code,
+            error: res.value.message,
+          };
+        }
+      }
       return executeComputerUseTool(
         command.tool,
         command.arguments,
@@ -732,7 +810,7 @@ async function executeClientComputerCommand(
       return {
         ok: false,
         errorCode: "failed",
-        error: `Command "${command.kind}" requires a native companion runner and is not supported by the web client bridge.`,
+        error: `Command "${command.kind}" requires the T3 Code desktop app and is not supported in a plain web browser.`,
       };
     }
   }
@@ -979,12 +1057,25 @@ export function ClientComputerBridge() {
       const current = getClientComputerSettings();
       const deviceName = override?.deviceName ?? current.deviceName;
       const access = override?.accessMode ?? current.accessMode;
-      const computerUseEnabled = override?.computerUseEnabled ?? canRunLocalComputerUse;
-      const platform = detectClientPlatform();
-      const displays = await collectLocalDisplays();
-      const capabilities = computerUseEnabled
-        ? ["client-computer-v1", "client-computer-use-v1"]
-        : ["client-computer-v1"];
+      const nativeBridge =
+        typeof window !== "undefined" ? window.desktopBridge?.clientComputer : undefined;
+      const machineInfoRes = nativeBridge
+        ? await settlePromise(() => nativeBridge.machineInfo())
+        : null;
+      const nativeMachine =
+        machineInfoRes && machineInfoRes._tag === "Success" ? machineInfoRes.value : null;
+      const computerUseEnabled =
+        override?.computerUseEnabled ?? (canRunLocalComputerUse || Boolean(nativeBridge));
+      const platform = nativeMachine?.platform ?? detectClientPlatform();
+      const displays =
+        nativeMachine && nativeMachine.displays.length > 0
+          ? nativeMachine.displays
+          : await collectLocalDisplays();
+      const capabilities = [
+        "client-computer-v1",
+        ...(nativeBridge ? ["client-computer-native-v1"] : []),
+        ...(computerUseEnabled ? ["client-computer-use-v1"] : []),
+      ];
       const res = await runClientComputerAction({
         environmentId: envId,
         input: {
@@ -995,6 +1086,8 @@ export function ClientComputerBridge() {
           access,
           computerUseEnabled,
           capabilities,
+          ...(nativeMachine?.home ? { home: nativeMachine.home } : {}),
+          ...(nativeMachine?.shell ? { shell: nativeMachine.shell } : {}),
           ...(displays.length > 0 ? { displays } : {}),
         },
       });

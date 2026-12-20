@@ -10,6 +10,8 @@ import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
+import { msg } from "gt-i18n";
+import { m, onLocaleChange } from "../i18n/messages.ts";
 import { MENU_ACTION_CHANNEL } from "../ipc/channels.ts";
 
 const DEFAULT_POLL_INTERVAL_MS = 33;
@@ -482,12 +484,14 @@ export interface ComputerUseTrayLabels {
   readonly stop: (name: string) => string;
 }
 
-const DEFAULT_COMPUTER_USE_TRAY_LABELS: ComputerUseTrayLabels = {
-  heading: "Computer Use active",
-  more: "More active sessions",
-  stopAll: "Emergency Stop All",
-  stop: (name) => `Emergency Stop (${name})`,
-};
+function resolveComputerUseTrayLabels(): ComputerUseTrayLabels {
+  return {
+    heading: m(msg("Computer Use active")),
+    more: m(msg("More active sessions")),
+    stopAll: m(msg("Emergency Stop All")),
+    stop: (name) => m(msg`Emergency Stop (${{ name }})`),
+  };
+}
 
 function computerUseTrayItems(
   sessions: readonly ComputerUseTraySession[],
@@ -560,13 +564,13 @@ function createComputerUseTray(options: {
       tray.on("click", options.onOpenMain);
     }
     const statusLabel = state.targetApp
-      ? `Bot controlling ${state.targetApp}`
-      : "Computer Use active";
+      ? m(msg`Bot controlling ${{ app: state.targetApp }}`)
+      : m(msg("Computer Use active"));
     tray.setToolTip(statusLabel);
 
     const sessionItems = computerUseTrayItems(
       state.sessions,
-      DEFAULT_COMPUTER_USE_TRAY_LABELS,
+      resolveComputerUseTrayLabels(),
       (agentId) => options.onEmergencyStop(agentId),
     );
     const template: Electron.MenuItemConstructorOptions[] = [
@@ -574,12 +578,12 @@ function createComputerUseTray(options: {
         ? sessionItems.map(toElectronMenuItem)
         : [{ label: statusLabel, enabled: false }]),
       {
-        label: "Emergency Stop",
+        label: m(msg("Emergency Stop")),
         click: () => options.onEmergencyStop(),
       },
       { type: "separator" },
       {
-        label: "Open Bud Code",
+        label: m(msg("Open Bud Code")),
         click: options.onOpenMain,
       },
     ];
@@ -738,10 +742,30 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
     }),
   });
 
+  let displaySleepBlockerId: number | null = null;
+  const syncDisplaySleepBlocker = (active: boolean): void => {
+    if (active) {
+      if (
+        displaySleepBlockerId === null ||
+        !Electron.powerSaveBlocker.isStarted(displaySleepBlockerId)
+      ) {
+        displaySleepBlockerId = Electron.powerSaveBlocker.start("prevent-display-sleep");
+      }
+      return;
+    }
+    if (displaySleepBlockerId !== null) {
+      if (Electron.powerSaveBlocker.isStarted(displaySleepBlockerId)) {
+        Electron.powerSaveBlocker.stop(displaySleepBlockerId);
+      }
+      displaySleepBlockerId = null;
+    }
+  };
+
   const tray = createComputerUseTray({
     platform,
     onEmergencyStop: () => {
       current = { active: false, targetApp: null, bounds: null, sessions: [] };
+      syncDisplaySleepBlocker(false);
       highlight.stop();
       tray.destroy();
       if (!main.isDestroyed()) {
@@ -756,6 +780,16 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
     },
   });
 
+  const unsubscribeLocale = onLocaleChange(() => {
+    if (current.active) {
+      tray.update({
+        active: current.active,
+        targetApp: current.targetApp,
+        sessions: current.sessions ?? [],
+      });
+    }
+  });
+
   function update(next: ComputerUseOverlayState): void {
     current = {
       active: next.active,
@@ -763,6 +797,7 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
       bounds: next.bounds ?? null,
       sessions: next.sessions ?? [],
     };
+    syncDisplaySleepBlocker(current.active);
     tray.update({
       active: current.active,
       targetApp: current.targetApp,
@@ -778,6 +813,8 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
 
   function destroy(): void {
     current = { active: false, targetApp: null, bounds: null, sessions: [] };
+    unsubscribeLocale();
+    syncDisplaySleepBlocker(false);
     highlight.destroy();
     tray.destroy();
   }

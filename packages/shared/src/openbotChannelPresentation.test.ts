@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   channelRows,
+  channelTaskInlineInstruction,
   channelTaskInstructionPreview,
   isLongChannelMessage,
 } from "./openbotChannelPresentation.ts";
@@ -144,6 +145,12 @@ describe("channelTaskInstructionPreview", () => {
         "老A",
       ),
     ).toBe("@老B 一起排查");
+    expect(channelTaskInstructionPreview("老A: 检查一下前端", "bot-老a", "老A")).toBe(
+      "检查一下前端",
+    );
+    expect(channelTaskInstructionPreview("老A：排查这个问题", "bot-老a", "老A")).toBe(
+      "排查这个问题",
+    );
   });
 
   it("keeps the expanded mention when nothing follows and keeps mentions of other bots", () => {
@@ -158,6 +165,17 @@ describe("channelTaskInstructionPreview", () => {
     expect(channelTaskInstructionPreview("@[老A](agent:bot-老a) 看看这个", null, "A member")).toBe(
       "@老A 看看这个",
     );
+  });
+});
+
+describe("channelTaskInlineInstruction", () => {
+  it("drops a bare owner mention so cards that already print the owner name do not duplicate it", () => {
+    expect(channelTaskInlineInstruction("@[老A](agent:bot-老a)", "bot-老a", "老A")).toBe("");
+    expect(channelTaskInlineInstruction("@老A   ", "bot-老a", "老A")).toBe("");
+    expect(
+      channelTaskInlineInstruction("@[老A](agent:bot-老a) 检查一下前端", "bot-老a", "老A"),
+    ).toBe("检查一下前端");
+    expect(channelTaskInlineInstruction("@[老B](agent:bot-老b)", "bot-老a", "老A")).toBe("@老B");
   });
 });
 

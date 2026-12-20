@@ -10,6 +10,7 @@ import {
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { msg } from "gt-i18n";
@@ -28,8 +29,24 @@ import { useTheme } from "../../ui/theme.ts";
 import { readAloudController } from "./ReadAloud.tsx";
 import { globalVoiceSession } from "./voiceSession.ts";
 
+function useEffectiveReadAloudSettings(environmentId: EnvironmentId) {
+  const rawSettings = useAtomValue(preferencesAtom, (preferences) => preferences.readAloud);
+  const extrasResult = useAtomValue(
+    serverEnvironment.openbotAgentExtras({ environmentId, input: {} }),
+  );
+  const serverReadReplies =
+    AsyncResult.getOrElse(extrasResult, () => null)?.voiceAudio.readRepliesAloud === true;
+  return serverReadReplies && (!rawSettings.readReplies || rawSettings.provider == "off")
+    ? {
+        ...rawSettings,
+        readReplies: true,
+        provider: rawSettings.provider == "off" ? ("system" as const) : rawSettings.provider,
+      }
+    : rawSettings;
+}
+
 export function useBotThread(environmentId: EnvironmentId, projectId: ProjectId | null) {
-  const settings = useAtomValue(preferencesAtom, (preferences) => preferences.readAloud);
+  const settings = useEffectiveReadAloudSettings(environmentId);
   const enabled = settings.provider != "off" || settings.gptLive;
   return useAtomValue(
     botProjects(enabled && projectId ? environmentId : null),
@@ -44,7 +61,7 @@ export function useVoiceConversation(
   threadId?: ThreadId,
   draft = false,
 ) {
-  const settings = useAtomValue(preferencesAtom, (preferences) => preferences.readAloud);
+  const settings = useEffectiveReadAloudSettings(environmentId);
   const focused = useIsFocused();
   const online = useAtomValue(
     environmentPresentations.presentationAtom(environmentId),

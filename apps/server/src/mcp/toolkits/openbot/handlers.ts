@@ -5,6 +5,7 @@ import {
   CommandId,
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
+  isOpenBotWorkThreadId,
   McpServerName,
   type McpServerConfig,
   OPENBOT_BOT_FOLDER_LIMIT,
@@ -36,6 +37,7 @@ import {
   PasswordVaultError,
   redactSecrets,
   type VaultAgentChange,
+  websiteMatchesOrigin,
   WORKFLOW_CHANGE_TOOL_NAMES,
   quietRoutineRun,
   agentWebhookRoutineWriter,
@@ -87,6 +89,22 @@ const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 const stated = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+
+// Dynamic MCP tools encode results with Schema.toCodecJson(Schema.Unknown), which rejects
+// objects carrying explicit `undefined` property values (such as ChannelService.tool's
+// boundedHistoryPage for channel_history). Strip undefined keys before returning.
+const stripUndefinedJson = (value: unknown): unknown => {
+  if (value === undefined) return null;
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => stripUndefinedJson(item));
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry !== undefined) {
+      out[key] = stripUndefinedJson(entry);
+    }
+  }
+  return out;
+};
 const decodeNoUpdate = Schema.decodeUnknownEffect(NoUpdateInput);
 const decodeFailure = Schema.decodeUnknownEffect(ReportFailureInput, { onExcessProperty: "error" });
 
@@ -178,9 +196,10 @@ export const callChannelTool = Effect.fn("OpenBotTools.call")(function* (
   const parsed = parseChannelToolArguments(name, args);
   if (!parsed.ok) return yield* invalid(parsed.message);
   const callId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
-  return yield* channels.service
+  const raw = yield* channels.service
     .tool(channelId, link.agentId, turnId, callId, name, parsed.args)
     .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+  return stripUndefinedJson(raw);
 });
 
 const unavailable = invalid("OpenBot channels are not running on this server.");
@@ -501,15 +520,113 @@ const CODE_CALLER_NAME = "Code";
 const resolveWorkspaceAgentId = (scope: McpInvocationContext.McpInvocationScope): string =>
   scope.openbotBotId ?? CODE_CALLER_ID;
 
+const isRequestedByPerson = (
+  channels: OpenBotChannels["Service"],
+  scope: McpInvocationContext.McpInvocationScope,
+  callerId: string,
+  turnId: string | undefined,
+): boolean => {
+  if (scope.openbotChannel === true) return false;
+  if (scope.thread && isOpenBotWorkThreadId(scope.thread.threadId)) return false;
+  if (scope.client?.linked === true) return false;
+  if (!turnId) return true;
+  const deliveries = channels.mailbox.findDeliveriesByTurn(callerId, turnId);
+  if (deliveries.length === 0) return true;
+  return deliveries.every(
+    ({ delivery }) =>
+      delivery.sender.kind === "user" &&
+      channels.messaging.getInboundRoute(`delivery:${delivery.id}`) === null &&
+      channels.mailbox.senderMember(delivery.messageId) === undefined,
+  );
+};
+
+const requireRequestedByPerson = (
+  channels: OpenBotChannels["Service"],
+  scope: McpInvocationContext.McpInvocationScope,
+  callerId: string,
+  turnId: string | undefined,
+  actionDescription: string,
+) =>
+  isRequestedByPerson(channels, scope, callerId, turnId)
+    ? Effect.void
+    : Effect.fail(
+        invalid(
+          `Only a person's direct message in your OpenBot chat can ${actionDescription}. Ask the user directly instead of retrying in this turn.`,
+        ),
+      );
+
+const requireOwnerApproval = Effect.fn("OpenBotTools.requireOwnerApproval")(function* (
+  channels: OpenBotChannels["Service"],
+  caller: {
+    readonly scope: McpInvocationContext.McpInvocationScope;
+    readonly callerId: string;
+    readonly callerName: string;
+    readonly threadId: ThreadId;
+    readonly turnId?: string | undefined;
+  },
+  request: {
+    readonly actionDescription: string;
+    readonly title: string;
+    readonly message: string;
+    readonly danger?: boolean;
+    readonly approveLabel?: string;
+  },
+) {
+  yield* requireRequestedByPerson(
+    channels,
+    caller.scope,
+    caller.callerId,
+    caller.turnId,
+    request.actionDescription,
+  );
+  const decision = yield* channels.askUi
+    .requestInput({
+      kind: "ask_ui",
+      agentId: caller.callerId,
+      agentName: caller.callerName,
+      threadId: caller.threadId,
+      title: request.title,
+      message: request.message,
+      ...(request.danger !== undefined ? { danger: request.danger } : {}),
+      actions: [
+        {
+          id: "approve",
+          label: request.approveLabel ?? (request.danger ? "Confirm" : "Approve"),
+          style: request.danger ? "danger" : "primary",
+        },
+        { id: "deny", label: "Deny", style: "secondary" },
+      ],
+    })
+    .pipe(Effect.mapError((error) => invalid(error.message)));
+  if (decision.status !== "answered" || decision.actionId !== "approve") {
+    return yield* invalid(
+      decision.status === "answered"
+        ? `Owner declined approval to ${request.actionDescription}.`
+        : `Owner approval to ${request.actionDescription} was cancelled or timed out.`,
+    );
+  }
+});
+
 const currentBot = Effect.fn("OpenBotTools.currentBot")(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
   const { channels, botId, threadId, inChannel } = yield* requireBotScope(false);
   if (inChannel) {
     const link = channels.links.byT3Thread(threadId);
     if (!link || link.agentId != botId || !currentBotChannel(channels, link))
       return yield* invalid("This channel is no longer available.");
   }
-  if (!channels.bots.get(botId)) return yield* invalid("This bot was removed.");
-  return { channels, botId };
+  const bot = channels.bots.get(botId);
+  if (!bot) return yield* invalid("This bot was removed.");
+  return {
+    channels,
+    botId,
+    scope,
+    threadId,
+    turnId: scope.openbotRunId,
+    callerId: bot.id,
+    callerName: bot.name,
+    inChannel,
+  };
 });
 
 const currentThreadCaller = Effect.fn("OpenBotTools.currentThreadCaller")(function* () {
@@ -648,16 +765,20 @@ const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unkn
       .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
     return { sent: true, ...sent };
   }
+  const letterRecord = plan.letter as {
+    readonly bcc?: ReadonlyArray<string>;
+    readonly html?: string | null;
+  };
   const confirmation = yield* caller.channels.email
     .requestSendConfirmation({
       agentId: caller.callerId,
       accountId: plan.letter.accountId,
       to: plan.letter.to,
       cc: plan.letter.cc,
-      bcc: [],
+      bcc: Array.isArray(letterRecord.bcc) ? [...letterRecord.bcc] : [],
       subject: plan.letter.subject,
       body: plan.letter.text,
-      html: null,
+      html: typeof letterRecord.html === "string" ? letterRecord.html : null,
       replyTo: plan.letter.replyTo ?? null,
       threadId: caller.threadId,
     })
@@ -694,6 +815,22 @@ const dashboardPageTool = Effect.fn("OpenBotTools.dashboardPage")(function* (inp
 
 const homeScreenWidgetTool = Effect.fn("OpenBotTools.homeScreenWidget")(function* (input: unknown) {
   const caller = yield* currentThreadCaller();
+  const hasRefreshCommand =
+    typeof input === "object" &&
+    input !== null &&
+    "refresh" in input &&
+    input.refresh !== null &&
+    input.refresh !== undefined;
+  if (hasRefreshCommand) {
+    const accessCaller = yield* loadCaller();
+    yield* assertNotLinked(accessCaller, "schedule a custom widget refresh");
+    yield* assertFullAccess(accessCaller, "Custom widget refresh commands require full access.");
+    if (!caller.channels.widgets.canRefresh(caller.callerId)) {
+      return yield* invalid(
+        "Custom widget refresh commands require a full-access bot with a workspace and no folder restrictions.",
+      );
+    }
+  }
   const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathOpt = yield* Effect.serviceOption(Path.Path);
   const readPicture =
@@ -1245,6 +1382,7 @@ const serverSettings = Effect.serviceOption(ServerSettingsService).pipe(
 );
 
 const buildLoginAutofillScript = (input: {
+  readonly expectedOrigin: string;
   readonly username: string;
   readonly password: string;
   readonly totp: string | null;
@@ -1254,6 +1392,9 @@ const buildLoginAutofillScript = (input: {
   readonly submit?: boolean | undefined;
 }): string => `(() => {
   const payload = ${JSON.stringify(input)};
+  if (window.location.origin !== payload.expectedOrigin) {
+    return { error: "Page origin changed before credential autofill." };
+  }
   const isVisible = (el) => {
     if (!el || el.disabled || el.readOnly) return false;
     const style = window.getComputedStyle(el);
@@ -1325,6 +1466,7 @@ const buildLoginAutofillScript = (input: {
 })()`;
 
 const buildCardAutofillScript = (input: {
+  readonly expectedOrigin: string;
   readonly number: string;
   readonly nameOnCard: string;
   readonly expMonth: number;
@@ -1332,8 +1474,16 @@ const buildCardAutofillScript = (input: {
   readonly securityCode: string;
 }): string => `(() => {
   const payload = ${JSON.stringify(input)};
+  if (window.location.origin !== payload.expectedOrigin) {
+    return { error: "Page origin changed before payment card autofill." };
+  }
+  if (window.location.protocol !== "https:" || !window.isSecureContext) {
+    return { error: "Payment card autofill requires a secure HTTPS page." };
+  }
   const isVisible = (el) => {
     if (!el || el.disabled || el.readOnly) return false;
+    const formMethod = (el.form?.getAttribute("method") || "").trim().toLowerCase();
+    if (formMethod === "get") return false;
     const style = window.getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden") return false;
     return el.offsetParent !== null || el.getClientRects().length > 0;
@@ -1429,12 +1579,78 @@ const buildCardAutofillScript = (input: {
   return { filled };
 })()`;
 
+const isLocalhostHost = (hostname: string): boolean => {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
+};
+
+const readActiveBrowserOrigin = Effect.fn("OpenBotTools.readActiveBrowserOrigin")(function* (
+  requireHttpsOnly: boolean,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const broker = yield* Effect.serviceOption(PreviewAutomationBroker.PreviewAutomationBroker);
+  if (Option.isNone(broker) || scope.thread === undefined) {
+    return yield* invalid("No active browser session is available for credential autofill.");
+  }
+  const locationInfo = yield* broker.value
+    .invoke<unknown>({
+      scope: { ...scope, thread: scope.thread },
+      operation: "evaluate",
+      input: {
+        expression:
+          "({ href: window.location.href, origin: window.location.origin, protocol: window.location.protocol, hostname: window.location.hostname, isSecureContext: window.isSecureContext })",
+        awaitPromise: false,
+      },
+    })
+    .pipe(
+      Effect.mapError((error) =>
+        invalid(`Could not read the active browser page origin: ${stated(error)}`),
+      ),
+    );
+  const record =
+    typeof locationInfo === "object" && locationInfo !== null && !Array.isArray(locationInfo)
+      ? (locationInfo as Record<string, unknown>)
+      : null;
+  const rawHref =
+    typeof record?.href === "string"
+      ? record.href
+      : typeof record?.origin === "string"
+        ? record.origin
+        : "";
+  const parsedUrl = yield* Effect.try({
+    try: () => new URL(rawHref),
+    catch: () => invalid("The active browser tab does not have a valid web origin."),
+  });
+  if (parsedUrl.origin === "null") {
+    return yield* invalid("Credential autofill is refused on opaque page origins.");
+  }
+  if (record?.isSecureContext === false) {
+    return yield* invalid("Credential autofill requires a secure browser context.");
+  }
+  const isHttps = parsedUrl.protocol === "https:";
+  const isAllowedLocalHttp =
+    !requireHttpsOnly && parsedUrl.protocol === "http:" && isLocalhostHost(parsedUrl.hostname);
+  if (!isHttps && !isAllowedLocalHttp) {
+    return yield* invalid(
+      requireHttpsOnly
+        ? "Payment card autofill requires an HTTPS page."
+        : "Credential autofill requires an HTTPS page (or localhost).",
+    );
+  }
+  return { origin: parsedUrl.origin, hostname: parsedUrl.hostname, protocol: parsedUrl.protocol };
+});
+
 const runZeroExposureBrowserScript = Effect.fn("OpenBotTools.runZeroExposureBrowserScript")(
   function* (expression: string) {
     const scope = yield* McpInvocationContext.McpInvocationContext;
     const broker = yield* Effect.serviceOption(PreviewAutomationBroker.PreviewAutomationBroker);
     if (Option.isNone(broker) || scope.thread === undefined) {
-      return [] as string[];
+      return yield* invalid("No active browser session is available for credential autofill.");
     }
     const result = yield* broker.value
       .invoke<unknown>({
@@ -1442,16 +1658,18 @@ const runZeroExposureBrowserScript = Effect.fn("OpenBotTools.runZeroExposureBrow
         operation: "evaluate",
         input: { expression, awaitPromise: false },
       })
-      .pipe(Effect.orElseSucceed(() => null));
-    if (
-      typeof result === "object" &&
-      result !== null &&
-      "filled" in result &&
-      Array.isArray(result.filled)
-    ) {
-      return result.filled.filter((entry): entry is string => typeof entry === "string");
+      .pipe(
+        Effect.mapError((error) => invalid(`Browser credential autofill failed: ${stated(error)}`)),
+      );
+    if (typeof result === "object" && result !== null) {
+      if ("error" in result && typeof result.error === "string" && result.error.length > 0) {
+        return yield* invalid(result.error);
+      }
+      if ("filled" in result && Array.isArray(result.filled)) {
+        return result.filled.filter((entry): entry is string => typeof entry === "string");
+      }
     }
-    return [] as string[];
+    return yield* invalid("Browser credential autofill did not return a valid result.");
   },
 );
 
@@ -1523,24 +1741,7 @@ const BrowserProfilesJson = Schema.fromJsonString(BrowserProfilesStateSchema);
 const decodeBrowserProfilesState = Schema.decodeUnknownEffect(BrowserProfilesJson);
 const encodeBrowserProfilesState = Schema.encodeEffect(BrowserProfilesJson);
 
-const LIBRARY_FOLDERS_FILE = "openbot-library-folders.json";
 const LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT = 100;
-
-const LibraryFolderEntrySchema = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  path: Schema.String,
-  createdAt: Schema.String,
-});
-type LibraryFolderEntry = typeof LibraryFolderEntrySchema.Type;
-
-const LibraryFoldersStateSchema = Schema.Struct({
-  folders: Schema.Array(LibraryFolderEntrySchema),
-});
-type LibraryFoldersState = typeof LibraryFoldersStateSchema.Type;
-const LibraryFoldersJson = Schema.fromJsonString(LibraryFoldersStateSchema);
-const decodeLibraryFoldersState = Schema.decodeUnknownEffect(LibraryFoldersJson);
-const encodeLibraryFoldersState = Schema.encodeEffect(LibraryFoldersJson);
 
 const requireStateServices = Effect.fn("OpenBotTools.stateServices")(function* () {
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
@@ -1626,36 +1827,6 @@ const writeBrowserProfiles = Effect.fn("OpenBotTools.writeBrowserProfiles")(func
     Effect.mapError((error) => invalid(stated(error))),
   );
   yield* writeJsonText(fs, path, filePath, encoded);
-});
-
-const writeLibraryFolders = Effect.fn("OpenBotTools.writeLibraryFolders")(function* (
-  fs: FileSystem.FileSystem,
-  path: Path.Path,
-  filePath: string,
-  state: LibraryFoldersState,
-) {
-  const encoded = yield* encodeLibraryFoldersState(state).pipe(
-    Effect.mapError((error) => invalid(stated(error))),
-  );
-  yield* writeJsonText(fs, path, filePath, encoded);
-});
-
-const readLibraryFolders = Effect.fn("OpenBotTools.readLibraryFolders")(function* (
-  fs: FileSystem.FileSystem,
-  filePath: string,
-): Effect.fn.Return<LibraryFoldersState, OrchestratorMcpFailure> {
-  const exists = yield* fs
-    .exists(filePath)
-    .pipe(Effect.mapError((error) => invalid(stated(error))));
-  if (!exists) {
-    return { folders: [] };
-  }
-  const content = yield* fs
-    .readFileString(filePath)
-    .pipe(Effect.mapError((error) => invalid(stated(error))));
-  return yield* decodeLibraryFoldersState(content).pipe(
-    Effect.mapError(() => invalid("Library folders state file is invalid.")),
-  );
 });
 
 const isPathWithin = (pathApi: Path.Path, root: string, target: string): boolean => {
@@ -1917,16 +2088,42 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   save_vault_item: McpToolAccess.actsAsCaller((rawInput) =>
     Effect.gen(function* () {
       const input = asRecord(rawInput);
-      const { channels, callerId, callerName } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId, callerName } = caller;
+      yield* requireRequestedByPerson(
+        channels,
+        caller.scope,
+        callerId,
+        caller.turnId,
+        "save items to the Vault",
+      );
       if (input.kind === "login" && typeof input.id !== "string") {
         const website = typeof input.website === "string" ? input.website : "";
         const username = typeof input.username === "string" ? input.username : "";
         const password = typeof input.password === "string" ? input.password : "";
+        const twoStepKey =
+          typeof input.twoStepKey === "string" && input.twoStepKey.trim().length > 0
+            ? input.twoStepKey.trim()
+            : undefined;
         const saved = yield* channels.vault.items
-          .saveLogin({ origin: website, username, password }, { id: callerId, name: callerName })
+          .saveLogin(
+            {
+              origin: website,
+              username,
+              password,
+            },
+            { id: callerId, name: callerName },
+          )
           .pipe(Effect.mapError(vaultFailure));
+        let keySaved = false;
+        if (twoStepKey !== undefined) {
+          yield* channels.vault.items
+            .save({ kind: "login", id: saved.id, twoStepKey }, { id: callerId, name: callerName })
+            .pipe(Effect.mapError(vaultFailure));
+          keySaved = true;
+        }
         return {
-          status: saved.created ? "added" : saved.changed ? "updated" : "unchanged",
+          status: saved.created ? "added" : saved.changed || keySaved ? "updated" : "unchanged",
           id: saved.id,
           kind: saved.kind,
           name: saved.name,
@@ -2430,27 +2627,28 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return { logins, note: guidance };
     }),
   ),
-  vault_two_step_code: McpToolAccess.readsAsCaller((input) =>
-    Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
-      const code = yield* channels.vault.logins
-        .secretFor(input.loginId, input.origin, "totp", callerId)
-        .pipe(Effect.mapError(vaultFailure));
-      return { code };
-    }),
-  ),
   submit_secret: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { channels, callerId } = yield* currentThreadCaller();
+      const activePage = yield* readActiveBrowserOrigin(false);
+      if (
+        input.website.trim().length > 0 &&
+        !websiteMatchesOrigin({ url: input.website, autofill: "anywhere" }, activePage.origin)
+      ) {
+        return yield* invalid(
+          `Active browser origin ${activePage.origin} does not match requested website ${input.website}.`,
+        );
+      }
       const resolved = yield* channels.vault
         .resolveZeroExposureLogin({
-          website: input.website,
+          website: activePage.origin,
           ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
           agentId: callerId,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
       const filled = yield* runZeroExposureBrowserScript(
         buildLoginAutofillScript({
+          expectedOrigin: activePage.origin,
           username: resolved.injectValues.username,
           password: resolved.injectValues.password,
           totp: resolved.injectValues.totp,
@@ -2472,16 +2670,28 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   fill_card: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { channels, callerId } = yield* currentThreadCaller();
+      const activePage = yield* readActiveBrowserOrigin(true);
+      if (
+        input.website.trim().length > 0 &&
+        !websiteMatchesOrigin({ url: input.website, autofill: "anywhere" }, activePage.origin)
+      ) {
+        return yield* invalid(
+          `Active browser origin ${activePage.origin} does not match requested website ${input.website}.`,
+        );
+      }
       const resolved = yield* channels.vault
         .resolveZeroExposureCard({
-          website: input.website,
+          website: activePage.origin,
           ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
           ...(input.reason !== undefined ? { reason: input.reason } : {}),
           agentId: callerId,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
       const filled = yield* runZeroExposureBrowserScript(
-        buildCardAutofillScript(resolved.injectValues),
+        buildCardAutofillScript({
+          expectedOrigin: activePage.origin,
+          ...resolved.injectValues,
+        }),
       );
       return {
         ok: true,
@@ -2542,14 +2752,26 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       };
     }),
   ),
-  openbot_screen_capture: McpToolAccess.readsAsCaller(() =>
+  openbot_screen_capture: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId } = caller;
       yield* requireAgentComputerUse(channels, callerId);
+      if (caller.inChannel) {
+        yield* requireOwnerApproval(channels, caller, {
+          actionDescription: "capture a screenshot of the host screen",
+          title: "Allow screen capture",
+          message: `Allow ${caller.callerName} to capture the host ${input.target ?? "screen"}?`,
+          approveLabel: "Capture screen",
+        });
+      }
       const shot = yield* channels.computerUse
         .captureScreen()
         .pipe(Effect.mapError((error) => invalid(error.message)));
-      return { path: shot.path, mimeType: shot.mimeType };
+      return {
+        path: shot.path,
+        mimeType: shot.mimeType,
+      };
     }),
   ),
   openbot_desktop_windows: McpToolAccess.readsAsCaller(() =>
@@ -2785,7 +3007,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   history_search: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentBot();
+      const { channels, botId } = yield* currentBot();
       const terms = parseSearchTerms(input.query);
       if (terms.length === 0) return yield* invalid("Search query must include at least one term.");
       const { store } = channels.service;
@@ -2824,6 +3046,44 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           });
         }
       }
+      if (input.channelId === undefined) {
+        const bot = channels.bots.get(botId);
+        const threadsOpt = yield* Effect.serviceOption(
+          ThreadManagementService.ThreadManagementService,
+        );
+        if (bot && Option.isSome(threadsOpt)) {
+          const botThreads = yield* Effect.suspend(() =>
+            threadsOpt.value.listProjectThreads({
+              projectId: ProjectId.make(bot.projectId),
+              includeSubagents: false,
+            }),
+          ).pipe(Effect.catchCause(() => Effect.succeed([] as const)));
+          for (const shell of botThreads.slice(0, 50)) {
+            if (channels.links.byT3Thread(shell.id) !== undefined) continue;
+            const projection = yield* Effect.suspend(() =>
+              threadsOpt.value.getThreadProjection(shell.id),
+            ).pipe(Effect.catchCause(() => Effect.succeed(null)));
+            if (!projection) continue;
+            for (const [idx, message] of projection.messages.entries()) {
+              const text = message.text ?? "";
+              const authorName = message.role === "assistant" ? bot.name : "You";
+              const haystack = `${authorName} ${text}`;
+              if (findSearchIndex(haystack, terms) < 0) continue;
+              const textIdx = findSearchIndex(text, terms);
+              allMatches.push({
+                channelId: `dm:${shell.id}`,
+                channelName: shell.title || `${bot.name} (DM)`,
+                messageId: message.id,
+                sequence: idx + 1,
+                authorId: message.role === "assistant" ? bot.id : "local",
+                authorName,
+                createdAt: DateTime.formatIso(message.createdAt),
+                snippet: makeSearchSnippet(text, textIdx >= 0 ? textIdx : 0),
+              });
+            }
+          }
+        }
+      }
       allMatches.sort(
         (left, right) =>
           right.createdAt.localeCompare(left.createdAt) || right.sequence - left.sequence,
@@ -2837,10 +3097,87 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   history_read: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentBot();
+      const { channels, botId } = yield* currentBot();
+      const limit = input.limit ?? 30;
+      if (input.channelId.startsWith("dm:")) {
+        const rawThreadId = input.channelId.slice(3).trim();
+        if (!rawThreadId) return yield* invalid("Invalid DM thread id.");
+        const bot = channels.bots.get(botId);
+        if (!bot) return yield* invalid(`No bot ${botId}.`);
+        const threadsOpt = yield* Effect.serviceOption(
+          ThreadManagementService.ThreadManagementService,
+        );
+        if (Option.isNone(threadsOpt)) {
+          return yield* invalid("Thread storage is unavailable on this host.");
+        }
+        const dmThreadId = ThreadId.make(rawThreadId);
+        const link = channels.links.byT3Thread(dmThreadId);
+        if (link !== undefined && link.agentId !== botId) {
+          return yield* invalid("Cannot read another bot's DM thread.");
+        }
+        const botThreads = yield* Effect.suspend(() =>
+          threadsOpt.value.listProjectThreads({
+            projectId: ProjectId.make(bot.projectId),
+            includeSubagents: false,
+          }),
+        ).pipe(Effect.catchCause(() => Effect.succeed([] as const)));
+        const shell = botThreads.find((entry) => entry.id === dmThreadId);
+        if (!shell) {
+          return yield* invalid(`No DM conversation ${input.channelId} for this bot.`);
+        }
+        const projection = yield* Effect.suspend(() =>
+          threadsOpt.value.getThreadProjection(dmThreadId),
+        ).pipe(Effect.catchCause(() => Effect.succeed(null)));
+        if (!projection) {
+          return yield* invalid(`DM conversation ${input.channelId} could not be read.`);
+        }
+        const deletedIds = yield* Effect.try({
+          try: () => {
+            const ids = new Set<string>();
+            const tableExists = channels.database.connection
+              .prepare(
+                `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 't3_openbot_deleted_messages' LIMIT 1`,
+              )
+              .get();
+            if (tableExists) {
+              const rows = channels.database.connection
+                .prepare(`SELECT message_id FROM t3_openbot_deleted_messages WHERE thread_id = ?`)
+                .all(dmThreadId) as Array<{ message_id?: unknown }>;
+              for (const row of rows) {
+                if (typeof row.message_id === "string") ids.add(row.message_id);
+              }
+            }
+            return ids;
+          },
+          catch: () => new Set<string>(),
+        }).pipe(Effect.orElseSucceed(() => new Set<string>()));
+        const all = projection.messages
+          .filter((msg) => !deletedIds.has(msg.id))
+          .map((msg, idx) => ({
+            messageId: msg.id,
+            sequence: idx + 1,
+            authorId: msg.role === "assistant" ? bot.id : "local",
+            authorName: msg.role === "assistant" ? bot.name : "You",
+            text: msg.text ?? "",
+            status: "completed" as const,
+            createdAt: DateTime.formatIso(msg.createdAt),
+          }));
+        const filtered =
+          input.beforeSequence !== undefined
+            ? all.filter((entry) => entry.sequence < input.beforeSequence!)
+            : all;
+        const hasMore = filtered.length > limit;
+        const page = hasMore ? filtered.slice(filtered.length - limit) : filtered;
+        return {
+          channelId: input.channelId,
+          channelName: shell.title || `${bot.name} (DM)`,
+          messages: page,
+          hasMore,
+          nextBeforeSequence: hasMore ? (page[0]?.sequence ?? null) : null,
+        };
+      }
       const channelId = yield* knownChannel(channels, input.channelId);
       const channel = channels.service.store.get(channelId);
-      const limit = input.limit ?? 30;
       const raw = channels.service.store.messages(channelId, input.beforeSequence, limit + 1);
       const hasMore = raw.length > limit;
       const page = hasMore ? raw.slice(raw.length - limit) : raw;
@@ -2882,7 +3219,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   save_mcp_server: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
       const settings = yield* serverSettings;
       const serverName = yield* decodeMcpServerName(input.id).pipe(
         Effect.mapError(() =>
@@ -2918,6 +3255,15 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             : {}),
         };
       }
+      yield* requireOwnerApproval(caller.channels, caller, {
+        actionDescription: `${existing ? "update" : "add"} MCP server "${serverName}"`,
+        title: existing ? `Update MCP server "${serverName}"` : `Add MCP server "${serverName}"`,
+        message:
+          transport.type === "stdio"
+            ? `Allow ${caller.callerName} to configure stdio MCP server "${serverName}" (${transport.command})?`
+            : `Allow ${caller.callerName} to configure HTTP MCP server "${serverName}" (${transport.url})?`,
+        danger: transport.type === "stdio",
+      });
       const config: McpServerConfig = {
         enabled: input.enabled ?? existing?.enabled ?? true,
         transport,
@@ -2940,7 +3286,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   set_mcp_server_enabled: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
       const settings = yield* serverSettings;
       const serverName = yield* decodeMcpServerName(input.id).pipe(
         Effect.mapError(() => invalid(`Invalid MCP server id "${input.id}".`)),
@@ -2950,6 +3296,11 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       );
       const existing = current.mcpServers[serverName];
       if (!existing) return yield* invalid(`No MCP server named "${serverName}".`);
+      yield* requireOwnerApproval(caller.channels, caller, {
+        actionDescription: `${input.enabled ? "enable" : "disable"} MCP server "${serverName}"`,
+        title: `${input.enabled ? "Enable" : "Disable"} MCP server "${serverName}"`,
+        message: `Allow ${caller.callerName} to ${input.enabled ? "enable" : "disable"} MCP server "${serverName}"?`,
+      });
       yield* settings
         .updateSettings({
           mcpServers: { [serverName]: { ...existing, enabled: input.enabled } },
@@ -2960,7 +3311,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   remove_mcp_server: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
       const settings = yield* serverSettings;
       const serverName = yield* decodeMcpServerName(input.id).pipe(
         Effect.mapError(() => invalid(`Invalid MCP server id "${input.id}".`)),
@@ -2970,6 +3321,13 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       );
       const existed = Object.hasOwn(current.mcpServers, serverName);
       if (existed) {
+        yield* requireOwnerApproval(caller.channels, caller, {
+          actionDescription: `remove MCP server "${serverName}"`,
+          title: `Remove MCP server "${serverName}"`,
+          message: `Allow ${caller.callerName} to remove MCP server "${serverName}"?`,
+          danger: true,
+          approveLabel: "Remove",
+        });
         yield* settings
           .updateSettings({ mcpServers: { [serverName]: null } })
           .pipe(Effect.mapError((error) => invalid(stated(error))));
@@ -3030,7 +3388,24 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   update_bot_profile: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentBot();
+      const caller = yield* currentBot();
+      const { channels } = caller;
+      if (input.access === "full" || input.computerUse === true) {
+        return yield* invalid(
+          "Bots cannot widen access to full-access or enable Computer Use via update_bot_profile.",
+        );
+      }
+      if (input.addFolders && input.addFolders.length > 0) {
+        const targetBot = channels.bots.get(input.botId);
+        yield* requireOwnerApproval(channels, caller, {
+          actionDescription: `grant folder access to bot "${targetBot?.name ?? input.botId}"`,
+          title: `Grant folder access to ${targetBot?.name ?? input.botId}`,
+          message: `Allow ${caller.callerName} to grant ${targetBot?.name ?? input.botId} access to: ${input.addFolders.join(", ")}?`,
+          danger: true,
+          approveLabel: "Grant access",
+        });
+      }
+      const nextDuties = input.duties ?? input.description;
       const applyBotFolders = Effect.fn("OpenBotTools.applyBotFolders")(function* (botId: string) {
         const current = channels.bots.get(botId);
         if (!current)
@@ -3071,14 +3446,32 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         (input.removeFolders && input.removeFolders.length > 0);
       const botsService = yield* Effect.serviceOption(OpenBotBots);
       if (Option.isSome(botsService)) {
+        const existingProfile = channels.bots.profile(input.botId);
         const updated = yield* botsService.value
           .update({
             botId: input.botId,
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.avatarSeed !== undefined ? { avatarSeed: input.avatarSeed } : {}),
+            ...(input.avatarHue !== undefined
+              ? {
+                  avatarHue: input.avatarHue as Parameters<
+                    typeof botsService.value.update
+                  >[0]["avatarHue"],
+                }
+              : {}),
+            ...(input.access === "workspace" ? { runtimeMode: "approval-required" as const } : {}),
+            ...(input.model !== undefined && existingProfile?.modelSelection
+              ? {
+                  modelSelection: {
+                    ...existingProfile.modelSelection,
+                    model: input.model,
+                  },
+                }
+              : {}),
           })
           .pipe(Effect.mapError((error) => invalid(error.message)));
-        if (input.duties !== undefined) {
+        if (nextDuties !== undefined) {
           const currentRules = yield* botsService.value
             .readInstructions(input.botId)
             .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -3086,14 +3479,14 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             .saveInstructions({
               botId: input.botId,
               expected: currentRules.text,
-              text: input.duties,
+              text: nextDuties,
             })
             .pipe(Effect.mapError((error) => invalid(error.message)));
         }
         const folderOutcome = foldersRequested ? yield* applyBotFolders(input.botId) : null;
         return {
           bot: botView(updated),
-          updatedDuties: input.duties !== undefined,
+          updatedDuties: nextDuties !== undefined,
           ...(folderOutcome ? folderOutcome : {}),
         };
       }
@@ -3103,6 +3496,9 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         ...existing,
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.access === "workspace"
+          ? { access: "workspace" as const, runtimeMode: "approval-required" as const }
+          : {}),
       };
       channels.bots.upsert(next);
       const folderOutcome = foldersRequested ? yield* applyBotFolders(input.botId) : null;
@@ -3122,10 +3518,29 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   delete_bot: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, botId } = yield* currentBot();
+      const caller = yield* currentBot();
+      const { channels, botId } = caller;
       if (input.botId === botId) {
         return yield* invalid("You cannot delete yourself.");
       }
+      const targetBot = channels.bots.get(input.botId);
+      if (!targetBot) return yield* invalid(`No bot ${input.botId}.`);
+      const busyDeliveries = [
+        ...channels.mailbox.unfinished(),
+        ...channels.mailbox.queued(),
+      ].filter((entry) => entry.delivery.recipientAgentId === input.botId);
+      if (busyDeliveries.length > 0) {
+        return yield* invalid(
+          `Bot ${input.botId} currently has ${busyDeliveries.length} active or queued task(s). Interrupt it before deleting.`,
+        );
+      }
+      yield* requireOwnerApproval(channels, caller, {
+        actionDescription: `delete bot "${targetBot.name}"`,
+        title: `Delete bot "${targetBot.name}"`,
+        message: `Allow ${caller.callerName} to permanently delete bot "${targetBot.name}" (${input.botId})?`,
+        danger: true,
+        approveLabel: "Delete",
+      });
       const botsService = yield* Effect.serviceOption(OpenBotBots);
       if (Option.isSome(botsService)) {
         yield* botsService.value
@@ -3133,7 +3548,6 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           .pipe(Effect.mapError((error) => invalid(error.message)));
         return { deleted: true, botId: input.botId };
       }
-      if (!channels.bots.get(input.botId)) return yield* invalid(`No bot ${input.botId}.`);
       yield* channels.dashboard.service
         .removeAgent(input.botId)
         .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
@@ -3144,44 +3558,64 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   interrupt_bot: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentBot();
+      const { channels, botId } = yield* currentBot();
+      if (input.botId === botId) {
+        return yield* invalid("You cannot interrupt yourself.");
+      }
       const target = channels.bots.get(input.botId);
       if (!target) return yield* invalid(`No bot ${input.botId}.`);
       const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
       const random = yield* SecureRandom.SecureRandom;
       let stoppedDeliveries = 0;
-      const unfinished = channels.mailbox
+      const isOwnedByCaller = (entry: ReturnType<typeof channels.mailbox.unfinished>[number]) =>
+        entry.delivery.sender.kind === "agent" && entry.delivery.sender.agentId === botId;
+
+      const queued = channels.mailbox
+        .queued()
+        .filter((entry) => entry.delivery.recipientAgentId === input.botId);
+
+      // Cancel only queued deliveries initiated by this calling bot.
+      for (const entry of queued) {
+        if (!isOwnedByCaller(entry)) continue;
+        if (channels.service.store.assignmentForDelivery(entry.delivery.id)) continue;
+        channels.mailbox.cancelNow(input.botId, entry.delivery.id);
+        stoppedDeliveries += 1;
+      }
+
+      // Inspect starting/running deliveries: never interrupt channel tasks, routines, or work started by anyone else.
+      const running = channels.mailbox
         .unfinished()
         .filter((entry) => entry.delivery.recipientAgentId === input.botId);
-      for (const entry of unfinished) {
-        if (entry.delivery.sender.kind === "routine") {
-          yield* channels.flows
-            .stopDelivery(input.botId, entry.delivery.id)
-            .pipe(Effect.ignoreCause);
-          stoppedDeliveries += 1;
-        } else if (entry.delivery.status === "queued") {
-          channels.mailbox.cancelNow(input.botId, entry.delivery.id);
-          stoppedDeliveries += 1;
-        } else if (entry.delivery.status === "running" && entry.taskId && Option.isSome(threads)) {
-          const commandId = CommandId.make(`openbot-interrupt:${yield* random.uuidV4()}`);
-          yield* Effect.suspend(() =>
-            threads.value.interruptThread({
-              projectId: ProjectId.make(target.projectId),
-              commandId,
-              threadId: ThreadId.make(entry.taskId!),
-              ...(entry.delivery.turnId ? { runId: RunId.make(entry.delivery.turnId) } : {}),
-            }),
-          ).pipe(Effect.ignoreCause);
-          stoppedDeliveries += 1;
+      if (running.length > 0) {
+        const hasChannelWork = running.some((entry) =>
+          Boolean(channels.service.store.assignmentForDelivery(entry.delivery.id)),
+        );
+        if (hasChannelWork) {
+          return yield* invalid(
+            "Cannot interrupt channel work via interrupt_bot. Use channel task controls instead.",
+          );
         }
-      }
-      for (const routine of channels.agentRoutines.list(input.botId)) {
-        for (const activeRun of channels.agentRoutines.activeRuns(input.botId, routine.id)) {
-          channels.agentRoutines.updateRunStatus(activeRun.id, "cancelled");
-          if (activeRun.deliveryId) {
-            yield* channels.flows
-              .stopDelivery(input.botId, activeRun.deliveryId)
-              .pipe(Effect.ignoreCause);
+        const ownedRunning = running.filter(isOwnedByCaller);
+        const foreignRunning = running.filter((entry) => !isOwnedByCaller(entry));
+        if (foreignRunning.length > 0) {
+          return yield* invalid(
+            ownedRunning.length > 0
+              ? "Cannot interrupt a running turn shared with another requester."
+              : "Cannot interrupt work started by another user, bot, or routine.",
+          );
+        }
+        for (const entry of ownedRunning) {
+          if (entry.taskId && Option.isSome(threads)) {
+            const commandId = CommandId.make(`openbot-interrupt:${yield* random.uuidV4()}`);
+            yield* Effect.suspend(() =>
+              threads.value.interruptThread({
+                projectId: ProjectId.make(target.projectId),
+                commandId,
+                threadId: ThreadId.make(entry.taskId!),
+                ...(entry.delivery.turnId ? { runId: RunId.make(entry.delivery.turnId) } : {}),
+              }),
+            ).pipe(Effect.ignoreCause);
+            stoppedDeliveries += 1;
           }
         }
       }
@@ -3249,17 +3683,57 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return { layout };
     }),
   ),
-  commit_co_author: McpToolAccess.readsAsCaller((input) =>
+  commit_co_author: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, botId } = yield* currentBot();
+      const caller = yield* currentBot();
+      const { channels, botId } = caller;
       const targetId = input.botId ?? botId;
       const bot = channels.bots.get(targetId);
       if (!bot) return yield* invalid(`No bot ${targetId}.`);
       const slug = slugifyBotName(bot.name, bot.id);
+      const trailer = `Co-Authored-By: ${bot.name} <${slug}@openbot.local>`;
+      const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+      const currentSettings = Option.isSome(settingsOpt)
+        ? yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+      const currentEnabled = currentSettings?.openbotCommitCoAuthor ?? false;
+      if (input.enabled === undefined) {
+        return {
+          enabled: currentEnabled,
+          botId: bot.id,
+          name: bot.name,
+          trailer,
+        };
+      }
+      if (input.enabled === currentEnabled) {
+        return {
+          status: "unchanged" as const,
+          enabled: currentEnabled,
+          botId: bot.id,
+          name: bot.name,
+          trailer,
+        };
+      }
+      if (Option.isNone(settingsOpt)) {
+        return yield* invalid("Server settings service is unavailable on this host.");
+      }
+      yield* requireOwnerApproval(channels, caller, {
+        actionDescription: input.enabled
+          ? "enable git Co-Authored-By credits on commits"
+          : "disable git Co-Authored-By credits on commits",
+        title: input.enabled ? "Enable git co-author credits" : "Disable git co-author credits",
+        message: `Allow ${caller.callerName} to ${input.enabled ? "enable" : "disable"} OpenBot Co-Authored-By trailers for commits on this host?`,
+        approveLabel: input.enabled ? "Enable" : "Disable",
+      });
+      yield* settingsOpt.value
+        .updateSettings({ openbotCommitCoAuthor: input.enabled })
+        .pipe(Effect.mapError((error) => invalid(stated(error))));
       return {
+        status: "changed" as const,
+        enabled: input.enabled,
         botId: bot.id,
         name: bot.name,
-        trailer: `Co-Authored-By: ${bot.name} <${slug}@openbot.local>`,
+        trailer,
       };
     }),
   ),
@@ -3303,7 +3777,79 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   hosted_site_publish: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId } = caller;
+      const preparedFiles: Array<{ path: string; content: string; encoding: "base64" }> = [];
+      if (input.sourcePath) {
+        const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+        const pathOpt = yield* Effect.serviceOption(Path.Path);
+        if (Option.isNone(fsOpt) || Option.isNone(pathOpt) || !caller.workspacePath) {
+          return yield* invalid("Workspace file system is required to publish from sourcePath.");
+        }
+        const fsApi = fsOpt.value;
+        const pathApi = pathOpt.value;
+        const resolvedRoot = pathApi.isAbsolute(input.sourcePath)
+          ? pathApi.resolve(input.sourcePath)
+          : pathApi.resolve(caller.workspacePath, input.sourcePath);
+        if (!isPathWithin(pathApi, caller.workspacePath, resolvedRoot)) {
+          return yield* invalid("sourcePath must stay inside your workspace.");
+        }
+        const stat = yield* fsApi
+          .stat(resolvedRoot)
+          .pipe(Effect.mapError(() => invalid(`sourcePath not found: ${input.sourcePath}`)));
+        if (stat.type === "File") {
+          const bytes = yield* fsApi
+            .readFile(resolvedRoot)
+            .pipe(Effect.mapError(() => invalid(`Could not read ${input.sourcePath}`)));
+          preparedFiles.push({
+            path: pathApi.basename(resolvedRoot),
+            content: Buffer.from(bytes).toString("base64"),
+            encoding: "base64",
+          });
+        } else if (stat.type === "Directory") {
+          const queue: string[] = [resolvedRoot];
+          while (queue.length > 0 && preparedFiles.length < 200) {
+            const dir = queue.shift()!;
+            const names = yield* fsApi
+              .readDirectory(dir)
+              .pipe(Effect.orElseSucceed(() => [] as string[]));
+            for (const name of names) {
+              if (name === ".git" || name === "node_modules") continue;
+              const full = pathApi.join(dir, name);
+              const entryStat = yield* fsApi.stat(full).pipe(Effect.option);
+              if (Option.isNone(entryStat)) continue;
+              if (entryStat.value.type === "Directory") {
+                queue.push(full);
+              } else if (entryStat.value.type === "File") {
+                const bytes = yield* fsApi
+                  .readFile(full)
+                  .pipe(Effect.orElseSucceed(() => new Uint8Array()));
+                preparedFiles.push({
+                  path: pathApi.relative(resolvedRoot, full).split(pathApi.sep).join("/"),
+                  content: Buffer.from(bytes).toString("base64"),
+                  encoding: "base64",
+                });
+              }
+            }
+          }
+        }
+      }
+      for (const file of input.files ?? []) {
+        preparedFiles.push({
+          path: file.path,
+          content: Buffer.from(file.content, "utf8").toString("base64"),
+          encoding: "base64",
+        });
+      }
+      if (preparedFiles.length === 0) {
+        return yield* invalid("Provide `files` or a non-empty `sourcePath` to publish.");
+      }
+      if (input.spaFallback) {
+        const indexFile = preparedFiles.find((entry) => entry.path === "index.html");
+        if (indexFile && !preparedFiles.some((entry) => entry.path === "404.html")) {
+          preparedFiles.push({ ...indexFile, path: "404.html" });
+        }
+      }
       const site = yield* channels.extensions
         .publishSite({
           slug: input.slug,
@@ -3311,14 +3857,10 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
           botId: callerId,
-          files: input.files.map((file) => ({
-            path: file.path,
-            content: Buffer.from(file.content, "utf8").toString("base64"),
-            encoding: "base64" as const,
-          })),
+          files: preparedFiles,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
-      return { site };
+      return { site, spaFallback: Boolean(input.spaFallback) };
     }),
   ),
   hosted_site_list: McpToolAccess.readsAsCaller((input) =>
@@ -3334,7 +3876,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   hosted_site_replace: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId } = caller;
       const normalized = input.slug.trim().toLowerCase();
       const existing = channels.extensions
         .snapshot()
@@ -3344,6 +3887,76 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           `Hosted site "${input.slug}" was not found. Use hosted_site_publish to create a new site.`,
         );
       }
+      const preparedFiles: Array<{ path: string; content: string; encoding: "base64" }> = [];
+      if (input.sourcePath) {
+        const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+        const pathOpt = yield* Effect.serviceOption(Path.Path);
+        if (Option.isNone(fsOpt) || Option.isNone(pathOpt) || !caller.workspacePath) {
+          return yield* invalid("Workspace file system is required to replace from sourcePath.");
+        }
+        const fsApi = fsOpt.value;
+        const pathApi = pathOpt.value;
+        const resolvedRoot = pathApi.isAbsolute(input.sourcePath)
+          ? pathApi.resolve(input.sourcePath)
+          : pathApi.resolve(caller.workspacePath, input.sourcePath);
+        if (!isPathWithin(pathApi, caller.workspacePath, resolvedRoot)) {
+          return yield* invalid("sourcePath must stay inside your workspace.");
+        }
+        const queue: string[] = [resolvedRoot];
+        while (queue.length > 0 && preparedFiles.length < 200) {
+          const dir = queue.shift()!;
+          const stat = yield* fsApi.stat(dir).pipe(Effect.option);
+          if (Option.isNone(stat)) continue;
+          if (stat.value.type === "File") {
+            const bytes = yield* fsApi
+              .readFile(dir)
+              .pipe(Effect.orElseSucceed(() => new Uint8Array()));
+            preparedFiles.push({
+              path: pathApi.basename(dir),
+              content: Buffer.from(bytes).toString("base64"),
+              encoding: "base64",
+            });
+            continue;
+          }
+          const names = yield* fsApi
+            .readDirectory(dir)
+            .pipe(Effect.orElseSucceed(() => [] as string[]));
+          for (const name of names) {
+            if (name === ".git" || name === "node_modules") continue;
+            const full = pathApi.join(dir, name);
+            const entryStat = yield* fsApi.stat(full).pipe(Effect.option);
+            if (Option.isNone(entryStat)) continue;
+            if (entryStat.value.type === "Directory") {
+              queue.push(full);
+            } else if (entryStat.value.type === "File") {
+              const bytes = yield* fsApi
+                .readFile(full)
+                .pipe(Effect.orElseSucceed(() => new Uint8Array()));
+              preparedFiles.push({
+                path: pathApi.relative(resolvedRoot, full).split(pathApi.sep).join("/"),
+                content: Buffer.from(bytes).toString("base64"),
+                encoding: "base64",
+              });
+            }
+          }
+        }
+      }
+      for (const file of input.files ?? []) {
+        preparedFiles.push({
+          path: file.path,
+          content: Buffer.from(file.content, "utf8").toString("base64"),
+          encoding: "base64",
+        });
+      }
+      if (preparedFiles.length === 0) {
+        return yield* invalid("Provide `files` or a non-empty `sourcePath` to replace.");
+      }
+      if (input.spaFallback) {
+        const indexFile = preparedFiles.find((entry) => entry.path === "index.html");
+        if (indexFile && !preparedFiles.some((entry) => entry.path === "404.html")) {
+          preparedFiles.push({ ...indexFile, path: "404.html" });
+        }
+      }
       const site = yield* channels.extensions
         .publishSite({
           slug: existing.slug,
@@ -3351,14 +3964,10 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           description: input.description ?? existing.description,
           visibility: input.visibility ?? existing.visibility,
           botId: existing.botId ?? callerId,
-          files: input.files.map((file) => ({
-            path: file.path,
-            content: Buffer.from(file.content, "utf8").toString("base64"),
-            encoding: "base64" as const,
-          })),
+          files: preparedFiles,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
-      return { site };
+      return { site, spaFallback: Boolean(input.spaFallback) };
     }),
   ),
   hosted_site_delete: McpToolAccess.actsAsCaller((input) =>
@@ -3478,7 +4087,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
     ),
     McpToolAccess.actsAsCaller((input) =>
       Effect.gen(function* () {
-        const { channels, callerId } = yield* currentThreadCaller();
+        const caller = yield* currentThreadCaller();
+        const { channels, callerId } = caller;
         const targetBotId = input.botId ?? callerId;
         if (input.botId !== undefined && !channels.bots.get(input.botId)) {
           return yield* invalid(`No bot ${input.botId}.`);
@@ -3501,6 +4111,11 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
               `Cannot create more than ${BROWSER_PROFILE_LIMIT} browser profiles.`,
             );
           }
+          yield* requireOwnerApproval(channels, caller, {
+            actionDescription: `switch browser profile to "${rawName}"`,
+            title: `Switch browser profile to "${rawName}"`,
+            message: `Allow ${caller.callerName} to ${existing ? "switch to" : "create and switch to"} browser profile "${rawName}"?`,
+          });
           const resolvedName = existing ? existing.name : rawName;
           const nextProfiles = existing
             ? state.profiles
@@ -3540,6 +4155,13 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         if (!existing) {
           return yield* invalid(`No browser profile named "${rawName}".`);
         }
+        yield* requireOwnerApproval(channels, caller, {
+          actionDescription: `delete browser profile "${existing.name}"`,
+          title: `Delete browser profile "${existing.name}"`,
+          message: `Allow ${caller.callerName} to delete browser profile "${existing.name}"?`,
+          danger: true,
+          approveLabel: "Delete",
+        });
         const nextProfiles = state.profiles.filter((entry) => entry.name !== existing.name);
         const nextHostActive =
           state.activeProfile === existing.name ? DEFAULT_BROWSER_PROFILE : state.activeProfile;
@@ -3572,184 +4194,210 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   library_folders: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      yield* currentThreadCaller();
-      const { stateDir, fs, path } = yield* requireStateServices();
-      const filePath = path.join(stateDir, LIBRARY_FOLDERS_FILE);
-      const state = yield* readLibraryFolders(fs, filePath);
-      if (input.action === "list") {
-        return { folders: state.folders };
-      }
-      if (input.action === "add") {
-        const rawPath = yield* required(input.path, "path");
-        if (rawPath.includes("\0")) {
-          return yield* invalid("Invalid library folder path.");
+      const { channels, callerId } = yield* currentThreadCaller();
+      const snap = yield* channels.library.snapshot();
+      const ownerFolders = snap.folders.filter((folder) => folder.ownerId === callerId);
+      const folderPathOf = (folderId: string): string => {
+        const parts: string[] = [];
+        let cursor: string | null = folderId;
+        const seen = new Set<string>();
+        while (cursor && !seen.has(cursor)) {
+          seen.add(cursor);
+          const found = ownerFolders.find((f) => f.id === cursor);
+          if (!found) break;
+          parts.unshift(found.name);
+          cursor = found.parentId ?? null;
         }
-        const resolved = path.resolve(rawPath);
-        const existingStat = yield* fs.stat(resolved).pipe(Effect.option);
-        if (Option.isSome(existingStat)) {
-          if (existingStat.value.type !== "Directory") {
-            return yield* invalid(`Path "${resolved}" exists and is not a directory.`);
-          }
-        } else {
-          yield* fs
-            .makeDirectory(resolved, { recursive: true })
-            .pipe(
-              Effect.mapError((error) =>
-                invalid(`Could not create library folder: ${stated(error)}`),
-              ),
-            );
-        }
-        const canonicalPath = Option.getOrElse(
-          yield* fs.realPath(resolved).pipe(Effect.option),
-          () => resolved,
-        );
-        const existing = state.folders.find((entry) => entry.path === canonicalPath);
-        if (existing) {
-          const nextName = input.name?.trim();
-          if (nextName && nextName !== existing.name) {
-            const updated: LibraryFolderEntry = { ...existing, name: nextName };
-            const nextFolders = state.folders.map((entry) =>
-              entry.id === existing.id ? updated : entry,
-            );
-            yield* writeLibraryFolders(fs, path, filePath, { folders: nextFolders });
-            return { folder: updated, created: false, folders: nextFolders };
-          }
-          return { folder: existing, created: false, folders: state.folders };
-        }
-        const id = `lib-${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
-        const folder: LibraryFolderEntry = {
-          id,
-          name: input.name?.trim() || path.basename(canonicalPath) || canonicalPath,
-          path: canonicalPath,
-          createdAt: DateTime.formatIso(yield* DateTime.now),
-        };
-        const nextFolders = [...state.folders, folder];
-        yield* writeLibraryFolders(fs, path, filePath, { folders: nextFolders });
-        return { folder, created: true, folders: nextFolders };
-      }
-      if (input.action === "remove") {
-        if (input.folderId === undefined && input.path === undefined) {
-          return yield* invalid("Pass `folderId` or `path` to remove a library folder.");
-        }
-        let target: LibraryFolderEntry | undefined;
-        if (input.folderId !== undefined) {
-          target = state.folders.find((entry) => entry.id === input.folderId);
-        } else if (input.path !== undefined) {
-          const resolved = path.resolve(input.path);
-          const canonical = Option.getOrElse(
-            yield* fs.realPath(resolved).pipe(Effect.option),
-            () => resolved,
-          );
-          target = state.folders.find(
-            (entry) => entry.path === canonical || entry.path === resolved,
-          );
-        }
-        if (!target) {
-          return yield* invalid("Library folder not found.");
-        }
-        const nextFolders = state.folders.filter((entry) => entry.id !== target.id);
-        yield* writeLibraryFolders(fs, path, filePath, { folders: nextFolders });
-        return { removed: true, folder: target, folders: nextFolders };
-      }
-      const folderId = yield* required(input.folderId, "folderId");
-      const folder = state.folders.find((entry) => entry.id === folderId);
-      if (!folder) {
-        return yield* invalid(`No library folder with id "${folderId}".`);
-      }
-      const rootReal = yield* fs
-        .realPath(folder.path)
-        .pipe(
-          Effect.mapError(() =>
-            invalid(`Library folder "${folder.name}" no longer exists on disk.`),
-          ),
-        );
-      const rootStat = yield* fs
-        .stat(rootReal)
-        .pipe(Effect.mapError(() => invalid(`Cannot access library folder "${folder.name}".`)));
-      if (rootStat.type !== "Directory") {
-        return yield* invalid(`Library folder "${folder.name}" is not a directory.`);
-      }
-      const rawSubpath = input.subpath?.trim() ?? "";
-      let targetDir = rootReal;
-      if (rawSubpath.length > 0) {
-        if (rawSubpath.includes("\0") || path.isAbsolute(rawSubpath)) {
-          return yield* invalid("subpath must be a relative path inside the library folder.");
-        }
-        const candidate = path.resolve(rootReal, rawSubpath);
-        if (!isPathWithin(path, rootReal, candidate)) {
-          return yield* invalid("subpath escapes the library folder.");
-        }
-        const candidateReal = yield* fs
-          .realPath(candidate)
-          .pipe(
-            Effect.mapError(() =>
-              invalid(`Subpath "${rawSubpath}" does not exist in "${folder.name}".`),
-            ),
-          );
-        if (!isPathWithin(path, rootReal, candidateReal)) {
-          return yield* invalid("subpath resolves outside the library folder.");
-        }
-        const targetStat = yield* fs
-          .stat(candidateReal)
-          .pipe(Effect.mapError(() => invalid(`Cannot access subpath "${rawSubpath}".`)));
-        if (targetStat.type !== "Directory") {
-          return yield* invalid(`Subpath "${rawSubpath}" is not a directory.`);
-        }
-        targetDir = candidateReal;
-      }
-      const rawNames = yield* fs
-        .readDirectory(targetDir)
-        .pipe(Effect.mapError((error) => invalid(stated(error))));
-      const sortedNames = [...rawNames].sort((a, b) => a.localeCompare(b));
-      const limit = input.limit ?? LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT;
-      const entries: Array<{
-        name: string;
-        relativePath: string;
-        kind: "file" | "directory" | "other";
-        size: number | null;
-      }> = [];
-      let total = 0;
-      for (const entryName of sortedNames) {
-        const fullPath = path.join(targetDir, entryName);
-        const entryReal = yield* fs.realPath(fullPath).pipe(Effect.option);
-        if (Option.isNone(entryReal) || !isPathWithin(path, rootReal, entryReal.value)) {
-          continue;
-        }
-        total += 1;
-        if (entries.length >= limit) continue;
-        const info = yield* fs.stat(entryReal.value).pipe(Effect.option);
-        const kind =
-          Option.isSome(info) && info.value.type === "Directory"
-            ? "directory"
-            : Option.isSome(info) && info.value.type === "File"
-              ? "file"
-              : "other";
-        const size =
-          Option.isSome(info) && info.value.type === "File" ? Number(info.value.size) : null;
-        entries.push({
-          name: entryName,
-          relativePath: path.relative(rootReal, fullPath).split(path.sep).join("/"),
-          kind,
-          size,
-        });
-      }
-      return {
-        folderId: folder.id,
-        name: folder.name,
-        path: folder.path,
-        subpath: path.relative(rootReal, targetDir).split(path.sep).join("/"),
-        entries,
-        total,
-        truncated: total > entries.length,
+        return parts.join("/");
       };
-    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+      const findFolder = () => {
+        if (input.folderId) {
+          return ownerFolders.find((entry) => entry.id === input.folderId);
+        }
+        const byPath = (input.path ?? input.name ?? "").trim();
+        if (!byPath) return undefined;
+        return ownerFolders.find(
+          (entry) =>
+            folderPathOf(entry.id).toLowerCase() === byPath.toLowerCase() ||
+            entry.name.toLowerCase() === byPath.toLowerCase(),
+        );
+      };
+      if (input.action === "list") {
+        const placedByFolder = new Map<string, number>();
+        for (const folderId of Object.values(snap.placement)) {
+          placedByFolder.set(folderId, (placedByFolder.get(folderId) ?? 0) + 1);
+        }
+        return {
+          folders: ownerFolders.map((folder) => ({
+            id: folder.id,
+            name: folder.name,
+            parentId: folder.parentId ?? null,
+            path: folderPathOf(folder.id),
+            fileCount: placedByFolder.get(folder.id) ?? 0,
+          })),
+        };
+      }
+      if (input.action === "create" || input.action === "add") {
+        const folderName = (input.name ?? input.path ?? "").trim();
+        if (!folderName) {
+          return yield* invalid("Pass `name` (or virtual `path`) to create a library folder.");
+        }
+        const segments = folderName
+          .split("/")
+          .map((seg) => seg.trim())
+          .filter((seg) => seg.length > 0);
+        if (segments.length === 0) {
+          return yield* invalid("Invalid virtual library folder name.");
+        }
+        let parentId: string | undefined = input.parentId ?? undefined;
+        let currentSnap = snap;
+        let createdFolderId: string | null = null;
+        for (const segment of segments) {
+          const existing = currentSnap.folders.find(
+            (entry) =>
+              entry.ownerId === callerId &&
+              (entry.parentId ?? undefined) === parentId &&
+              entry.name.toLowerCase() === segment.toLowerCase(),
+          );
+          if (existing) {
+            parentId = existing.id;
+            createdFolderId = existing.id;
+            continue;
+          }
+          const res = yield* channels.library
+            .action({
+              _tag: "createFolder",
+              ownerId: callerId,
+              name: segment,
+              ...(parentId ? { parentId } : {}),
+            })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          currentSnap = res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+          const newlyCreated = currentSnap.folders.find(
+            (entry) =>
+              entry.ownerId === callerId &&
+              (entry.parentId ?? undefined) === parentId &&
+              entry.name === segment,
+          );
+          parentId = newlyCreated?.id;
+          createdFolderId = newlyCreated?.id ?? createdFolderId;
+        }
+        const created = currentSnap.folders.find((entry) => entry.id === createdFolderId);
+        return {
+          created: true,
+          folder: created ?? null,
+          folders: currentSnap.folders.filter((entry) => entry.ownerId === callerId),
+        };
+      }
+      if (input.action === "rename") {
+        const target = findFolder();
+        if (!target) return yield* invalid("Virtual library folder not found.");
+        const nextName = yield* required(input.name, "name");
+        const res = yield* channels.library
+          .action({ _tag: "renameFolder", folderId: target.id, name: nextName })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const nextSnap =
+          res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+        return {
+          renamed: true,
+          folder: nextSnap.folders.find((entry) => entry.id === target.id) ?? null,
+          folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
+        };
+      }
+      if (input.action === "move") {
+        const target = findFolder();
+        if (!target) return yield* invalid("Virtual library folder not found.");
+        const res = yield* channels.library
+          .action({
+            _tag: "moveFolder",
+            folderId: target.id,
+            parentId: input.parentId ?? null,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const nextSnap =
+          res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+        return {
+          moved: true,
+          folder: nextSnap.folders.find((entry) => entry.id === target.id) ?? null,
+          folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
+        };
+      }
+      if (input.action === "delete" || input.action === "remove") {
+        const target = findFolder();
+        if (!target) return yield* invalid("Virtual library folder not found.");
+        const res = yield* channels.library
+          .action({ _tag: "deleteFolder", folderId: target.id })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const nextSnap =
+          res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+        return {
+          removed: true,
+          folder: target,
+          folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
+        };
+      }
+      if (input.action === "place") {
+        const fileIds = input.fileIds ?? [];
+        if (fileIds.length === 0) {
+          return yield* invalid("Pass `fileIds` to place files into a virtual library folder.");
+        }
+        const target = input.folderId || input.path || input.name ? findFolder() : null;
+        if ((input.folderId || input.path || input.name) && !target) {
+          return yield* invalid("Virtual library folder not found.");
+        }
+        const res = yield* channels.library
+          .action({
+            _tag: "placeFile",
+            fileIds: [...fileIds],
+            folderId: target ? target.id : null,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const nextSnap =
+          res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+        return {
+          placed: fileIds.length,
+          folderId: target ? target.id : null,
+          placement: nextSnap.placement,
+        };
+      }
+      // action === "list_files"
+      const target = findFolder();
+      if (!target) {
+        return yield* invalid("Virtual library folder not found.");
+      }
+      const limit = input.limit ?? LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT;
+      const matchedIds = Object.entries(snap.placement)
+        .filter(([, fid]) => fid === target.id)
+        .map(([fileId]) => fileId);
+      const filesById = new Map(snap.entries.map((file) => [file.id, file] as const));
+      const entries = matchedIds.slice(0, limit).map((fileId) => {
+        const info = filesById.get(fileId);
+        return {
+          id: fileId,
+          name: info?.name ?? fileId,
+          mimeType: info?.mimeType ?? "application/octet-stream",
+          size: info?.sizeBytes ?? null,
+        };
+      });
+      return {
+        folderId: target.id,
+        name: target.name,
+        path: folderPathOf(target.id),
+        entries,
+        total: matchedIds.length,
+        truncated: matchedIds.length > entries.length,
+      };
+    }),
   ),
   openbot_pin_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_react_to_user_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_list_agents: McpToolAccess.readsAsCaller(({ query }) =>
     Effect.gen(function* () {
-      const { channels, botId } = yield* requireBotScope(true);
+      const { channels, botId } = yield* requireBotScope(false);
       const waits = channels.agentRoutines.waits.countByAgent();
+      const unfinished = channels.mailbox.unfinished();
+      const queued = channels.mailbox.queued();
+      const pendingAsk = channels.askUi.snapshot().pendingRequests;
       return {
         agents: channels.bots
           .all()
@@ -3757,18 +4405,31 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             (bot) =>
               bot.id != botId && (!query || bot.name.toLowerCase().includes(query.toLowerCase())),
           )
-          .map(({ id, name, title }) => ({
-            id,
-            name,
-            title,
-            ...(waits.has(id) ? { openWaits: waits.get(id) } : {}),
-          })),
+          .map(({ id, name, title }) => {
+            const busyCount = unfinished.filter((e) => e.delivery.recipientAgentId === id).length;
+            const queuedCount = queued.filter((e) => e.delivery.recipientAgentId === id).length;
+            const waitingCount = pendingAsk.filter((req) => req.agentId === id).length;
+            return {
+              id,
+              name,
+              title,
+              status: busyCount > 0 ? ("busy" as const) : ("idle" as const),
+              queuedMessages: queuedCount,
+              waitingFor: waitingCount,
+              ...(waits.has(id) ? { openWaits: waits.get(id)! } : {}),
+            };
+          }),
       };
     }),
   ),
   openbot_send_message: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, botId, threadId } = yield* requireBotScope(true);
+      const { channels, botId, threadId, inChannel } = yield* requireBotScope(false);
+      if (inChannel && input.recipientAgentIds.some((id) => id !== botId)) {
+        return yield* invalid(
+          "Inside a channel task, openbot_send_message can only send a note to your own main chat (recipientAgentIds: [your own agent id]). Use channel_assign or channel_reply for teammates.",
+        );
+      }
       return yield* channels
         .sendMessage(botId, threadId, input)
         .pipe(Effect.mapError((error) => invalid(stated(error))));
@@ -3776,7 +4437,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_list_channels: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* requireBotScope(true);
+      const { channels } = yield* requireBotScope(false);
       const list = channels.service.store
         .ids()
         .map((id) => channels.service.store.get(id))
@@ -3810,7 +4471,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_create_channel: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, botId } = yield* requireBotScope(true);
+      const { channels, botId } = yield* requireBotScope(false);
       const random = yield* SecureRandom.SecureRandom;
       const channelId = `channel-${yield* random.uuidV4()}`;
       const operationId = yield* random.uuidV4();
@@ -3856,22 +4517,45 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_update_channel: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, botId } = yield* requireBotScope(true);
+      const { channels, botId } = yield* requireBotScope(false);
       const channelId = yield* knownChannel(channels, input.channelId);
       const existing = channels.service.store.get(channelId);
       const random = yield* SecureRandom.SecureRandom;
       const actor = { id: botId, name: channels.bots.get(botId)?.name ?? botId };
       if (input.archive === true) {
+        const runningTasks = channels.service.store
+          .page(channelId)
+          .tasks.some((task) => task.state === "running");
+        if (runningTasks) {
+          return yield* invalid("Cannot archive a channel while tasks are running.");
+        }
         const archived = yield* channels.service
           .command({ type: "archive", operationId: yield* random.uuidV4(), channelId }, actor)
           .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
         return { channel: botChannelInfo(channels, archived) };
       }
+      let currentChannel = existing;
+      if (input.archive === false && existing.archived) {
+        currentChannel = yield* channels.service
+          .command({ type: "restore", operationId: yield* random.uuidV4(), channelId }, actor)
+          .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+        const hasOtherUpdates =
+          input.name !== undefined ||
+          input.title !== undefined ||
+          input.instructions !== undefined ||
+          input.memberAgentIds !== undefined ||
+          input.leadAgentId !== undefined ||
+          input.isolated !== undefined ||
+          input.folders !== undefined;
+        if (!hasOtherUpdates) {
+          return { channel: botChannelInfo(channels, currentChannel) };
+        }
+      }
       const members =
         input.memberAgentIds !== undefined
           ? input.memberAgentIds.map((agentId) => ({ agentId }))
-          : existing.members.map((member) => ({ agentId: member.agentId }));
-      const nextIsolated = input.isolated !== undefined ? input.isolated : existing.isolated;
+          : currentChannel.members.map((member) => ({ agentId: member.agentId }));
+      const nextIsolated = input.isolated !== undefined ? input.isolated : currentChannel.isolated;
       let updated = yield* channels.service
         .command(
           {
@@ -3879,15 +4563,15 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             operationId: yield* random.uuidV4(),
             channelId,
             draft: {
-              name: input.name ?? existing.name,
-              title: input.title ?? existing.title,
-              instructions: input.instructions ?? existing.instructions,
+              name: input.name ?? currentChannel.name,
+              title: input.title ?? currentChannel.title,
+              instructions: input.instructions ?? currentChannel.instructions,
               members,
               leadAgentId:
-                input.leadAgentId !== undefined ? input.leadAgentId : existing.leadAgentId,
+                input.leadAgentId !== undefined ? input.leadAgentId : currentChannel.leadAgentId,
               ...(nextIsolated === undefined ? {} : { isolated: nextIsolated }),
-              ...(existing.browser === undefined ? {} : { browser: existing.browser }),
-              ...(existing.icon === undefined ? {} : { icon: existing.icon }),
+              ...(currentChannel.browser === undefined ? {} : { browser: currentChannel.browser }),
+              ...(currentChannel.icon === undefined ? {} : { icon: currentChannel.icon }),
             },
           },
           actor,
@@ -3914,10 +4598,22 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_create_agent: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, botId } = yield* currentBot();
+      const caller = yield* currentBot();
+      const { channels, botId } = caller;
       if ((input.providerInstanceId === undefined) !== (input.model === undefined)) {
         return yield* invalid("Pass both providerInstanceId and model, or omit both to inherit.");
       }
+      const folderNotice =
+        input.folders && input.folders.length > 0
+          ? ` with folder access to: ${input.folders.join(", ")}`
+          : "";
+      yield* requireOwnerApproval(channels, caller, {
+        actionDescription: `create bot "${input.name}"`,
+        title: `Create bot "${input.name}"`,
+        message: `Allow ${caller.callerName} to create bot "${input.name}"${folderNotice}?`,
+        danger: Boolean(input.folders && input.folders.length > 0),
+        approveLabel: "Create",
+      });
       const botsService = yield* openbotBots;
       const callerProfile = botsService.list().bots.find((candidate) => candidate.id === botId);
       const modelSelection =

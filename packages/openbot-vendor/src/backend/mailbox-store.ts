@@ -1,5 +1,7 @@
 // T3's DeliveryRunner drains both channel and teammate deliveries into persisted thread turns.
 import { randomUUID } from "node:crypto";
+import { copyFileSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, join, resolve, sep } from "node:path";
 import { isTeammateRequest, STORAGE_LIMITS, WORKFLOW_ASSET_TYPES, type AttachmentSummary, type ConversationMessageSender } from "@openbot/contracts/ipc";
 import type { QueueDelivery, QueueDeliveryStatus, QueuedMessageReceipt } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
@@ -82,6 +84,77 @@ CREATE INDEX IF NOT EXISTS t3_channel_attachments_path ON t3_channel_attachments
 type ChannelUpload = AttachmentSummary & { path: string };
 
 const failure = (cause: unknown) => new StoredStateFailure({ cause });
+
+const IMPORTED_ATTACHMENT_PREFIX = "openbot-imported-";
+
+const IMAGE_MIME_EXTENSIONS: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+};
+
+const FILE_MIME_EXTENSIONS: Record<string, string> = {
+  "application/pdf": ".pdf",
+  "text/plain": ".txt",
+  "text/csv": ".csv",
+  "text/markdown": ".md",
+  "application/json": ".json",
+};
+
+const EXTENSION_MIME_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".avif": "image/avif",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".md": "text/markdown",
+  ".json": "application/json",
+};
+
+const safeAttachmentExtension = (name: string, mimeType: string): string => {
+  const normalizedMime = mimeType.toLowerCase().split(";")[0]?.trim() ?? "";
+  if (normalizedMime.startsWith("image/")) {
+    const mapped = IMAGE_MIME_EXTENSIONS[normalizedMime];
+    if (mapped) return mapped;
+  }
+  const rawExt = extname(name).toLowerCase();
+  if (rawExt !== ".part" && /^\.[a-z0-9]{1,10}$/u.test(rawExt)) {
+    return rawExt;
+  }
+  if (normalizedMime.startsWith("image/")) return ".png";
+  return FILE_MIME_EXTENSIONS[normalizedMime] ?? ".bin";
+};
+
+const inferMimeType = (name: string, explicitMimeType?: string): string => {
+  const trimmed = explicitMimeType?.trim();
+  if (trimmed) return trimmed;
+  return EXTENSION_MIME_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
+};
+
+const previewKindForMime = (mimeType: string): AttachmentSummary["previewKind"] => {
+  const normalized = mimeType.toLowerCase();
+  if (normalized.startsWith("image/")) return "image";
+  if (normalized === "application/pdf") return "pdf";
+  if (normalized.startsWith("text/")) return "text";
+  return "none";
+};
+
+const sanitizeAttachmentName = (rawName: string): string => {
+  const base = basename(rawName.trim()).replace(/[\p{Cc}\\/]+/gu, "_").trim();
+  if (!base || base === "." || base === "..") return "attachment";
+  return base;
+};
 
 export class MailboxStore {
   readonly #database: OpenBotDatabase;
@@ -595,25 +668,104 @@ export class MailboxStore {
 
   prepareImportedAttachments = Effect.fn("MailboxStore.prepareImportedAttachments")(function* (
     this: MailboxStore,
-    _paths: readonly string[],
+    paths: readonly string[],
     inline: ReadonlyArray<{ name: string; bytes: Buffer; mimeType?: string }> = [],
   ): Effect.fn.Return<AttachmentSummary[], StoredStateFailure> {
-    return inline.map((item) => ({
-      id: randomUUID(),
-      name: item.name,
-      mimeType: item.mimeType ?? "application/octet-stream",
-      size: item.bytes.byteLength,
-      kind: "file" as const,
-      previewKind: "none" as const,
-      previewUrl: null,
-    }));
+    if (paths.length === 0 && inline.length === 0) return [];
+    return yield* Effect.try({
+      try: () => {
+        const attachmentsDir = join(this.#database.userDataPath, "attachments");
+        mkdirSync(attachmentsDir, { recursive: true });
+        const db = this.#db();
+        const insert = db.prepare(
+          "INSERT OR REPLACE INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)",
+        );
+        const created: Array<{ id: string; path: string }> = [];
+        const summaries: AttachmentSummary[] = [];
+        try {
+          for (const rawPath of paths) {
+            const sourcePath = resolve(rawPath);
+            const info = statSync(sourcePath);
+            if (!info.isFile()) {
+              throw new Error(`Attachment source is not a regular file: ${rawPath}`);
+            }
+            const name = sanitizeAttachmentName(basename(sourcePath));
+            const mimeType = inferMimeType(name);
+            const ext = safeAttachmentExtension(name, mimeType);
+            const id = `${IMPORTED_ATTACHMENT_PREFIX}${randomUUID()}-${ext.slice(1)}`;
+            const targetPath = join(attachmentsDir, `${id}${ext}`);
+            copyFileSync(sourcePath, targetPath);
+            const summary: AttachmentSummary = {
+              id,
+              name,
+              mimeType,
+              size: info.size,
+              kind: mimeType.toLowerCase().startsWith("image/") ? "image" : "file",
+              previewKind: previewKindForMime(mimeType),
+              previewUrl: null,
+            };
+            insert.run(id, targetPath, JSON.stringify(summary));
+            created.push({ id, path: targetPath });
+            summaries.push(summary);
+          }
+          for (const item of inline) {
+            const name = sanitizeAttachmentName(item.name);
+            const mimeType = inferMimeType(name, item.mimeType);
+            const ext = safeAttachmentExtension(name, mimeType);
+            const id = `${IMPORTED_ATTACHMENT_PREFIX}${randomUUID()}-${ext.slice(1)}`;
+            const targetPath = join(attachmentsDir, `${id}${ext}`);
+            writeFileSync(targetPath, item.bytes);
+            const summary: AttachmentSummary = {
+              id,
+              name,
+              mimeType,
+              size: item.bytes.byteLength,
+              kind: mimeType.toLowerCase().startsWith("image/") ? "image" : "file",
+              previewKind: previewKindForMime(mimeType),
+              previewUrl: null,
+            };
+            insert.run(id, targetPath, JSON.stringify(summary));
+            created.push({ id, path: targetPath });
+            summaries.push(summary);
+          }
+          return summaries;
+        } catch (error) {
+          const remove = db.prepare("DELETE FROM t3_channel_attachments WHERE attachment_id = ?");
+          for (const entry of created) {
+            remove.run(entry.id);
+            try {
+              rmSync(entry.path, { force: true });
+            } catch {
+              // Ignore cleanup errors during rollback.
+            }
+          }
+          throw error;
+        }
+      },
+      catch: failure,
+    });
   }).bind(this);
 
   discardDraft = Effect.fn("MailboxStore.discardDraft")(function* (
     this: MailboxStore,
-    _draftId: string,
+    draftId: string,
   ): Effect.fn.Return<void, StoredStateFailure> {
-    return;
+    yield* Effect.try({
+      try: () => {
+        const existing = this.#upload("attachment_id", draftId);
+        if (!existing) return;
+        this.#db().prepare("DELETE FROM t3_channel_attachments WHERE attachment_id = ?").run(draftId);
+        const attachmentsDir = resolve(join(this.#database.userDataPath, "attachments"));
+        const resolvedPath = resolve(existing.path);
+        if (
+          draftId.startsWith(IMPORTED_ATTACHMENT_PREFIX) &&
+          resolvedPath.startsWith(`${attachmentsDir}${sep}`)
+        ) {
+          rmSync(resolvedPath, { force: true });
+        }
+      },
+      catch: failure,
+    });
   }).bind(this);
 
   deleteChannelData = Effect.fn("MailboxStore.deleteChannelData")(function* (

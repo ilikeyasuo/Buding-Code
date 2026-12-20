@@ -9,6 +9,7 @@ import type {
   OpenBotExtensionsSnapshot,
   OpenBotHostedSiteVisibility,
   OpenBotNearNetwork,
+  OpenBotNearSignRequestKind,
   OpenBotOrgEdition,
   OpenBotOrgRole,
   OpenBotRemoteDesktopProvider,
@@ -18,18 +19,24 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import {
   Building2Icon,
   CheckIcon,
+  CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
   GlobeIcon,
   Link2Icon,
+  LockIcon,
   MonitorPlayIcon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   PuzzleIcon,
   RefreshCwIcon,
+  SendIcon,
+  ShieldCheckIcon,
   SquareIcon,
   TerminalIcon,
   Trash2Icon,
+  UnlockIcon,
   UnplugIcon,
   UserPlusIcon,
   WalletIcon,
@@ -252,7 +259,12 @@ export function BotExtensionsPanel({
         <HostedSitesTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
       ) : null}
       {tab === "near" ? (
-        <NearWalletTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+        <NearWalletTab
+          environmentId={environmentId}
+          snapshot={snapshot}
+          canManage={canManage}
+          dispatch={dispatch}
+        />
       ) : null}
       {tab === "remoteDesktop" ? (
         <RemoteDesktopTab
@@ -814,21 +826,102 @@ function HostedSitesTab({
   );
 }
 
+const NEAR_RULE_CAPS = [5, 10, 25, 50, 100] as const;
+
+interface ParsedNearRule {
+  readonly domain: string;
+  readonly recipients: readonly string[];
+  readonly dailyUsd: number;
+}
+
+interface ParsedDepositAsset {
+  readonly id: string;
+  readonly label: string;
+}
+
+function parseNearRules(raw: readonly unknown[] | undefined): readonly ParsedNearRule[] {
+  if (!raw) return [];
+  const out: ParsedNearRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const domain = typeof record.domain === "string" ? record.domain : "";
+    if (!domain) continue;
+    const recipients = Array.isArray(record.recipients)
+      ? record.recipients.filter((entry): entry is string => typeof entry === "string")
+      : [];
+    const dailyUsd = typeof record.dailyUsd === "number" ? record.dailyUsd : 25;
+    out.push({ domain, recipients, dailyUsd });
+  }
+  return out;
+}
+
+function parseNearDepositAssets(
+  raw: readonly unknown[] | undefined,
+): readonly ParsedDepositAsset[] {
+  if (!raw) return [];
+  const out: ParsedDepositAsset[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      out.push({ id: item, label: item });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const id =
+      typeof record.assetId === "string"
+        ? record.assetId
+        : typeof record.id === "string"
+          ? record.id
+          : "";
+    if (!id) continue;
+    const symbol = typeof record.symbol === "string" ? record.symbol : "";
+    const chain = typeof record.chain === "string" ? record.chain : "";
+    const label = symbol && chain ? `${symbol} (${chain})` : symbol || id;
+    out.push({ id, label });
+  }
+  return out;
+}
+
 function NearWalletTab({
+  environmentId,
   snapshot,
   canManage,
   dispatch,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly snapshot: OpenBotExtensionsSnapshot;
   readonly canManage: boolean;
   readonly dispatch: DispatchAction;
 }) {
   const gt = useGT();
   const wallet = snapshot.nearWallet;
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const [busy, setBusy] = useState(false);
   const [networkDraft, setNetworkDraft] = useState<OpenBotNearNetwork | null>(null);
   const [accountIdDraft, setAccountIdDraft] = useState<string | null>(null);
   const [privateKey, setPrivateKey] = useState("");
+  const [dailyBudgetUsd, setDailyBudgetUsd] = useState(wallet.dailyBudgetUsd ?? "25");
+  const [passkeyMode, setPasskeyMode] = useState<"keep" | "replace">("keep");
+  const [ruleDomain, setRuleDomain] = useState("");
+  const [ruleRecipients, setRuleRecipients] = useState("");
+  const [ruleDailyUsd, setRuleDailyUsd] = useState<5 | 10 | 25 | 50 | 100>(25);
+  const [depositAssetId, setDepositAssetId] = useState("nep141:usdc.near");
+  const [depositInfo, setDepositInfo] = useState<{
+    readonly address: string;
+    readonly memo: string | null;
+    readonly minAmount: string | null;
+    readonly expiresAt: string | null;
+  } | null>(null);
+  const [sigNonceDraft, setSigNonceDraft] = useState("");
+  const [sigDataDraft, setSigDataDraft] = useState("");
+  const [signKind, setSignKind] = useState<OpenBotNearSignRequestKind>("transfer");
+  const [signReceiverId, setSignReceiverId] = useState("");
+  const [signAmountNear, setSignAmountNear] = useState("");
+  const [signMethodName, setSignMethodName] = useState("");
+  const [signMessage, setSignMessage] = useState("");
+  const [signReason, setSignReason] = useState("");
   const [originAsset, setOriginAsset] = useState("nep141:wrap.near");
   const [destinationAsset, setDestinationAsset] = useState("nep141:usdc.near");
   const [quoteAmount, setQuoteAmount] = useState("1000000000000000000000000");
@@ -843,6 +936,188 @@ function NearWalletTab({
   const network = networkDraft ?? wallet.network;
   const accountId = accountIdDraft ?? wallet.accountId ?? "";
   const pendingRequests = wallet.pendingRequests.filter((req) => req.status === "pending");
+  const parsedRules = parseNearRules(wallet.rules);
+  const parsedDepositAssets = parseNearDepositAssets(wallet.depositAssets);
+  const isFrozen = wallet.frozen === true || wallet.intentsState === "frozen";
+  const allAgentsAllowed = wallet.allAgents !== false;
+  const allowedAgentIds = wallet.agentIds ?? [];
+
+  const submitSignatureCallback = useEffectEvent(async (nonce: string, data: string) => {
+    const cleanNonce = nonce.trim();
+    const cleanData = data.trim();
+    if (!cleanNonce || !cleanData || !canManage) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "submitNearSignature",
+      nonce: cleanNonce,
+      data: cleanData,
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setSigNonceDraft("");
+      setSigDataDraft("");
+      toastManager.add({ type: "success", title: gt`NEAR wallet signature submitted` });
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Forward openbot://near-signature desktop deep links into NEAR wallet signature verification.
+  useEffect(() => {
+    const onDeepLink = (event: Event) => {
+      if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail !== "object") {
+        return;
+      }
+      const detail = event.detail as { kind?: unknown; params?: Record<string, string> };
+      if (detail.kind !== "near-signature" || !detail.params) return;
+      const nonce = detail.params.nonce ?? "";
+      const data = detail.params.data ?? "";
+      if (nonce && data) {
+        void submitSignatureCallback(nonce, data);
+      }
+    };
+    window.addEventListener("openbot:deep-link", onDeepLink);
+    return () => window.removeEventListener("openbot:deep-link", onDeepLink);
+  }, []);
+
+  const handleCreateWallet = async () => {
+    const budget = dailyBudgetUsd.trim();
+    if (!budget) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "nearWalletCreate",
+      dailyBudgetUsd: budget,
+      passkey: passkeyMode,
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "success", title: gt`NEAR wallet created` });
+    }
+  };
+
+  const handleBackupWallet = async () => {
+    setBusy(true);
+    const res = await dispatch({ _tag: "nearWalletBackup" });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "success", title: gt`NEAR wallet backup checked` });
+    }
+  };
+
+  const handleToggleFreeze = async () => {
+    setBusy(true);
+    const res = await dispatch({ _tag: isFrozen ? "nearWalletUnfreeze" : "nearWalletFreeze" });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({
+        type: "info",
+        title: isFrozen ? gt`NEAR wallet unfrozen` : gt`NEAR wallet frozen`,
+      });
+    }
+  };
+
+  const handleUpdateBudget = async () => {
+    const budget = dailyBudgetUsd.trim();
+    if (!budget) return;
+    setBusy(true);
+    const res = await dispatch({ _tag: "nearWalletSetBudget", dailyBudgetUsd: budget });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "success", title: gt`Daily spending limit updated` });
+    }
+  };
+
+  const handleRenewGrant = async () => {
+    setBusy(true);
+    const res = await dispatch({ _tag: "nearWalletRenewGrant" });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "success", title: gt`Wallet spending grant renewed` });
+    }
+  };
+
+  const handleSetAgentsPolicy = async (nextAllAgents: boolean, nextAgentIds: readonly string[]) => {
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "nearWalletSetAgents",
+      allAgents: nextAllAgents,
+      agentIds: [...nextAgentIds],
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "success", title: gt`Wallet bot permissions updated` });
+    }
+  };
+
+  const handleSaveRule = async () => {
+    const domain = ruleDomain.trim();
+    if (!domain) return;
+    const recipients = ruleRecipients
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "nearWalletSaveRule",
+      domain,
+      recipients,
+      dailyUsd: ruleDailyUsd,
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setRuleDomain("");
+      setRuleRecipients("");
+      toastManager.add({ type: "success", title: gt`Domain spending rule saved` });
+    }
+  };
+
+  const handleRemoveRule = async (domain: string) => {
+    setBusy(true);
+    const res = await dispatch({ _tag: "nearWalletRemoveRule", domain });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "info", title: gt`Domain rule removed` });
+    }
+  };
+
+  const handleGetDepositAddress = async () => {
+    const asset = depositAssetId.trim();
+    if (!asset) return;
+    setBusy(true);
+    const res = await dispatch({ _tag: "nearWalletDeposit", assetId: asset });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "nearDeposit") {
+      setDepositInfo({
+        address: res.value.address,
+        memo: res.value.memo,
+        minAmount: res.value.minAmount,
+        expiresAt: res.value.expiresAt,
+      });
+      toastManager.add({ type: "success", title: gt`Deposit address generated` });
+    }
+  };
+
+  const handleCreateSignRequest = async () => {
+    const cleanReason = signReason.trim();
+    if (!cleanReason) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "requestNearSign",
+      kind: signKind,
+      ...(signReceiverId.trim() ? { receiverId: signReceiverId.trim() } : {}),
+      ...(signAmountNear.trim() ? { amountNear: signAmountNear.trim() } : {}),
+      ...(signMethodName.trim() ? { methodName: signMethodName.trim() } : {}),
+      ...(signMessage.trim() ? { message: signMessage.trim() } : {}),
+      reason: cleanReason,
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setSignReceiverId("");
+      setSignAmountNear("");
+      setSignMethodName("");
+      setSignMessage("");
+      setSignReason("");
+      toastManager.add({ type: "info", title: gt`NEAR sign request queued for approval` });
+    }
+  };
 
   const handleQuote = async (dryRun: boolean) => {
     if (!originAsset.trim() || !destinationAsset.trim() || !quoteAmount.trim()) return;
@@ -943,27 +1218,512 @@ function NearWalletTab({
       </div>
 
       {wallet.connected ? (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border/70 px-3 py-2 text-xs">
-          <span>
-            <T>
-              Account: <Var>{wallet.accountId ?? "-"}</Var>
-            </T>
-          </span>
-          <span>
-            <T>
-              Balance: <Var>{wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"}</Var>
-            </T>
-          </span>
-          <Badge size="sm" variant={wallet.hasPrivateKey ? "info" : "outline"}>
-            {wallet.hasPrivateKey ? <T>Signing key stored</T> : <T>Watch-only / approval mode</T>}
-          </Badge>
-          {wallet.lastTxHash ? (
-            <Badge size="sm" variant="success">
+        <div className="space-y-3 rounded-lg border border-border/70 px-3 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
               <T>
-                Last tx: <Var>{wallet.lastTxHash.slice(0, 12)}</Var>…
+                Account: <Var>{wallet.accountId ?? "-"}</Var>
               </T>
+            </span>
+            <span>
+              <T>
+                Balance: <Var>{wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"}</Var>
+              </T>
+            </span>
+            {wallet.dailyBudgetUsd ? (
+              <span>
+                <T>
+                  Daily limit: $<Var>{wallet.dailyBudgetUsd}</Var>
+                </T>
+              </span>
+            ) : null}
+            {wallet.spentTodayUsd ? (
+              <span>
+                <T>
+                  Spent today: $<Var>{wallet.spentTodayUsd}</Var>
+                </T>
+              </span>
+            ) : null}
+            <Badge size="sm" variant={isFrozen ? "error" : "success"}>
+              {isFrozen ? <T>Frozen</T> : <T>Active</T>}
             </Badge>
-          ) : null}
+            <Badge size="sm" variant={wallet.hasPrivateKey ? "info" : "outline"}>
+              {wallet.hasPrivateKey ? <T>Signing key stored</T> : <T>Watch-only / approval mode</T>}
+            </Badge>
+            {wallet.ownerBackupState ? (
+              <Badge
+                size="sm"
+                variant={wallet.ownerBackupState === "synced" ? "success" : "warning"}
+              >
+                {wallet.ownerBackupState === "synced" ? (
+                  <T>Backup synced</T>
+                ) : wallet.ownerBackupState === "deviceOnly" ? (
+                  <T>Device-only backup</T>
+                ) : (
+                  <T>Backup needed</T>
+                )}
+              </Badge>
+            ) : null}
+            {wallet.ownerBackupCheckedAt ? (
+              <span className="text-2xs text-muted-foreground">
+                <T>
+                  Checked: <Var>{new Date(wallet.ownerBackupCheckedAt).toLocaleString()}</Var>
+                </T>
+              </span>
+            ) : null}
+            {wallet.grantExpiresAt ? (
+              <span className="text-2xs text-muted-foreground">
+                <T>
+                  Grant expires: <Var>{new Date(wallet.grantExpiresAt).toLocaleDateString()}</Var>
+                </T>
+              </span>
+            ) : null}
+            {wallet.lastTxHash ? (
+              <Badge size="sm" variant="success">
+                <T>
+                  Last tx: <Var>{wallet.lastTxHash.slice(0, 12)}</Var>…
+                </T>
+              </Badge>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy || !canManage}
+              onClick={() => void handleBackupWallet()}
+            >
+              <ShieldCheckIcon className="size-3.5" aria-hidden />
+              <T>Verify Backup</T>
+            </Button>
+            <Button
+              size="xs"
+              variant={isFrozen ? "default" : "destructive-outline"}
+              disabled={busy || !canManage}
+              onClick={() => void handleToggleFreeze()}
+            >
+              {isFrozen ? (
+                <>
+                  <UnlockIcon className="size-3.5" aria-hidden />
+                  <T>Unfreeze Wallet</T>
+                </>
+              ) : (
+                <>
+                  <LockIcon className="size-3.5" aria-hidden />
+                  <T>Freeze Wallet</T>
+                </>
+              )}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy || !canManage}
+              onClick={() => void handleRenewGrant()}
+            >
+              <RefreshCwIcon className="size-3" aria-hidden />
+              <T>Renew Grant</T>
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy || !canManage}
+              onClick={async () => {
+                setBusy(true);
+                await dispatch({ _tag: "nearWalletRefresh" });
+                setBusy(false);
+              }}
+            >
+              <T>Sync Policy</T>
+            </Button>
+          </div>
+
+          <div className="grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="font-medium">
+                <T>Daily spending limit (USD)</T>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  size="compact"
+                  value={dailyBudgetUsd}
+                  disabled={busy || !canManage}
+                  aria-label={gt`Daily spending limit (USD)`}
+                  onChange={(event) => setDailyBudgetUsd(event.target.value)}
+                />
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || !canManage || !dailyBudgetUsd.trim()}
+                  onClick={() => void handleUpdateBudget()}
+                >
+                  <T>Update</T>
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">
+                  <T>Allowed bots</T>
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
+                  <Switch
+                    checked={allAgentsAllowed}
+                    disabled={busy || !canManage}
+                    aria-label={gt`Allow all bots to use wallet`}
+                    onCheckedChange={(checked) =>
+                      void handleSetAgentsPolicy(Boolean(checked), allowedAgentIds)
+                    }
+                  />
+                  <T>All bots</T>
+                </label>
+              </div>
+              {!allAgentsAllowed && bots.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {bots.map((bot) => {
+                    const included = allowedAgentIds.includes(bot.id);
+                    return (
+                      <Button
+                        key={bot.id}
+                        size="xs"
+                        variant={included ? "secondary" : "outline"}
+                        disabled={busy || !canManage}
+                        onClick={() => {
+                          const next = included
+                            ? allowedAgentIds.filter((id) => id !== bot.id)
+                            : [...allowedAgentIds, bot.id];
+                          void handleSetAgentsPolicy(false, next);
+                        }}
+                      >
+                        {included ? <CheckIcon className="size-3" aria-hidden /> : null}
+                        <span>{bot.name}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-border/60 pt-3">
+            <div className="font-medium">
+              <T>Domain spending rules</T>
+            </div>
+            {parsedRules.length > 0 ? (
+              <div className="space-y-1.5">
+                {parsedRules.map((rule) => (
+                  <div
+                    key={rule.domain}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 px-2.5 py-1.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-medium">{rule.domain}</span>
+                      <Badge size="sm" variant="secondary">
+                        <T>
+                          $<Var>{rule.dailyUsd}</Var>/day
+                        </T>
+                      </Badge>
+                      {rule.recipients.length > 0 ? (
+                        <span className="text-2xs text-muted-foreground">
+                          {rule.recipients.join(", ")}
+                        </span>
+                      ) : null}
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost-destructive"
+                      disabled={busy || !canManage}
+                      onClick={() => void handleRemoveRule(rule.domain)}
+                    >
+                      <Trash2Icon className="size-3" aria-hidden />
+                      <T>Remove</T>
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-2xs text-muted-foreground">
+                <T>No domain spending rules configured.</T>
+              </p>
+            )}
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Input
+                size="compact"
+                value={ruleDomain}
+                disabled={busy || !canManage}
+                placeholder={gt`Domain (e.g. api.example.com)`}
+                aria-label={gt`Rule domain`}
+                onChange={(event) => setRuleDomain(event.target.value)}
+              />
+              <Input
+                size="compact"
+                value={ruleRecipients}
+                disabled={busy || !canManage}
+                placeholder={gt`Recipients (comma-separated)`}
+                aria-label={gt`Rule recipients`}
+                onChange={(event) => setRuleRecipients(event.target.value)}
+              />
+              <div className="flex items-center gap-1.5">
+                <Select
+                  value={String(ruleDailyUsd)}
+                  disabled={busy || !canManage}
+                  onValueChange={(value) => {
+                    const num = Number(value);
+                    if (num === 5 || num === 10 || num === 25 || num === 50 || num === 100) {
+                      setRuleDailyUsd(num);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="xs" aria-label={gt`Daily cap`}>
+                    <SelectValue>{(v: string) => `$${v}/day`}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {NEAR_RULE_CAPS.map((cap) => (
+                      <SelectItem key={cap} value={String(cap)}>
+                        ${cap}/day
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || !canManage || !ruleDomain.trim()}
+                  onClick={() => void handleSaveRule()}
+                >
+                  <PlusIcon className="size-3" aria-hidden />
+                  <T>Add rule</T>
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-border/60 pt-3">
+            <div className="font-medium">
+              <T>Deposit address</T>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {parsedDepositAssets.length > 0 ? (
+                <Select
+                  value={depositAssetId}
+                  disabled={busy || !canManage}
+                  onValueChange={(value) => {
+                    if (value) setDepositAssetId(value);
+                  }}
+                >
+                  <SelectTrigger size="xs" aria-label={gt`Deposit asset`}>
+                    <SelectValue>
+                      {(val: string) =>
+                        parsedDepositAssets.find((item) => item.id === val)?.label ?? val
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {parsedDepositAssets.map((asset) => (
+                      <SelectItem key={asset.id} value={asset.id}>
+                        {asset.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : (
+                <Input
+                  size="compact"
+                  value={depositAssetId}
+                  disabled={busy || !canManage}
+                  placeholder={gt`Asset ID (e.g. nep141:usdc.near)`}
+                  aria-label={gt`Deposit asset ID`}
+                  onChange={(event) => setDepositAssetId(event.target.value)}
+                />
+              )}
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || !canManage || !depositAssetId.trim()}
+                onClick={() => void handleGetDepositAddress()}
+              >
+                <T>Get deposit address</T>
+              </Button>
+            </div>
+            {depositInfo ? (
+              <div className="space-y-1 rounded-md border border-border/60 bg-muted/30 px-2.5 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono break-all">{depositInfo.address}</span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(depositInfo.address);
+                      toastManager.add({ type: "success", title: gt`Deposit address copied` });
+                    }}
+                  >
+                    <CopyIcon className="size-3" aria-hidden />
+                    <T>Copy</T>
+                  </Button>
+                </div>
+                {depositInfo.memo ? (
+                  <div className="text-2xs text-muted-foreground">
+                    <T>
+                      Memo: <Var>{depositInfo.memo}</Var>
+                    </T>
+                  </div>
+                ) : null}
+                {depositInfo.minAmount ? (
+                  <div className="text-2xs text-muted-foreground">
+                    <T>
+                      Minimum deposit: <Var>{depositInfo.minAmount}</Var>
+                    </T>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5 rounded-lg border border-border p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium">
+              <T>Create Managed NEAR Wallet</T>
+            </span>
+            {wallet.intentsState ? (
+              <Badge size="sm" variant="outline">
+                {wallet.intentsState}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            <T>
+              Create a passkey-backed NEAR wallet with a daily spending limit for bot payments and
+              Intents swaps.
+            </T>
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              size="compact"
+              placeholder={gt`Daily spending limit (USD)`}
+              aria-label={gt`Daily spending limit (USD)`}
+              value={dailyBudgetUsd}
+              onChange={(event) => setDailyBudgetUsd(event.target.value)}
+            />
+            <Select
+              value={passkeyMode}
+              onValueChange={(value) => {
+                if (value === "keep" || value === "replace") setPasskeyMode(value);
+              }}
+            >
+              <SelectTrigger size="xs" aria-label={gt`Passkey handling`}>
+                <SelectValue>
+                  {(value: string) =>
+                    value === "replace" ? gt`Replace existing passkey` : gt`Keep existing passkey`
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="keep">{gt`Keep existing passkey`}</SelectItem>
+                <SelectItem value="replace">{gt`Replace existing passkey`}</SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
+          <Button
+            size="xs"
+            variant="default"
+            disabled={busy || !canManage || !dailyBudgetUsd.trim()}
+            onClick={() => void handleCreateWallet()}
+          >
+            <WalletIcon className="size-3.5" aria-hidden />
+            <T>Create NEAR Wallet</T>
+          </Button>
+        </div>
+      )}
+
+      {wallet.signing || wallet.signingPageUrl || wallet.signingNonce ? (
+        <div className="space-y-2 rounded-lg border border-info/40 bg-info/8 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-foreground">
+              {wallet.signing?.action ? (
+                <T>
+                  Pending Passkey Signature (<Var>{wallet.signing.action}</Var>)
+                </T>
+              ) : (
+                <T>Pending Passkey Signature</T>
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              {wallet.signingPageUrl ? (
+                <a
+                  href={wallet.signingPageUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                >
+                  <T>Open signing page</T>
+                  <ExternalLinkIcon className="size-3" aria-hidden />
+                </a>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || !canManage}
+                  onClick={async () => {
+                    setBusy(true);
+                    await dispatch({ _tag: "nearWalletOpenSigning" });
+                    setBusy(false);
+                  }}
+                >
+                  <ExternalLinkIcon className="size-3" aria-hidden />
+                  <T>Open signing page</T>
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy || !canManage}
+                onClick={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "nearWalletCancelSigning" });
+                  setBusy(false);
+                }}
+              >
+                <T>Cancel</T>
+              </Button>
+            </div>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              size="compact"
+              placeholder={wallet.signingNonce ?? gt`Signature nonce`}
+              aria-label={gt`Signature nonce`}
+              value={sigNonceDraft}
+              onChange={(event) => setSigNonceDraft(event.target.value)}
+            />
+            <Input
+              size="compact"
+              placeholder={gt`Signed payload data`}
+              aria-label={gt`Signed payload data`}
+              value={sigDataDraft}
+              onChange={(event) => setSigDataDraft(event.target.value)}
+            />
+          </div>
+          <Button
+            size="xs"
+            variant="default"
+            disabled={
+              busy ||
+              !canManage ||
+              !(sigNonceDraft.trim() || wallet.signingNonce) ||
+              !sigDataDraft.trim()
+            }
+            onClick={() =>
+              void submitSignatureCallback(
+                sigNonceDraft.trim() || wallet.signingNonce || "",
+                sigDataDraft,
+              )
+            }
+          >
+            <CheckIcon className="size-3.5" aria-hidden />
+            <T>Submit Signature</T>
+          </Button>
         </div>
       ) : null}
 
@@ -1061,6 +1821,93 @@ function NearWalletTab({
           <T>Advanced: Manual NEAR account key &amp; Intents swap</T>
         </summary>
         <div className="mt-3 space-y-3">
+          <div className="space-y-2.5 rounded-lg border border-border p-3">
+            <span className="text-xs font-medium">
+              <T>Create Sign / Payment Request</T>
+            </span>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Select
+                value={signKind}
+                onValueChange={(value) => {
+                  if (value === "transfer" || value === "functionCall" || value === "signMessage") {
+                    setSignKind(value);
+                  }
+                }}
+              >
+                <SelectTrigger size="xs" aria-label={gt`Sign request kind`}>
+                  <SelectValue>
+                    {(value: string) =>
+                      value === "transfer"
+                        ? gt`Transfer`
+                        : value === "functionCall"
+                          ? gt`Function call`
+                          : gt`Sign message`
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="transfer">{gt`Transfer`}</SelectItem>
+                  <SelectItem value="functionCall">{gt`Function call`}</SelectItem>
+                  <SelectItem value="signMessage">{gt`Sign message`}</SelectItem>
+                </SelectPopup>
+              </Select>
+              {signKind !== "signMessage" ? (
+                <Input
+                  size="compact"
+                  placeholder={gt`Receiver account ID`}
+                  aria-label={gt`Receiver account ID`}
+                  value={signReceiverId}
+                  onChange={(event) => setSignReceiverId(event.target.value)}
+                />
+              ) : (
+                <Input
+                  size="compact"
+                  placeholder={gt`Message to sign`}
+                  aria-label={gt`Message to sign`}
+                  value={signMessage}
+                  onChange={(event) => setSignMessage(event.target.value)}
+                />
+              )}
+              {signKind === "transfer" ? (
+                <Input
+                  size="compact"
+                  placeholder={gt`Amount (NEAR)`}
+                  aria-label={gt`Amount (NEAR)`}
+                  value={signAmountNear}
+                  onChange={(event) => setSignAmountNear(event.target.value)}
+                />
+              ) : signKind === "functionCall" ? (
+                <Input
+                  size="compact"
+                  placeholder={gt`Method name`}
+                  aria-label={gt`Method name`}
+                  value={signMethodName}
+                  onChange={(event) => setSignMethodName(event.target.value)}
+                />
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  size="compact"
+                  placeholder={gt`Reason for payment or signature`}
+                  aria-label={gt`Reason for payment or signature`}
+                  value={signReason}
+                  onChange={(event) => setSignReason(event.target.value)}
+                />
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || !canManage || !signReason.trim()}
+                onClick={() => void handleCreateSignRequest()}
+              >
+                <SendIcon className="size-3" aria-hidden />
+                <T>Request Approval</T>
+              </Button>
+            </div>
+          </div>
+
           <div className="space-y-2.5 rounded-lg border border-border p-3">
             <span className="text-xs font-medium">
               {wallet.connected ? <T>Update NEAR Account</T> : <T>Connect NEAR Account</T>}
@@ -1877,6 +2724,10 @@ function OrganizationsTab({
   const [memberOrgId, setMemberOrgId] = useState<string | null>(null);
   const [memberEmail, setMemberEmail] = useState("");
   const [memberRole, setMemberRole] = useState<OpenBotOrgRole>("member");
+  const [editingOrgId, setEditingOrgId] = useState<string | null>(null);
+  const [editOrgName, setEditOrgName] = useState("");
+  const [editOrgEdition, setEditOrgEdition] = useState<OpenBotOrgEdition>("team");
+  const [editOrgSeatLimit, setEditOrgSeatLimit] = useState("10");
 
   const editionLabel = (value: OpenBotOrgEdition): string => {
     switch (value) {
@@ -1920,6 +2771,25 @@ function OrganizationsTab({
       setName("");
       setSlug("");
       setShowCreate(false);
+    }
+  };
+
+  const handleUpdateOrg = async (orgId: string) => {
+    const cleanName = editOrgName.trim();
+    if (!cleanName) return;
+    const parsedSeats = parsePositiveInt(editOrgSeatLimit);
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "updateOrg",
+      id: orgId,
+      name: cleanName,
+      edition: editOrgEdition,
+      ...(parsedSeats !== undefined ? { seatLimit: parsedSeats } : {}),
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "success", title: gt`Organization updated` });
+      setEditingOrgId(null);
     }
   };
 
@@ -2078,20 +2948,101 @@ function OrganizationsTab({
                     </T>
                   </Badge>
                 </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={!canManage}
-                  onClick={() => {
-                    setMemberOrgId(memberOrgId === org.id ? null : org.id);
-                    setMemberEmail("");
-                    setMemberRole("member");
-                  }}
-                >
-                  <UserPlusIcon className="size-3.5" />
-                  <T>Add Member</T>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant={editingOrgId === org.id ? "secondary" : "outline"}
+                    disabled={!canManage}
+                    onClick={() => {
+                      if (editingOrgId === org.id) {
+                        setEditingOrgId(null);
+                        return;
+                      }
+                      setEditingOrgId(org.id);
+                      setEditOrgName(org.name);
+                      setEditOrgEdition(org.edition);
+                      setEditOrgSeatLimit(String(org.seatLimit));
+                    }}
+                  >
+                    <PencilIcon className="size-3" aria-hidden />
+                    <T>Edit</T>
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={!canManage}
+                    onClick={() => {
+                      setMemberOrgId(memberOrgId === org.id ? null : org.id);
+                      setMemberEmail("");
+                      setMemberRole("member");
+                    }}
+                  >
+                    <UserPlusIcon className="size-3.5" />
+                    <T>Add Member</T>
+                  </Button>
+                </div>
               </div>
+
+              {editingOrgId === org.id ? (
+                <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 p-2.5">
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <Input
+                      size="compact"
+                      placeholder={gt`Organization name`}
+                      aria-label={gt`Edit organization name`}
+                      value={editOrgName}
+                      onChange={(event) => setEditOrgName(event.target.value)}
+                    />
+                    <Select
+                      value={editOrgEdition}
+                      onValueChange={(value) => {
+                        if (value === "personal" || value === "team" || value === "enterprise") {
+                          setEditOrgEdition(value);
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="xs" aria-label={gt`Edit organization edition`}>
+                        <SelectValue>
+                          {(value: string) =>
+                            value === "personal" || value === "team" || value === "enterprise"
+                              ? editionLabel(value)
+                              : value
+                          }
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {ORG_EDITIONS.map((item) => (
+                          <SelectItem key={item} value={item}>
+                            {editionLabel(item)}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                    <Input
+                      size="compact"
+                      type="number"
+                      placeholder={gt`Seat limit`}
+                      aria-label={gt`Edit seat limit`}
+                      value={editOrgSeatLimit}
+                      onChange={(event) => setEditOrgSeatLimit(event.target.value)}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={busy || !canManage || !editOrgName.trim()}
+                      onClick={() => void handleUpdateOrg(org.id)}
+                    >
+                      <CheckIcon className="size-3.5" aria-hidden />
+                      <T>Save Changes</T>
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => setEditingOrgId(null)}>
+                      <T>Cancel</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
 
               {memberOrgId === org.id ? (
                 <div className="grid gap-2 rounded-md border border-border/60 p-2.5 sm:grid-cols-3">

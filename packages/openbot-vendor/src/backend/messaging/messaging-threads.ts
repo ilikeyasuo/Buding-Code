@@ -3,9 +3,9 @@ import type { InboundFile } from "./messaging-types";
 export type MessagingPostFailure = "gone" | "not-running" | "refused" | "unknown";
 
 export type MessagingTelegramSend =
-  | { action: "reply"; threadKey: string; messageId: string; text: string }
-  | { action: "post"; text: string }
-  | { action: "react"; messageId: string; emoji: string };
+  | { action: "reply"; chatId?: string; threadKey: string; messageId: string; text: string }
+  | { action: "post"; chatId?: string; threadKey?: string; text: string }
+  | { action: "react"; chatId?: string; messageId: string; emoji: string };
 
 export interface MessagingTelegramMention {
   connectionId: string;

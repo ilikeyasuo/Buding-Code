@@ -42,6 +42,7 @@ import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { AgentTasksPanel } from "../channels/AgentTasksPanel";
 import { botLook, MemberAvatar } from "../channels/ChannelAvatar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -340,10 +341,14 @@ function EnvironmentTasksPanel({
   environment,
   showLabel,
   close,
+  initialTab = "live",
+  focusTaskId = null,
 }: {
   readonly environment: OpenBotEnvironment;
   readonly showLabel: boolean;
   readonly close: () => void;
+  readonly initialTab?: "live" | "agent-threads" | undefined;
+  readonly focusTaskId?: string | null | undefined;
 }) {
   const { environmentId } = environment;
   const gt = useGT();
@@ -353,6 +358,13 @@ function EnvironmentTasksPanel({
   const promptId = useId();
 
   const data = useAtomValue(environmentTasksAtom(environmentId));
+  const agentTasksResult = useAtomValue(
+    serverEnvironment.openbotAgentTasks({ environmentId, input: {} }),
+  );
+  const agentTaskCount = AsyncResult.isSuccess(agentTasksResult)
+    ? agentTasksResult.value.tasks.length
+    : 0;
+  const [sectionTab, setSectionTab] = useState<"live" | "agent-threads">(initialTab);
   const canOperateTasks = useAtomValue(
     serverEnvironment.actOnOpenBotChannelTask.permissionAtom(environmentId),
   );
@@ -516,306 +528,351 @@ function EnvironmentTasksPanel({
     <section className="space-y-4">
       {showLabel ? <h3 className="text-sm font-semibold">{environment.label}</h3> : null}
 
-      <form
-        className="grid gap-3 rounded-xl border bg-card p-3.5"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void handleDispatch();
-        }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label htmlFor={promptId}>
-            <T>Dispatch a new task</T>
-          </Label>
-          {dispatchTargets.length > 0 && effectiveTarget ? (
-            <div className="min-w-44">
-              <Select
-                value={effectiveTarget.key}
-                onValueChange={(value) => {
-                  if (value) setTargetKey(value);
-                }}
-              >
-                <SelectTrigger size="sm" aria-label={gt`Target bot or channel`}>
-                  <SelectValue>{(value: string) => targetLabelOf(value)}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end">
-                  {dispatchTargets.map((target) => (
-                    <SelectItem key={target.key} value={target.key}>
-                      <span className="inline-flex items-center gap-1.5">
-                        {target.kind === "channel" ? (
-                          <HashIcon className="size-3.5 text-muted-foreground" aria-hidden />
-                        ) : (
-                          <BotIcon className="size-3.5 text-muted-foreground" aria-hidden />
-                        )}
-                        <span>{target.label}</span>
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          ) : null}
-        </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <div className="min-w-0 flex-1">
-            <Textarea
-              id={promptId}
-              rows={2}
-              value={instruction}
-              disabled={dispatching || effectiveTarget === null}
-              placeholder={
-                effectiveTarget
-                  ? gt`Ask ${{ target: effectiveTarget.label }} to run a task…`
-                  : gt`Create a bot or channel to dispatch tasks…`
-              }
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault();
-                  void handleDispatch();
-                }
-              }}
-              onChange={(event) => setInstruction(event.target.value)}
-            />
-          </div>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={dispatching || effectiveTarget === null || instruction.trim().length === 0}
-          >
-            <SendIcon className="size-3.5" aria-hidden />
-            {dispatching ? <T>Dispatching…</T> : <T>Dispatch</T>}
-          </Button>
-        </div>
-      </form>
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: "all", label: gt`All`, count: counts.all },
-              { id: "working", label: gt`Working`, count: counts.working },
-              { id: "waiting", label: gt`Waiting`, count: counts.waiting },
-              { id: "stopped", label: gt`Stopped`, count: counts.stopped },
-              { id: "done", label: gt`Done`, count: counts.done },
-            ] as const
-          ).map((pill) => (
-            <Button
-              key={pill.id}
-              type="button"
-              size="xs-pill"
-              variant={filter === pill.id ? "default" : "outline"}
-              aria-pressed={filter === pill.id}
-              onClick={() => setFilter(pill.id)}
-            >
-              <span>{pill.label}</span>
-              <span className="tabular-nums opacity-75">{pill.count}</span>
-            </Button>
-          ))}
-        </div>
-
-        <div className="w-full sm:w-64">
-          <InputGroup>
-            <InputGroupAddon align="inline-start">
-              <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden />
-            </InputGroupAddon>
-            <InputGroupInput
-              type="search"
-              size="sm"
-              value={searchQuery}
-              aria-label={gt`Search tasks`}
-              placeholder={gt`Search tasks…`}
-              onChange={(event) => setSearchQuery(event.target.value)}
-            />
-            {searchQuery.length > 0 ? (
-              <InputGroupAddon align="inline-end">
-                <Button
-                  type="button"
-                  size="icon-micro"
-                  variant="ghost"
-                  aria-label={gt`Clear search`}
-                  onClick={() => setSearchQuery("")}
-                >
-                  <XIcon className="size-3" aria-hidden />
-                </Button>
-              </InputGroupAddon>
-            ) : null}
-          </InputGroup>
-        </div>
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-border pb-2.5">
+        <Button
+          type="button"
+          size="xs"
+          variant={sectionTab === "live" ? "secondary" : "ghost"}
+          onClick={() => setSectionTab("live")}
+        >
+          <T>Live &amp; channel tasks</T>
+          <Badge size="sm" variant="outline">
+            {counts.all}
+          </Badge>
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={sectionTab === "agent-threads" ? "secondary" : "ghost"}
+          onClick={() => setSectionTab("agent-threads")}
+        >
+          <T>Agent task threads</T>
+          <Badge size="sm" variant="outline">
+            {agentTaskCount}
+          </Badge>
+        </Button>
       </div>
 
-      {data.loading && data.items.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">
-          <T>Loading tasks…</T>
-        </p>
-      ) : filteredItems.length === 0 ? (
-        <div className="rounded-xl border border-dashed px-4 py-10 text-center">
-          <p className="text-sm font-medium text-foreground">
-            {data.items.length === 0 ? (
-              <T>No workspace tasks yet</T>
-            ) : (
-              <T>No tasks match this filter</T>
-            )}
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {data.items.length === 0 ? (
-              <T>Dispatch a task above or message any bot or channel to see live activity here.</T>
-            ) : (
-              <T>Try clearing your search or switching status filters.</T>
-            )}
-          </p>
-        </div>
+      {sectionTab === "agent-threads" ? (
+        <AgentTasksPanel
+          environmentId={environmentId}
+          bots={data.bots}
+          showHeading={false}
+          focusTaskId={focusTaskId}
+        />
       ) : (
-        <ul className="divide-y rounded-xl border bg-card">
-          {filteredItems.map((item) => {
-            const busy = busyTaskKey === item.key;
-            const channelTask = item.kind === "channel" ? item : null;
-            const canContinue =
-              channelTask !== null &&
-              canOperateTasks &&
-              (channelTask.task.state === "paused" || channelTask.task.state === "failed");
-            const canRetryNow =
-              channelTask !== null &&
-              canOperateTasks &&
-              channelTask.task.state === "waiting" &&
-              channelTask.task.retry !== undefined;
-            const canStop =
-              channelTask !== null &&
-              canOperateTasks &&
-              (channelTask.task.state === "running" || channelTask.task.state === "queued");
-            const canCancel =
-              channelTask !== null &&
-              canOperateTasks &&
-              (channelTask.task.state === "queued" ||
-                channelTask.task.state === "running" ||
-                channelTask.task.state === "waiting" ||
-                channelTask.task.state === "paused");
-
-            return (
-              <li key={item.key} className="flex flex-wrap items-start justify-between gap-3 p-3">
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <TaskStatusIcon status={item.displayStatus} />
-                    <button
-                      type="button"
-                      onClick={() => openTaskTarget(item)}
-                      className="min-w-0 flex-1 truncate text-start text-sm font-medium text-foreground underline-offset-2 hover:underline"
-                    >
-                      {item.title}
-                    </button>
-                    <TaskStatusBadge status={item.displayStatus} />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {item.ownerBot ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <MemberAvatar
-                          id={item.ownerBot.id}
-                          name={item.ownerBot.name}
-                          {...botLook(environmentId, data.bots, item.ownerBot.id)}
-                          className="size-4 text-3xs"
-                        />
-                        <span className="font-medium text-foreground">{item.ownerBot.name}</span>
-                      </span>
-                    ) : item.ownerName ? (
-                      <span>{item.ownerName}</span>
-                    ) : null}
-                    {item.kind === "channel" ? (
-                      <span className="inline-flex items-center gap-0.5 rounded-md bg-muted/60 px-1.5 py-0.5 text-foreground">
-                        <HashIcon className="size-3 text-muted-foreground" aria-hidden />
-                        <span>{item.channel.name}</span>
-                      </span>
-                    ) : (
-                      <span>
-                        <T>Direct message</T>
-                      </span>
-                    )}
-                    {item.retryAttempt !== null && item.retryLimit !== null ? (
-                      <span className="tabular-nums">
-                        <T>
-                          Retry <Var>{item.retryAttempt}</Var>/<Var>{item.retryLimit}</Var>
-                        </T>
-                      </span>
-                    ) : null}
-                    {item.updatedAt ? (
-                      <>
-                        <span aria-hidden>·</span>
-                        <span>{formatRelativeTimeLabel(item.updatedAt, undefined, m)}</span>
-                      </>
-                    ) : null}
-                  </div>
-
-                  {item.error ? (
-                    <p className="line-clamp-2 text-xs text-destructive wrap-anywhere">
-                      {item.error}
-                    </p>
-                  ) : null}
+        <>
+          <form
+            className="grid gap-3 rounded-xl border bg-card p-3.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleDispatch();
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor={promptId}>
+                <T>Dispatch a new task</T>
+              </Label>
+              {dispatchTargets.length > 0 && effectiveTarget ? (
+                <div className="min-w-44">
+                  <Select
+                    value={effectiveTarget.key}
+                    onValueChange={(value) => {
+                      if (value) setTargetKey(value);
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt`Target bot or channel`}>
+                      <SelectValue>{(value: string) => targetLabelOf(value)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end">
+                      {dispatchTargets.map((target) => (
+                        <SelectItem key={target.key} value={target.key}>
+                          <span className="inline-flex items-center gap-1.5">
+                            {target.kind === "channel" ? (
+                              <HashIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                            ) : (
+                              <BotIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                            )}
+                            <span>{target.label}</span>
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 </div>
+              ) : null}
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+              <div className="min-w-0 flex-1">
+                <Textarea
+                  id={promptId}
+                  rows={2}
+                  value={instruction}
+                  disabled={dispatching || effectiveTarget === null}
+                  placeholder={
+                    effectiveTarget
+                      ? gt`Ask ${{ target: effectiveTarget.label }} to run a task…`
+                      : gt`Create a bot or channel to dispatch tasks…`
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                      event.preventDefault();
+                      void handleDispatch();
+                    }
+                  }}
+                  onChange={(event) => setInstruction(event.target.value)}
+                />
+              </div>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={
+                  dispatching || effectiveTarget === null || instruction.trim().length === 0
+                }
+              >
+                <SendIcon className="size-3.5" aria-hidden />
+                {dispatching ? <T>Dispatching…</T> : <T>Dispatch</T>}
+              </Button>
+            </div>
+          </form>
 
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  {canContinue && channelTask ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: gt`All`, count: counts.all },
+                  { id: "working", label: gt`Working`, count: counts.working },
+                  { id: "waiting", label: gt`Waiting`, count: counts.waiting },
+                  { id: "stopped", label: gt`Stopped`, count: counts.stopped },
+                  { id: "done", label: gt`Done`, count: counts.done },
+                ] as const
+              ).map((pill) => (
+                <Button
+                  key={pill.id}
+                  type="button"
+                  size="xs-pill"
+                  variant={filter === pill.id ? "default" : "outline"}
+                  aria-pressed={filter === pill.id}
+                  onClick={() => setFilter(pill.id)}
+                >
+                  <span>{pill.label}</span>
+                  <span className="tabular-nums opacity-75">{pill.count}</span>
+                </Button>
+              ))}
+            </div>
+
+            <div className="w-full sm:w-64">
+              <InputGroup>
+                <InputGroupAddon align="inline-start">
+                  <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                </InputGroupAddon>
+                <InputGroupInput
+                  type="search"
+                  size="sm"
+                  value={searchQuery}
+                  aria-label={gt`Search tasks`}
+                  placeholder={gt`Search tasks…`}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                />
+                {searchQuery.length > 0 ? (
+                  <InputGroupAddon align="inline-end">
                     <Button
                       type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void runTaskAction(channelTask, "resume")}
-                    >
-                      <PlayIcon className="size-3" aria-hidden />
-                      <T>Continue</T>
-                    </Button>
-                  ) : null}
-                  {canRetryNow && channelTask ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void runTaskAction(channelTask, "retry-now")}
-                    >
-                      <RotateCwIcon className="size-3" aria-hidden />
-                      <T>Retry</T>
-                    </Button>
-                  ) : null}
-                  {canStop && channelTask ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void runTaskAction(channelTask, "stop")}
-                    >
-                      <SquareIcon className="size-3" aria-hidden />
-                      <T>Stop</T>
-                    </Button>
-                  ) : null}
-                  {canCancel && channelTask ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="destructive-outline"
-                      disabled={busy}
-                      onClick={() => void runTaskAction(channelTask, "cancel")}
+                      size="icon-micro"
+                      variant="ghost"
+                      aria-label={gt`Clear search`}
+                      onClick={() => setSearchQuery("")}
                     >
                       <XIcon className="size-3" aria-hidden />
-                      <T>Cancel</T>
                     </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => openTaskTarget(item)}
+                  </InputGroupAddon>
+                ) : null}
+              </InputGroup>
+            </div>
+          </div>
+
+          {data.loading && data.items.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">
+              <T>Loading tasks…</T>
+            </p>
+          ) : filteredItems.length === 0 ? (
+            <div className="rounded-xl border border-dashed px-4 py-10 text-center">
+              <p className="text-sm font-medium text-foreground">
+                {data.items.length === 0 ? (
+                  <T>No workspace tasks yet</T>
+                ) : (
+                  <T>No tasks match this filter</T>
+                )}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {data.items.length === 0 ? (
+                  <T>
+                    Dispatch a task above or message any bot or channel to see live activity here.
+                  </T>
+                ) : (
+                  <T>Try clearing your search or switching status filters.</T>
+                )}
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y rounded-xl border bg-card">
+              {filteredItems.map((item) => {
+                const busy = busyTaskKey === item.key;
+                const channelTask = item.kind === "channel" ? item : null;
+                const canContinue =
+                  channelTask !== null &&
+                  canOperateTasks &&
+                  (channelTask.task.state === "paused" || channelTask.task.state === "failed");
+                const canRetryNow =
+                  channelTask !== null &&
+                  canOperateTasks &&
+                  channelTask.task.state === "waiting" &&
+                  channelTask.task.retry !== undefined;
+                const canStop =
+                  channelTask !== null &&
+                  canOperateTasks &&
+                  (channelTask.task.state === "running" || channelTask.task.state === "queued");
+                const canCancel =
+                  channelTask !== null &&
+                  canOperateTasks &&
+                  (channelTask.task.state === "queued" ||
+                    channelTask.task.state === "running" ||
+                    channelTask.task.state === "waiting" ||
+                    channelTask.task.state === "paused");
+
+                return (
+                  <li
+                    key={item.key}
+                    className="flex flex-wrap items-start justify-between gap-3 p-3"
                   >
-                    <span>
-                      <T>Open</T>
-                    </span>
-                    <ArrowUpRightIcon className="size-3" aria-hidden />
-                  </Button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <TaskStatusIcon status={item.displayStatus} />
+                        <button
+                          type="button"
+                          onClick={() => openTaskTarget(item)}
+                          className="min-w-0 flex-1 truncate text-start text-sm font-medium text-foreground underline-offset-2 hover:underline"
+                        >
+                          {item.title}
+                        </button>
+                        <TaskStatusBadge status={item.displayStatus} />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        {item.ownerBot ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <MemberAvatar
+                              id={item.ownerBot.id}
+                              name={item.ownerBot.name}
+                              {...botLook(environmentId, data.bots, item.ownerBot.id)}
+                              className="size-4 text-3xs"
+                            />
+                            <span className="font-medium text-foreground">
+                              {item.ownerBot.name}
+                            </span>
+                          </span>
+                        ) : item.ownerName ? (
+                          <span>{item.ownerName}</span>
+                        ) : null}
+                        {item.kind === "channel" ? (
+                          <span className="inline-flex items-center gap-0.5 rounded-md bg-muted/60 px-1.5 py-0.5 text-foreground">
+                            <HashIcon className="size-3 text-muted-foreground" aria-hidden />
+                            <span>{item.channel.name}</span>
+                          </span>
+                        ) : (
+                          <span>
+                            <T>Direct message</T>
+                          </span>
+                        )}
+                        {item.retryAttempt !== null && item.retryLimit !== null ? (
+                          <span className="tabular-nums">
+                            <T>
+                              Retry <Var>{item.retryAttempt}</Var>/<Var>{item.retryLimit}</Var>
+                            </T>
+                          </span>
+                        ) : null}
+                        {item.updatedAt ? (
+                          <>
+                            <span aria-hidden>·</span>
+                            <span>{formatRelativeTimeLabel(item.updatedAt, undefined, m)}</span>
+                          </>
+                        ) : null}
+                      </div>
+
+                      {item.error ? (
+                        <p className="line-clamp-2 text-xs text-destructive wrap-anywhere">
+                          {item.error}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {canContinue && channelTask ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void runTaskAction(channelTask, "resume")}
+                        >
+                          <PlayIcon className="size-3" aria-hidden />
+                          <T>Continue</T>
+                        </Button>
+                      ) : null}
+                      {canRetryNow && channelTask ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void runTaskAction(channelTask, "retry-now")}
+                        >
+                          <RotateCwIcon className="size-3" aria-hidden />
+                          <T>Retry</T>
+                        </Button>
+                      ) : null}
+                      {canStop && channelTask ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void runTaskAction(channelTask, "stop")}
+                        >
+                          <SquareIcon className="size-3" aria-hidden />
+                          <T>Stop</T>
+                        </Button>
+                      ) : null}
+                      {canCancel && channelTask ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="destructive-outline"
+                          disabled={busy}
+                          onClick={() => void runTaskAction(channelTask, "cancel")}
+                        >
+                          <XIcon className="size-3" aria-hidden />
+                          <T>Cancel</T>
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => openTaskTarget(item)}
+                      >
+                        <span>
+                          <T>Open</T>
+                        </span>
+                        <ArrowUpRightIcon className="size-3" aria-hidden />
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
       )}
     </section>
   );
@@ -824,9 +881,13 @@ function EnvironmentTasksPanel({
 export default function BotTasksPage({
   environments,
   close,
+  initialTab,
+  focusTaskId = null,
 }: {
   readonly environments: readonly OpenBotEnvironment[];
   readonly close: () => void;
+  readonly initialTab?: "live" | "agent-threads" | undefined;
+  readonly focusTaskId?: string | null | undefined;
 }) {
   return (
     <Dialog
@@ -855,6 +916,8 @@ export default function BotTasksPage({
                 environment={environment}
                 showLabel={environments.length > 1}
                 close={close}
+                initialTab={initialTab}
+                focusTaskId={focusTaskId}
               />
             ))}
           </div>

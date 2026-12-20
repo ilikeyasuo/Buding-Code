@@ -2264,4 +2264,240 @@ describe("OpenBotChannelsApi", () => {
         expect(result.claimedAfterArchivedFailure).toEqual(result.claimedAfterSuccess);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "includes Bot DM hits in global conversationSearch, exposes BotRegistry computerUse=false and MCP resources, enforces beforeApply on channel writes, and scopes external MCP search_chat to DM only",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-search-dm-" });
+        const threads = fakeThreads();
+        const dmThreadId = ThreadId.make("dm-global-search");
+        const sandboxBot = {
+          ...designBot,
+          id: "bot-sandbox",
+          name: "Sandbox",
+          projectId: "project-sandbox",
+          access: "workspace" as const,
+        };
+        const source = {
+          ...threads,
+          service: {
+            ...threads.service,
+            searchBotDms: (input: {
+              readonly projectId: string;
+              readonly query: string;
+              readonly deletedMessageIds?: ReadonlySet<string>;
+            }) =>
+              Effect.succeed(
+                (input.projectId === designBot.projectId ||
+                  input.projectId === sandboxBot.projectId) &&
+                  "quarterly roadmap secret".includes(input.query.trim().toLowerCase()) &&
+                  !input.deletedMessageIds?.has("dm-hit-1")
+                  ? [
+                      {
+                        threadId: dmThreadId,
+                        threadTitle: "Design DM",
+                        messageId: "dm-hit-1",
+                        author: "assistant" as const,
+                        text: "Quarterly roadmap secret lives in DM",
+                        createdAt: "2026-12-12T10:00:00.000Z",
+                      },
+                    ]
+                  : [],
+              ),
+          },
+        };
+
+        yield* Effect.gen(function* () {
+          const api = yield* OpenBotChannelsApi;
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          channels.bots.upsert(sandboxBot);
+
+          // 1. BotRegistry.list() includes computerUse: false so sandboxed workspace bots are MCP-eligible.
+          expect(channels.bots.list()).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: designBot.id, computerUse: false }),
+              expect.objectContaining({
+                id: sandboxBot.id,
+                access: "workspace",
+                computerUse: false,
+              }),
+            ]),
+          );
+
+          // 2. Create a channel with distinct secret text and verify global search finds both channel & DM.
+          const created = yield* api.save({
+            draft: {
+              name: "Private Channel",
+              title: "Private",
+              instructions: "Private instructions",
+              members: [{ agentId: designBot.id }],
+              leadAgentId: designBot.id,
+              isolated: false,
+            },
+          });
+          yield* api.send({
+            channelId: created.id,
+            text: "Channel-only alpha needle",
+            recipientAgentId: designBot.id,
+            replyToMessageId: null,
+            attachments: [],
+          });
+
+          const globalDmSearch = yield* api.conversationSearch({ query: "roadmap" });
+          expect(globalDmSearch.results).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                kind: "dm",
+                conversationId: dmThreadId,
+                messageId: "dm-hit-1",
+                agentId: designBot.id,
+              }),
+            ]),
+          );
+
+          // 3. External MCP api.mcpAccess stream auto-refreshes newly created eligible bots & channels
+          // without manually calling channels.mcpAccess.refresh() or toggling the MCP server.
+          const mcpState = Option.getOrThrow(yield* Stream.runHead(api.mcpAccess));
+          expect(mcpState.resources).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: created.id, action: "channels" }),
+            ]),
+          );
+          expect(mcpState.agents).toEqual(
+            expect.arrayContaining([expect.objectContaining({ id: sandboxBot.id })]),
+          );
+          expect(mcpState.agents.some((agent) => agent.id === designBot.id)).toBe(false);
+
+          // 4. Channel command forwards beforeApply guard so unauthorized writes are blocked.
+          const blockedByGuard = yield* channels.service
+            .command(
+              {
+                type: "send",
+                operationId: "op-guard-1",
+                channelId: created.id,
+                text: "blocked write",
+                recipientAgentId: designBot.id,
+                replyToMessageId: null,
+                attachmentDraftIds: [],
+              },
+              { id: "ext-1", name: "External" },
+              () => {
+                throw new Error("Unauthorized channel write");
+              },
+            )
+            .pipe(Effect.exit);
+          expect(blockedByGuard._tag).toBe("Failure");
+          if (blockedByGuard._tag === "Failure") {
+            expect(String(blockedByGuard.cause)).toContain("Unauthorized channel write");
+          }
+
+          // 5. External MCP search_chat searches ONLY DM threads (never leaks channel-only messages).
+          const createdKey = yield* channels.mcpAccess.action({
+            _tag: "createKey",
+            name: "dm-search-key",
+            agentIds: [sandboxBot.id],
+            actions: ["chats"],
+          });
+          expect(createdKey._tag).toBe("keyCreated");
+          yield* channels.mcpAccess.action({ _tag: "setEnabled", enabled: true });
+          const apiKey =
+            createdKey._tag === "keyCreated" ? (createdKey.connection?.apiKey ?? "") : "";
+          const callMcp = (body: unknown) =>
+            channels.mcpAccess.proxyHttpRequest({
+              method: "POST",
+              targetPath: "/mcp",
+              headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                authorization: `Bearer ${apiKey}`,
+              },
+              body: new TextEncoder().encode(JSON.stringify(body)),
+            });
+
+          const init = yield* callMcp({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "test", version: "1.0.0" },
+            },
+          });
+          expect(init.status).toBe(200);
+          const sessionId = init.headers["mcp-session-id"];
+          const callTool = (id: number, name: string, args: Record<string, unknown>) =>
+            channels.mcpAccess.proxyHttpRequest({
+              method: "POST",
+              targetPath: "/mcp",
+              headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                authorization: `Bearer ${apiKey}`,
+                ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+              },
+              body: new TextEncoder().encode(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id,
+                  method: "tools/call",
+                  params: { name, arguments: args },
+                }),
+              ),
+            });
+
+          // Searching for channel-only text via search_chat MUST return zero hits!
+          const channelLeak = yield* callTool(2, "search_chat", {
+            agentId: sandboxBot.id,
+            query: "Channel-only alpha needle",
+          });
+          expect(channelLeak.status).toBe(200);
+          expect(Buffer.from(channelLeak.body).toString("utf8")).not.toContain(
+            "Channel-only alpha needle",
+          );
+
+          // Searching for DM text returns the DM hit once DeliveryRunner binds searchBotDms.
+          channels.runWith({
+            chatBoundary: () => Effect.succeed(null),
+            chatCleared: () => Effect.void,
+            localAttention: () => Effect.succeed([]),
+            readReplies: () => Effect.succeed([]),
+            chatMessages: () => Effect.succeed(null),
+            searchBotDms: source.service.searchBotDms,
+            routineChats: () =>
+              Effect.succeed({
+                threadId: undefined,
+                prefix: "chat-",
+                available: new Set<string>(),
+              }),
+            reviewChat: () => Effect.succeed(null),
+            awaitDrain: () => Effect.void,
+            settleUnconfirmedStart: () => Effect.void,
+            loadedSnapshot: () => undefined,
+            forgetThread: () => Effect.void,
+            retireThread: () => {},
+            threadOpen: () => Effect.succeed(true),
+            releaseQuestions: () => {},
+            schedule: () => {},
+            busy: () => false,
+            runningTasks: () => 0,
+            interruptTask: () => Effect.void,
+            interrupt: () => Effect.void,
+            steer: () => Effect.succeed("rejected" as const),
+            contextCharacters: () => 120_000,
+          });
+          const dmFound = yield* callTool(3, "search_chat", {
+            agentId: sandboxBot.id,
+            query: "roadmap",
+          });
+          expect(dmFound.status).toBe(200);
+          expect(Buffer.from(dmFound.body).toString("utf8")).toContain(
+            "Quarterly roadmap secret lives in DM",
+          );
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, source)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

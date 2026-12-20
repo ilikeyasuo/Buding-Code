@@ -1,14 +1,21 @@
 import { OpenBotChannelError } from "@t3tools/contracts";
 import {
+  DASHBOARD_PAGE_PROTECTED_TITLE,
   DASHBOARD_PAGE_TOOL_DESCRIPTION,
   DASHBOARD_PAGES_FILE,
   DashboardPageChangeRefused,
   DashboardPagePublishUnavailable,
   DashboardPagesService,
   DashboardPagesStore,
+  createDashboardPageProtection,
   dashboardPageToolSchema,
+  protectedContentHash,
+  protectedDashboardPageHtml,
+  publishedDashboardPage,
   runDashboardPageTool,
+  sourceTranslateFor,
   type DashboardPage,
+  type DashboardPageLanguage,
   type DashboardPageListOptions,
   type DashboardPagePublishing,
   type DashboardPageRoutines,
@@ -41,7 +48,7 @@ export const OPENBOT_DASHBOARD_PAGE_PATH_PREFIX = "/api/openbot/pages" as const;
 
 const LOCAL_ARTIFACT_URL_PREFIX = "http://127.0.0.1/artifacts/";
 const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
-const PBKDF2_ITERATIONS = 100_000;
+const PBKDF2_ITERATIONS = 600_000;
 const MAX_FORM_BODY_BYTES = 16_384;
 const RELAY_TIMEOUT_MS = 10_000;
 
@@ -111,6 +118,11 @@ export interface BotDashboardPagesOptions {
   readonly redact?: (text: string) => string;
 }
 
+const PUBLISHED_PAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox";
+const PASSWORD_GATE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
 const escapeHtml = (value: string): string =>
   value
     .replaceAll("&", "&amp;")
@@ -119,172 +131,26 @@ const escapeHtml = (value: string): string =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 
-const renderInlineMarkdown = (raw: string): string => {
-  let out = escapeHtml(raw);
-  out = out.replace(/`([^`]+)`/gu, "<code>$1</code>");
-  out = out.replace(/\*\*([^*]+)\*\*/gu, "<strong>$1</strong>");
-  out = out.replace(/\*([^*]+)\*/gu, "<em>$1</em>");
-  out = out.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gu,
-    '<a href="$2" rel="noopener noreferrer nofollow" target="_blank">$1</a>',
-  );
-  return out;
+const englishTranslate = sourceTranslateFor("en");
+const DEFAULT_PAGE_LANGUAGE: DashboardPageLanguage = {
+  locale: "en",
+  translate: ((key: string, values?: Record<string, string | number>) =>
+    (englishTranslate as (k: string, v?: Record<string, string | number>) => string)(
+      key,
+      values,
+    )) as DashboardPageLanguage["translate"],
 };
 
-const renderStatsBlock = (source: string): string => {
-  const rows = source
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [value = "", label = "", note = "", tone = ""] = line.split("|").map((p) => p.trim());
-      if (!value) return "";
-      const toneClass = tone === "good" || tone === "bad" ? ` ${tone}` : "";
-      const noteHtml = note ? `<span class="stat-note${toneClass}">${escapeHtml(note)}</span>` : "";
-      return `<div class="stat"><span class="stat-label">${escapeHtml(label)}</span><strong class="stat-value">${escapeHtml(value)}</strong>${noteHtml}</div>`;
-    })
-    .filter(Boolean);
-  return `<div class="stats">${rows.join("")}</div>`;
-};
-
-const renderMarkdownBody = (markdown: string): string => {
-  const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
-  const blocks: string[] = [];
-  let index = 0;
-
-  while (index < lines.length) {
-    const line = lines[index] ?? "";
-    const trimmed = line.trim();
-    if (!trimmed) {
-      index += 1;
-      continue;
-    }
-
-    const fenceMatch = /^```(\S*)/u.exec(trimmed);
-    if (fenceMatch) {
-      const lang = (fenceMatch[1] ?? "").toLowerCase();
-      const codeLines: string[] = [];
-      index += 1;
-      while (index < lines.length && !/^```\s*$/u.test((lines[index] ?? "").trim())) {
-        codeLines.push(lines[index] ?? "");
-        index += 1;
-      }
-      index += 1;
-      if (lang === "stats") {
-        blocks.push(renderStatsBlock(codeLines.join("\n")));
-      } else {
-        blocks.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
-      }
-      continue;
-    }
-
-    const headingMatch = /^(#{1,6})\s+(.+)$/u.exec(trimmed);
-    if (headingMatch) {
-      const level = headingMatch[1]!.length;
-      blocks.push(`<h${level}>${renderInlineMarkdown(headingMatch[2]!.trim())}</h${level}>`);
-      index += 1;
-      continue;
-    }
-
-    if (/^[-*+]\s+/u.test(trimmed)) {
-      const items: string[] = [];
-      while (index < lines.length && /^[-*+]\s+/u.test((lines[index] ?? "").trim())) {
-        items.push(
-          `<li>${renderInlineMarkdown((lines[index] ?? "").trim().replace(/^[-*+]\s+/u, ""))}</li>`,
-        );
-        index += 1;
-      }
-      blocks.push(`<ul>${items.join("")}</ul>`);
-      continue;
-    }
-
-    if (/^\d+[.)]\s+/u.test(trimmed)) {
-      const items: string[] = [];
-      while (index < lines.length && /^\d+[.)]\s+/u.test((lines[index] ?? "").trim())) {
-        items.push(
-          `<li>${renderInlineMarkdown((lines[index] ?? "").trim().replace(/^\d+[.)]\s+/u, ""))}</li>`,
-        );
-        index += 1;
-      }
-      blocks.push(`<ol>${items.join("")}</ol>`);
-      continue;
-    }
-
-    if (trimmed.startsWith(">")) {
-      const quoteLines: string[] = [];
-      while (index < lines.length && (lines[index] ?? "").trim().startsWith(">")) {
-        quoteLines.push(renderInlineMarkdown((lines[index] ?? "").trim().replace(/^>\s?/u, "")));
-        index += 1;
-      }
-      blocks.push(`<blockquote><p>${quoteLines.join("<br>")}</p></blockquote>`);
-      continue;
-    }
-
-    if (/^[-*_]{3,}$/u.test(trimmed)) {
-      blocks.push("<hr>");
-      index += 1;
-      continue;
-    }
-
-    const paraLines: string[] = [];
-    while (
-      index < lines.length &&
-      (lines[index] ?? "").trim().length > 0 &&
-      !/^(?:#{1,6}\s|```|[-*+]\s|\d+[.)]\s|>)/u.test((lines[index] ?? "").trim())
-    ) {
-      paraLines.push(renderInlineMarkdown((lines[index] ?? "").trim()));
-      index += 1;
-    }
-    blocks.push(`<p>${paraLines.join(" ")}</p>`);
-  }
-
-  return blocks.join("\n");
-};
-
-const PUBLISHED_PAGE_STYLE = `
-:root { color-scheme: light dark; --bg: #f6f6f7; --card: #ffffff; --fg: #141414; --muted: #6e6e73; --border: rgba(20,20,20,0.1); --accent: #0064c8; --good: #187a41; --bad: #c0141d; }
-@media (prefers-color-scheme: dark) { :root { --bg: #141414; --card: #1f1f1f; --fg: #f5f5f5; --muted: #9a9aa0; --border: rgba(255,255,255,0.1); --accent: #42a0ff; --good: #31cf76; --bad: #ff6069; } }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-main { max-width: 960px; margin: 0 auto; padding: 36px 24px 64px; }
-h1 { margin: 0 0 12px; font-size: 28px; line-height: 1.2; }
-h2 { margin: 24px 0 10px; font-size: 18px; }
-h3 { margin: 18px 0 8px; font-size: 15px; }
-a { color: var(--accent); }
-pre { overflow-x: auto; padding: 12px 14px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); }
-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
-blockquote { margin: 12px 0; padding: 2px 0 2px 14px; border-left: 3px solid var(--border); color: var(--muted); }
-hr { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
-.meta { margin: 0 0 24px; color: var(--muted); font-size: 13px; }
-.stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
-.stat { flex: 1 1 160px; display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--border); }
-.stat-label, .stat-note { font-size: 12px; color: var(--muted); }
-.stat-value { font-size: 26px; font-weight: 600; }
-.stat-note.good { color: var(--good); }
-.stat-note.bad { color: var(--bad); }
-`;
-
-const renderPublishedHtml = (page: DashboardPage, redact?: (text: string) => string): string => {
+const renderPublishedPage = (page: DashboardPage, redact?: (text: string) => string) => {
   const clean = (text: string) => (redact ? redact(text) : text);
-  if (page.html !== undefined) {
-    return clean(page.html);
-  }
-  const title = clean(page.title);
-  const body = renderMarkdownBody(clean(page.markdown ?? ""));
-  const sources = page.sources?.length ? ` · Sources: ${page.sources.map(clean).join(", ")}` : "";
-  return [
-    "<!doctype html>",
-    `<html><head><meta charset="utf-8">`,
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    '<meta name="referrer" content="no-referrer">',
-    `<title>${escapeHtml(title)}</title>`,
-    `<style>${PUBLISHED_PAGE_STYLE}</style>`,
-    "</head><body><main>",
-    `<h1>${escapeHtml(title)}</h1>`,
-    `<p class="meta">Updated ${escapeHtml(page.updatedAt)}${escapeHtml(sources)}</p>`,
-    body,
-    "</main></body></html>",
-  ].join("\n");
+  const sanitizedPage: DashboardPage = {
+    ...page,
+    title: clean(page.title),
+    ...(page.markdown !== undefined ? { markdown: clean(page.markdown) } : {}),
+    ...(page.html !== undefined ? { html: clean(page.html) } : {}),
+    ...(page.sources !== undefined ? { sources: page.sources.map(clean) } : {}),
+  };
+  return publishedDashboardPage(sanitizedPage, DEFAULT_PAGE_LANGUAGE);
 };
 
 const renderPasswordGateHtml = (slug: string, errorMessage?: string): string => {
@@ -318,7 +184,6 @@ button { height: 42px; border: 0; border-radius: 10px; background: var(--accent)
   ].join("\n");
 };
 
-const toBase64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
 const fromBase64 = (value: string): Uint8Array<ArrayBuffer> => {
   const buf = Buffer.from(value, "base64");
   const out = new Uint8Array(new ArrayBuffer(buf.byteLength));
@@ -333,11 +198,6 @@ const constantTimeEqual = (left: Uint8Array, right: Uint8Array): boolean => {
     diff |= left[i]! ^ right[i]!;
   }
   return diff === 0;
-};
-
-const sha256Hex = async (text: string): Promise<string> => {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Buffer.from(digest).toString("hex");
 };
 
 const derivePasswordKey = async (
@@ -633,25 +493,21 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       if (trimmedPassword.length === 0) {
         return yield* toPublishError(new DashboardPageChangeRefused("content"));
       }
-      const saltRaw = yield* random.randomBytes(16).pipe(Effect.mapError(toPublishError));
-      const salt = new Uint8Array(new ArrayBuffer(16));
-      salt.set(saltRaw);
-      const derived = yield* Effect.tryPromise({
-        try: () => derivePasswordKey(trimmedPassword, salt),
+      access = yield* Effect.tryPromise({
+        try: () => createDashboardPageProtection(trimmedPassword),
         catch: toPublishError,
       });
-      access = { salt: toBase64(salt), key: toBase64(derived) };
     }
 
     const existingSlug =
       previous?.siteId && SLUG_PATTERN.test(previous.siteId) ? previous.siteId : null;
     const suffix = yield* random.uuidV4();
     const slug = existingSlug ?? makeSlugFromTitle(page.title, suffix);
-    const html = renderPublishedHtml(page, options.redact);
-    const contentHash = yield* Effect.tryPromise({
-      try: () => sha256Hex(access ? `${html}\n${access.salt}` : html),
-      catch: toPublishError,
-    });
+    const rendered = renderPublishedPage(page, options.redact);
+    const html = rendered.html;
+    const contentHash = protectedContentHash(rendered.contentHash, access);
+    const relayHtml = access ? protectedDashboardPageHtml(html, access) : html;
+    const relayTitle = access ? DASHBOARD_PAGE_PROTECTED_TITLE : rendered.title;
 
     const slugDir = path.join(publishedDir, slug);
     yield* fs.makeDirectory(slugDir, { recursive: true }).pipe(Effect.mapError(toPublishError));
@@ -659,7 +515,12 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       .writeFileString(path.join(slugDir, "index.html"), html)
       .pipe(Effect.mapError(toPublishError));
 
-    const relayPublicUrl = yield* syncRelayPublish(slug, page.title, html, access !== undefined);
+    const relayPublicUrl = yield* syncRelayPublish(
+      slug,
+      relayTitle,
+      relayHtml,
+      access !== undefined,
+    );
     if (relayPublicUrl) {
       relayUrlBySlug.set(slug, relayPublicUrl);
     } else {
@@ -837,6 +698,8 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store",
             "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer",
+            "content-security-policy": PASSWORD_GATE_CSP,
           },
           body: renderPasswordGateHtml(slug, "Incorrect password. Please try again."),
         };
@@ -857,6 +720,8 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store",
             "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer",
+            "content-security-policy": PASSWORD_GATE_CSP,
           },
           body: renderPasswordGateHtml(slug),
         };
@@ -866,7 +731,7 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
     const htmlPath = path.join(publishedDir, slug, "index.html");
     const html = yield* fs
       .readFileString(htmlPath)
-      .pipe(Effect.orElseSucceed(() => renderPublishedHtml(page, options.redact)));
+      .pipe(Effect.orElseSucceed(() => renderPublishedPage(page, options.redact).html));
 
     return {
       status: 200,
@@ -874,6 +739,8 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
         "content-type": "text/html; charset=utf-8",
         "cache-control": access ? "private, no-store" : "public, max-age=60",
         "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": PUBLISHED_PAGE_CSP,
       },
       body: html,
     };

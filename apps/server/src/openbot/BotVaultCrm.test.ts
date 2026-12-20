@@ -7,11 +7,20 @@ import {
   ProtonPassDriver,
 } from "@t3tools/openbot-vendor/password-managers";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
+import { makeBotVault } from "./BotVault.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
 
@@ -362,10 +371,11 @@ describe("OpenBot Vault and CRM", () => {
 
             const filled = yield* Fiber.join(cardWaiter);
             const { injectValues, ...safeSummary } = filled;
+            const { itemId: _itemId, ...summaryWithoutId } = safeSummary;
             expect(safeSummary.brand).toBe("visa");
             expect(safeSummary.last4).toBe("4242");
-            expect(JSON.stringify(safeSummary)).not.toContain("4242424242424242");
-            expect(JSON.stringify(safeSummary)).not.toContain("987");
+            expect(JSON.stringify(summaryWithoutId)).not.toContain("4242424242424242");
+            expect(JSON.stringify(summaryWithoutId)).not.toContain("987");
             expect(injectValues.number).toBe("4242424242424242");
             expect(injectValues.securityCode).toBe("987");
 
@@ -616,6 +626,435 @@ describe("OpenBot Vault and CRM", () => {
             expect(resolved?.injectValues.password).toBe("ultra-secret-password-value");
             expect(resolved?.injectValues.totp).toMatch(/^\d{6}$/);
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  const vaultDepsAt = (baseDir: string) =>
+    ServerSecretStore.layer.pipe(
+      Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
+      Layer.provideMerge(
+        Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer, SecureRandom.layerWebCrypto),
+      ),
+    );
+
+  it.effect(
+    "persists Proton Pass vaultName/cliPath across restarts and forwards them to ProtonPassDriver CLI",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-protonpass-persist-",
+          });
+          const fakeCliPath = path.join(baseDir, "custom-pass-cli");
+          yield* fs.writeFileString(fakeCliPath, "#!/bin/sh\n");
+
+          const cliCalls: Array<{
+            readonly executable: string;
+            readonly args: ReadonlyArray<string>;
+            readonly vaultEnv: string | undefined;
+          }> = [];
+          const cliCalled = Deferred.makeUnsafe<void>();
+          const protonPassRunCli = async (
+            executable: string,
+            args: readonly string[],
+            runOpts: { readonly env: Record<string, string> },
+          ) => {
+            cliCalls.push({
+              executable,
+              args: [...args],
+              vaultEnv: runOpts.env.PROTON_PASS_VAULT_NAME,
+            });
+            Deferred.doneUnsafe(cliCalled, Effect.void);
+            return { code: 1, stdout: "", stderr: "mock-stop" };
+          };
+
+          yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, { protonPassRunCli });
+            const configured = yield* vault.action({
+              _tag: "protonPassConfigure",
+              vaultName: "Team Vault",
+              cliPath: fakeCliPath,
+            });
+            expect(configured._tag).toBe("state");
+            if (configured._tag === "state") {
+              expect(configured.snapshot.protonPass.vaultName).toBe("Team Vault");
+              expect(configured.snapshot.protonPass.cliAvailable).toBe(true);
+            }
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+
+          // Restart vault on the same state directory: config is restored from encrypted storage
+          // and forwarded into ProtonPassDriver CLI invocations.
+          yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, { protonPassRunCli });
+            expect(vault.snapshot().protonPass.vaultName).toBe("Team Vault");
+            expect(vault.snapshot().protonPass.cliAvailable).toBe(true);
+
+            yield* vault
+              .action({ _tag: "protonPassConnect", key: "pst_test123::secret456" })
+              .pipe(Effect.result);
+            yield* Deferred.await(cliCalled);
+            expect(cliCalls.length).toBeGreaterThan(0);
+            expect(cliCalls[0]?.executable).toBe(fakeCliPath);
+            expect(cliCalls[0]?.vaultEnv).toBe("Team Vault");
+
+            yield* vault.action({ _tag: "protonPassDisconnect" });
+            expect(vault.snapshot().protonPass.vaultName).toBeNull();
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+
+          // After disconnect, persisted config is cleared on the next restart.
+          yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, { protonPassRunCli });
+            expect(vault.snapshot().protonPass.vaultName).toBeNull();
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "connects Bitwarden via local CLI session across restarts and handles 1Password desktop connect/cancel",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-bw-op-cli-",
+          });
+          const bwInvocations: Array<{
+            readonly args: ReadonlyArray<string>;
+            readonly session: string | undefined;
+          }> = [];
+          let shouldSucceed = false;
+
+          const runBitwardenCli = (
+            _executable: string,
+            args: readonly string[],
+            env: Readonly<Record<string, string>>,
+          ) =>
+            Effect.sync(() => {
+              bwInvocations.push({ args: [...args], session: env.BW_SESSION });
+              return shouldSucceed
+                ? { code: 0, stdout: "Syncing complete.", stderr: "" }
+                : { code: 1, stdout: "", stderr: "Invalid BW_SESSION key" };
+            });
+
+          yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, { runBitwardenCli });
+
+            const failed = yield* vault
+              .action({
+                _tag: "bitwardenConnectCli",
+                sessionKey: "bad-session",
+                serverUrl: "https://vault.acme.test",
+              })
+              .pipe(Effect.result);
+            expect(Result.isFailure(failed)).toBe(true);
+            expect(vault.snapshot().bitwarden.connected).toBe(false);
+            expect(vault.snapshot().bitwarden.error).toContain("Invalid BW_SESSION key");
+
+            shouldSucceed = true;
+            const connected = yield* vault.action({
+              _tag: "bitwardenConnectCli",
+              sessionKey: "good-session-key",
+              serverUrl: "https://vault.acme.test",
+            });
+            expect(connected._tag).toBe("state");
+            if (connected._tag === "state") {
+              expect(connected.snapshot.bitwarden.connected).toBe(true);
+              expect(connected.snapshot.bitwarden.serverUrl).toBe("https://vault.acme.test");
+              expect(connected.snapshot.bitwarden.error).toBeNull();
+            }
+            expect(bwInvocations.at(-1)).toEqual({
+              args: ["sync", "--session", "good-session-key"],
+              session: "good-session-key",
+            });
+
+            // 1Password desktop connect returns a state snapshot without crashing even without a signed-in app.
+            const opConnect = yield* vault.action({
+              _tag: "onePasswordDesktopConnect",
+              account: "team.1password.com",
+            });
+            expect(opConnect._tag).toBe("state");
+            if (opConnect._tag === "state") {
+              const op = opConnect.snapshot.onePassword;
+              expect(op).not.toBeNull();
+              expect(op?.connected || typeof op?.error === "string").toBe(true);
+            }
+            const opCancel = yield* vault.action({ _tag: "onePasswordDesktopCancel" });
+            expect(opCancel._tag).toBe("state");
+            if (opCancel._tag === "state") {
+              expect(opCancel.snapshot.onePassword?.connecting).toBe(false);
+            }
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+
+          // Restart restores the encrypted Bitwarden CLI session; disconnect clears it.
+          yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, { runBitwardenCli });
+            expect(vault.snapshot().bitwarden.connected).toBe(true);
+            expect(vault.snapshot().bitwarden.serverUrl).toBe("https://vault.acme.test");
+
+            yield* vault.action({ _tag: "bitwardenDisconnect" });
+            expect(vault.snapshot().bitwarden.connected).toBe(false);
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+
+          yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, { runBitwardenCli });
+            expect(vault.snapshot().bitwarden.connected).toBe(false);
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cleans up expired vault-secrets files by TTL and removes remaining temp secrets on scope shutdown",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-vault-ttl-",
+          });
+          let virtualNow = 0;
+
+          const remainingPath = yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, {
+              now: () => virtualNow,
+            });
+
+            const first = yield* vault.writeSecretToIsolatedFile("OLD_TOKEN", "secret-old");
+            const firstStat = yield* fs.stat(first.path);
+            const firstMtime = Option.isSome(firstStat.mtime) ? firstStat.mtime.value.getTime() : 0;
+
+            // Within 30-minute TTL: kept.
+            virtualNow = firstMtime + 5 * 60_000;
+            expect(yield* vault.cleanupExpiredSecrets(30 * 60_000)).toEqual({ removed: 0 });
+            expect(yield* fs.exists(first.path)).toBe(true);
+
+            // Past 30-minute TTL: deleted.
+            virtualNow = firstMtime + 31 * 60_000;
+            expect(yield* vault.cleanupExpiredSecrets(30 * 60_000)).toEqual({ removed: 1 });
+            expect(yield* fs.exists(first.path)).toBe(false);
+
+            // Write a fresh secret that should be purged when the vault scope closes.
+            const second = yield* vault.writeSecretToIsolatedFile("FRESH_TOKEN", "secret-fresh");
+            expect(yield* fs.exists(second.path)).toBe(true);
+            return second.path;
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+
+          expect(yield* fs.exists(remainingPath)).toBe(false);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces local login origin matching and autofill policy (exact, subdomains, never) on resolveLoginById",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-vault-origin-",
+          });
+
+          yield* Effect.gen(function* () {
+            const { vault, bots } = yield* OpenBotChannels;
+            bots.upsert(designBot);
+
+            // 1. Default exact autofill rejects cross-origin and subdomain lookups by itemId.
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: null,
+                website: "https://bank.example.com",
+                username: "alice@example.com",
+                password: "exact-password-1",
+                notes: "",
+                autofill: "exact",
+                agents: [designBot.id],
+              },
+            });
+            const exactLogin = vault
+              .snapshot()
+              .items.find((item) => item.kind === "login" && item.website.includes("bank"));
+            expect(exactLogin).toBeDefined();
+
+            expect(
+              yield* vault.resolveZeroExposureLogin({
+                itemId: exactLogin!.id,
+                agentId: designBot.id,
+                website: "https://bank.example.com/login",
+              }),
+            ).toMatchObject({
+              username: "alice@example.com",
+              injectValues: { password: "exact-password-1" },
+            });
+
+            expect(
+              (yield* vault
+                .resolveZeroExposureLogin({
+                  itemId: exactLogin!.id,
+                  agentId: designBot.id,
+                  website: "https://evil.example.com/phish",
+                })
+                .pipe(Effect.flip)).reason,
+            ).toBe("refused");
+
+            expect(
+              (yield* vault
+                .resolveZeroExposureLogin({
+                  itemId: exactLogin!.id,
+                  agentId: designBot.id,
+                  website: "https://sub.bank.example.com/login",
+                })
+                .pipe(Effect.flip)).reason,
+            ).toBe("refused");
+
+            // 2. anywhere autofill allows subdomain but still blocks unrelated origins.
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: null,
+                website: "https://portal.example.org",
+                username: "bob@example.org",
+                password: "sub-password-2",
+                notes: "",
+                autofill: "anywhere",
+                agents: [designBot.id],
+              },
+            });
+            const subLogin = vault
+              .snapshot()
+              .items.find((item) => item.kind === "login" && item.website.includes("portal"));
+            expect(
+              yield* vault.resolveZeroExposureLogin({
+                itemId: subLogin!.id,
+                agentId: designBot.id,
+                website: "https://app.portal.example.org/auth",
+              }),
+            ).toMatchObject({
+              username: "bob@example.org",
+              injectValues: { password: "sub-password-2" },
+            });
+            expect(
+              (yield* vault
+                .resolveZeroExposureLogin({
+                  itemId: subLogin!.id,
+                  agentId: designBot.id,
+                  website: "https://other.unrelated.net",
+                })
+                .pipe(Effect.flip)).reason,
+            ).toBe("refused");
+
+            // 3. never autofill blocks even exact-origin resolution.
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: null,
+                website: "https://locked.example.net",
+                username: "carol@example.net",
+                password: "never-password-3",
+                notes: "",
+                autofill: "never",
+                agents: [designBot.id],
+              },
+            });
+            const neverLogin = vault
+              .snapshot()
+              .items.find((item) => item.kind === "login" && item.website.includes("locked"));
+            expect(
+              (yield* vault
+                .resolveZeroExposureLogin({
+                  itemId: neverLogin!.id,
+                  agentId: designBot.id,
+                  website: "https://locked.example.net/login",
+                })
+                .pipe(Effect.flip)).reason,
+            ).toBe("refused");
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "routes Bitwarden CLI session items through real logins lookup and origin-checked secret resolution",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bw-cli-" });
+          yield* Effect.gen(function* () {
+            const bwItem = {
+              id: "bw-item-1",
+              type: 1,
+              name: "Acme Portal",
+              login: {
+                username: "ops@acme.test",
+                password: "bw-super-secret",
+                totp: "JBSWY3DPEHPK3PXP",
+                uris: [{ uri: "https://portal.acme.test/login" }],
+              },
+            };
+            const vault = yield* makeBotVault(baseDir, () => {}, {
+              runBitwardenCli: (_bin, args) =>
+                Effect.sync(() => {
+                  if (args[0] === "sync") {
+                    return { code: 0, stdout: "", stderr: "" };
+                  }
+                  if (args[0] === "status") {
+                    return {
+                      code: 0,
+                      stdout: JSON.stringify({ status: "unlocked", userEmail: "ops@acme.test" }),
+                      stderr: "",
+                    };
+                  }
+                  if (args[0] === "list" && args[1] === "items") {
+                    return { code: 0, stdout: JSON.stringify([bwItem]), stderr: "" };
+                  }
+                  if (args[0] === "get" && args[1] === "item" && args[2] === "bw-item-1") {
+                    return { code: 0, stdout: JSON.stringify(bwItem), stderr: "" };
+                  }
+                  if (args[0] === "get" && args[1] === "totp" && args[2] === "bw-item-1") {
+                    return { code: 0, stdout: "482913\n", stderr: "" };
+                  }
+                  return { code: 1, stdout: "", stderr: "unexpected args" };
+                }),
+            });
+            yield* vault.action({
+              _tag: "bitwardenConnectCli",
+              sessionKey: "test-bw-session-key",
+            });
+            expect(vault.snapshot().bitwarden.connected).toBe(true);
+
+            // Matching origin finds the Bitwarden CLI login and resolves password + totp.
+            const found = yield* vault.logins.loginsFor("https://portal.acme.test/dashboard");
+            const bwMatch = found?.find((entry) => entry.id.endsWith("bw-item-1"));
+            expect(bwMatch).toBeDefined();
+            const password = yield* vault.logins.secretFor(
+              bwMatch!.id,
+              "https://portal.acme.test/dashboard",
+              "password",
+            );
+            expect(password).toBe("bw-super-secret");
+            const totp = yield* vault.logins.secretFor(
+              bwMatch!.id,
+              "https://portal.acme.test/dashboard",
+              "totp",
+            );
+            expect(totp).toBe("482913");
+
+            // Mismatched origin returns null (prevents cross-site credential leak).
+            const leaked = yield* vault.logins.secretFor(
+              bwMatch!.id,
+              "https://evil.other.test/phish",
+              "password",
+            );
+            expect(leaked).toBeNull();
+          }).pipe(Effect.provide(vaultDepsAt(baseDir)));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

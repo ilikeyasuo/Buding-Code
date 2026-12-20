@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Stream from "effect/Stream";
@@ -11,6 +12,7 @@ import { idleDeliveryPort } from "./channelHooks.ts";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 import {
+  MessageId,
   ThreadId,
   ProjectId,
   type OrchestrationV2TurnItem,
@@ -19,8 +21,13 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { ServerConfig } from "../config.ts";
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
+import { makeBotMessaging } from "./BotMessaging.ts";
 import { ChannelThreadError } from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
@@ -1993,6 +2000,975 @@ describe("DeliveryRunner", () => {
 
             const interruptedTurnId = yield* Queue.take(interrupted);
             expect(interruptedTurnId).toBe(turn.turnId);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "commits staged bot memories on completed channel and DM/routine turns and discards them on failed turns",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-mem-commit-" });
+          const threads = fakeThreads();
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { until } = yield* listen();
+            yield* openChannel();
+
+            // 1. Non-isolated channel turn commits staged remember on completion.
+            const channelTurn = yield* Queue.take(threads.startedTurns);
+            const staged1 = channels.botMemories.actions.handleTool(
+              {
+                threadId: channelTurn.threadId,
+                turnId: channelTurn.turnId,
+                callId: "call-mem-1",
+                namespace: null,
+                tool: "remember",
+                arguments: {
+                  text: "User prefers concise TypeScript examples.",
+                  inclusion: "essential",
+                },
+              },
+              designBot.id,
+            );
+            expect(staged1?.success).toBe(true);
+            threads.finish(channelTurn.turnId, "Saved your preference.");
+            yield* until(() =>
+              channels.service.store.tasks("channel-1").every((t) => t.state === "completed"),
+            );
+            expect(channels.botMemories.list(designBot.id).map((m) => m.text)).toContain(
+              "User prefers concise TypeScript examples.",
+            );
+
+            // 2. Direct/routine delivery commits staged remember on completion.
+            const dmReceipt = yield* channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text: "Remember our deploy window",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            expect(dmReceipt.deliveries).toHaveLength(1);
+            const dmTurn = yield* Queue.take(threads.startedTurns);
+            channels.botMemories.actions.handleTool(
+              {
+                threadId: dmTurn.threadId,
+                turnId: dmTurn.turnId,
+                callId: "call-mem-2",
+                namespace: null,
+                tool: "remember",
+                arguments: {
+                  text: "Deploy window is Tuesday 10:00 UTC.",
+                  inclusion: "searchable",
+                },
+              },
+              designBot.id,
+            );
+            threads.finish(dmTurn.turnId, "Noted.");
+            yield* until(() =>
+              channels.botMemories
+                .list(designBot.id)
+                .some((m) => m.text === "Deploy window is Tuesday 10:00 UTC."),
+            );
+
+            // 3. Failed delivery discards staged remember instead of committing or leaking it.
+            const failedReceipt = yield* channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text: "This turn fails",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const failedDeliveryId = failedReceipt.deliveries[0]!.id;
+            const failedTurn = yield* Queue.take(threads.startedTurns);
+            channels.botMemories.actions.handleTool(
+              {
+                threadId: failedTurn.threadId,
+                turnId: failedTurn.turnId,
+                callId: "call-mem-3",
+                namespace: null,
+                tool: "remember",
+                arguments: {
+                  text: "Should never persist from failed turn.",
+                  inclusion: "searchable",
+                },
+              },
+              designBot.id,
+            );
+            const failedDone = yield* Deferred.make<void>();
+            const stopWatchingMailbox = channels.mailbox.onChange(() => {
+              if (channels.mailbox.getDelivery(failedDeliveryId)?.delivery.status === "failed") {
+                Deferred.doneUnsafe(failedDone, Effect.void);
+              }
+            });
+            try {
+              threads.lose(failedTurn.turnId, "provider crashed");
+              yield* Deferred.await(failedDone);
+            } finally {
+              stopWatchingMailbox();
+            }
+            expect(channels.botMemories.list(designBot.id).map((m) => m.text)).not.toContain(
+              "Should never persist from failed turn.",
+            );
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "isolates external messaging replies per inbound delivery and never leaks local or routine turns externally",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-ext-route-" });
+          const threads = fakeThreads();
+          const sentTelegramMessages: Array<{ readonly chatId: string; readonly text: string }> =
+            [];
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+            const mockFetch: typeof fetch = (async (input, init) => {
+              const url = String(input);
+              if (url.includes("/getMe")) {
+                return new Response(JSON.stringify({ ok: true, result: { username: "tg_test" } }), {
+                  status: 200,
+                });
+              }
+              if (url.includes("/sendMessage")) {
+                const body = JSON.parse(String(init?.body ?? "{}")) as {
+                  chat_id?: string;
+                  text?: string;
+                };
+                sentTelegramMessages.push({
+                  chatId: String(body.chat_id ?? ""),
+                  text: String(body.text ?? ""),
+                });
+                return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
+                  status: 200,
+                });
+              }
+              return new Response(JSON.stringify({ ok: true }), { status: 200 });
+            }) as typeof fetch;
+
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              onInboundMessage: (msg) =>
+                Effect.gen(function* () {
+                  if (msg.botId && channels.bots.get(msg.botId)) {
+                    yield* channels.mailbox.enqueue({
+                      sender: { kind: "user" },
+                      recipientAgentIds: [msg.botId],
+                      text: `[${msg.platform}:${msg.senderName}] ${msg.text}`,
+                      draftIds: [],
+                      replyToMessageId: null,
+                    });
+                    channels.service.hooks.schedule(msg.botId);
+                  }
+                }).pipe(Effect.ignore),
+            });
+            const runnerChannels = { ...channels, messaging };
+            yield* makeDeliveryRunner(runnerChannels, threads.service);
+
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "telegram",
+              name: "TG Bot",
+              token: "123:test",
+              signingSecret: "tg-secret",
+              botId: designBot.id,
+            });
+            const connId = messaging.snapshot().connections[0]!.id;
+
+            // Two external users message the same bot back-to-back before the first finishes.
+            const alicePayload = new TextEncoder().encode(
+              JSON.stringify({
+                message: {
+                  message_id: 1,
+                  chat: { id: 1001 },
+                  from: { id: 11, username: "alice" },
+                  text: "hello from alice",
+                },
+              }),
+            );
+            const bobPayload = new TextEncoder().encode(
+              JSON.stringify({
+                message: {
+                  message_id: 2,
+                  chat: { id: 2002 },
+                  from: { id: 22, username: "bob" },
+                  text: "hello from bob",
+                },
+              }),
+            );
+            expect(
+              (yield* messaging.receiveTelegramWebhook(connId, alicePayload, "tg-secret")).status,
+            ).toBe(200);
+            expect(
+              (yield* messaging.receiveTelegramWebhook(connId, bobPayload, "tg-secret")).status,
+            ).toBe(200);
+
+            const aliceTurn = yield* Queue.take(threads.startedTurns);
+            expect(aliceTurn.prompt).toContain("hello from alice");
+            threads.finish(aliceTurn.turnId, "Reply for Alice");
+
+            const bobTurn = yield* Queue.take(threads.startedTurns);
+            expect(bobTurn.prompt).toContain("hello from bob");
+            threads.finish(bobTurn.turnId, "Reply for Bob");
+            yield* TestClock.adjust("50 millis");
+
+            // Local DM, local routine, and local channel turns must NEVER forward externally.
+            yield* channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text: "Local UI message",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const localDmTurn = yield* Queue.take(threads.startedTurns);
+            threads.finish(localDmTurn.turnId, "Private local DM reply");
+
+            yield* channels.mailbox.enqueue({
+              sender: {
+                kind: "routine",
+                routineId: "rt-1",
+                routineName: "Daily check",
+                runId: "run-rt-1",
+                scheduledFor: "2026-12-10T00:00:00.000Z",
+              },
+              recipientAgentIds: [designBot.id],
+              text: "Run routine",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const routineTurn = yield* Queue.take(threads.startedTurns);
+            threads.finish(routineTurn.turnId, "Private routine output");
+
+            yield* channels.service.command(
+              {
+                type: "save",
+                operationId: "save-local-ch",
+                channelId: "channel-1",
+                draft: {
+                  name: "channel-1",
+                  title: "channel-1",
+                  instructions: "",
+                  members: [{ agentId: designBot.id }],
+                  leadAgentId: designBot.id,
+                },
+              },
+              actor,
+            );
+            yield* channels.service.command(
+              {
+                type: "send",
+                operationId: "send-local-ch",
+                channelId: "channel-1",
+                text: "@Dana local channel prompt",
+                recipientAgentId: null,
+                replyToMessageId: null,
+                attachmentDraftIds: [],
+              },
+              actor,
+            );
+            const localChTurn = yield* Queue.take(threads.startedTurns);
+            threads.finish(localChTurn.turnId, "Private local channel reply");
+            yield* TestClock.adjust("50 millis");
+
+            expect(sentTelegramMessages).toEqual([
+              { chatId: "1001", text: "Reply for Alice" },
+              { chatId: "2002", text: "Reply for Bob" },
+            ]);
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              Layer.mergeAll(
+                channelsAt(baseDir),
+                ServerSecretStore.layer.pipe(
+                  Layer.provideMerge(
+                    ServerConfig.layerTest(baseDir, baseDir).pipe(
+                      Layer.provideMerge(
+                        Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "allows a bot to send a self-note to its own main chat without reply loops and rejects mixed self+other recipients",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-self-note-" });
+          const threads = fakeThreads();
+          const secondBot = {
+            ...designBot,
+            id: "bot-code",
+            name: "Cody",
+            projectId: ProjectId.make("openbot:code"),
+          };
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            channels.bots.upsert(designBot);
+            channels.bots.upsert(secondBot);
+
+            const receipt = yield* channels.sendMessage(designBot.id, "openbot:channel-thread", {
+              recipientAgentIds: [designBot.id],
+              text: "Follow up on release notes in main chat.",
+            });
+            expect(receipt.deliveries).toHaveLength(1);
+            const stored = channels.mailbox.getDelivery(receipt.deliveries[0]!.id);
+            expect(stored?.senderTaskId).toBeUndefined();
+            expect(stored?.delivery.expectsReply).toBe(false);
+
+            const turn = yield* Queue.take(threads.startedTurns);
+            expect(turn.prompt).toBe("Follow up on release notes in main chat.");
+            threads.finish(turn.turnId, "Got it.");
+            yield* TestClock.adjust("50 millis");
+            // Self-note must not enqueue an automatic teammate reply back to itself.
+            expect(channels.mailbox.queued()).toHaveLength(0);
+
+            const mixed = yield* Effect.result(
+              channels.sendMessage(designBot.id, "openbot:channel-thread", {
+                recipientAgentIds: [designBot.id, secondBot.id],
+                text: "Mixed recipients should fail",
+              }),
+            );
+            expect(mixed._tag).toBe("Failure");
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "syncLateChannelRun rolls back snapshot and skips external forwarding when ChannelService rejects the late event",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-late-reject-" });
+          const threads = fakeThreads();
+          const forwarded: Array<string> = [];
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const origEvent = channels.service.event.bind(channels.service);
+            let dropNextLateEvents = false;
+            channels.service.event = ((event) => {
+              if (dropNextLateEvents) return;
+              origEvent(event);
+            }) as typeof channels.service.event;
+            const spyChannels = {
+              ...channels,
+              messaging: {
+                ...channels.messaging,
+                forwardReplyToExternal: (key: string, text: string) =>
+                  Effect.sync(() => {
+                    forwarded.push(`${key}:${text}`);
+                    return {
+                      posted: true as const,
+                      connectionId: "conn-1",
+                      platform: "slack" as const,
+                      chatId: "C1",
+                    };
+                  }),
+              },
+            };
+            yield* makeDeliveryRunner(spyChannels, threads.service);
+            channels.bots.upsert(designBot);
+            yield* channels.service.command(
+              {
+                type: "save",
+                operationId: "save-late-reject",
+                channelId: "channel-1",
+                draft: {
+                  name: "channel-1",
+                  title: "channel-1",
+                  instructions: "",
+                  members: [{ agentId: designBot.id }],
+                  leadAgentId: designBot.id,
+                },
+              },
+              actor,
+            );
+            yield* channels.service.command(
+              {
+                type: "send",
+                operationId: "send-late-reject",
+                channelId: "channel-1",
+                text: "@Dana kick off job",
+                recipientAgentId: null,
+                replyToMessageId: null,
+                attachmentDraftIds: [],
+              },
+              { id: "external:slack:alice", name: "alice" },
+            );
+            const turn = yield* Queue.take(threads.startedTurns);
+            threads.finish(turn.turnId, "Initial reply.");
+            yield* TestClock.adjust("50 millis");
+
+            const reqMsg = channels.service.store
+              .messages("channel-1")
+              .find((entry) => entry.author.id === "external:slack:alice");
+            expect(reqMsg).toBeDefined();
+            yield* channels.messaging.recordInboundRoute(
+              `channel-msg:channel-1:${reqMsg!.message.id}`,
+              {
+                connectionId: "conn-1",
+                platform: "slack",
+                chatId: "C1",
+                threadTs: "1.1",
+                replyToMessageId: "1.1",
+                senderId: "U1",
+              },
+            );
+
+            const ctx = channels.service.store.context("channel-1", designBot.id);
+            const snapshotBefore = channels.database.threads.readConversation(
+              designBot.id,
+              ctx.threadId,
+            );
+
+            // Simulate ChannelService rejecting/ignoring the late wake events without persisting a channel message.
+            dropNextLateEvents = true;
+            threads.replies.set("run-late-rejected", [
+              {
+                id: "m-late-rejected",
+                turnId: "run-late-rejected",
+                text: "Rejected late reply.",
+                createdAt: "2026-12-10T00:05:00.000Z",
+                streaming: false,
+              },
+            ]);
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "run-late-rejected",
+              status: "completed",
+              threadId: ThreadId.make(turn.threadId),
+            });
+            yield* TestClock.adjust("50 millis");
+
+            const snapshotAfter = channels.database.threads.readConversation(
+              designBot.id,
+              ctx.threadId,
+            );
+            expect(snapshotAfter.messages.map((m) => m.id)).toEqual(
+              snapshotBefore.messages.map((m) => m.id),
+            );
+            expect(forwarded).toEqual([]);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "suppresses routine_no_update answers with accompanying text and immediately forwards normal routine completions",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-routine-quiet-",
+          });
+          const threads = fakeThreads();
+          const routineCalls: Array<{
+            readonly runId: string;
+            readonly answer: string | null;
+            readonly quiet?: boolean;
+            readonly status?: string;
+          }> = [];
+          const recordedAnswers: Array<{ readonly turnId: string; readonly answer: string }> = [];
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const origRecord = channels.recordDeliveryAnswer.bind(channels);
+            const spyChannels = {
+              ...channels,
+              recordDeliveryAnswer: (input: {
+                readonly agentId: string;
+                readonly deliveryId: string;
+                readonly turnId: string;
+                readonly text: string | null;
+                readonly status: string;
+              }) => {
+                if (input.text !== null) {
+                  recordedAnswers.push({ turnId: input.turnId, answer: input.text });
+                }
+                origRecord(input);
+              },
+              routineResults: {
+                ...channels.routineResults,
+                onRoutineFinished: (run: {
+                  readonly runId: string;
+                  readonly answer: string | null;
+                  readonly quiet?: boolean;
+                  readonly status?: string;
+                }) =>
+                  Effect.sync(() => {
+                    routineCalls.push({
+                      runId: run.runId,
+                      answer: run.answer,
+                      ...(run.quiet !== undefined ? { quiet: run.quiet } : {}),
+                      ...(run.status !== undefined ? { status: run.status } : {}),
+                    });
+                    return null;
+                  }),
+              },
+            };
+            yield* makeDeliveryRunner(spyChannels, threads.service);
+            channels.bots.upsert(designBot);
+
+            // 1. Quiet routine (routine_no_update called) that still outputs text must NOT leak.
+            yield* channels.mailbox.enqueue({
+              sender: {
+                kind: "routine",
+                routineId: "rt-quiet",
+                routineName: "Quiet Watch",
+                runId: "run-quiet-1",
+                scheduledFor: "2026-12-10T00:00:00.000Z",
+              },
+              recipientAgentIds: [designBot.id],
+              text: "Check status silently",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const quietTurn = yield* Queue.take(threads.startedTurns);
+            channels.turns.recordOutcome(quietTurn.turnId, true);
+            threads.finish(quietTurn.turnId, "Nothing changed, internal note only.");
+            yield* TestClock.adjust("50 millis");
+
+            expect(recordedAnswers).toEqual([]);
+            expect(routineCalls).toEqual([
+              {
+                runId: "run-quiet-1",
+                answer: null,
+                quiet: true,
+                status: "completed",
+              },
+            ]);
+
+            // 2. Normal completed routine immediately records answer and notifies routineResults.
+            yield* channels.mailbox.enqueue({
+              sender: {
+                kind: "routine",
+                routineId: "rt-normal",
+                routineName: "Daily Summary",
+                runId: "run-normal-1",
+                scheduledFor: "2026-12-10T01:00:00.000Z",
+              },
+              recipientAgentIds: [designBot.id],
+              text: "Produce summary",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const normalTurn = yield* Queue.take(threads.startedTurns);
+            threads.finish(normalTurn.turnId, "All builds green.");
+            yield* TestClock.adjust("50 millis");
+
+            expect(recordedAnswers).toEqual([
+              { turnId: normalTurn.turnId, answer: "All builds green." },
+            ]);
+            expect(routineCalls[1]).toEqual({
+              runId: "run-normal-1",
+              answer: "All builds green.",
+              quiet: false,
+              status: "completed",
+            });
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "sends working, completed, and failed status updates for externally-bound deliveries without breaking turns on status errors",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-ext-status-",
+          });
+          const threads = fakeThreads();
+          const statusLog: Array<{ readonly key: string; readonly type: string }> = [];
+          const forwarded: Array<string> = [];
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const spyChannels = {
+              ...channels,
+              messaging: {
+                ...channels.messaging,
+                sendStatusUpdate: (
+                  target:
+                    | string
+                    | {
+                        readonly connectionId: string;
+                        readonly chatId: string;
+                        readonly threadTs?: string | null;
+                        readonly replyToMessageId?: string | null;
+                      },
+                  status: { readonly type: string },
+                ) => {
+                  statusLog.push({
+                    key:
+                      typeof target === "string"
+                        ? target
+                        : `${target.connectionId}:${target.chatId}`,
+                    type: status.type,
+                  });
+                  return Effect.succeed({ ok: false });
+                },
+                forwardReplyToExternal: (key: string, text: string) =>
+                  Effect.sync(() => {
+                    forwarded.push(`${key}:${text}`);
+                    return {
+                      posted: true as const,
+                      connectionId: "conn-tg",
+                      platform: "telegram" as const,
+                      chatId: "1001",
+                    };
+                  }),
+              },
+            };
+            yield* makeDeliveryRunner(spyChannels, threads.service);
+            channels.bots.upsert(designBot);
+
+            // Bind an external route directly to the first DM delivery (completes).
+            const okReceipt = yield* channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text: "[telegram:alice] ping",
+            });
+            const okDel = okReceipt.deliveries[0]!;
+            yield* channels.messaging.recordInboundRoute(`delivery:${okDel.id}`, {
+              connectionId: "conn-tg",
+              platform: "telegram",
+              chatId: "1001",
+              threadTs: null,
+              replyToMessageId: "1",
+              senderId: "11",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const okTurn = yield* Queue.take(threads.startedTurns);
+            threads.finish(okTurn.turnId, "pong");
+            yield* TestClock.adjust("50 millis");
+
+            // Bind an external route to a second DM delivery that fails.
+            const failReceipt = yield* channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text: "[telegram:alice] fail",
+            });
+            const failDel = failReceipt.deliveries[0]!;
+            yield* channels.messaging.recordInboundRoute(`delivery:${failDel.id}`, {
+              connectionId: "conn-tg",
+              platform: "telegram",
+              chatId: "1001",
+              threadTs: null,
+              replyToMessageId: "2",
+              senderId: "11",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const failTurn = yield* Queue.take(threads.startedTurns);
+            threads.finishWithMessages(failTurn.turnId, [], "failed");
+            yield* TestClock.adjust("50 millis");
+
+            expect(statusLog).toEqual([
+              { key: `delivery:${okDel.id}`, type: "working" },
+              { key: `delivery:${okDel.id}`, type: "completed" },
+              { key: `delivery:${failDel.id}`, type: "working" },
+              { key: `delivery:${failDel.id}`, type: "failed" },
+            ]);
+            expect(forwarded).toEqual([`delivery:${okDel.id}:pong`]);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "persists active BotUsageLimits backup state in SQLite across restarts and restores primary after reset",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-usage-backup-db-",
+          });
+          const backup = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.5",
+          };
+
+          yield* Effect.gen(function* () {
+            const { bots, limits } = yield* OpenBotChannels;
+            bots.upsert({
+              ...designBot,
+              backupModels: { automatic: false, order: [backup] },
+            });
+            const profile = bots.profile(designBot.id)!;
+            limits.limit(profile.modelSelection!, 60_000);
+            limits.activateBackup(profile, backup, 60_000);
+            expect(limits.activeBackup(designBot.id)?.selection).toEqual(backup);
+            expect(limits.choose(profile)).toMatchObject({ _tag: "backup", selection: backup });
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+          // Fresh restart on the same SQLite DB restores the active backup until reset passes.
+          yield* Effect.gen(function* () {
+            const { bots, limits } = yield* OpenBotChannels;
+            const profile = bots.profile(designBot.id)!;
+            expect(limits.activeBackup(designBot.id)?.selection).toEqual(backup);
+            expect(limits.choose(profile)).toMatchObject({ _tag: "backup", selection: backup });
+
+            yield* TestClock.adjust("61 seconds");
+            expect(limits.choose(profile)).toMatchObject({ _tag: "own" });
+            expect(limits.activeBackup(designBot.id)).toBeNull();
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "prompts with an AskUi card for manual backup switching and retries on switch or holds on cancel",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-manual-backup-",
+          });
+          const threads = fakeThreads();
+          const backup = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.5",
+          };
+
+          const replies = yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { replyLanded, until } = yield* listen();
+            yield* openChannel();
+            channels.bots.upsert({
+              ...designBot,
+              backupModels: { automatic: false, order: [backup] },
+            });
+
+            const first = yield* Queue.take(threads.startedTurns);
+            threads.limit(first.turnId, "1970-01-01T00:05:00.000Z");
+
+            // Wait for the blocking AskUi confirmation card.
+            yield* until(() => channels.askUi.snapshot().pendingRequests.length === 1);
+            const pending = channels.askUi.snapshot().pendingRequests[0]!;
+            expect(pending.title).toBe("Usage limit reached");
+            expect(pending.actions?.map((action) => action.id)).toEqual(["switch", "cancel"]);
+
+            yield* channels.askUi.action({
+              _tag: "respond",
+              requestId: pending.requestId,
+              actionId: "switch",
+            });
+
+            const retry = yield* Queue.take(threads.startedTurns);
+            expect([...threads.turns.values()].at(-1)?.modelSelection).toEqual(backup);
+            threads.finish(retry.turnId, "Completed after manual switch.");
+            return yield* replyLanded;
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+          expect(replies.map((entry) => entry.message.text)).toContain(
+            "Completed after manual switch.",
+          );
+
+          // Cancel path: declining the card does not switch to the backup model.
+          const cancelDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-manual-cancel-",
+          });
+          const cancelThreads = fakeThreads();
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(cancelThreads);
+            const { until } = yield* listen();
+            yield* openChannel();
+            channels.bots.upsert({
+              ...designBot,
+              backupModels: { automatic: false, order: [backup] },
+            });
+
+            const first = yield* Queue.take(cancelThreads.startedTurns);
+            cancelThreads.limit(first.turnId, "1970-01-01T00:05:00.000Z");
+            yield* until(() => channels.askUi.snapshot().pendingRequests.length === 1);
+            const pending = channels.askUi.snapshot().pendingRequests[0]!;
+            yield* channels.askUi.action({
+              _tag: "respond",
+              requestId: pending.requestId,
+              actionId: "cancel",
+            });
+            yield* until(() =>
+              channels.service.store
+                .assignments("channel-1")
+                .some((assignment) => assignment.state === "interrupted"),
+            );
+            expect(cancelThreads.startCalls()).toBe(1);
+            expect(channels.limits.activeBackup(designBot.id)).toBeNull();
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(cancelDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "automatically fails over to a backup model when an early transient provider error occurs before any answer",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-early-failover-",
+          });
+          const threads = fakeThreads();
+          const backup = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.5",
+          };
+
+          const replies = yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { replyLanded } = yield* listen();
+            yield* openChannel();
+            channels.bots.upsert({
+              ...designBot,
+              backupModels: { automatic: true, order: [backup] },
+            });
+
+            const first = yield* Queue.take(threads.startedTurns);
+            threads.lose(first.turnId, "503 Service Unavailable: upstream overloaded");
+
+            const retry = yield* Queue.take(threads.startedTurns);
+            expect([...threads.turns.values()].at(-1)?.modelSelection).toEqual(backup);
+            threads.finish(retry.turnId, "Recovered on backup after 503.");
+            return yield* replyLanded;
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+          expect(replies.map((entry) => entry.message.text)).toEqual([
+            "Recovered on backup after 503.",
+          ]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "runs Agent Tasks end-to-end (start -> running -> completed), branches from DM with history injection, and sets terminal mailbox status before notifying wait_for_task listeners",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-agent-tasks-e2e-",
+          });
+          const threads = fakeThreads();
+          const dmThreadId = ThreadId.make("dm-source-thread");
+          const serviceWithChat: typeof threads.service = {
+            ...threads.service,
+            chatMessages: (projectId, threadId) =>
+              Effect.succeed(
+                projectId === designBot.projectId && threadId === dmThreadId
+                  ? {
+                      title: "Main Chat",
+                      messages: [
+                        {
+                          id: MessageId.make("dm-m1"),
+                          author: "user" as const,
+                          text: "Earlier DM context: target Q4 launch",
+                          createdAt: "2026-12-10T00:00:00.000Z",
+                          completed: true,
+                        },
+                        {
+                          id: MessageId.make("dm-m2"),
+                          author: "assistant" as const,
+                          text: "Understood, Q4 launch is the priority.",
+                          createdAt: "2026-12-10T00:01:00.000Z",
+                          completed: true,
+                        },
+                      ],
+                    }
+                  : null,
+              ),
+          };
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+            yield* makeDeliveryRunner(channels, serviceWithChat);
+
+            // 1. Track mailbox status at the exact instant agentTask / MCP completion fires.
+            const observedMailboxStatusOnEvent: string[] = [];
+            let trackedDeliveryId = "";
+            const firstDone = yield* Deferred.make<void>();
+            const branchDone = yield* Deferred.make<void>();
+            let firstTaskId = "";
+            let branchTaskId = "";
+            const unsub = channels.agentTasks.onEvent((event) => {
+              if (event.task.state === "idle") {
+                if (event.task.id === firstTaskId && trackedDeliveryId) {
+                  const status =
+                    channels.mailbox.getDelivery(trackedDeliveryId)?.delivery.status ?? "missing";
+                  observedMailboxStatusOnEvent.push(status);
+                  Deferred.doneUnsafe(firstDone, Exit.succeed(undefined));
+                }
+                if (event.task.id === branchTaskId) {
+                  Deferred.doneUnsafe(branchDone, Exit.succeed(undefined));
+                }
+              }
+            });
+
+            // 2. Start a persistent Agent Task via BotAgentTasks.action.
+            const started = yield* channels.agentTasks.action({
+              _tag: "start",
+              agentId: designBot.id,
+              title: "Audit Auth",
+              brief: "Check token verification",
+            });
+            expect(started._tag).toBe("task");
+            if (started._tag !== "task") return;
+            firstTaskId = started.task.id;
+            trackedDeliveryId =
+              channels.agentTasks.latestDelivery(started.task.id)?.deliveryId ?? "";
+            expect(trackedDeliveryId.length).toBeGreaterThan(0);
+
+            const turn1 = yield* Queue.take(threads.startedTurns);
+            expect(channels.agentTasks.get(started.task.id)?.state).toBe("running");
+
+            threads.finish(turn1.turnId, "Auth verification passed.");
+            yield* Deferred.await(firstDone);
+            expect(channels.agentTasks.get(started.task.id)?.outcome).toBe("completed");
+            expect(channels.agentTasks.messages(started.task.id).map((m) => m.text)).toContain(
+              "Auth verification passed.",
+            );
+            expect(observedMailboxStatusOnEvent.length).toBeGreaterThan(0);
+            expect(observedMailboxStatusOnEvent.every((status) => status === "completed")).toBe(
+              true,
+            );
+
+            // 3. Branch from main DM chat and verify copied history is injected into first turn prompt.
+            const branched = yield* channels.agentTasks.action({
+              _tag: "branch",
+              agentId: designBot.id,
+              sourceThreadId: dmThreadId,
+              messageId: "dm-m2",
+              title: "Q4 Launch Branch",
+              brief: "Draft the launch checklist",
+            });
+            expect(branched._tag).toBe("task");
+            if (branched._tag !== "task") return;
+            branchTaskId = branched.task.id;
+
+            const branchTurn = yield* Queue.take(threads.startedTurns);
+            const branchStart = [...threads.turns.values()].find(
+              (entry) => entry.turnId === branchTurn.turnId,
+            );
+            expect(branchStart?.prompt).toContain("Earlier DM context: target Q4 launch");
+            expect(branchStart?.prompt).toContain("Draft the launch checklist");
+            threads.finish(branchTurn.turnId, "Checklist ready.");
+            yield* Deferred.await(branchDone);
+            unsub();
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),

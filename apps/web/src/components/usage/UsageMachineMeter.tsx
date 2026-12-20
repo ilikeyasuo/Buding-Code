@@ -17,6 +17,13 @@ function clampPercent(value: number | null): number | null {
 }
 
 function cpuPercent(metrics: UsageMachineMetrics): number | null {
+  if (
+    typeof metrics.cpuUsagePercent === "number" &&
+    Number.isFinite(metrics.cpuUsagePercent) &&
+    metrics.cpuUsagePercent >= 0
+  ) {
+    return clampPercent(metrics.cpuUsagePercent);
+  }
   if (metrics.cpuCount <= 0) return null;
   return clampPercent((metrics.cpuLoad1m / metrics.cpuCount) * 100);
 }

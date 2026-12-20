@@ -44,6 +44,8 @@ import {
 } from "../../channels/channelDraftStore";
 import { MemberRequest } from "../../channels/ChannelRequests";
 import { BotEmailConfirmCard } from "../../chat/BotEmailConfirmCard";
+import { BotAskUiCard } from "../../chat/BotAskUiCard";
+import { BotNearSignCard } from "../../chat/BotNearSignCard";
 import { BotVaultApprovalCard } from "../../chat/BotVaultApprovalCard";
 import { BotVoiceButton } from "../../chat/BotVoiceButton";
 import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
@@ -93,7 +95,17 @@ function DockInlineRequests({
       {takeoverThreads.length > 0 ? (
         <BrowserTakeoverCard target={{ environmentId, threads: takeoverThreads, members: [bot] }} />
       ) : null}
+      {showGlobalBotCards ? (
+        <BotAskUiCard
+          environmentId={environmentId}
+          threadIds={threads.map((thread) => thread.id)}
+          agentIds={[bot.id]}
+        />
+      ) : null}
       {showGlobalBotCards ? <BotVaultApprovalCard environmentId={environmentId} /> : null}
+      {showGlobalBotCards ? (
+        <BotNearSignCard environmentId={environmentId} agentId={bot.id} />
+      ) : null}
       {showGlobalBotCards ? (
         <BotEmailConfirmCard environmentId={environmentId} agentId={bot.id} />
       ) : null}

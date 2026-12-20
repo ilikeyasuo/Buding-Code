@@ -219,7 +219,7 @@ describe("BotWidgets", () => {
             expect(imageItems).toHaveLength(2);
             for (const item of imageItems) {
               if (item.type === "inputImage") {
-                expect(item.imageUrl.startsWith("data:image/svg+xml;base64,")).toBe(true);
+                expect(item.imageUrl.startsWith("data:image/png;base64,")).toBe(true);
               }
             }
 
@@ -258,6 +258,20 @@ describe("BotWidgets", () => {
             const remaining = yield* widgets.removeAgent("bot-alpha");
             expect(remaining.widgets).toHaveLength(1);
             expect(remaining.widgets[0]?.agentId).toBe("bot-beta");
+
+            // canRefresh enforces sandboxed workspaceForAgent & fullAccessAllowed rules
+            const sandboxedWidgets = yield* makeBotWidgets({
+              stateDir,
+              fullAccessAllowed: () => true,
+              workspaceForAgent: (agentId) =>
+                agentId === "bot-full" ? "/tmp/workspace" : undefined,
+            });
+            try {
+              expect(sandboxedWidgets.canRefresh("bot-full")).toBe(true);
+              expect(sandboxedWidgets.canRefresh("bot-sandboxed")).toBe(false);
+            } finally {
+              yield* sandboxedWidgets.close();
+            }
           } finally {
             yield* widgets.close();
           }

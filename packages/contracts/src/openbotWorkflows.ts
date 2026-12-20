@@ -168,6 +168,8 @@ export const OpenBotWorkflowDetail = Schema.Struct({
       revision: Schema.Int,
     }),
   ),
+  /** Live collaborative client spots (clientId -> selected nodeId). */
+  spots: Schema.optionalKey(Schema.Record(Id, Id)),
 });
 export type OpenBotWorkflowDetail = typeof OpenBotWorkflowDetail.Type;
 
@@ -277,6 +279,29 @@ export const OpenBotWorkflowAction = Schema.Union([
   Schema.TaggedStruct("runQueued", { workflowId: Id, queueId: Id }),
   Schema.TaggedStruct("removeQueued", { workflowId: Id, queueId: Id }),
   Schema.TaggedStruct("clearQueue", { workflowId: Id }),
+  Schema.TaggedStruct("githubCatalog", {}),
+  Schema.TaggedStruct("githubOptions", { repo: Schema.String.check(Schema.isMaxLength(200)) }),
+  Schema.TaggedStruct("githubHistory", {
+    workflowId: Id,
+    limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  }),
+  Schema.TaggedStruct("githubRunLastEvent", {
+    workflowId: Id,
+    nodeId: Id,
+    requestId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("builderOpen", { workflowId: Id }),
+  Schema.TaggedStruct("builderSend", {
+    workflowId: Id,
+    text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(20_000)),
+    agentId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("builderReset", { workflowId: Id }),
+  Schema.TaggedStruct("setSpot", {
+    workflowId: Id,
+    nodeId: Schema.NullOr(Id),
+    clientId: Id,
+  }),
 ]);
 export type OpenBotWorkflowAction = typeof OpenBotWorkflowAction.Type;
 export const OpenBotWorkflowResult = Schema.Union([
@@ -361,5 +386,48 @@ export const OpenBotWorkflowResult = Schema.Union([
   Schema.TaggedStruct("stoppedAll", { stopped: Schema.Int }),
   Schema.TaggedStruct("queue", { page: OpenBotWorkflowQueuePage }),
   Schema.TaggedStruct("clearedQueue", { cleared: Schema.Int }),
+  Schema.TaggedStruct("githubCatalog", {
+    connected: Schema.Boolean,
+    login: Schema.NullOr(Schema.String),
+    repositories: Schema.Array(
+      Schema.Struct({
+        fullName: Schema.String,
+        private: Schema.Boolean,
+        canWrite: Schema.Boolean,
+        events: Schema.Array(Schema.String),
+      }),
+    ),
+  }),
+  Schema.TaggedStruct("githubOptions", {
+    labels: Schema.Array(Schema.String),
+    assignees: Schema.Array(Schema.String),
+  }),
+  Schema.TaggedStruct("githubHistory", {
+    events: Schema.Array(
+      Schema.Struct({
+        id: Id,
+        event: Schema.String,
+        action: Schema.NullOr(Schema.String),
+        repo: Schema.String,
+        summary: Schema.String,
+        receivedAt: Schema.String,
+        runId: Schema.NullOr(Id),
+      }),
+    ),
+  }),
+  Schema.TaggedStruct("builderState", {
+    workflowId: Id,
+    messages: Schema.Array(
+      Schema.Struct({
+        id: Id,
+        role: Schema.Literals(["user", "assistant"]),
+        text: Schema.String,
+        createdAt: Schema.String,
+        appliedRevision: Schema.NullOr(Schema.Int),
+      }),
+    ),
+    running: Schema.Boolean,
+    error: Schema.NullOr(Schema.String),
+  }),
 ]);
 export type OpenBotWorkflowResult = typeof OpenBotWorkflowResult.Type;

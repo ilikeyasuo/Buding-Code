@@ -3,6 +3,7 @@ import type {
   EnvironmentId,
   OpenBotDiscordRole,
   OpenBotMessagingConnection,
+  OpenBotMessagingHistoryEntry,
   OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
   OpenBotWhatsAppGroup,
@@ -15,6 +16,8 @@ import { Switch, TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -118,6 +121,9 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     Record<string, { id: string; name: string; kind: "contact" | "group" }>
   >({});
   const [waGroups, setWaGroups] = useState<Record<string, readonly OpenBotWhatsAppGroup[]>>({});
+  const [waHistory, setWaHistory] = useState<
+    Record<string, readonly OpenBotMessagingHistoryEntry[]>
+  >({});
   const [discordRoles, setDiscordRoles] = useState<Record<string, readonly OpenBotDiscordRole[]>>(
     {},
   );
@@ -506,9 +512,27 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
         {AsyncResult.isSuccess(github) ? (
           github.value.connected ? (
             <View className="gap-2">
+              {github.value.state === "expired" ? (
+                <View className="gap-1.5 rounded-lg border border-danger/40 bg-danger/10 p-2.5">
+                  <Text className="text-xs font-medium text-foreground">
+                    {m(msg("GitHub authorization expired. Reconnect to resume triggers and MCP."))}
+                  </Text>
+                  <Button
+                    size="compact"
+                    tone="primary"
+                    disabled={!canGitHub || busy}
+                    label={m(msg("Reconnect with GitHub"))}
+                    onPress={() =>
+                      void runGitHub({ environmentId, input: { _tag: "startDeviceFlow" } })
+                    }
+                  />
+                </View>
+              ) : null}
               <View className="flex-row items-center justify-between gap-2">
                 <View className="min-w-0 flex-1">
-                  <Text className="text-sm text-foreground">@{github.value.login}</Text>
+                  <Text className="text-sm text-foreground">
+                    @{github.value.login} ({github.value.repositories.length})
+                  </Text>
                   <Text className="text-xs text-foreground-muted">
                     {github.value.webhookSecretSet
                       ? `${m(msg("Webhook secret set"))} · ${github.value.webhookPath}`
@@ -541,9 +565,103 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                   />
                 </View>
               ) : null}
+              {canGitHub && bots.length > 0 && github.value.repositories.length > 0 ? (
+                <View className="gap-2 border-t border-border/60 pt-2">
+                  <Text className="text-xs font-t3-semibold text-foreground-muted">
+                    {m(msg("Per-bot repository access"))}
+                  </Text>
+                  {bots.map((bot) => {
+                    const allowed = github.value.botRepos?.[bot.id] ?? [];
+                    return (
+                      <View key={bot.id} className="gap-1.5 rounded-lg border border-border/50 p-2">
+                        <Text className="text-xs font-medium text-foreground">
+                          {`${bot.name} (${allowed.length === 0 ? m(msg("All repos")) : `${allowed.length}`})`}
+                        </Text>
+                        <View className="flex-row flex-wrap gap-1">
+                          {github.value.repositories.slice(0, 12).map((repo) => {
+                            const selected = allowed.includes(repo.fullName);
+                            return (
+                              <Button
+                                key={repo.fullName}
+                                size="compact"
+                                tone={selected ? "primary" : "secondary"}
+                                disabled={busy}
+                                label={repo.fullName}
+                                onPress={() => {
+                                  const next = selected
+                                    ? allowed.filter((r) => r !== repo.fullName)
+                                    : [...allowed, repo.fullName];
+                                  void runGitHub({
+                                    environmentId,
+                                    input: {
+                                      _tag: "setAgentRepos",
+                                      agentId: bot.id,
+                                      repositories: next,
+                                    },
+                                  });
+                                }}
+                              />
+                            );
+                          })}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
           ) : (
             <View className="gap-2">
+              {github.value.state === "pending" &&
+              (github.value.userCode || github.value.verificationUri) ? (
+                <View className="gap-2 rounded-lg border border-border p-2.5">
+                  <Text className="text-xs font-semibold text-foreground">
+                    {m(msg("Complete GitHub device authorization"))}
+                  </Text>
+                  {github.value.userCode ? (
+                    <View className="flex-row items-center gap-2">
+                      <Text selectable className="text-sm font-semibold text-foreground">
+                        {github.value.userCode}
+                      </Text>
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        label={m(msg("Copy code"))}
+                        onPress={() => void copyTextWithHaptic(github.value.userCode ?? "")}
+                      />
+                    </View>
+                  ) : null}
+                  <View className="flex-row flex-wrap gap-2">
+                    {github.value.verificationUri ? (
+                      <Button
+                        size="compact"
+                        tone="primary"
+                        label={m(msg("Open GitHub verification"))}
+                        onPress={() => void tryOpenWebLink(github.value.verificationUri!)}
+                      />
+                    ) : null}
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      disabled={!canGitHub || busy}
+                      label={m(msg("Cancel"))}
+                      onPress={() =>
+                        void runGitHub({ environmentId, input: { _tag: "cancelDeviceFlow" } })
+                      }
+                    />
+                  </View>
+                </View>
+              ) : (
+                <Button
+                  size="compact"
+                  tone="primary"
+                  disabled={!canGitHub || busy}
+                  label={m(msg("Sign in with GitHub"))}
+                  onPress={() =>
+                    void runGitHub({ environmentId, input: { _tag: "startDeviceFlow" } })
+                  }
+                />
+              )}
               <TextInput
                 className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                 value={ghToken}
@@ -560,6 +678,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               />
               <Button
                 size="compact"
+                tone="secondary"
                 disabled={!canGitHub}
                 label={m(msg("Connect GitHub"))}
                 onPress={() => void connectGitHub()}
@@ -1082,6 +1201,56 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                   {expandedManageId === conn.id &&
                   (conn.platform === "whatsapp" || conn.platform === "whatsapp-agent") ? (
                     <View className="gap-2 rounded-lg border border-border/60 p-2.5">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <Text className="text-xs font-t3-semibold text-foreground">
+                          {m(msg("WhatsApp History"))}
+                        </Text>
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={busy}
+                          label={m(msg("Load history"))}
+                          onPress={() => {
+                            setBusy(true);
+                            void runMessaging({
+                              environmentId,
+                              input: {
+                                _tag: "whatsappListHistory",
+                                connectionId: conn.id,
+                                limit: 20,
+                              },
+                            }).then((res) => {
+                              setBusy(false);
+                              if (res._tag === "Success" && res.value._tag === "whatsappHistory") {
+                                const historyMessages = res.value.messages;
+                                setWaHistory((prev) => ({
+                                  ...prev,
+                                  [conn.id]: historyMessages,
+                                }));
+                              } else if (res._tag !== "Success") {
+                                reportOpenBotFailure(m(msg("WhatsApp History")), res);
+                              }
+                            });
+                          }}
+                        />
+                      </View>
+                      {(waHistory[conn.id] ?? []).length > 0 ? (
+                        <View className="gap-1.5">
+                          {(waHistory[conn.id] ?? []).slice(0, 15).map((entry) => (
+                            <View
+                              key={entry.id}
+                              className="gap-0.5 rounded-md border border-border/50 p-2"
+                            >
+                              <Text className="text-xs font-medium text-foreground">
+                                {`${entry.authorName || entry.authorId} (${entry.direction})`}
+                              </Text>
+                              <Text className="text-xs text-foreground-muted" numberOfLines={3}>
+                                {entry.text}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
                       <Text className="text-xs font-t3-semibold text-foreground">
                         {m(msg("Allowed senders & groups"))}
                       </Text>

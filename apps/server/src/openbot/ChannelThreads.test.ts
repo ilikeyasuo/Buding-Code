@@ -1,17 +1,28 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
-import { EnvironmentId, ProjectId, ThreadId, ProviderInstanceId, RunId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+  ProviderInstanceId,
+  RunId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { designBot } from "./OpenBotChannels.testkit.ts";
+import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
+import { OpenBotChannels } from "./OpenBotChannels.ts";
+import { channelsAt, designBot, fakeThreads } from "./OpenBotChannels.testkit.ts";
 import { ChannelThreads, layer } from "./ChannelThreads.ts";
 
 const reply = (runId: string, text: string) => ({
@@ -423,18 +434,24 @@ describe("ChannelThreads", () => {
   );
 
   it.effect(
-    "interrupt dispatches thread.stop when initial run already settled and reports wait as interrupted",
+    "interrupt dispatches thread.stop while wait is blocked on already-settled initial run and reports wait as interrupted",
     () => {
       const dispatched: Array<string> = [];
       let stopDispatched = false;
+      const releaseWait = Deferred.makeUnsafe<void>();
       return Effect.gen(function* () {
         const threads = yield* ChannelThreads;
+        const waiting = yield* threads
+          .wait({ threadId: "thread-1", turnId: "run-1" })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
         yield* threads.interrupt({ threadId: "thread-1", turnId: "run-1" });
         expect(dispatched).toEqual(["thread.stop"]);
 
-        const ended = yield* threads.wait({ threadId: "thread-1", turnId: "run-1" });
+        Deferred.doneUnsafe(releaseWait, Effect.void);
+        const ended = yield* Fiber.join(waiting);
         expect(ended.status).toBe("interrupted");
       }).pipe(
+        Effect.scoped,
         Effect.provide(
           threadsWith({
             getThreadShell: (threadId) =>
@@ -457,13 +474,15 @@ describe("ChannelThreads", () => {
                 return {} as never;
               }),
             waitForThread: () =>
-              Effect.succeed({
-                threadId: ThreadId.make("thread-1"),
-                run: { id: "run-1", status: "completed" },
-                resultRun: { id: "run-1", status: "completed" },
-                settledRunIds: [RunId.make("run-1")],
-                timedOut: false,
-              } as never),
+              Deferred.await(releaseWait).pipe(
+                Effect.as({
+                  threadId: ThreadId.make("thread-1"),
+                  run: { id: "run-1", status: "completed" },
+                  resultRun: { id: "run-1", status: "completed" },
+                  settledRunIds: [RunId.make("run-1")],
+                  timedOut: false,
+                } as never),
+              ),
             getThreadRecords: () => Effect.succeed({ turnItems: [], messages: [] } as never),
           }),
         ),
@@ -496,23 +515,32 @@ describe("ChannelThreads", () => {
   );
 
   it.effect(
-    "interrupt uses unique commandIds on repeat calls and does not stop a newer Turn 2 on already_terminal",
+    "interrupt uses unique commandIds during blocked wait and ignores late interrupts after wait completes",
     () => {
       const interruptCommandIds: string[] = [];
       const stopCommandIds: string[] = [];
       let latestRunId = "run-1";
       let latestRunBackgroundWake = false;
-      const releaseWait = Deferred.makeUnsafe<void>();
+      let releaseWait = Deferred.makeUnsafe<void>();
       return Effect.gen(function* () {
         const threads = yield* ChannelThreads;
 
-        // Repeat interrupts on the same turn emit distinct commandIds.
+        // Repeat interrupts while wait is blocked emit distinct interrupt & stop commandIds.
+        const firstWait = yield* threads
+          .wait({ threadId: "thread-1", turnId: "run-1" })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
         yield* threads.interrupt({ threadId: "thread-1", turnId: "run-1" });
         yield* threads.interrupt({ threadId: "thread-1", turnId: "run-1" });
         expect(interruptCommandIds).toHaveLength(2);
         expect(new Set(interruptCommandIds).size).toBe(2);
         expect(stopCommandIds).toHaveLength(2);
         expect(new Set(stopCommandIds).size).toBe(2);
+        Deferred.doneUnsafe(releaseWait, Effect.void);
+        expect((yield* Fiber.join(firstWait)).status).toBe("interrupted");
+
+        // A late interrupt after wait exited must NOT dispatch thread.stop even if latestRunId is still run-1.
+        yield* threads.interrupt({ threadId: "thread-1", turnId: "run-1" });
+        expect(stopCommandIds).toHaveLength(2);
 
         // When the thread has moved on to a newer Turn 2, interrupting Turn 1 must NOT dispatch thread.stop.
         latestRunId = "run-2";
@@ -521,6 +549,7 @@ describe("ChannelThreads", () => {
         expect(stopCommandIds).toHaveLength(2);
 
         // When Turn 1 is actively waited on and a background wake run is active, thread.stop IS dispatched.
+        releaseWait = Deferred.makeUnsafe<void>();
         latestRunId = "run-wake-1";
         latestRunBackgroundWake = true;
         const waiting = yield* threads
@@ -528,6 +557,7 @@ describe("ChannelThreads", () => {
           .pipe(Effect.forkScoped({ startImmediately: true }));
         yield* threads.interrupt({ threadId: "thread-1", turnId: "run-1" });
         expect(stopCommandIds).toHaveLength(3);
+        expect(new Set(stopCommandIds).size).toBe(3);
         Deferred.doneUnsafe(releaseWait, Effect.void);
         expect((yield* Fiber.join(waiting)).status).toBe("interrupted");
       }).pipe(
@@ -560,8 +590,8 @@ describe("ChannelThreads", () => {
                 Effect.as({
                   threadId: ThreadId.make("thread-1"),
                   run: { id: "run-1", status: "completed" },
-                  resultRun: { id: "run-wake-1", status: "completed" },
-                  settledRunIds: [RunId.make("run-1"), RunId.make("run-wake-1")],
+                  resultRun: { id: latestRunId, status: "completed" },
+                  settledRunIds: [RunId.make("run-1"), RunId.make(latestRunId)],
                   timedOut: false,
                 } as never),
               ),
@@ -634,5 +664,228 @@ describe("ChannelThreads", () => {
         }),
       ),
     ),
+  );
+
+  it.effect("reviewChat excludes soft-deleted message IDs and deleted placeholders", () =>
+    Effect.gen(function* () {
+      const threads = yield* ChannelThreads;
+      const messages = yield* threads.reviewChat(
+        ThreadId.make("thread-review"),
+        ProjectId.make("project-1"),
+        new Set(["msg-deleted"]),
+      );
+      expect(messages?.map((message) => message.text)).toEqual([
+        "Keep this user note",
+        "Keep this assistant reply",
+      ]);
+    }).pipe(
+      Effect.provide(
+        threadsWith({
+          getThreadShell: () =>
+            Effect.succeed({
+              id: ThreadId.make("thread-review"),
+              projectId: ProjectId.make("project-1"),
+              deletedAt: null,
+              archivedAt: null,
+              activeRunId: null,
+            } as never),
+          getTimelinePage: () =>
+            Effect.succeed({
+              items: [
+                {
+                  sourceThreadId: ThreadId.make("thread-review"),
+                  item: { type: "user_message", messageId: MessageId.make("msg-1") },
+                },
+                {
+                  sourceThreadId: ThreadId.make("thread-review"),
+                  item: { type: "user_message", messageId: MessageId.make("msg-deleted") },
+                },
+                {
+                  sourceThreadId: ThreadId.make("thread-review"),
+                  item: { type: "user_message", messageId: MessageId.make("msg-placeholder") },
+                },
+                {
+                  sourceThreadId: ThreadId.make("thread-review"),
+                  item: {
+                    type: "assistant_message",
+                    messageId: MessageId.make("msg-2"),
+                    phase: "final",
+                    status: "completed",
+                  },
+                },
+              ],
+            } as never),
+          getThreadRecords: () =>
+            Effect.succeed({
+              runs: [],
+              turnItems: [],
+              messages: [
+                {
+                  id: MessageId.make("msg-1"),
+                  role: "user",
+                  createdBy: "user",
+                  text: "Keep this user note",
+                  runId: null,
+                  createdAt: DateTime.makeUnsafe("2026-12-10T00:00:01Z"),
+                  streaming: false,
+                },
+                {
+                  id: MessageId.make("msg-deleted"),
+                  role: "user",
+                  createdBy: "user",
+                  text: "Secret deleted DM message",
+                  runId: null,
+                  createdAt: DateTime.makeUnsafe("2026-12-10T00:00:02Z"),
+                  streaming: false,
+                },
+                {
+                  id: MessageId.make("msg-placeholder"),
+                  role: "user",
+                  createdBy: "user",
+                  text: "[deleted]",
+                  runId: null,
+                  createdAt: DateTime.makeUnsafe("2026-12-10T00:00:03Z"),
+                  streaming: false,
+                },
+                {
+                  id: MessageId.make("msg-2"),
+                  role: "assistant",
+                  text: "Keep this assistant reply",
+                  runId: RunId.make("run-1"),
+                  createdAt: DateTime.makeUnsafe("2026-12-10T00:00:04Z"),
+                  streaming: false,
+                },
+              ],
+            } as never),
+        }),
+      ),
+    ),
+  );
+
+  it.effect(
+    "BotMemoryReviews passes recorded browsing steps into memoryReviewPrompt, excludes soft-deleted DM messages, and consumes reviewed steps",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-memory-browsing-",
+          });
+          const capturedPrompts: Array<string> = [];
+          const receivedDeletedIds: Array<ReadonlySet<string> | undefined> = [];
+          const promptCaptured = Deferred.makeUnsafe<void>();
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+            const dm = ThreadId.make("dm-browsing-1");
+
+            // Seed a soft-deleted DM message mark in SQLite.
+            channels.database.connection.exec(`CREATE TABLE IF NOT EXISTS t3_bot_message_marks (
+              bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, message_id TEXT NOT NULL,
+              pinned_at TEXT, pinned_by TEXT, agent_pin INTEGER NOT NULL DEFAULT 0, emoji TEXT, agent_emoji TEXT,
+              deleted_at TEXT,
+              PRIMARY KEY(bot_id, thread_id, message_id)
+            )`);
+            channels.database.connection
+              .prepare(
+                "INSERT INTO t3_bot_message_marks (bot_id, thread_id, message_id, deleted_at) VALUES (?, ?, ?, ?)",
+              )
+              .run(designBot.id, dm, "msg-soft-deleted", "2026-12-10T00:00:00.000Z");
+
+            const reviews = yield* makeBotMemoryReviews(channels, {
+              ...fakeThreads().service,
+              botChatProject: () => Effect.succeed(ProjectId.make(designBot.projectId)),
+              reviewChat: (_threadId, _projectId, deletedIds) =>
+                Effect.sync(() => {
+                  receivedDeletedIds.push(deletedIds);
+                  return [
+                    {
+                      id: "msg-1",
+                      author: "user" as const,
+                      text: "Check billing docs",
+                      turnId: "run-1",
+                      createdAt: "2026-12-10T00:00:00.000Z",
+                      status: "completed" as const,
+                    },
+                  ];
+                }),
+            });
+
+            // Consecutive duplicate browsing steps are collapsed; distinct steps are kept.
+            reviews.recordBrowsingStep(designBot.id, {
+              at: 1000,
+              kind: "page",
+              host: "docs.example.test",
+              path: "/billing",
+              title: "Billing Docs",
+            });
+            reviews.recordBrowsingStep(designBot.id, {
+              at: 1100,
+              kind: "page",
+              host: "docs.example.test",
+              path: "/billing",
+              title: "Billing Docs",
+            });
+            reviews.recordBrowsingStep(designBot.id, {
+              at: 1200,
+              kind: "click",
+              host: "docs.example.test",
+              path: "/billing/invoices",
+              name: "Download CSV",
+              role: "button",
+            });
+            expect(reviews.recentBrowsingSteps(designBot.id)).toHaveLength(2);
+
+            for (let turn = 1; turn <= 10; turn++) {
+              yield* reviews.turnEnded({
+                threadId: dm,
+                id: `run-${turn}`,
+                status: "completed",
+              });
+            }
+            yield* Deferred.await(promptCaptured);
+            yield* Effect.yieldNow;
+
+            expect(receivedDeletedIds).toHaveLength(1);
+            expect(receivedDeletedIds[0]?.has("msg-soft-deleted")).toBe(true);
+            expect(capturedPrompts[0]).toContain("docs.example.test");
+            expect(capturedPrompts[0]).toContain("/billing/invoices");
+            expect(reviews.recentBrowsingSteps(designBot.id)).toEqual([]);
+
+            // Browsing steps persist in SQLite across restarts, scrub secrets, and honor browsingMemoryEnabled=false.
+            reviews.recordBrowsingStep(designBot.id, {
+              at: 2000,
+              kind: "page",
+              host: "console.example.test",
+              path: "/tokens/sk-proj-1234567890abcdefghijklmnop",
+              title: "Bearer sk-proj-1234567890abcdefghijklmnop settings",
+            });
+            const persisted = yield* makeBotMemoryReviews(channels, {
+              ...fakeThreads().service,
+              botChatProject: () => Effect.succeed(ProjectId.make(designBot.projectId)),
+            });
+            const stepsAfterReload = persisted.recentBrowsingSteps(designBot.id);
+            expect(stepsAfterReload).toHaveLength(1);
+            expect(stepsAfterReload[0]?.path).not.toContain("sk-proj-1234567890abcdefghijklmnop");
+            expect(stepsAfterReload[0]?.title).not.toContain("sk-proj-1234567890abcdefghijklmnop");
+
+            yield* channels.adminPolicies.updatePolicies({ browsingMemoryEnabled: false });
+            expect(persisted.recentBrowsingSteps(designBot.id)).toEqual([]);
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              channelsAt(baseDir, { openbotMemoryReviewInterval: 10 }, [], {
+                generateTranscriptionPostProcessing: ({ prompt }) =>
+                  Effect.sync(() => {
+                    capturedPrompts.push(prompt);
+                    Deferred.doneUnsafe(promptCaptured, Effect.void);
+                    return { transcription: JSON.stringify({ operations: [] }) };
+                  }),
+              }),
+            ),
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

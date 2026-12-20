@@ -196,6 +196,38 @@ describe("BotLibrary", () => {
           // Reject symlink inside allowed root that resolves outside allowed root.
           const symlinkError = yield* library.previewFile({ path: escapeLink }).pipe(Effect.flip);
           expect(symlinkError.reason).toBe("refused");
+
+          // Defense-in-depth: never index or preview internal stateDir secrets/SQLite even if stateDir is a root.
+          const secretsDir = path.join(stateDir, "secrets");
+          const safeSharedDir = path.join(stateDir, "openbot-shared");
+          yield* fs.makeDirectory(secretsDir, { recursive: true });
+          yield* fs.makeDirectory(safeSharedDir, { recursive: true });
+          const secretKeyFile = path.join(secretsDir, "token.json");
+          const sqliteFile = path.join(stateDir, "statev2.sqlite");
+          const vaultFile = path.join(stateDir, "openbot-vault.json");
+          const sharedDoc = path.join(safeSharedDir, "report.md");
+          yield* fs.writeFileString(secretKeyFile, '{"token":"sk-live-secret"}');
+          yield* fs.writeFileString(sqliteFile, "sqlite-binary");
+          yield* fs.writeFileString(vaultFile, '{"vault":"secret"}');
+          yield* fs.writeFileString(sharedDoc, "# Safe shared report");
+
+          const stateRootLibrary = yield* makeBotLibrary({
+            stateDir,
+            roots: [{ ownerId: "state", path: stateDir, source: "generated" }],
+          });
+          const stateSnap = yield* stateRootLibrary.snapshot();
+          expect(stateSnap.entries.map((entry) => entry.name)).toEqual(["report.md"]);
+          expect(
+            (yield* stateRootLibrary.previewFile({ path: secretKeyFile }).pipe(Effect.flip)).reason,
+          ).toBe("refused");
+          expect(
+            (yield* stateRootLibrary.previewFile({ path: sqliteFile }).pipe(Effect.flip)).reason,
+          ).toBe("refused");
+          expect(
+            (yield* stateRootLibrary.previewFile({ path: vaultFile }).pipe(Effect.flip)).reason,
+          ).toBe("refused");
+          const sharedPreview = yield* stateRootLibrary.previewFile({ path: sharedDoc });
+          expect(sharedPreview.content).toBe("# Safe shared report");
         }).pipe(Effect.provide(testLayer)),
       ),
   );

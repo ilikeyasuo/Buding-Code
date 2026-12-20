@@ -185,6 +185,8 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
   >({});
 
   const [bwServerUrl, setBwServerUrl] = useState("");
+  const [bwSessionKey, setBwSessionKey] = useState("");
+  const [bwMode, setBwMode] = useState<"api" | "cli">("api");
   const [bwClientId, setBwClientId] = useState("");
   const [bwClientSecret, setBwClientSecret] = useState("");
   const [bwMasterPassword, setBwMasterPassword] = useState("");
@@ -993,37 +995,90 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
             </View>
           ) : (
             <View layout={{ gap: 6 }}>
+              <View layout={{ flexDirection: "row", gap: 6 }}>
+                <Button
+                  compact
+                  tone={bwMode === "api" ? "primary" : "secondary"}
+                  label={m(msg("API Key"))}
+                  onPress={() => setBwMode("api")}
+                />
+                <Button
+                  compact
+                  tone={bwMode === "cli" ? "primary" : "secondary"}
+                  label={m(msg("CLI Session"))}
+                  onPress={() => setBwMode("cli")}
+                />
+              </View>
               <TextInput
                 defaultValue={bwServerUrl}
                 onTextChanged={(event) => setBwServerUrl(event.text)}
                 placeholder={m(msg("Server URL (optional, default bitwarden.com)"))}
                 layout={{ minHeight: 34 }}
               />
-              <TextInput
-                defaultValue={bwClientId}
-                onTextChanged={(event) => setBwClientId(event.text)}
-                placeholder={m(msg("API Client ID"))}
-                layout={{ minHeight: 34 }}
-              />
-              <TextInput
-                defaultValue={bwClientSecret}
-                onTextChanged={(event) => setBwClientSecret(event.text)}
-                placeholder={m(msg("API Client Secret"))}
-                layout={{ minHeight: 34 }}
-              />
-              <TextInput
-                defaultValue={bwMasterPassword}
-                onTextChanged={(event) => setBwMasterPassword(event.text)}
-                placeholder={m(msg("Master Password"))}
-                layout={{ minHeight: 34 }}
-              />
-              <Button
-                compact
-                tone="primary"
-                disabled={busy || !bwClientId.trim() || !bwClientSecret.trim() || !bwMasterPassword}
-                label={m(msg("Connect Bitwarden"))}
-                onPress={() => void connectBitwarden()}
-              />
+              {bwMode === "cli" ? (
+                <>
+                  <TextInput
+                    defaultValue={bwSessionKey}
+                    onTextChanged={(event) => setBwSessionKey(event.text)}
+                    placeholder={m(msg("Bitwarden CLI Session Key (BW_SESSION)"))}
+                    layout={{ minHeight: 34 }}
+                  />
+                  <Button
+                    compact
+                    tone="primary"
+                    disabled={busy || !bwSessionKey.trim()}
+                    label={m(msg("Connect Bitwarden CLI"))}
+                    onPress={() => {
+                      setBusy(true);
+                      void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                        environmentId,
+                        input: {
+                          _tag: "bitwardenConnectCli",
+                          sessionKey: bwSessionKey.trim(),
+                          ...(bwServerUrl.trim() ? { serverUrl: bwServerUrl.trim() } : {}),
+                        },
+                      }).then((res) => {
+                        setBusy(false);
+                        if (res._tag !== "Success") {
+                          reportOpenBotFailure(m(msg("Vault")), res, m);
+                        } else {
+                          setBwSessionKey("");
+                        }
+                      });
+                    }}
+                  />
+                </>
+              ) : (
+                <>
+                  <TextInput
+                    defaultValue={bwClientId}
+                    onTextChanged={(event) => setBwClientId(event.text)}
+                    placeholder={m(msg("API Client ID"))}
+                    layout={{ minHeight: 34 }}
+                  />
+                  <TextInput
+                    defaultValue={bwClientSecret}
+                    onTextChanged={(event) => setBwClientSecret(event.text)}
+                    placeholder={m(msg("API Client Secret"))}
+                    layout={{ minHeight: 34 }}
+                  />
+                  <TextInput
+                    defaultValue={bwMasterPassword}
+                    onTextChanged={(event) => setBwMasterPassword(event.text)}
+                    placeholder={m(msg("Master Password"))}
+                    layout={{ minHeight: 34 }}
+                  />
+                  <Button
+                    compact
+                    tone="primary"
+                    disabled={
+                      busy || !bwClientId.trim() || !bwClientSecret.trim() || !bwMasterPassword
+                    }
+                    label={m(msg("Connect Bitwarden"))}
+                    onPress={() => void connectBitwarden()}
+                  />
+                </>
+              )}
             </View>
           )
         ) : null}
@@ -1086,6 +1141,32 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
                   label={m(msg("Connect 1Password"))}
                   onPress={() => void connectOnePassword()}
                 />
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={busy}
+                  label={m(msg("Connect Desktop App"))}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                      environmentId,
+                      input: { _tag: "onePasswordDesktopConnect" },
+                    })
+                  }
+                />
+                {snapshot.onePassword?.connecting ? (
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={busy}
+                    label={m(msg("Cancel"))}
+                    onPress={() =>
+                      void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                        environmentId,
+                        input: { _tag: "onePasswordDesktopCancel" },
+                      })
+                    }
+                  />
+                ) : null}
                 {snapshot.onePassword?.canInstallCli && !snapshot.onePassword.cliAvailable ? (
                   <Button
                     compact
@@ -1193,6 +1274,18 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
                   onPress={() => void connectProtonPass()}
                 />
               ) : null}
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy}
+                label={m(msg("Check status"))}
+                onPress={() =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                    environmentId,
+                    input: { _tag: "protonPassStatus" },
+                  })
+                }
+              />
               {snapshot.protonPass.signingIn ? (
                 <Button
                   compact

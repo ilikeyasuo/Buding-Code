@@ -199,7 +199,7 @@
     },
     "packages/openbot-vendor": {
       // Byte-identical vendored OpenBot sources and Vite-aliased crypto bundles.
-      "ignore": ["src/**", "packages/**", "scripts/**", "apps/**"],
+      "ignore": ["src/**", "packages/**", "scripts/**", "apps/**", "resources/**"],
       "ignoreDependencies": ["noble-curves-v2", "noble-hashes-v2"],
     },
   },

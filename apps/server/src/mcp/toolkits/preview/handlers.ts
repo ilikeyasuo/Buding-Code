@@ -1,9 +1,13 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import {
+  DEFAULT_BROWSER_PROFILE_ID,
+  INCOGNITO_BROWSER_PROFILE_ID,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PREVIEW_RECORDING_STOP_TIMEOUT_MS,
   PreviewAutomationRecordingTransferError,
@@ -34,6 +38,7 @@ import {
 } from "../../../attachmentStore.ts";
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
 import * as ServerConfig from "../../../config.ts";
+import { browsingPlaceFromUrl, browsingStepText } from "../../../openbot/BotMemoryReviews.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -277,6 +282,95 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
   return { ...recording, id: finalId, path: finalPath };
 });
 
+const OPENBOT_BROWSER_PROFILES_FILE = "openbot-browser-profiles.json";
+const OpenBotBrowserProfilesFileSchema = Schema.fromJsonString(
+  Schema.Struct({
+    activeProfile: Schema.String,
+    activeByBot: Schema.Record(Schema.String, Schema.String),
+  }),
+);
+const decodeOpenBotBrowserProfiles = Schema.decodeUnknownOption(OpenBotBrowserProfilesFileSchema);
+
+const resolveConfiguredBrowserProfileId = (name: string): string => {
+  const lower = name.trim().toLowerCase();
+  if (lower === DEFAULT_BROWSER_PROFILE_ID) return DEFAULT_BROWSER_PROFILE_ID;
+  if (lower === INCOGNITO_BROWSER_PROFILE_ID) return INCOGNITO_BROWSER_PROFILE_ID;
+  const cleaned = name
+    .trim()
+    .replace(/[\p{Cc}]+/gu, "")
+    .slice(0, 64);
+  return cleaned || DEFAULT_BROWSER_PROFILE_ID;
+};
+
+const readOpenBotActiveBrowserProfile = Effect.fn(
+  "PreviewHandlers.readOpenBotActiveBrowserProfile",
+)(function* (agentId: string) {
+  const [configOpt, fsOpt, pathOpt] = yield* Effect.all([
+    Effect.serviceOption(ServerConfig.ServerConfig),
+    Effect.serviceOption(FileSystem.FileSystem),
+    Effect.serviceOption(Path.Path),
+  ]);
+  if (Option.isNone(configOpt) || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+    return undefined;
+  }
+  const filePath = pathOpt.value.join(configOpt.value.stateDir, OPENBOT_BROWSER_PROFILES_FILE);
+  const raw = yield* fsOpt.value.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
+  if (!raw) return undefined;
+  const decoded = decodeOpenBotBrowserProfiles(raw);
+  if (Option.isNone(decoded)) return undefined;
+  const selected = decoded.value.activeByBot[agentId] ?? decoded.value.activeProfile;
+  const trimmed = selected?.trim();
+  if (!trimmed) return undefined;
+  return resolveConfiguredBrowserProfileId(trimmed);
+});
+
+const recordOpenBotBrowsingStep = Effect.fn("PreviewHandlers.recordOpenBotBrowsingStep")(
+  function* (input: {
+    readonly kind: "page" | "click";
+    readonly url?: string | null | undefined;
+    readonly title?: string | null | undefined;
+    readonly name?: string | null | undefined;
+    readonly role?: string | null | undefined;
+  }) {
+    if (!input.url) return;
+    const place = browsingPlaceFromUrl(input.url);
+    if (!place) return;
+    const [openbotOpt, threadsOpt, invocationOpt] = yield* Effect.all([
+      Effect.serviceOption(OpenBotChannels),
+      Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+      Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+    ]);
+    if (
+      Option.isNone(openbotOpt) ||
+      Option.isNone(threadsOpt) ||
+      Option.isNone(invocationOpt) ||
+      invocationOpt.value.thread === undefined
+    ) {
+      return;
+    }
+    if (!openbotOpt.value.adminPolicies.policies().browsingMemoryEnabled) return;
+    const shell = yield* threadsOpt.value
+      .getThreadShell(invocationOpt.value.thread.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!shell) return;
+    const bot = openbotOpt.value.bots.forProject(shell.projectId);
+    if (!bot) return;
+    const at = yield* Clock.currentTimeMillis;
+    const title = input.title ? browsingStepText(input.title) : undefined;
+    const name = input.name ? browsingStepText(input.name) : undefined;
+    const role = input.role ? browsingStepText(input.role) : undefined;
+    openbotOpt.value.browsingSteps.record(bot.id, {
+      at,
+      kind: input.kind,
+      host: place.host,
+      path: place.path,
+      ...(title ? { title } : {}),
+      ...(name ? { name } : {}),
+      ...(role ? { role } : {}),
+    });
+  },
+);
+
 const handlers = {
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("dialog", input),
@@ -304,11 +398,17 @@ const handlers = {
             .getThreadShell(invocationOpt.value.thread.threadId)
             .pipe(Effect.orElseSucceed(() => null));
           const bot = shell ? openbotOpt.value.bots.forProject(shell.projectId) : undefined;
+          const agentId = bot ? bot.id : "code";
           const override = openbotOpt.value.adminPolicies
-            .agentOverrides(bot ? bot.id : "code")
+            .agentOverrides(agentId)
             .browserProfileId?.trim();
           if (override) {
             policyProfileId = override;
+          } else {
+            const configured = yield* readOpenBotActiveBrowserProfile(agentId);
+            if (configured && configured !== DEFAULT_BROWSER_PROFILE_ID) {
+              policyProfileId = configured;
+            }
           }
         }
       }
@@ -318,15 +418,36 @@ const handlers = {
         ...(target === undefined && url !== undefined ? { url } : {}),
       });
       const opened = yield* invokeTargeted<PreviewAutomationStatus>("open", openInput);
-      if (target === undefined || opened.tabId === null) return opened;
-      return yield* invokeTargeted<PreviewAutomationStatus>("navigate", {
-        target,
-        tabId: opened.tabId,
+      const finalStatus =
+        target === undefined || opened.tabId === null
+          ? opened
+          : yield* invokeTargeted<PreviewAutomationStatus>("navigate", {
+              target,
+              tabId: opened.tabId,
+            });
+      yield* recordOpenBotBrowsingStep({
+        kind: "page",
+        url: finalStatus.url ?? url,
+        title: finalStatus.title,
       });
+      return finalStatus;
     }),
   ),
   preview_navigate: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
+    Effect.gen(function* () {
+      const status = yield* invokeTargeted<PreviewAutomationStatus>(
+        "navigate",
+        input,
+        input.timeoutMs,
+      );
+      yield* recordOpenBotBrowsingStep({
+        kind: "page",
+        url:
+          status.url ?? ("url" in input && typeof input.url === "string" ? input.url : undefined),
+        title: status.title,
+      });
+      return status;
+    }),
   ),
   preview_resize: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
@@ -363,11 +484,37 @@ const handlers = {
         )
     ).pipe(
       Effect.flatMap((decoded) =>
-        invokeTargeted<object>(
-          action,
-          decoded,
-          "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
-        ),
+        Effect.gen(function* () {
+          const result = yield* invokeTargeted<object>(
+            action,
+            decoded,
+            "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
+          );
+          if (action === "click") {
+            const pageUrl =
+              "toolIcon" in result &&
+              typeof result.toolIcon === "object" &&
+              result.toolIcon !== null &&
+              "_tag" in result.toolIcon &&
+              result.toolIcon._tag === "website" &&
+              "pageUrl" in result.toolIcon &&
+              typeof result.toolIcon.pageUrl === "string"
+                ? result.toolIcon.pageUrl
+                : undefined;
+            const label =
+              "locator" in decoded && typeof decoded.locator === "string"
+                ? decoded.locator
+                : "selector" in decoded && typeof decoded.selector === "string"
+                  ? decoded.selector
+                  : undefined;
+            yield* recordOpenBotBrowsingStep({
+              kind: "click",
+              url: pageUrl,
+              name: label,
+            });
+          }
+          return result;
+        }),
       ),
     ),
   ),

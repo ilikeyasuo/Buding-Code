@@ -1,4 +1,5 @@
 import {
+  type AgentRoutineStore,
   type ChannelRoutine,
   type ChannelRoutineRun,
   type ChannelRoutineRunStatus,
@@ -182,6 +183,14 @@ export class ChannelRoutineStore extends RoutineStore {
     const run = this.runForHandleRow(requestMessageId);
     return run ? toChannelRun(run) : null;
   }
+
+  importRuns(
+    channelId: string,
+    routineId: string,
+    runs: Parameters<AgentRoutineStore["importRuns"]>[2],
+  ): string[] {
+    return this.importRunRows(routineId, channelId, runs);
+  }
 }
 
 export class ChannelRoutineError extends Schema.TaggedError<ChannelRoutineError>()(
@@ -217,6 +226,19 @@ export class ChannelRoutines {
 
   get records() {
     return this.#store;
+  }
+
+  hasActiveRuns(): boolean {
+    return this.#store.channelsWithOpenRuns().length > 0;
+  }
+
+  importRuns(
+    channelId: string,
+    routineId: string,
+    runs: Parameters<AgentRoutineStore["importRuns"]>[2],
+  ): string[] {
+    this.#requireChannel(channelId);
+    return this.#store.importRuns(channelId, routineId, runs);
   }
 
   readonly deliverWebhook = Effect.fn("ChannelRoutines.deliverWebhook")(function* (

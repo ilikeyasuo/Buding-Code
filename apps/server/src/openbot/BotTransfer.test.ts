@@ -4,6 +4,7 @@ import type * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { OPENBOT_LOCAL_MEMBER_ID, OpenBotBotError } from "@t3tools/contracts";
+import { unzipSync, zipSync } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -11,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 
+import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { makeBotTransfer } from "./BotTransfer.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
@@ -637,5 +639,236 @@ describe("OpenBot Full Instance Transfer", () => {
           expect(targetSettings.openbotMemoryReviewInterval).toBe(10);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "exports upstream openbot-transfer.json manifest with extended fields, redacts MCP secrets, and remains compatible with legacy openbot-instance.json",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-transfer-upstream-",
+          });
+
+          const outcome = yield* Effect.gen(function* () {
+            const config = yield* ServerConfig.ServerConfig;
+            const channels = yield* OpenBotChannels;
+            const settingsService = yield* ServerSettingsService;
+            const { actions } = makeTestActions(channels, fs, path, baseDir);
+            const transfer = yield* makeBotTransfer(channels, actions);
+            const viewer = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You", admin: true };
+
+            // Seed bot with extended OpenBot fields, shared directory, isolated channel with folders/icon, and MCP server with secret.
+            const botDir = path.join(baseDir, "bots", designBot.id);
+            yield* fs.makeDirectory(botDir, { recursive: true });
+            const sharedDir = path.join(config.stateDir, "openbot-shared");
+            yield* fs.makeDirectory(sharedDir, { recursive: true });
+            yield* fs.writeFileString(path.join(sharedDir, "playbook.md"), "Shared team handbook");
+
+            channels.bots.upsert({
+              ...designBot,
+              avatarHue: 185,
+              avatarSeed: "seed-dana",
+              busyMessageMode: "steer",
+              taskLimit: 3,
+              access: "full",
+              additionalFolders: ["/tmp/extra-docs"],
+              excludedFolders: ["node_modules"],
+              workspacePath: botDir,
+            });
+            yield* settingsService.updateSettings({
+              mcpServers: {
+                github: {
+                  enabled: true,
+                  transport: {
+                    type: "http",
+                    url: "https://mcp.example.com?api_key=sk-secret-123",
+                    headers: [
+                      {
+                        name: "Authorization",
+                        value: "Bearer super-secret-token",
+                        sensitive: true,
+                      },
+                    ],
+                  },
+                },
+              },
+            });
+            yield* channels.service.command(
+              {
+                type: "save",
+                operationId: "save-ext-ch",
+                channelId: "ch-isolated",
+                draft: {
+                  name: "ops-room",
+                  title: "Ops Room",
+                  instructions: "Stay focused",
+                  members: [{ agentId: designBot.id }],
+                  leadAgentId: designBot.id,
+                  isolated: true,
+                },
+              },
+              { id: OPENBOT_LOCAL_MEMBER_ID, name: "You" },
+            );
+            channels.service.store.update(
+              { ...channels.service.store.get("ch-isolated"), folders: ["/tmp/ops-workspace"] },
+              {},
+            );
+
+            const exported = yield* transfer(
+              {
+                _tag: "export",
+                agentIds: [designBot.id],
+                includeFiles: true,
+                includeChannels: true,
+                includeChannelMessages: true,
+                includeWorkflows: true,
+                includeSettings: true,
+                includeServerPreferences: true,
+              },
+              "sess-upstream",
+              viewer,
+            );
+            expect(exported._tag).toBe("exported");
+            if (exported._tag !== "exported") return null;
+            expect(exported.fileName).toMatch(/^openbot-transfer-.*\.zip$/);
+
+            // Download exported zip and inspect upstream openbot-transfer.json manifest directly.
+            const part = yield* transfer(
+              { _tag: "downloadPart", token: exported.token, offset: 0, length: exported.size },
+              "sess-upstream",
+              viewer,
+            );
+            expect(part._tag).toBe("part");
+            const zipBytes = part._tag === "part" ? part.bytes : new Uint8Array();
+            const entries = unzipSync(zipBytes);
+            expect(entries["openbot-transfer.json"]).toBeDefined();
+            expect(entries["shared/playbook.md"]).toBeDefined();
+
+            const rawManifest = JSON.parse(
+              new TextDecoder().decode(entries["openbot-transfer.json"]),
+            ) as {
+              readonly source?: { readonly appVersion: string; readonly exportedAt: string };
+              readonly agents: ReadonlyArray<Record<string, unknown>>;
+              readonly channels: ReadonlyArray<Record<string, unknown>>;
+              readonly settings: {
+                readonly mcpServers?: ReadonlyArray<Record<string, unknown>>;
+              };
+            };
+            expect(rawManifest.source?.exportedAt).toBeTruthy();
+            expect(rawManifest.agents[0]?.avatarHue).toBe(185);
+            expect(rawManifest.agents[0]?.busyMessageMode).toBe("steer");
+            expect(rawManifest.agents[0]?.taskLimit).toBe(3);
+            expect(rawManifest.agents[0]?.access).toBe("full");
+            expect(rawManifest.agents[0]?.additionalFolders).toEqual(["/tmp/extra-docs"]);
+            expect(rawManifest.agents[0]?.excludedFolders).toEqual(["node_modules"]);
+            expect(rawManifest.channels[0]?.isolated).toBe(true);
+            expect(rawManifest.channels[0]?.folders).toEqual(["/tmp/ops-workspace"]);
+            const exportedMcp = rawManifest.settings.mcpServers?.[0];
+            expect(exportedMcp?.name).toBe("github");
+            const exportedTransport = exportedMcp?.transport as
+              | {
+                  readonly url?: string;
+                  readonly headers?: ReadonlyArray<{
+                    readonly name: string;
+                    readonly value: string;
+                  }>;
+                }
+              | undefined;
+            expect(String(exportedTransport?.url ?? "")).not.toContain("sk-secret-123");
+            expect(exportedTransport?.headers?.find((h) => h.name === "Authorization")?.value).toBe(
+              "[REDACTED]",
+            );
+
+            // Remove shared file + existing MCP server and round-trip import the upstream zip.
+            yield* fs.remove(path.join(sharedDir, "playbook.md"));
+            yield* settingsService.updateSettings({ mcpServers: {} });
+            const imported = yield* transfer.importZipBuffer(zipBytes, {
+              includeChannelMessages: true,
+              includeHistory: true,
+              includeWorkflows: true,
+              includeSettings: true,
+              includeServerPreferences: true,
+              timezone: "UTC",
+              viewer,
+            });
+            const restoredBot = channels.bots.get(imported.importedAgents[0]!.id);
+            const restoredChannel = channels.service.store.get(imported.importedChannels[0]!.id);
+            const restoredShared = yield* fs.readFileString(path.join(sharedDir, "playbook.md"));
+            const restoredSettings = yield* settingsService.getSettings;
+
+            // Legacy openbot-instance.json archive remains 100% compatible on import.
+            const legacyManifest = {
+              format: "openbot-instance-transfer",
+              version: 1,
+              appVersion: "0.90.0",
+              exportedAt: "2026-12-01T00:00:00.000Z",
+              agents: [
+                {
+                  key: "legacy-bot",
+                  name: "LegacyHelper",
+                  title: "Helper",
+                  instructions: "Legacy instructions",
+                  memories: [{ text: "Remember legacy format", inclusion: "essential" }],
+                  routines: [],
+                  filePrefix: null,
+                  fileCount: 0,
+                  fileBytes: 0,
+                },
+              ],
+              channels: [
+                {
+                  key: "legacy-room",
+                  name: "legacy-room",
+                  title: "Legacy Room",
+                  instructions: "Old format room",
+                  memberKeys: ["legacy-bot"],
+                  leadKey: "legacy-bot",
+                  memories: [],
+                  routines: [],
+                },
+              ],
+              workflows: [],
+              settings: { sidebarFolders: [] },
+            };
+            const legacyZip = zipSync({
+              "openbot-instance.json": new TextEncoder().encode(JSON.stringify(legacyManifest)),
+            });
+            const legacyImported = yield* transfer.importZipBuffer(legacyZip, {
+              includeChannelMessages: false,
+              includeHistory: false,
+              includeWorkflows: false,
+              includeSettings: false,
+              includeServerPreferences: false,
+              timezone: "UTC",
+              viewer,
+            });
+
+            return {
+              restoredBot,
+              restoredChannel,
+              restoredShared,
+              restoredMcpNames: Object.keys(restoredSettings.mcpServers),
+              legacyImported,
+            };
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+          expect(outcome).not.toBeNull();
+          expect(outcome?.restoredBot?.avatarHue).toBe(185);
+          expect(outcome?.restoredBot?.busyMessageMode).toBe("steer");
+          expect(outcome?.restoredBot?.taskLimit).toBe(3);
+          expect(outcome?.restoredBot?.access).toBe("full");
+          expect(outcome?.restoredBot?.additionalFolders).toEqual(["/tmp/extra-docs"]);
+          expect(outcome?.restoredBot?.excludedFolders).toEqual(["node_modules"]);
+          expect(outcome?.restoredChannel.isolated).toBe(true);
+          expect(outcome?.restoredChannel.folders).toEqual(["/tmp/ops-workspace"]);
+          expect(outcome?.restoredShared).toBe("Shared team handbook");
+          expect(outcome?.restoredMcpNames).toEqual(["github"]);
+          expect(outcome?.legacyImported.importedAgents).toHaveLength(1);
+          expect(outcome?.legacyImported.importedChannels).toHaveLength(1);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
   );
 });

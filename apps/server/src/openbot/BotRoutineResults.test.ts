@@ -368,4 +368,143 @@ describe("BotRoutineResults", () => {
         }).pipe(Effect.provide(NodeServices.layer)),
       ),
   );
+
+  it.effect(
+    "persists routine answer summaries across restarts and suppresses quiet runs even with accompanying text",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-routine-results-persist-",
+          });
+          const database = yield* Effect.acquireRelease(
+            Effect.sync(() => new OpenBotDatabase(stateDir)),
+            (opened) => Effect.sync(() => opened.close()),
+          );
+          yield* database.initialize();
+
+          seedRoutineAndRun(database, {
+            routineId: "routine-persist",
+            agentId: "bot-ops",
+            routineName: "Health Digest",
+            runIds: ["run-persisted", "run-quiet-text"],
+          });
+          database.connection
+            .prepare("UPDATE projection_routine_runs SET delivery_id = ? WHERE run_id = ?")
+            .run("del-persisted", "run-persisted");
+          database.connection
+            .prepare("UPDATE projection_routine_runs SET delivery_id = ? WHERE run_id = ?")
+            .run("del-quiet-text", "run-quiet-text");
+          const turnIdByDelivery = new Map([
+            ["del-persisted", "turn-persisted"],
+            ["del-quiet-text", "turn-quiet-text"],
+          ]);
+
+          const posted: Array<{ connectionId: string; placeId: string; markdown: string }> = [];
+
+          // Instance 1 binds destination (earlier than the 10:00Z runs) and persists finished answers before restart.
+          const first = yield* makeBotRoutineResults(database, {
+            listConnections: () => [
+              { id: "conn-slack", platform: "slack", name: "Ops Slack", enabled: true },
+            ],
+            listPlaces: () =>
+              Effect.succeed([
+                {
+                  id: "C-OPS",
+                  name: "#ops",
+                  kind: "channel",
+                  connectionId: "conn-slack",
+                  platform: "slack",
+                },
+              ]),
+            post: (connectionId, placeId, markdown) =>
+              Effect.sync(() => {
+                posted.push({ connectionId, placeId, markdown });
+                return { posted: true as const };
+              }),
+            now: () => Date.parse("2026-12-17T09:00:00.000Z"),
+          });
+          try {
+            yield* first.setDestination({
+              agentId: "bot-ops",
+              routineId: "routine-persist",
+              destination: { connectionId: "conn-slack", placeId: "C-OPS", placeName: "#ops" },
+            });
+            yield* first.recordAnswer({
+              runId: "run-persisted",
+              routineId: "routine-persist",
+              agentId: "bot-ops",
+              routineName: "Health Digest",
+              turnId: "turn-persisted",
+              answer: "CPU and memory nominal after deploy.",
+              quiet: false,
+              status: "completed",
+            });
+            yield* first.recordAnswer({
+              runId: "run-quiet-text",
+              routineId: "routine-persist",
+              agentId: "bot-ops",
+              routineName: "Health Digest",
+              turnId: "turn-quiet-text",
+              answer: "Internal reasoning that must never leak.",
+              quiet: true,
+              status: "completed",
+            });
+          } finally {
+            yield* first.close();
+          }
+
+          // Instance 2 simulates a server restart with empty in-memory turnAnswer cache.
+          const restarted = yield* makeBotRoutineResults(database, {
+            listConnections: () => [
+              { id: "conn-slack", platform: "slack", name: "Ops Slack", enabled: true },
+            ],
+            listPlaces: () =>
+              Effect.succeed([
+                {
+                  id: "C-OPS",
+                  name: "#ops",
+                  kind: "channel",
+                  connectionId: "conn-slack",
+                  platform: "slack",
+                },
+              ]),
+            post: (connectionId, placeId, markdown) =>
+              Effect.sync(() => {
+                posted.push({ connectionId, placeId, markdown });
+                return { posted: true as const };
+              }),
+            turnAnswer: () => null,
+            runTurns: (deliveryId) => {
+              const turnId = turnIdByDelivery.get(deliveryId);
+              return turnId ? { turnIds: [turnId], waiting: false } : null;
+            },
+            now: () => Date.parse("2026-12-17T10:05:00.000Z"),
+          });
+          try {
+            yield* restarted.sweep();
+
+            expect(posted).toEqual([
+              {
+                connectionId: "conn-slack",
+                placeId: "C-OPS",
+                markdown: formatRoutineResultText(
+                  "Health Digest",
+                  "CPU and memory nominal after deploy.",
+                ),
+              },
+            ]);
+            const deliveries = yield* restarted.deliveries({
+              agentId: "bot-ops",
+              routineId: "routine-persist",
+            });
+            expect(deliveries.map((d) => d.runId)).toEqual(["run-persisted"]);
+            expect(deliveries[0]?.status).toBe("sent");
+          } finally {
+            yield* restarted.close();
+          }
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
 });

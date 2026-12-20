@@ -80,8 +80,9 @@ import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { DashboardCustomWidgetsSection } from "./CustomWidgetCard";
 
-export type BotDashboardTab = "cards" | "pages";
+export type BotDashboardTab = "cards" | "widgets" | "pages";
 
 interface BotDashboardRequest {
   readonly open: boolean;
@@ -151,12 +152,16 @@ export default function BotDashboard({
               value={[tab]}
               onValueChange={(next) => {
                 const value = next[0];
-                if (value === "cards" || value === "pages") setTab(value);
+                if (value === "cards" || value === "widgets" || value === "pages") setTab(value);
               }}
             >
               <Toggle value="cards">
                 <LayoutGridIcon aria-hidden />
                 <T>Cards</T>
+              </Toggle>
+              <Toggle value="widgets">
+                <ZapIcon aria-hidden />
+                <T>Widgets</T>
               </Toggle>
               <Toggle value="pages">
                 <FileTextIcon aria-hidden />
@@ -176,14 +181,23 @@ export default function BotDashboard({
                     close={close}
                   />
                 ))
-              : environments.map((environment) => (
-                  <DashboardPagesSection
-                    key={environment.environmentId}
-                    environment={environment}
-                    showLabel={environments.length > 1}
-                    close={close}
-                  />
-                ))}
+              : tab === "widgets"
+                ? environments.map((environment) => (
+                    <DashboardCustomWidgetsSection
+                      key={environment.environmentId}
+                      environmentId={environment.environmentId}
+                      label={environment.label}
+                      showLabel={environments.length > 1}
+                    />
+                  ))
+                : environments.map((environment) => (
+                    <DashboardPagesSection
+                      key={environment.environmentId}
+                      environment={environment}
+                      showLabel={environments.length > 1}
+                      close={close}
+                    />
+                  ))}
           </div>
         </DialogPanel>
       </DialogPopup>
