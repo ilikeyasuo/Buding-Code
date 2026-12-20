@@ -7,7 +7,8 @@ export type OpenBotChatCardPayload =
   | OpenBotSettingLinkCardData
   | OpenBotChatVisualCardData
   | OpenBotMediaApprovalCardData
-  | OpenBotServerInstallCardData;
+  | OpenBotServerInstallCardData
+  | OpenBotGoogleAppsStopCardData;
 
 export interface OpenBotSkillSuggestionCardData {
   readonly kind: "skill-suggestion";
@@ -134,6 +135,17 @@ export interface OpenBotServerInstallCardData {
   readonly step?: "waiting" | "starting" | "connected" | "offline" | "expired";
   readonly expiresAt?: number;
   readonly safetyNotice?: string;
+}
+
+export interface OpenBotGoogleAppsStopCardData {
+  readonly kind: "google-apps-stop";
+  readonly stop: "limit" | "credits";
+  readonly app: "gmail" | "calendar" | "drive";
+  readonly message?: string;
+  readonly resetsAt?: number;
+  readonly limitCredits?: number | null;
+  readonly callsUsed?: number;
+  readonly allowance?: number;
 }
 
 export interface ParsedOpenBotMessageCards {
@@ -478,6 +490,35 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
       ...(step !== undefined ? { step } : {}),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       ...(safetyNotice !== undefined ? { safetyNotice } : {}),
+    };
+  }
+
+  if (
+    kind === "google-apps-stop" ||
+    kind === "google_apps_stop" ||
+    kind === "google-apps-stop-card" ||
+    kind === "google_apps_stop_card"
+  ) {
+    const rawStop = asNonEmptyString(record.stop)?.toLowerCase();
+    const stop = rawStop === "credits" ? "credits" : rawStop === "limit" ? "limit" : null;
+    const rawApp = asNonEmptyString(record.app)?.toLowerCase();
+    const app = rawApp === "gmail" || rawApp === "calendar" || rawApp === "drive" ? rawApp : null;
+    if (!stop || !app) return null;
+    const message = asNonEmptyString(record.message);
+    const resetsAt = asFiniteNumber(record.resetsAt);
+    const limitCredits =
+      record.limitCredits === null ? null : (asFiniteNumber(record.limitCredits) ?? undefined);
+    const callsUsed = asFiniteNumber(record.callsUsed);
+    const allowance = asFiniteNumber(record.allowance);
+    return {
+      kind: "google-apps-stop",
+      stop,
+      app,
+      ...(message !== undefined ? { message } : {}),
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+      ...(limitCredits !== undefined ? { limitCredits } : {}),
+      ...(callsUsed !== undefined ? { callsUsed } : {}),
+      ...(allowance !== undefined ? { allowance } : {}),
     };
   }
 

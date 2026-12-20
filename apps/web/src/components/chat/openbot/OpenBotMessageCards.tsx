@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 
 import { ChatVisualReply } from "./ChatVisualReply";
 import { DashboardPageChatCard } from "./DashboardPageChatCard";
+import { GoogleAppsStopChatCard } from "./GoogleAppsStopChatCard";
 import { MarketplaceSuggestionChatCard } from "./MarketplaceSuggestionChatCard";
 import { MediaApprovalCard } from "./MediaApprovalCard";
 import { RoutineChatCard } from "./RoutineChatCard";
@@ -95,6 +96,16 @@ export function OpenBotMessageCards({
             );
           case "server-install":
             return <ServerInstallChatCard key={key} data={card} />;
+          case "google-apps-stop":
+            return (
+              <GoogleAppsStopChatCard
+                key={key}
+                environmentId={environmentId}
+                cardKey={key}
+                data={card}
+                onReply={onReply}
+              />
+            );
         }
       })}
     </div>

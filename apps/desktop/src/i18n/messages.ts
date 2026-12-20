@@ -13,19 +13,32 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 export { m, onLocaleChange } from "gt-i18n";
 
 const DEFAULT_LOCALE = "en";
+const TRADITIONAL_CHINESE_TAG = /^zh-(?:hant|tw|hk|mo)\b/i;
+
+function normalizeLocaleTag(tag: string): string {
+  const normalized = tag.trim().replaceAll("_", "-");
+  return TRADITIONAL_CHINESE_TAG.test(normalized) ? "zh-Hant" : normalized;
+}
 
 // English is the source text and loads nothing. Keep the keys in step with gt.config.json.
 const CATALOGS: Readonly<Record<string, () => Promise<{ readonly default: unknown }>>> = {
+  ar: () => import("./translations/ar.json", { with: { type: "json" } }),
   de: () => import("./translations/de.json", { with: { type: "json" } }),
   es: () => import("./translations/es.json", { with: { type: "json" } }),
   fr: () => import("./translations/fr.json", { with: { type: "json" } }),
+  he: () => import("./translations/he.json", { with: { type: "json" } }),
+  it: () => import("./translations/it.json", { with: { type: "json" } }),
   ja: () => import("./translations/ja.json", { with: { type: "json" } }),
   ko: () => import("./translations/ko.json", { with: { type: "json" } }),
+  nl: () => import("./translations/nl.json", { with: { type: "json" } }),
   pl: () => import("./translations/pl.json", { with: { type: "json" } }),
   "pt-BR": () => import("./translations/pt-BR.json", { with: { type: "json" } }),
   ru: () => import("./translations/ru.json", { with: { type: "json" } }),
   sv: () => import("./translations/sv.json", { with: { type: "json" } }),
+  th: () => import("./translations/th.json", { with: { type: "json" } }),
+  tr: () => import("./translations/tr.json", { with: { type: "json" } }),
   zh: () => import("./translations/zh.json", { with: { type: "json" } }),
+  "zh-Hant": () => import("./translations/zh-Hant.json", { with: { type: "json" } }),
 };
 const SUPPORTED_LOCALES = [DEFAULT_LOCALE, ...Object.keys(CATALOGS)];
 
@@ -39,9 +52,10 @@ void initializeGT({
 /** Activates the saved `language` client setting; "system" follows the OS language order. */
 export const applyLanguage = Effect.fn("desktop.i18n.applyLanguage")(function* (language: string) {
   const electronApp = yield* ElectronApp.ElectronApp;
+  const preferred = (yield* electronApp.preferredSystemLanguages).map(normalizeLocaleTag);
   const locale = resolveLocale(
-    language,
-    yield* electronApp.preferredSystemLanguages,
+    normalizeLocaleTag(language),
+    preferred,
     SUPPORTED_LOCALES,
     DEFAULT_LOCALE,
   );

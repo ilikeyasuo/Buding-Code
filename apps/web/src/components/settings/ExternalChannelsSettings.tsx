@@ -1,7 +1,9 @@
 import { T, useGT } from "gt-react";
 
 import { BotEmailPanel } from "../sidebar/BotEmail";
+import { BotGoogleAppsPanel } from "../sidebar/BotGoogleAppsPanel";
 import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
+import { BotMobileBridgePanel } from "../sidebar/BotMobileBridgePanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -31,6 +33,26 @@ export function ExternalChannelsSettingsPanel() {
                 key={environment.environmentId}
                 environmentId={environment.environmentId}
                 defaultTab="messaging"
+              />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            {...setting("google-apps")}
+            description={
+              <T>
+                Connect Google accounts, set per-bot Gmail, Calendar, and Drive permissions, and
+                manage daily and monthly call allowances.
+              </T>
+            }
+          >
+            <div className="space-y-4 p-4">
+              <BotGoogleAppsPanel
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+              />
+              <BotMobileBridgePanel
+                key={`mobile-bridge:${environment.environmentId}`}
+                environmentId={environment.environmentId}
               />
             </div>
           </SettingsSection>

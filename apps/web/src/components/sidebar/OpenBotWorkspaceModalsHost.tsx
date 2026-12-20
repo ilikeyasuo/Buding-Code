@@ -50,7 +50,7 @@ const WORKSPACE_TOOL_QUERY_PARAM = "tool";
 export interface OpenBotWorkspaceModalOptions {
   readonly tab?: "live" | "agent-threads";
   readonly taskId?: string | null;
-  readonly integrationsTab?: "github" | "messaging";
+  readonly integrationsTab?: "github" | "messaging" | "google-apps";
 }
 
 interface OpenBotWorkspaceModalRequest {

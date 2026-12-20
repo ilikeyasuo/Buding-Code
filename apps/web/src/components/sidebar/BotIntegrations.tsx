@@ -21,6 +21,7 @@ import {
   CopyIcon,
   ExternalLinkIcon,
   GitBranchIcon,
+  GlobeIcon,
   HistoryIcon,
   KeyRoundIcon,
   MessageCircleIcon,
@@ -44,6 +45,8 @@ import { useEnvironment, useEnvironmentHttpBaseUrl } from "../../state/environme
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
+import { BotGoogleAppsPanel } from "./BotGoogleAppsPanel";
+import { BotMobileBridgePanel } from "./BotMobileBridgePanel";
 import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
 import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { Badge } from "../ui/badge";
@@ -255,7 +258,7 @@ export default function BotIntegrations({
 }: {
   readonly environments: readonly OpenBotEnvironment[];
   readonly close: () => void;
-  readonly defaultTab?: "github" | "messaging";
+  readonly defaultTab?: "github" | "messaging" | "google-apps";
 }) {
   return (
     <Dialog
@@ -267,12 +270,12 @@ export default function BotIntegrations({
       <DialogPopup className="sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>
-            <T>Connectors & External Channels</T>
+            <T>Connectors &amp; External Channels</T>
           </DialogTitle>
           <DialogDescription>
             <T>
-              Connect GitHub for workflow triggers and actions, or link Telegram, Discord, Slack,
-              and WhatsApp bots.
+              Connect Google Apps (Gmail, Calendar, Drive), GitHub workflows, or Telegram, Discord,
+              Slack, and WhatsApp bots.
             </T>
           </DialogDescription>
         </DialogHeader>
@@ -300,7 +303,7 @@ export function BotIntegrationsPanel({
 }: {
   readonly environmentId: EnvironmentId;
   readonly label?: string | null;
-  readonly defaultTab?: "github" | "messaging";
+  readonly defaultTab?: "github" | "messaging" | "google-apps";
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -327,7 +330,7 @@ export function BotIntegrationsPanel({
   const runMessaging = useAtomCommand(serverEnvironment.openbotMessagingAction);
   const updateBot = useAtomCommand(serverEnvironment.updateOpenBotBot, { reportFailure: false });
 
-  const [tab, setTab] = useState<"github" | "messaging">(defaultTab);
+  const [tab, setTab] = useState<"github" | "messaging" | "google-apps">(defaultTab);
   const [ghToken, setGhToken] = useState("");
   const [ghWebhookSecret, setGhWebhookSecret] = useState("");
   const [ghClientId, setGhClientId] = useState("");
@@ -1080,6 +1083,14 @@ export function BotIntegrationsPanel({
             <GitBranchIcon className="size-3" aria-hidden />
             <T>GitHub</T>
           </Button>
+          <Button
+            size="xs"
+            variant={tab === "google-apps" ? "secondary" : "ghost"}
+            onClick={() => setTab("google-apps")}
+          >
+            <GlobeIcon className="size-3" aria-hidden />
+            <T>Google Apps</T>
+          </Button>
         </div>
         <div className="flex items-center gap-1.5">
           {!canManageMessaging && !canManageGitHub ? (
@@ -1094,7 +1105,12 @@ export function BotIntegrationsPanel({
         </div>
       </div>
 
-      {tab === "github" ? (
+      {tab === "google-apps" ? (
+        <div className="space-y-4">
+          <BotGoogleAppsPanel environmentId={environmentId} />
+          <BotMobileBridgePanel environmentId={environmentId} />
+        </div>
+      ) : tab === "github" ? (
         AsyncResult.isFailure(githubResult) ? (
           <WorkspaceQueryFailure cause={githubResult.cause} />
         ) : !AsyncResult.isSuccess(githubResult) ? (

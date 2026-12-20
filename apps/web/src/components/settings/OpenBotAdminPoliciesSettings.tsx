@@ -44,6 +44,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import {
+  OpenBotApprovalAutomationSection,
+  OpenBotRbacAndSafeModeSection,
+} from "./OpenBotRuntimeGovernanceSections";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 export type OpenBotNotificationDefault = "all" | "mentions" | "muted";
@@ -1700,6 +1704,11 @@ function ConnectedOpenBotAdminPoliciesSettings({
         onRefreshAuditLog={overrides.onRefreshAuditLog ?? handleRefreshAuditLog}
         onClearAuditLog={overrides.onClearAuditLog ?? handleClearAuditLog}
       />
+      <OpenBotApprovalAutomationSection
+        environmentId={environmentId}
+        bots={overrides.bots ?? bots}
+      />
+      <OpenBotRbacAndSafeModeSection environmentId={environmentId} bots={overrides.bots ?? bots} />
     </div>
   );
 }

@@ -117,6 +117,7 @@ import {
 } from "./botsSidebarStore";
 import { ChannelRow, type ListedChannel, SidebarChannels } from "./SidebarChannels";
 import { ExternalBridgeBadges } from "./ExternalBridgeBadges";
+import { OpenBotSafeModeBanner } from "./OpenBotSafeModeBanner";
 import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
 import { SidebarFolderDialog, type SidebarFolderDialogRequest } from "./SidebarFolderDialog";
 
@@ -920,6 +921,14 @@ export function BotsSidebar() {
     <>
       {environments.map(({ environmentId }) => (
         <SidebarPinSync key={environmentId} environmentId={environmentId} />
+      ))}
+      {environments.map((env) => (
+        <OpenBotSafeModeBanner
+          key={`safe-mode:${env.environmentId}`}
+          environmentId={env.environmentId}
+          label={environments.length > 1 ? env.label : null}
+          compact
+        />
       ))}
       <div className="flex flex-col gap-1.5 px-2 pt-2">
         <div className="isolate flex items-center gap-0.5">

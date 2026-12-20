@@ -155,6 +155,25 @@ describe("parseOpenBotMessageCards", () => {
       name: "prod-eu-1",
       step: "waiting",
     });
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "google-apps-stop",
+        stop: "limit",
+        app: "gmail",
+        message: "Monthly Gmail call cap reached.",
+        limitCredits: 50,
+        callsUsed: 500,
+        allowance: 500,
+      }),
+    ).toMatchObject({
+      kind: "google-apps-stop",
+      stop: "limit",
+      app: "gmail",
+      limitCredits: 50,
+      callsUsed: 500,
+      allowance: 500,
+    });
   });
 
   it("ignores malformed JSON blocks without stripping them", () => {
