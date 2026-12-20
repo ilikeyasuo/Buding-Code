@@ -333,10 +333,7 @@ const config: ExpoConfig = {
       },
       {
         action: "VIEW",
-        data: [
-          { scheme: "openbot", host: "agents" },
-          { scheme: "openbot", host: "marketplace" },
-        ],
+        data: [{ scheme: "openbot" }],
         category: ["BROWSABLE", "DEFAULT"],
       },
     ],

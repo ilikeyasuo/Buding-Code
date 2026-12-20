@@ -154,6 +154,8 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   const [frame, setFrame] = useState<RemoteDesktopFrame | null>(null);
   const [pollIntervalMs, setPollIntervalMs] = useState<0 | 1000 | 2500>(2500);
   const [pasteDraft, setPasteDraft] = useState("");
+  const [connectFormKey, setConnectFormKey] = useState(0);
+  const [pasteInputKey, setPasteInputKey] = useState(0);
   const [touchMode, setTouchMode] = useState<TouchMode>("trackpad");
   const [viewMode, setViewMode] = useState<ViewMode>("stream");
   const [streamFallbackReason, setStreamFallbackReason] = useState<string | null>(null);
@@ -286,6 +288,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     if (result && result._tag === "session") {
       setConnectCode("");
       setConnectPassword("");
+      setConnectFormKey((k) => k + 1);
       void openSessionViewer(result.session.sessionId);
     }
   };
@@ -355,6 +358,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     );
     if (result !== null) {
       setPasteDraft("");
+      setPasteInputKey((k) => k + 1);
       void captureSessionFrame(sessionId);
     }
   };
@@ -376,6 +380,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     );
     if (result !== null) {
       setPasteDraft("");
+      setPasteInputKey((k) => k + 1);
       void captureSessionFrame(sessionId);
     }
   };
@@ -777,12 +782,14 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                 {m(msg("Connect by remote code"))}
               </Text>
               <TextInput
+                key={`connect-code-${connectFormKey}`}
                 defaultValue={connectCode}
                 onTextChanged={(event) => setConnectCode(event.text)}
                 placeholder={m(msg("Remote code (e.g. 123-456-789)"))}
                 layout={{ minHeight: 34 }}
               />
               <TextInput
+                key={`connect-password-${connectFormKey}`}
                 defaultValue={connectPassword}
                 onTextChanged={(event) => setConnectPassword(event.text)}
                 placeholder={m(msg("Temporary or permanent password"))}
@@ -1012,6 +1019,19 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                       scrollEnabled={false}
                       nested
                       onMessage={handleStageMessage}
+                      onLoadEnd={() => {
+                        const post = stagePostRef.current;
+                        if (!post) return;
+                        post({ type: "config", mode: touchMode, zoom });
+                        if (frame) {
+                          post({
+                            type: "frame",
+                            uri: `data:${frame.mimeType};base64,${frame.dataBase64}`,
+                            width: frame.width,
+                            height: frame.height,
+                          });
+                        }
+                      }}
                       onAttach={(post) => {
                         stagePostRef.current = post;
                         post({ type: "config", mode: touchMode, zoom });
@@ -1105,6 +1125,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                   <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <View layout={{ flex: 1 }}>
                       <TextInput
+                        key={`paste-${pasteInputKey}`}
                         defaultValue={pasteDraft}
                         onTextChanged={(event) => setPasteDraft(event.text)}
                         placeholder={m(msg("Type or paste text to remote desktop"))}

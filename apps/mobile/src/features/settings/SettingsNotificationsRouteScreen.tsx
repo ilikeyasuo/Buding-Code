@@ -69,6 +69,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { resolveAgentAwarenessPlatformPresentation } from "./SettingsRouteScreen.logic";
 import {
   botNotificationFilterKey,
+  isBotMarkedOtherMember,
   setBotMarkedOtherMember,
   setOnlyMyAgents,
   useOpenBotNotificationFilter,
@@ -704,7 +705,7 @@ function EnvironmentMyAgentsRows({ environmentId }: { readonly environmentId: En
     <>
       {bots.map((bot) => {
         const key = botNotificationFilterKey(environmentId, bot.id);
-        const isOther = filter.otherAgentKeys.includes(key) || bot.hiddenAt != null;
+        const isOther = isBotMarkedOtherMember(environmentId, bot.id, bot.hiddenAt != null, filter);
         return (
           <SettingsSwitchRow
             key={key}

@@ -1,6 +1,7 @@
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
+import type { Action } from "expo-quick-actions";
 import { getMessages, msg } from "gt-react-native";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -157,4 +158,69 @@ export async function runOpenBotShortcutIntent(
       return { ok: true, message: m(msg("Starting OpenBot voice.")) };
     }
   }
+}
+
+export function parseOpenBotShortcutAction(action: Action): OpenBotShortcutIntent | null {
+  const params = action.params as Record<string, unknown> | undefined;
+  const rawAction = typeof params?.openbotAction === "string" ? params.openbotAction : null;
+  const rawEnv = typeof params?.environmentId === "string" ? params.environmentId.trim() : "";
+  if (rawAction && rawEnv) {
+    const environmentId = EnvironmentId.make(rawEnv);
+    const channelId = typeof params?.channelId === "string" ? params.channelId.trim() : "";
+    const botId = typeof params?.botId === "string" ? params.botId.trim() : "";
+    if (rawAction === "openChannel" && channelId) {
+      return { action: "openChannel", environmentId, channelId };
+    }
+    if (rawAction === "openBot" && botId) {
+      return { action: "openBot", environmentId, botId };
+    }
+    if (rawAction === "sendChannelMessage" && channelId && typeof params?.text === "string") {
+      return {
+        action: "sendChannelMessage",
+        environmentId,
+        channelId,
+        text: params.text,
+        recipientAgentId:
+          typeof params.recipientAgentId === "string" ? params.recipientAgentId : null,
+      };
+    }
+    if (rawAction === "startVoice" && (channelId || botId)) {
+      return {
+        action: "startVoice",
+        environmentId,
+        ...(channelId ? { channelId } : {}),
+        ...(botId ? { botId } : {}),
+      };
+    }
+  }
+
+  const href = typeof params?.href === "string" ? params.href : null;
+  if (!href) return null;
+  const match = /^\/settings\/bots\/(channel|bot)\/([^/?#]+)\/([^/?#]+)(\?.*)?$/.exec(href);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  try {
+    const environmentId = EnvironmentId.make(decodeURIComponent(match[2]));
+    const targetId = decodeURIComponent(match[3]);
+    const query = match[4] ? new URLSearchParams(match[4].slice(1)) : null;
+    if (query?.get("voice") === "1") {
+      return match[1] === "channel"
+        ? { action: "startVoice", environmentId, channelId: targetId }
+        : { action: "startVoice", environmentId, botId: targetId };
+    }
+    return match[1] === "channel"
+      ? { action: "openChannel", environmentId, channelId: targetId }
+      : { action: "openBot", environmentId, botId: targetId };
+  } catch {
+    return null;
+  }
+}
+
+export function handleOpenBotShortcutAction(
+  action: Action,
+  navigate: (href: string) => void,
+): boolean {
+  const intent = parseOpenBotShortcutAction(action);
+  if (intent === null) return false;
+  void runOpenBotShortcutIntent(intent, navigate);
+  return true;
 }

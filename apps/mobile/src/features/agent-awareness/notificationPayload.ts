@@ -280,6 +280,29 @@ export function extractAgentNotificationDeepLink(response: unknown): string | nu
   return null;
 }
 
+export function extractAgentNotificationOpenBotAgent(
+  response: unknown,
+): { readonly environmentId: string; readonly botId: string } | null {
+  const data = dataFromNotificationResponse(response);
+  const environmentId = nonEmptyString(data?.environmentId);
+  const botId = nonEmptyString(data?.botId) ?? nonEmptyString(data?.agentId);
+  if (environmentId && botId) {
+    return { environmentId, botId };
+  }
+  const deepLink = extractAgentNotificationDeepLink(response);
+  if (!deepLink) return null;
+  const match = /^\/settings\/bots\/bot\/([^/]+)\/([^/?#]+)$/.exec(deepLink);
+  if (!match?.[1] || !match[2]) return null;
+  try {
+    return {
+      environmentId: decodeURIComponent(match[1]),
+      botId: decodeURIComponent(match[2]),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;

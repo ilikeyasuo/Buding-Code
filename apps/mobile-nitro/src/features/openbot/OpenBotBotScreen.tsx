@@ -28,6 +28,7 @@ import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-statu
 import {
   OPENBOT_BACKUP_MODEL_LIMIT,
   OPENBOT_BOT_NAME_MAX_LENGTH,
+  MessageId,
   type EnvironmentId,
   type ModelSelection,
   type OpenBotBackupModels,
@@ -51,11 +52,23 @@ import { useEffect, useState } from "react";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import {
+  rtlRowDirection,
+  rtlTextAlign,
+  useLayoutDirection,
+  useMessages,
+} from "../../i18n/messages.ts";
+import { openNewChatWithDraft } from "../../navigation/rootNavigation.ts";
+import { randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes, SettingsRoutes } from "../../routes.ts";
+import { beginNewChat, updateNewChat } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope, serverEnvironment } from "../../state/server.ts";
-import { environmentThreadShells } from "../../state/threads.ts";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  sendMessage,
+} from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
@@ -63,8 +76,10 @@ import { useTheme } from "../../ui/theme.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { confirmAlert } from "../../ui/uikit.ts";
+import { pendingOpenBotVoiceLaunchAtom } from "../intents/intentsRuntime.ts";
 import { openModelPickerForDraft } from "../modelPicker/ModelPicker.tsx";
 import { ActionRow, SettingsPage, ToggleRow } from "../settings/controls.tsx";
+import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConversation.tsx";
 import { BotPictureSection } from "./OpenBotPictureEditors.tsx";
 import { formatEssentialBudget, reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -100,10 +115,59 @@ function BotEditorForm({
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const direction = useLayoutDirection();
+  const rowDirection = rtlRowDirection(direction);
+  const textAlign = rtlTextAlign(direction);
   const navigation = useNavigation<Navigation>();
   const directThreads = openBotDirectThreads(
     useAtomValue(environmentThreadShells.quietThreadShellsAtom),
   );
+  const latestBotThread = bot ? (directThreads(environmentId, bot)[0] ?? null) : null;
+  const botVoice = useVoiceConversation(
+    environmentId,
+    `${environmentId}:openbot-bot:${bot?.id ?? "new"}:`,
+    async (text) => {
+      if (!bot || !latestBotThread) return null;
+      const messageId = MessageId.make(randomUUID());
+      const res = await sendMessage({
+        environmentId,
+        threadId: latestBotThread.id,
+        messageId,
+        text,
+        modelSelection: bot.modelSelection,
+      });
+      return res?._tag == "Success"
+        ? {
+            messageId,
+            thread: environmentThreadDetails.threadAtom({
+              environmentId,
+              threadId: latestBotThread.id,
+            }),
+          }
+        : null;
+    },
+    latestBotThread?.id,
+  );
+  const pendingVoiceLaunch = useAtomValue(pendingOpenBotVoiceLaunchAtom);
+  useEffect(() => {
+    if (
+      !bot ||
+      !pendingVoiceLaunch ||
+      pendingVoiceLaunch.environmentId !== environmentId ||
+      pendingVoiceLaunch.botId !== bot.id ||
+      Date.now() - pendingVoiceLaunch.requestedAt > 15_000
+    ) {
+      return;
+    }
+    appAtomRegistry.set(pendingOpenBotVoiceLaunchAtom, null);
+    if (latestBotThread && botVoice.available && !botVoice.open) {
+      void botVoice.start();
+    } else if (!latestBotThread && bot.projectId) {
+      beginNewChat();
+      updateNewChat({ environmentId, projectId: bot.projectId });
+      openNewChatWithDraft();
+    }
+  }, [pendingVoiceLaunch, environmentId, bot, latestBotThread, botVoice]);
 
   const poolSettings = useAtomValue(
     serverEnvironment.settingsValueAtom(environmentId),
@@ -351,6 +415,7 @@ function BotEditorForm({
 
   return (
     <SettingsPage>
+      {bot && botVoice.open ? <VoiceConversationBar {...botVoice} /> : null}
       <BotMarketplace
         environmentId={environmentId}
         botId={bot?.id ?? null}
@@ -458,7 +523,7 @@ function BotEditorForm({
             return (
               <View
                 layout={{
-                  flexDirection: "row",
+                  flexDirection: rowDirection,
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 10,
@@ -469,10 +534,10 @@ function BotEditorForm({
                 }}
               >
                 <View layout={{ flex: 1, gap: 2 }}>
-                  <Text fontSize={15} color={theme.foreground}>
+                  <Text fontSize={15} color={theme.foreground} textAlign={textAlign}>
                     {m(msg("Bot browser session"))}
                   </Text>
-                  <Text fontSize={12} color={theme.secondary}>
+                  <Text fontSize={12} color={theme.secondary} textAlign={textAlign}>
                     {latestThread
                       ? m(msg("Watch and control this bot's live browser tabs."))
                       : m(msg("Start a chat with this bot to open its live browser."))}

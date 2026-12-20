@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { openBotMarketLink, openBotPluginLink } from "@t3tools/shared/openbotLinks";
 
 import { parseAppLink } from "./appLinks.ts";
-import { notificationLinkFromBody } from "./notificationLinks.ts";
+import { notificationLinkFromBody, notificationOpenBotAgentFromBody } from "./notificationLinks.ts";
 
 describe("parseAppLink", () => {
   it("opens native marketplace and web listing links on the bot settings page", () => {
@@ -316,6 +316,14 @@ describe("notificationLinkFromBody", () => {
       environmentId: "env-1",
       section: "tasks",
       focusTaskId: "t-9",
+    });
+    expect(notificationOpenBotAgentFromBody('{"environmentId":"env-1","botId":"bot-5"}')).toEqual({
+      environmentId: "env-1",
+      botId: "bot-5",
+    });
+    expect(notificationOpenBotAgentFromBody('{"deepLink":"openbot://bots/env-1/bot-9"}')).toEqual({
+      environmentId: "env-1",
+      botId: "bot-9",
     });
   });
 });

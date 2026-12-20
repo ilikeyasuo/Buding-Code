@@ -24,6 +24,13 @@ function loadConfig(): OpenBotAppLockConfig {
     return {
       enabled: parsed.enabled === true && typeof parsed.pinHash === "string",
       pinHash: typeof parsed.pinHash === "string" ? parsed.pinHash : null,
+      pinLength:
+        typeof parsed.pinLength === "number" &&
+        Number.isInteger(parsed.pinLength) &&
+        parsed.pinLength >= 4 &&
+        parsed.pinLength <= 6
+          ? parsed.pinLength
+          : null,
       biometricEnabled: parsed.biometricEnabled !== false,
       protectVault: parsed.protectVault !== false,
       protectRemoteDesktop: parsed.protectRemoteDesktop !== false,

@@ -185,27 +185,18 @@ export async function deliverShareToOpenBotTarget(
     return true;
   }
 
-  if (target.projectId !== null) {
-    beginNewChat();
-    updateNewChat({
-      environmentId: target.environmentId,
-      projectId: target.projectId,
-    });
-    const draft = appAtomRegistry.get(newChatDraftAtom);
-    openNewChatWithDraft();
-    if (draft !== null) {
-      await applyShareToThread(share, {
-        environmentId: target.environmentId,
-        threadId: draft.threadId,
-      });
-    }
-    return true;
-  }
-
-  openAppLink({
-    kind: "openbot-bot",
+  beginNewChat();
+  updateNewChat({
     environmentId: target.environmentId,
-    botId: target.botId,
+    ...(target.projectId !== null ? { projectId: target.projectId } : undefined),
   });
+  const draft = appAtomRegistry.get(newChatDraftAtom);
+  openNewChatWithDraft();
+  if (draft !== null) {
+    await applyShareToThread(share, {
+      environmentId: target.environmentId,
+      threadId: draft.threadId,
+    });
+  }
   return true;
 }

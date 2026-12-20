@@ -376,6 +376,38 @@ const promptLinkNav = {
   },
 };
 
+function resolveOpenBotEnvironmentId(preferred?: string): EnvironmentId | null {
+  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+  if (preferred && preferred !== "default") {
+    for (const entry of presentations.values()) {
+      if (entry.entry.target.environmentId === preferred) {
+        return entry.entry.target.environmentId;
+      }
+    }
+    return EnvironmentId.make(preferred);
+  }
+  const ordered = [
+    ...appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.keys(),
+  ].flatMap((environmentId) => {
+    const presentation = presentations.get(environmentId);
+    return presentation !== undefined ? [presentation] : [];
+  });
+  const openbotCapable = ordered.find(
+    (entry) =>
+      entry.connection.phase === "connected" &&
+      entry.serverConfig?.environment.capabilities.openbotBots === true,
+  );
+  const connected = ordered.find(
+    (entry) => entry.connection.phase === "connected" && entry.serverConfig !== null,
+  );
+  return (
+    openbotCapable?.entry.target.environmentId ??
+    connected?.entry.target.environmentId ??
+    ordered[0]?.entry.target.environmentId ??
+    null
+  );
+}
+
 function resolveScheduledTaskEnvironmentId(preferred?: string): EnvironmentId | null {
   const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
   if (preferred) {
@@ -623,7 +655,7 @@ export function openAppLink(link: AppLink): void {
     }
     case "openbot-section": {
       const targetTab: keyof TabRoutes = hasTab("BotsTab") ? "BotsTab" : "SettingsTab";
-      const resolvedEnv = resolveScheduledTaskEnvironmentId(link.environmentId);
+      const resolvedEnv = resolveOpenBotEnvironmentId(link.environmentId);
       if (resolvedEnv === null) {
         if (hasTab("BotsTab")) {
           container.navigate("Tabs", { screen: "BotsTab" });
@@ -651,7 +683,8 @@ export function openAppLink(link: AppLink): void {
           route.name === "OpenBotSection" &&
           routeParams(route).environmentId === resolvedEnv &&
           routeParams(route).section === link.section &&
-          routeParams(route).focusTaskId === link.focusTaskId,
+          routeParams(route).focusTaskId === link.focusTaskId &&
+          routeParams(route).openbot === link.openbot,
       );
       return;
     }

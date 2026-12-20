@@ -3,7 +3,12 @@ import { msg } from "gt-i18n";
 import { useState, type ReactNode } from "react";
 import { type RefreshControl, Text, TextInput, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import {
+  rtlRowDirection,
+  rtlTextAlign,
+  useLayoutDirection,
+  useMessages,
+} from "../../i18n/messages.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -45,10 +50,12 @@ export function SettingsPage(props: {
 
 export function Note(props: { readonly children: string; readonly tone?: "danger" }) {
   const theme = useTheme();
+  const textAlign = rtlTextAlign(useLayoutDirection());
   return (
     <Text
       fontSize={14}
       color={props.tone === "danger" ? theme.danger : theme.secondary}
+      textAlign={textAlign}
       numberOfLines={0}
       layout={{ paddingLeft: 4, paddingRight: 4 }}
     >
@@ -64,10 +71,12 @@ function RowBody(props: {
   readonly trailing?: ReactNode;
 }) {
   const theme = useTheme();
+  const direction = useLayoutDirection();
+  const textAlign = rtlTextAlign(direction);
   return (
     <View
       layout={{
-        flexDirection: "row",
+        flexDirection: rtlRowDirection(direction),
         alignItems: "center",
         gap: 14,
         minHeight: 48,
@@ -81,12 +90,13 @@ function RowBody(props: {
         <Text
           fontSize={17}
           color={props.disabled === true ? theme.tertiary : theme.foreground}
+          textAlign={textAlign}
           numberOfLines={0}
         >
           {props.title}
         </Text>
         {props.description === undefined ? null : (
-          <Text fontSize={14} color={theme.muted} numberOfLines={0}>
+          <Text fontSize={14} color={theme.muted} textAlign={textAlign} numberOfLines={0}>
             {props.description}
           </Text>
         )}
@@ -218,6 +228,8 @@ export function ConfirmRow(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
+  const direction = useLayoutDirection();
+  const textAlign = rtlTextAlign(direction);
   const [armed, setArmed] = useState(false);
   const iconTint =
     props.disabled === true ? theme.tertiary : props.destructive ? theme.danger : theme.icon;
@@ -226,7 +238,7 @@ export function ConfirmRow(props: {
   const content = (
     <View
       layout={{
-        flexDirection: "row",
+        flexDirection: rtlRowDirection(direction),
         alignItems: "center",
         gap: 14,
         minHeight: 48,
@@ -235,7 +247,13 @@ export function ConfirmRow(props: {
       }}
     >
       <Icon name={props.icon} size={22} color={iconTint} />
-      <Text fontSize={17} color={textTint} numberOfLines={0} layout={{ flex: 1 }}>
+      <Text
+        fontSize={17}
+        color={textTint}
+        textAlign={textAlign}
+        numberOfLines={0}
+        layout={{ flex: 1 }}
+      >
         {armed ? props.confirmTitle : props.title}
       </Text>
       {armed ? (
@@ -279,11 +297,13 @@ export function ActionRow(props: {
   readonly onPress: () => void;
 }) {
   const theme = useTheme();
+  const direction = useLayoutDirection();
+  const textAlign = rtlTextAlign(direction);
   const inert = props.disabled === true || props.busy === true;
   const content = (
     <View
       layout={{
-        flexDirection: "row",
+        flexDirection: rtlRowDirection(direction),
         alignItems: "center",
         gap: 14,
         minHeight: 48,
@@ -295,6 +315,7 @@ export function ActionRow(props: {
       <Text
         fontSize={17}
         color={inert ? theme.tertiary : theme.foreground}
+        textAlign={textAlign}
         numberOfLines={0}
         layout={{ flex: 1 }}
       >
@@ -332,13 +353,14 @@ export function TextBlock(props: {
   readonly tone?: "danger";
 }) {
   const theme = useTheme();
+  const textAlign = rtlTextAlign(useLayoutDirection());
   const lines = props.lines.filter(
     (line): line is string => typeof line === "string" && line !== "",
   );
   return (
     <View layout={{ gap: 4, paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
       {props.title === undefined ? null : (
-        <Text fontSize={17} color={theme.foreground} numberOfLines={0}>
+        <Text fontSize={17} color={theme.foreground} textAlign={textAlign} numberOfLines={0}>
           {props.title}
         </Text>
       )}
@@ -346,6 +368,7 @@ export function TextBlock(props: {
         <Text
           fontSize={14}
           color={props.tone === "danger" ? theme.danger : theme.secondary}
+          textAlign={textAlign}
           numberOfLines={0}
           lineHeight={19}
         >

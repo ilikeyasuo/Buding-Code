@@ -7,7 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -72,6 +72,24 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
       }
     }
   };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches active Meet calls when panel mounts or environment changes
+  useEffect(() => {
+    let active = true;
+    void runAction({ environmentId, input: { _tag: "listCalls", includeEnded: false } }).then(
+      (res) => {
+        if (!active) return;
+        if (res._tag === "Success" && res.value._tag === "calls") {
+          setCalls(res.value.calls);
+          setModelSettings(res.value.modelSettings);
+          setLoadedOnce(true);
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [environmentId, runAction]);
 
   const handleJoin = async () => {
     if (!effectiveAgentId || !codeOrUrl.trim()) return;

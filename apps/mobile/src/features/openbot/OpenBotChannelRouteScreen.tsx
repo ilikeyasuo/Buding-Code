@@ -36,7 +36,6 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react-native";
 import {
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -739,7 +738,7 @@ function ChannelView(props: {
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
   const waitText = useWaitText(channel.id, bots);
   const activeWaits = channel.archived ? [] : (page.waits ?? []);
-  const { waits, notes, waitsKey } = useMemo(() => {
+  const { waits, notes, waitsKey } = (() => {
     if (activeWaits.length === 0) {
       return { waits: EMPTY_WAITS, notes: EMPTY_NOTES, waitsKey: "" };
     }
@@ -778,7 +777,7 @@ function ChannelView(props: {
       notes: notesSet.size > 0 ? notesSet : EMPTY_NOTES,
       waitsKey: keyParts.join("|"),
     };
-  }, [activeWaits, rows, page.tasks, members, waitText, onTask]);
+  })();
 
   const decisionRoutes = useMemo(() => {
     if (!page.decisionRoutes) return undefined;
@@ -810,40 +809,25 @@ function ChannelView(props: {
     void loadOlder();
   });
 
-  const timelineActions = useMemo<ChannelTimelineActions>(
-    () => ({
-      onReply: setReplyTo,
-      onCite: stableOnCite,
-      onDelete: stableOnDelete,
-      onTogglePin: togglePin,
-      pinnedIds: pinnedIdSet,
-      onPressPreview: setPreviewFile,
-      onJumpToMessage: stableOnJumpToMessage,
-    }),
-    [stableOnCite, stableOnDelete, togglePin, pinnedIdSet, stableOnJumpToMessage],
-  );
-  const timelineContext = useMemo<ChannelTimelineContextValue>(
-    () => ({
-      environmentId,
-      canAdmin,
-      bots,
-      archived: channel.archived,
-      actions: timelineActions,
-      markdownTextStyle: markdownStyles.nativeTextStyle,
-      formatTime,
-      onOpenLink: stableOnOpenLink,
-    }),
-    [
-      environmentId,
-      canAdmin,
-      bots,
-      channel.archived,
-      timelineActions,
-      markdownStyles.nativeTextStyle,
-      formatTime,
-      stableOnOpenLink,
-    ],
-  );
+  const timelineActions: ChannelTimelineActions = {
+    onReply: setReplyTo,
+    onCite: stableOnCite,
+    onDelete: stableOnDelete,
+    onTogglePin: togglePin,
+    pinnedIds: pinnedIdSet,
+    onPressPreview: setPreviewFile,
+    onJumpToMessage: stableOnJumpToMessage,
+  };
+  const timelineContext: ChannelTimelineContextValue = {
+    environmentId,
+    canAdmin,
+    bots,
+    archived: channel.archived,
+    actions: timelineActions,
+    markdownTextStyle: markdownStyles.nativeTextStyle,
+    formatTime,
+    onOpenLink: stableOnOpenLink,
+  };
 
   const listExtraData = `${highlightedMessageId ?? ""}|${unreadFromId ?? ""}|${waitsKey}|${decisionRoutesKey}`;
   const listContentContainerStyle = useMemo(
@@ -877,36 +861,30 @@ function ChannelView(props: {
       ) : null,
     [olderCursor, olderCount, loadingOlder, gt, handleLoadOlderPress],
   );
-  const listEmpty = useMemo(
-    () => (
-      <View className="items-center gap-2 py-16">
-        <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} size={56} />
-        <Text className="font-t3-semibold text-base text-foreground">{channel.name}</Text>
-        {channel.title ? (
-          <Text className="text-center text-sm text-foreground-muted">{channel.title}</Text>
-        ) : null}
-        {channel.instructions ? (
-          <Text className="text-center text-sm text-foreground-muted">{channel.instructions}</Text>
-        ) : null}
-      </View>
-    ),
-    [environmentId, channel, bots],
+  const listEmpty = (
+    <View className="items-center gap-2 py-16">
+      <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} size={56} />
+      <Text className="font-t3-semibold text-base text-foreground">{channel.name}</Text>
+      {channel.title ? (
+        <Text className="text-center text-sm text-foreground-muted">{channel.title}</Text>
+      ) : null}
+      {channel.instructions ? (
+        <Text className="text-center text-sm text-foreground-muted">{channel.instructions}</Text>
+      ) : null}
+    </View>
   );
-  const renderRow = useCallback(
-    ({ item }: LegendListRenderItemProps<DisplayChannelRow>) => (
-      <ChannelTimelineRow
-        row={item}
-        showUnread={item.kind !== "day" && item.key === unreadFromId}
-        highlighted={item.key === highlightedMessageId}
-        decisionRoute={
-          item.kind === "message"
-            ? (item.entry.decisionRoute ?? decisionRoutes?.[item.entry.id])
-            : undefined
-        }
-        waitNodes={waits.get(item.key)}
-      />
-    ),
-    [unreadFromId, highlightedMessageId, decisionRoutes, waits],
+  const renderRow = ({ item }: LegendListRenderItemProps<DisplayChannelRow>) => (
+    <ChannelTimelineRow
+      row={item}
+      showUnread={item.kind !== "day" && item.key === unreadFromId}
+      highlighted={item.key === highlightedMessageId}
+      decisionRoute={
+        item.kind === "message"
+          ? (item.entry.decisionRoute ?? decisionRoutes?.[item.entry.id])
+          : undefined
+      }
+      waitNodes={waits.get(item.key)}
+    />
   );
 
   return (

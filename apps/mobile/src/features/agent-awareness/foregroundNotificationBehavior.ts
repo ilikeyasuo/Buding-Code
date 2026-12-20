@@ -1,6 +1,10 @@
 import type { Notification, NotificationBehavior } from "expo-notifications";
 
-import { extractAgentNotificationDeepLink } from "./notificationPayload";
+import { shouldNotifyForOpenBotAgent } from "../openbot/openbotNotificationFilter";
+import {
+  extractAgentNotificationDeepLink,
+  extractAgentNotificationOpenBotAgent,
+} from "./notificationPayload";
 
 const SHOW: NotificationBehavior = {
   shouldShowBanner: true,
@@ -22,6 +26,10 @@ export function foregroundNotificationBehavior(
 ): NotificationBehavior {
   const target = extractAgentNotificationDeepLink({ notification });
   if (target !== null && target === deepLinkOnScreen) {
+    return SUPPRESS;
+  }
+  const agent = extractAgentNotificationOpenBotAgent({ notification });
+  if (agent !== null && !shouldNotifyForOpenBotAgent(agent.environmentId, agent.botId)) {
     return SUPPRESS;
   }
   return SHOW;

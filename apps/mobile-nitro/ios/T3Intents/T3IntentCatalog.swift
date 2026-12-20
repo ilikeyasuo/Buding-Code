@@ -24,6 +24,21 @@ nonisolated struct T3IntentCatalog: Codable, Sendable {
     var environmentLabel: String
   }
 
+  struct OpenBotBot: Codable, Sendable {
+    var environmentId: String
+    var botId: String
+    var name: String
+    var environmentLabel: String
+  }
+
+  struct OpenBotChannel: Codable, Sendable {
+    var environmentId: String
+    var channelId: String
+    var name: String
+    var title: String
+    var environmentLabel: String
+  }
+
   /// Agent status across environments, computed by the app from its thread list.
   struct Agents: Codable, Sendable {
     var needYou: [String] = []
@@ -36,6 +51,27 @@ nonisolated struct T3IntentCatalog: Codable, Sendable {
   var threads: [Thread] = []
   var projects: [Project] = []
   var scheduledTasks: [ScheduledTask] = []
+  var openbotBots: [OpenBotBot] = []
+  var openbotChannels: [OpenBotChannel] = []
+
+  private enum CodingKeys: String, CodingKey {
+    case updatedAt, agents, threads, projects, scheduledTasks, openbotBots, openbotChannels
+  }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+    agents = try container.decodeIfPresent(Agents.self, forKey: .agents) ?? Agents()
+    threads = try container.decodeIfPresent([Thread].self, forKey: .threads) ?? []
+    projects = try container.decodeIfPresent([Project].self, forKey: .projects) ?? []
+    scheduledTasks =
+      try container.decodeIfPresent([ScheduledTask].self, forKey: .scheduledTasks) ?? []
+    openbotBots = try container.decodeIfPresent([OpenBotBot].self, forKey: .openbotBots) ?? []
+    openbotChannels =
+      try container.decodeIfPresent([OpenBotChannel].self, forKey: .openbotChannels) ?? []
+  }
 
   static let appGroup = "group.com.t3tools.nitrotrial"
   static let storageKey = "t3.intents.catalog"

@@ -8,7 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { ScrollView, Text, TextInput, View } from "nitro-ui-renderer";
+import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 import { useEffect, useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -379,8 +379,8 @@ export function BotSpreadsheet({
             </View>
           ) : null}
 
-          <ScrollView layout={{ maxHeight: 340 }}>
-            <View layout={{ gap: 4 }}>
+          <ScrollView layout={{ flex: undefined, maxHeight: 340 }}>
+            <ScrollViewContent layout={{ gap: 4 }}>
               <View layout={{ flexDirection: "row", gap: 4 }}>
                 <View layout={{ width: 42, padding: 4 }}>
                   <Text color={theme.secondary} fontSize={11} fontWeight="semibold">
@@ -456,7 +456,7 @@ export function BotSpreadsheet({
                     ) : null}
                   </View>
                 ))}
-            </View>
+            </ScrollViewContent>
           </ScrollView>
         </View>
       ) : null}

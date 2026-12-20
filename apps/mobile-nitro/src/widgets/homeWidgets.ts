@@ -14,7 +14,7 @@ import * as Schema from "effect/Schema";
 
 import { msg } from "gt-i18n";
 
-import type { MessageResolver } from "../i18n/messages.ts";
+import { m, type MessageResolver } from "../i18n/messages.ts";
 
 /** What the native Home Screen widget reads; see ios/ReactNitroWidgets/HomeWidget.swift. */
 export const HomeWidgetEntry = Schema.Struct({
@@ -136,6 +136,7 @@ export function openbotTargetsWidgetEntries(
   label: string,
   channels: ReadonlyArray<OpenBotChannelSummary>,
   bots: ReadonlyArray<OpenBotBot>,
+  resolve: MessageResolver = m,
 ): ReadonlyArray<HomeWidgetEntry> {
   const activeChannels = channels.filter((channel) => !channel.archived);
   const visibleBots = bots.filter((bot) => bot.hiddenAt == null);
@@ -144,8 +145,8 @@ export function openbotTargetsWidgetEntries(
   for (const channel of activeChannels.slice(0, 6)) {
     const preview = channel.lastMessage?.text.trim() ?? "";
     const statusParts = [
-      channel.activeTasks > 0 ? `${channel.activeTasks} active` : null,
-      channel.unreadCount > 0 ? `${channel.unreadCount} unread` : null,
+      channel.activeTasks > 0 ? resolve(msg`${{ count: channel.activeTasks }} active`) : null,
+      channel.unreadCount > 0 ? resolve(msg`${{ count: channel.unreadCount }} unread`) : null,
     ].filter(Boolean);
     entries.push({
       key: homeWidgetKey(environmentId, `openbot-channel:${channel.id}`),
@@ -226,6 +227,7 @@ export function mergeHomeWidgetCache(
   cache: HomeWidgetCache,
   catalog: ReadonlySet<EnvironmentId>,
   environments: ReadonlyArray<EnvironmentHomeWidgets>,
+  resolve: MessageResolver = m,
 ): HomeWidgetCache {
   const next: Record<string, ReadonlyArray<HomeWidgetEntry>> = {};
   for (const [environmentId, entries] of Object.entries(cache)) {
@@ -254,6 +256,7 @@ export function mergeHomeWidgetCache(
       label,
       openbotChannels ?? [],
       openbotBots ?? [],
+      resolve,
     );
     next[environmentId] = [...baseEntries, ...customEntries, ...targetEntries];
   }

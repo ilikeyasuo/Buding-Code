@@ -148,11 +148,20 @@ export function recordAppShortcutNavigationState(state: NavigationState): void {
 }
 
 let openbotTargetsReader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null = null;
+let openbotShortcutActionHandler:
+  | ((action: QuickActions.Action, navigate: (href: string) => void) => boolean)
+  | null = null;
 
 export function registerOpenBotShortcutTargetsReader(
   reader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null,
 ): void {
   openbotTargetsReader = reader;
+}
+
+export function registerOpenBotShortcutActionHandler(
+  handler: ((action: QuickActions.Action, navigate: (href: string) => void) => boolean) | null,
+): void {
+  openbotShortcutActionHandler = handler;
 }
 
 /**
@@ -163,24 +172,40 @@ export function registerOpenBotShortcutTargetsReader(
 export function installAppShortcuts(navigate: (href: string) => void): () => void {
   let disposed = false;
   let initialNavigationSuperseded = false;
-  const initialHref = QuickActions.initial ? shortcutHref(QuickActions.initial) : null;
-  if (initialHref !== null) {
+  const dispatchAction = (action: QuickActions.Action): boolean => {
+    if (openbotShortcutActionHandler?.(action, navigate)) return true;
+    const href = shortcutHref(action);
+    if (href === null) return false;
+    navigate(href);
+    return true;
+  };
+  const initialAction = QuickActions.initial;
+  const hasInitialAction =
+    initialAction != null &&
+    (shortcutHref(initialAction) !== null ||
+      (typeof initialAction.params?.openbotAction === "string" &&
+        openbotShortcutActionHandler !== null));
+  if (initialAction != null && hasInitialAction) {
     // Wait for root navigation readiness so Android's ReactContext has an attached currentActivity.
     whenRootNavigationReady(() => {
       if (disposed) return;
       void consumeAndroidLaunchIntent("shortcut")
         .then((shouldNavigate) => {
           if (!disposed && !initialNavigationSuperseded && shouldNavigate) {
-            navigate(initialHref);
+            dispatchAction(initialAction);
           }
         })
         .catch((error: unknown) => {
           console.warn("[app-shortcuts] failed to consume launch shortcut intent", error);
-          if (!disposed && !initialNavigationSuperseded) navigate(initialHref);
+          if (!disposed && !initialNavigationSuperseded) dispatchAction(initialAction);
         });
     });
   }
   const subscription = QuickActions.addListener((action) => {
+    if (openbotShortcutActionHandler?.(action, navigate)) {
+      initialNavigationSuperseded = true;
+      return;
+    }
     const href = shortcutHref(action);
     if (href !== null) {
       initialNavigationSuperseded = true;

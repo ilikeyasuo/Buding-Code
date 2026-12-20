@@ -14,7 +14,14 @@ import { Platform } from "nitro-ui-core";
 import { loadDeviceId, loadOrCreateDeviceId } from "../../connection/backgroundActivity.ts";
 import { connectionAtomRuntime } from "../../connection/runtime.ts";
 import { m } from "../../i18n/messages.ts";
-import { notificationLinkFromBody } from "../../navigation/notificationLinks.ts";
+import {
+  notificationLinkFromBody,
+  notificationOpenBotAgentFromBody,
+} from "../../navigation/notificationLinks.ts";
+import {
+  openbotNotificationFilterAtom,
+  shouldNotifyForOpenBotAgent,
+} from "../openbot/openbotNotificationFilter.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { t3Platform } from "../../platform/native.ts";
@@ -579,6 +586,17 @@ export async function readNotificationPermission(): Promise<NotificationPermissi
 
 /** Parses and routes an incoming push notification payload (thread or OpenBot channel/bot/section). */
 export function handleIncomingNotificationPayload(body: string): boolean {
+  const agent = notificationOpenBotAgentFromBody(body);
+  if (
+    agent !== null &&
+    !shouldNotifyForOpenBotAgent(
+      appAtomRegistry.get(openbotNotificationFilterAtom),
+      agent.environmentId,
+      agent.botId,
+    )
+  ) {
+    return false;
+  }
   const link = notificationLinkFromBody(body);
   if (link === null) return false;
   openAppLink(link);

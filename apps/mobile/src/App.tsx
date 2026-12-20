@@ -45,11 +45,15 @@ import {
 } from "./features/agent-awareness/notificationNavigation";
 import {
   installAppShortcuts,
+  registerOpenBotShortcutActionHandler,
   registerOpenBotShortcutTargetsReader,
   republishAppShortcuts,
   recordAppShortcutNavigationState,
 } from "./features/shortcuts/appShortcutsRuntime";
-import { readOpenBotShortcutTargets } from "./features/shortcuts/openbotShortcutsRuntime";
+import {
+  handleOpenBotShortcutAction,
+  readOpenBotShortcutTargets,
+} from "./features/shortcuts/openbotShortcutsRuntime";
 import {
   AppearancePreferencesProvider,
   installAppearanceRuntime,
@@ -301,7 +305,11 @@ const appServiceDisposers = [
   installAgentNotificationNavigation(linkToAppPath),
   (() => {
     registerOpenBotShortcutTargetsReader(readOpenBotShortcutTargets);
-    return () => registerOpenBotShortcutTargetsReader(null);
+    registerOpenBotShortcutActionHandler(handleOpenBotShortcutAction);
+    return () => {
+      registerOpenBotShortcutTargetsReader(null);
+      registerOpenBotShortcutActionHandler(null);
+    };
   })(),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
