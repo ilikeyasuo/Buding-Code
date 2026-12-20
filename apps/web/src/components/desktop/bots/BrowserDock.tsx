@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
 import {
+  AppWindowIcon,
   ArrowRightIcon,
   ArrowUpIcon,
   CheckIcon,
@@ -42,6 +43,7 @@ import {
   LinkIcon,
   MailIcon,
   MessageSquareIcon,
+  PictureInPicture2Icon,
   PlusIcon,
   ShieldAlertIcon,
   SquareIcon,
@@ -72,6 +74,10 @@ import {
 import { observeResize } from "../../../lib/observeResize";
 import { OwnerWindowContext } from "../../../lib/ownerWindow";
 import { cn, newMessageId, newThreadId, randomUUID } from "../../../lib/utils";
+import {
+  useOpenBotBrowserWindowState,
+  type OpenBotBrowserWindowEvent,
+} from "../../../openbotDesktopBridge";
 import { usePreviewMiniPlayerStore } from "../../../previewMiniPlayerStore";
 import {
   readThreadPreviewState,
@@ -1421,6 +1427,44 @@ export function BrowserDock({
     revealTargetThread(result.value.tabId);
   };
 
+  const browserWindowDescriptor = () => ({
+    tabId: context.tabId,
+    botId: targetBot?.id ?? null,
+    botName: targetBot?.name ?? null,
+    url: context.url,
+    title: context.title,
+    controller: context.controller,
+    takeoverActive: context.takeover != null,
+  });
+
+  const handleTogglePip = async () => {
+    if (desktopBrowserWindow.supported) {
+      if (pipActive) {
+        await desktopBrowserWindow.dockPip();
+      } else {
+        await desktopBrowserWindow.openPip(browserWindowDescriptor());
+      }
+      return;
+    }
+    if (context.tabId && context.threadRef && previewBridge) {
+      const runtimeTabId = previewRuntimeTabId(
+        context.threadRef,
+        context.serverEpoch,
+        context.tabId,
+      );
+      void previewBridge.pictureInPicture.open(runtimeTabId);
+    }
+  };
+
+  const handleToggleDetachedWindow = async () => {
+    if (!desktopBrowserWindow.supported) return;
+    if (detachedWindowActive) {
+      await desktopBrowserWindow.closeWindow();
+    } else {
+      await desktopBrowserWindow.openWindow(browserWindowDescriptor());
+    }
+  };
+
   const handleToggleTeach = async () => {
     if (teachingActive) {
       onStopTeach();
@@ -1488,6 +1532,58 @@ export function BrowserDock({
       toastManager.add({ type: "error", title: gt`Could not hand control back to the bot` });
     }
   };
+
+  const handleBrowserWindowEvent = useStableCallback((event: OpenBotBrowserWindowEvent) => {
+    if (event.type === "dock") {
+      setCollapsed(false);
+      revealTargetThread(event.tabId ?? context.tabId);
+      return;
+    }
+    if (event.type === "takeover") {
+      void handleTakeoverOrHandback();
+      return;
+    }
+    if (event.type === "handback") {
+      void handleHandBackControl();
+      return;
+    }
+    if (event.type === "navigate" && context.tabId && context.threadRef && previewBridge) {
+      const runtimeTabId = previewRuntimeTabId(
+        context.threadRef,
+        context.serverEpoch,
+        context.tabId,
+      );
+      void previewBridge.navigate(runtimeTabId, event.url);
+    }
+  });
+  const desktopBrowserWindow = useOpenBotBrowserWindowState(handleBrowserWindowEvent);
+  const pipActive = desktopBrowserWindow.state?.pipOpen === true;
+  const detachedWindowActive = desktopBrowserWindow.state?.windowOpen === true;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep Electron OpenBot PiP and detached browser windows synchronized with active browser session state.
+  useEffect(() => {
+    if (!desktopBrowserWindow.supported || (!pipActive && !detachedWindowActive)) return;
+    void desktopBrowserWindow.updateSession({
+      tabId: context.tabId,
+      botId: targetBot?.id ?? null,
+      botName: targetBot?.name ?? null,
+      url: context.url,
+      title: context.title,
+      controller: context.controller,
+      takeoverActive: context.takeover != null,
+    });
+  }, [
+    desktopBrowserWindow,
+    pipActive,
+    detachedWindowActive,
+    context.tabId,
+    context.url,
+    context.title,
+    context.controller,
+    context.takeover,
+    targetBot?.id,
+    targetBot?.name,
+  ]);
 
   const handleUrlJump = async () => {
     const resolved = safeResolveUrl(urlDraft);
@@ -2005,6 +2101,22 @@ export function BrowserDock({
           return;
         event.preventDefault();
         const selected = await window.desktopBridge?.showContextMenu([
+          ...(desktopBrowserWindow.supported
+            ? [
+                {
+                  id: "pip",
+                  label: pipActive
+                    ? gt`Return Picture-in-Picture to Dock`
+                    : gt`Open in Picture-in-Picture`,
+                },
+                {
+                  id: "window",
+                  label: detachedWindowActive
+                    ? gt`Close independent browser window`
+                    : gt`Open independent browser window`,
+                },
+              ]
+            : []),
           {
             id: "composer",
             label: composerOpen ? gt`Hide inline composer` : gt`Show inline composer`,
@@ -2015,6 +2127,8 @@ export function BrowserDock({
           },
           { id: "hide", label: gt`Hide Browser Dock` },
         ]);
+        if (selected == "pip") void handleTogglePip();
+        if (selected == "window") void handleToggleDetachedWindow();
         if (selected == "composer") setComposerOpen((value) => !value);
         if (selected == "collapse") setCollapsed((value) => !value);
         if (selected == "hide") onHide();
@@ -2151,6 +2265,49 @@ export function BrowserDock({
               >
                 <ExternalLinkIcon aria-hidden />
               </Button>
+
+              {desktopBrowserWindow.supported ? (
+                <>
+                  <Button
+                    size="icon-xs"
+                    variant={pipActive ? "secondary" : "ghost"}
+                    disabled={busyAction != null}
+                    aria-label={
+                      pipActive
+                        ? gt`Return Picture-in-Picture to Dock`
+                        : gt`Pop out Picture-in-Picture`
+                    }
+                    title={
+                      pipActive
+                        ? gt`Return Picture-in-Picture to Dock`
+                        : gt`Pop out Picture-in-Picture`
+                    }
+                    aria-pressed={pipActive}
+                    onClick={() => void handleTogglePip()}
+                  >
+                    <PictureInPicture2Icon aria-hidden />
+                  </Button>
+                  <Button
+                    size="icon-xs"
+                    variant={detachedWindowActive ? "secondary" : "ghost"}
+                    disabled={busyAction != null}
+                    aria-label={
+                      detachedWindowActive
+                        ? gt`Close independent browser window`
+                        : gt`Open independent browser window`
+                    }
+                    title={
+                      detachedWindowActive
+                        ? gt`Close independent browser window`
+                        : gt`Open independent browser window`
+                    }
+                    aria-pressed={detachedWindowActive}
+                    onClick={() => void handleToggleDetachedWindow()}
+                  >
+                    <AppWindowIcon aria-hidden />
+                  </Button>
+                </>
+              ) : null}
 
               <Button
                 size="icon-xs"

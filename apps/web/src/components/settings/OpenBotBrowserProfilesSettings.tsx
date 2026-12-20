@@ -7,9 +7,18 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { GlobeIcon, PencilIcon, PlusIcon, ShieldIcon, Trash2Icon } from "lucide-react";
+import {
+  AppWindowIcon,
+  GlobeIcon,
+  PencilIcon,
+  PictureInPicture2Icon,
+  PlusIcon,
+  ShieldIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
+import { useOpenBotBrowserWindowState } from "../../openbotDesktopBridge";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -60,6 +69,7 @@ function ConnectedHostBrowserProfiles({
     serverEnvironment.openbotBrowserProfilesAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotBrowserProfilesAction);
+  const desktopBrowserWindow = useOpenBotBrowserWindowState();
 
   const [busy, setBusy] = useState(false);
   const [newProfileName, setNewProfileName] = useState("");
@@ -330,6 +340,24 @@ function ConnectedHostBrowserProfiles({
                           ))}
                         </SelectPopup>
                       </Select>
+                      {desktopBrowserWindow.supported ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busy}
+                          aria-label={gt`Open browser window for ${{ profile: profile.name }}`}
+                          title={gt`Open browser window`}
+                          onClick={() =>
+                            void desktopBrowserWindow.openWindow({
+                              profileId: profile.id,
+                              profileName: profile.name,
+                            })
+                          }
+                        >
+                          <AppWindowIcon className="size-3.5" aria-hidden />
+                          <T>Open window</T>
+                        </Button>
+                      ) : null}
                       {!isEditing ? (
                         <Button
                           size="xs"
@@ -511,39 +539,93 @@ function ConnectedHostBrowserProfiles({
                     title={bot.name}
                     description={bot.title || bot.id}
                     control={
-                      <Select
-                        value={value}
-                        disabled={!canManage || busy}
-                        onValueChange={(nextValue) => {
-                          if (!nextValue) return;
-                          void dispatch(
-                            {
-                              _tag: "setAgentProfile",
-                              agentId: bot.id,
-                              profile: parseAgentProfileKey(nextValue),
-                            },
-                            gt`Updated browser profile for ${{ bot: bot.name }}`,
-                          );
-                        }}
-                      >
-                        <SelectTrigger
-                          size="xs"
-                          aria-label={gt`Browser profile for ${{ bot: bot.name }}`}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Select
+                          value={value}
+                          disabled={!canManage || busy}
+                          onValueChange={(nextValue) => {
+                            if (!nextValue) return;
+                            void dispatch(
+                              {
+                                _tag: "setAgentProfile",
+                                agentId: bot.id,
+                                profile: parseAgentProfileKey(nextValue),
+                              },
+                              gt`Updated browser profile for ${{ bot: bot.name }}`,
+                            );
+                          }}
                         >
-                          <SelectValue>
-                            {(selected: string) => formatAgentChoice(selected)}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          <SelectItem value="shared">{gt`Shared browser`}</SelectItem>
-                          <SelectItem value="agent">{gt`Dedicated per bot`}</SelectItem>
-                          {profiles.map((profile) => (
-                            <SelectItem key={profile.id} value={`profile:${profile.id}`}>
-                              {profile.name}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
+                          <SelectTrigger
+                            size="xs"
+                            aria-label={gt`Browser profile for ${{ bot: bot.name }}`}
+                          >
+                            <SelectValue>
+                              {(selected: string) => formatAgentChoice(selected)}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value="shared">{gt`Shared browser`}</SelectItem>
+                            <SelectItem value="agent">{gt`Dedicated per bot`}</SelectItem>
+                            {profiles.map((profile) => (
+                              <SelectItem key={profile.id} value={`profile:${profile.id}`}>
+                                {profile.name}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                        {desktopBrowserWindow.supported ? (
+                          <>
+                            <Button
+                              size="icon-xs"
+                              variant="outline"
+                              disabled={busy}
+                              aria-label={gt`Open Picture-in-Picture for ${{ bot: bot.name }}`}
+                              title={gt`Picture-in-Picture`}
+                              onClick={() => {
+                                const assigned = agentProfiles[bot.id];
+                                const profileId =
+                                  assigned?.kind === "profile"
+                                    ? assigned.profileId
+                                    : assigned?.kind === "agent"
+                                      ? `agent-${bot.id}`
+                                      : "shared";
+                                void desktopBrowserWindow.openPip({
+                                  botId: bot.id,
+                                  botName: bot.name,
+                                  profileId,
+                                  profileName: formatAgentChoice(value),
+                                });
+                              }}
+                            >
+                              <PictureInPicture2Icon aria-hidden />
+                            </Button>
+                            <Button
+                              size="icon-xs"
+                              variant="outline"
+                              disabled={busy}
+                              aria-label={gt`Open browser window for ${{ bot: bot.name }}`}
+                              title={gt`Open browser window`}
+                              onClick={() => {
+                                const assigned = agentProfiles[bot.id];
+                                const profileId =
+                                  assigned?.kind === "profile"
+                                    ? assigned.profileId
+                                    : assigned?.kind === "agent"
+                                      ? `agent-${bot.id}`
+                                      : "shared";
+                                void desktopBrowserWindow.openWindow({
+                                  botId: bot.id,
+                                  botName: bot.name,
+                                  profileId,
+                                  profileName: formatAgentChoice(value),
+                                });
+                              }}
+                            >
+                              <AppWindowIcon aria-hidden />
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
                     }
                   />
                 );

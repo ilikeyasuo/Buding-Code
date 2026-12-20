@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  BROWSER_PIP_MIN_HEIGHT,
+  BROWSER_PIP_MIN_WIDTH,
+  DETACHED_BROWSER_MIN_HEIGHT,
+  DETACHED_BROWSER_MIN_WIDTH,
+  constrainBrowserPictureInPictureBounds,
+  detachedBrowserWindowBounds,
+  normalizeBrowserNavigationUrl,
+  partitionForBrowserProfile,
+} from "./browserWindowController.ts";
+
+describe("browserWindowController helpers", () => {
+  const primaryDisplay = { x: 0, y: 0, width: 1440, height: 900 };
+  const secondaryDisplay = { x: 1440, y: 0, width: 1920, height: 1080 };
+  const mainBounds = { x: 100, y: 80, width: 1200, height: 760 };
+
+  it("places PiP in the bottom-right corner of the main display by default", () => {
+    const bounds = constrainBrowserPictureInPictureBounds(undefined, mainBounds, [primaryDisplay]);
+    expect(bounds.width).toBeGreaterThanOrEqual(BROWSER_PIP_MIN_WIDTH);
+    expect(bounds.height).toBeGreaterThanOrEqual(BROWSER_PIP_MIN_HEIGHT);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(primaryDisplay.width);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(primaryDisplay.height);
+  });
+
+  it("clamps oversized or off-screen saved PiP bounds onto the visible display", () => {
+    const bounds = constrainBrowserPictureInPictureBounds(
+      { x: 9999, y: -500, width: 100, height: 80 },
+      mainBounds,
+      [primaryDisplay],
+    );
+    expect(bounds.width).toBe(BROWSER_PIP_MIN_WIDTH);
+    expect(bounds.height).toBe(BROWSER_PIP_MIN_HEIGHT);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+  });
+
+  it("opens independent detached browser window on a secondary display when available", () => {
+    const bounds = detachedBrowserWindowBounds(undefined, mainBounds, [
+      primaryDisplay,
+      secondaryDisplay,
+    ]);
+    expect(bounds).toEqual(secondaryDisplay);
+  });
+
+  it("clamps saved detached browser window bounds to minimum dimensions within work area", () => {
+    const bounds = detachedBrowserWindowBounds(
+      { x: 20, y: 20, width: 200, height: 120 },
+      mainBounds,
+      [primaryDisplay],
+    );
+    expect(bounds.width).toBe(DETACHED_BROWSER_MIN_WIDTH);
+    expect(bounds.height).toBe(DETACHED_BROWSER_MIN_HEIGHT);
+  });
+
+  it("maps browser profiles to isolated Electron partitions", () => {
+    expect(partitionForBrowserProfile(null)).toBe("persist:openbot-browser-shared");
+    expect(partitionForBrowserProfile("shared")).toBe("persist:openbot-browser-shared");
+    expect(partitionForBrowserProfile("incognito")).toBe("openbot-browser-incognito");
+    expect(partitionForBrowserProfile("work-profile")).toBe(
+      "persist:openbot-browser-profile-work-profile",
+    );
+  });
+
+  it("normalizes safe HTTP/HTTPS navigation URLs and rejects unsafe schemes", () => {
+    expect(normalizeBrowserNavigationUrl("https://example.com/docs")).toBe(
+      "https://example.com/docs",
+    );
+    expect(normalizeBrowserNavigationUrl("example.com/path")).toBe("https://example.com/path");
+    expect(normalizeBrowserNavigationUrl("javascript:alert(1)")).toBeNull();
+    expect(normalizeBrowserNavigationUrl("file:///etc/passwd")).toBeNull();
+  });
+});

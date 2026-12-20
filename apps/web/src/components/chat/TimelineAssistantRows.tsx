@@ -23,6 +23,8 @@ import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
+import { OpenBotMessageCards } from "./openbot/OpenBotMessageCards";
+import { parseOpenBotMessageCards } from "./openbot/parseOpenBotChatCards";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import {
   BotMessageActions,
@@ -51,9 +53,22 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   );
   if (deleted) return null;
   const text = liveText ?? row.message.text;
+  const parsedCards = row.message.streaming ? { text, cards: [] } : parseOpenBotMessageCards(text);
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
-  const emptyResponse = !row.message.streaming && text.trim().length === 0;
-  const messageText = emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : text;
+  const emptyResponse =
+    !row.message.streaming &&
+    parsedCards.text.trim().length === 0 &&
+    parsedCards.cards.length === 0;
+  const messageText =
+    emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : parsedCards.text;
+  const handleCardReply = ctx.onSendAppMessage
+    ? async (replyText: string) => {
+        const result = await ctx.onSendAppMessage!(replyText)
+          .then(() => true)
+          .catch(() => false);
+        return result;
+      }
+    : undefined;
 
   return (
     <>
@@ -77,45 +92,55 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             request={ctx.citationRequest}
             listRef={ctx.listRef}
           >
-            <ChatMarkdown
-              text={messageText}
-              // Adding offsets only at completion replaces static list HTML and clears selections.
-              speechOffsets={ctx.readAloudEnabled && !emptyResponse}
-              renderInsights
-              previewMarkdownFences
-              cwd={ctx.markdownCwd}
-              agentDirectories={() => {
-                const { threadRef, markdownCwd } = ctx;
-                const reply = row.projectedItem;
-                if (!threadRef || !reply || !markdownCwd) return [];
-                const items = readThreadTurnItems(threadRef);
-                const visited = agentWorkingDirectories(items, reply, markdownCwd);
-                return [
-                  () => visited,
-                  async () =>
-                    agentDelegateWorktrees(
-                      items,
-                      reply,
-                      [markdownCwd, ...visited],
-                      await readEnvironmentThreadsWithFamily(
-                        threadRef.environmentId,
-                        reply.sourceThreadId,
+            {messageText.trim().length > 0 ? (
+              <ChatMarkdown
+                text={messageText}
+                // Adding offsets only at completion replaces static list HTML and clears selections.
+                speechOffsets={ctx.readAloudEnabled && !emptyResponse}
+                renderInsights
+                previewMarkdownFences
+                cwd={ctx.markdownCwd}
+                agentDirectories={() => {
+                  const { threadRef, markdownCwd } = ctx;
+                  const reply = row.projectedItem;
+                  if (!threadRef || !reply || !markdownCwd) return [];
+                  const items = readThreadTurnItems(threadRef);
+                  const visited = agentWorkingDirectories(items, reply, markdownCwd);
+                  return [
+                    () => visited,
+                    async () =>
+                      agentDelegateWorktrees(
+                        items,
+                        reply,
+                        [markdownCwd, ...visited],
+                        await readEnvironmentThreadsWithFamily(
+                          threadRef.environmentId,
+                          reply.sourceThreadId,
+                        ),
                       ),
-                    ),
-                ];
-              }}
-              threadRef={ctx.threadRef ?? undefined}
-              isStreaming={Boolean(row.message.streaming)}
-              streamingId={row.message.id}
-              lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
-              skills={ctx.skills}
-              headingLevelOffset={MESSAGE_HEADING_LEVEL}
-              onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-              onRunShellCommand={ctx.onRunShellCommand}
-              onImageExpand={ctx.onImageExpand}
-              mediaSizes={row.message.mediaSizes}
-            />
+                  ];
+                }}
+                threadRef={ctx.threadRef ?? undefined}
+                isStreaming={Boolean(row.message.streaming)}
+                streamingId={row.message.id}
+                lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
+                skills={ctx.skills}
+                headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+                onRunShellCommand={ctx.onRunShellCommand}
+                onImageExpand={ctx.onImageExpand}
+                mediaSizes={row.message.mediaSizes}
+              />
+            ) : null}
           </AssistantCitationSource>
+          {parsedCards.cards.length > 0 ? (
+            <OpenBotMessageCards
+              environmentId={ctx.activeThreadEnvironmentId}
+              messageId={row.message.id}
+              cards={parsedCards.cards}
+              onReply={handleCardReply}
+            />
+          ) : null}
         </div>
         {!row.message.streaming ? (
           <BotMessageReactions id={row.message.id} align="start" className="mt-1.5" />

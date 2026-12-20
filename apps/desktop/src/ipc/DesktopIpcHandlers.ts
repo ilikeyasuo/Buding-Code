@@ -224,5 +224,14 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(OpenBotIpc.screenAskCaptureRegion);
   yield* ipc.handle(OpenBotIpc.backgroundTrayGet);
   yield* ipc.handle(OpenBotIpc.backgroundTraySet);
+  yield* ipc.handle(OpenBotIpc.browserPipOpen);
+  yield* ipc.handle(OpenBotIpc.browserPipDock);
+  yield* ipc.handle(OpenBotIpc.browserPipClose);
+  yield* ipc.handle(OpenBotIpc.browserWindowOpen);
+  yield* ipc.handle(OpenBotIpc.browserWindowFocus);
+  yield* ipc.handle(OpenBotIpc.browserWindowClose);
+  yield* ipc.handle(OpenBotIpc.browserWindowNavigate);
+  yield* ipc.handle(OpenBotIpc.browserWindowUpdate);
+  yield* ipc.handle(OpenBotIpc.browserWindowGetState);
   yield* OpenBotIpc.installOpenBotDesktopCleanup();
 });
