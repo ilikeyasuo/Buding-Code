@@ -1,7 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- HMAC signature verification requires node:crypto timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
 import {
+  OPENBOT_MAX_GITHUB_ACCOUNTS,
   OpenBotChannelError,
+  type OpenBotGitHubAccount,
   type OpenBotGitHubAction,
   type OpenBotGitHubRepository,
   type OpenBotGitHubSnapshot,
@@ -50,7 +52,19 @@ interface StoredGitHubRepository extends OpenBotGitHubRepository {
   readonly canWrite?: boolean | undefined;
 }
 
+interface StoredGitHubAccount {
+  readonly token: string;
+  readonly refreshToken?: string | null | undefined;
+  readonly expiresAt?: string | null | undefined;
+  readonly clientId?: string | null | undefined;
+  readonly login: string;
+  readonly avatarUrl: string | null;
+  readonly state: "connected" | "expired";
+  readonly repositories: ReadonlyArray<StoredGitHubRepository>;
+}
+
 interface StoredGitHubRecord {
+  // Legacy top-level fields mirror the default account for backward compatibility.
   readonly token: string;
   readonly refreshToken?: string | null | undefined;
   readonly expiresAt?: string | null | undefined;
@@ -59,6 +73,8 @@ interface StoredGitHubRecord {
   readonly login: string;
   readonly avatarUrl: string | null;
   readonly repositories: ReadonlyArray<StoredGitHubRepository>;
+  readonly defaultLogin?: string | undefined;
+  readonly accounts?: ReadonlyArray<StoredGitHubAccount> | undefined;
   readonly agentRepos?: Readonly<Record<string, ReadonlyArray<string>>> | undefined;
 }
 
@@ -77,6 +93,7 @@ const SAFE_MIRROR_HOSTS = new Set([
 const SAFE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
+const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
 
 const githubHeaders = (token: string) => ({
   Accept: "application/vnd.github+json",
@@ -107,6 +124,130 @@ const invokeDisconnectListeners = (listeners: ReadonlySet<() => void>) => {
       // Listener errors must never disrupt disconnect cleanup.
     }
   }
+};
+
+const parseRepos = (raw: unknown): StoredGitHubRepository[] =>
+  Array.isArray(raw)
+    ? raw
+        .filter(
+          (repo): repo is StoredGitHubRepository =>
+            repo != null &&
+            typeof repo === "object" &&
+            typeof (repo as { fullName?: unknown }).fullName === "string" &&
+            typeof (repo as { private?: unknown }).private === "boolean",
+        )
+        .map((repo) => ({
+          fullName: repo.fullName,
+          private: repo.private,
+          ...(typeof repo.canWrite === "boolean" ? { canWrite: repo.canWrite } : {}),
+        }))
+    : [];
+
+const mergeRepositories = (
+  accounts: ReadonlyArray<StoredGitHubAccount>,
+): StoredGitHubRepository[] => {
+  const merged = new Map<string, StoredGitHubRepository>();
+  for (const account of accounts) {
+    for (const repo of account.repositories) {
+      const key = repo.fullName.toLowerCase();
+      const prev = merged.get(key);
+      if (!prev || (!prev.canWrite && repo.canWrite)) {
+        merged.set(key, repo);
+      }
+    }
+  }
+  return [...merged.values()];
+};
+
+const normalizeStoredRecord = (raw: Partial<StoredGitHubRecord>): StoredGitHubRecord | null => {
+  const accounts: StoredGitHubAccount[] = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(raw.accounts)) {
+    for (const entry of raw.accounts) {
+      if (
+        entry != null &&
+        typeof entry.token === "string" &&
+        entry.token.length > 0 &&
+        typeof entry.login === "string" &&
+        entry.login.length > 0
+      ) {
+        const key = entry.login.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        accounts.push({
+          token: entry.token,
+          ...(typeof entry.refreshToken === "string" ? { refreshToken: entry.refreshToken } : {}),
+          ...(typeof entry.expiresAt === "string" ? { expiresAt: entry.expiresAt } : {}),
+          ...(typeof entry.clientId === "string" ? { clientId: entry.clientId } : {}),
+          login: entry.login,
+          avatarUrl: typeof entry.avatarUrl === "string" ? entry.avatarUrl : null,
+          state: entry.state === "expired" ? "expired" : "connected",
+          repositories: parseRepos(entry.repositories),
+        });
+      }
+    }
+  }
+
+  // Backward-compatible upgrade from legacy single-account files.
+  if (accounts.length === 0 && typeof raw.token === "string" && typeof raw.login === "string") {
+    accounts.push({
+      token: raw.token,
+      ...(typeof raw.refreshToken === "string" ? { refreshToken: raw.refreshToken } : {}),
+      ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
+      ...(typeof raw.clientId === "string" ? { clientId: raw.clientId } : {}),
+      login: raw.login,
+      avatarUrl: typeof raw.avatarUrl === "string" ? raw.avatarUrl : null,
+      state: "connected",
+      repositories: parseRepos(raw.repositories),
+    });
+  }
+
+  if (accounts.length === 0) return null;
+
+  const defaultAccount =
+    (typeof raw.defaultLogin === "string"
+      ? accounts.find((a) => a.login.toLowerCase() === raw.defaultLogin!.toLowerCase())
+      : undefined) ?? accounts[0]!;
+
+  const orderedAccounts = [
+    defaultAccount,
+    ...accounts.filter((a) => a.login.toLowerCase() !== defaultAccount.login.toLowerCase()),
+  ].slice(0, OPENBOT_MAX_GITHUB_ACCOUNTS);
+
+  const agentRepos =
+    raw.agentRepos && typeof raw.agentRepos === "object" && !Array.isArray(raw.agentRepos)
+      ? Object.fromEntries(
+          Object.entries(raw.agentRepos)
+            .filter(([, repos]) => Array.isArray(repos))
+            .map(([agentId, repos]) => [
+              agentId,
+              repos.filter(
+                (item): item is string =>
+                  typeof item === "string" && SAFE_REPO_RE.test(item.trim()),
+              ),
+            ]),
+        )
+      : undefined;
+
+  return {
+    token: defaultAccount.token,
+    ...(defaultAccount.refreshToken ? { refreshToken: defaultAccount.refreshToken } : {}),
+    ...(defaultAccount.expiresAt ? { expiresAt: defaultAccount.expiresAt } : {}),
+    ...(defaultAccount.clientId ? { clientId: defaultAccount.clientId } : {}),
+    webhookSecret: typeof raw.webhookSecret === "string" ? raw.webhookSecret : null,
+    login: defaultAccount.login,
+    avatarUrl: defaultAccount.avatarUrl,
+    repositories: mergeRepositories(orderedAccounts),
+    defaultLogin: defaultAccount.login,
+    accounts: orderedAccounts,
+    ...(agentRepos ? { agentRepos } : {}),
+  };
+};
+
+const extractRepoFromApiPath = (apiPath: string): string | null => {
+  const match = /(?:^|\/)repos\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)(?:\/|$|\?)/u.exec(apiPath);
+  return match?.[1] ?? null;
 };
 
 export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
@@ -144,59 +285,60 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
           if (envelope.version !== 1 || typeof envelope.record !== "string") return null;
           const plain = cipher.decrypt(Buffer.from(envelope.record, "base64"));
           const parsed = parseJsonUnknown(plain) as Partial<StoredGitHubRecord>;
-          if (typeof parsed.token !== "string" || typeof parsed.login !== "string") return null;
-          return {
-            token: parsed.token,
-            ...(typeof parsed.refreshToken === "string"
-              ? { refreshToken: parsed.refreshToken }
-              : {}),
-            ...(typeof parsed.expiresAt === "string" ? { expiresAt: parsed.expiresAt } : {}),
-            ...(typeof parsed.clientId === "string" ? { clientId: parsed.clientId } : {}),
-            webhookSecret: typeof parsed.webhookSecret === "string" ? parsed.webhookSecret : null,
-            login: parsed.login,
-            avatarUrl: typeof parsed.avatarUrl === "string" ? parsed.avatarUrl : null,
-            repositories: Array.isArray(parsed.repositories)
-              ? parsed.repositories
-                  .filter(
-                    (repo): repo is StoredGitHubRepository =>
-                      repo != null &&
-                      typeof repo.fullName === "string" &&
-                      typeof repo.private === "boolean",
-                  )
-                  .map((repo) => ({
-                    fullName: repo.fullName,
-                    private: repo.private,
-                    ...(typeof repo.canWrite === "boolean" ? { canWrite: repo.canWrite } : {}),
-                  }))
-              : [],
-            ...(parsed.agentRepos &&
-            typeof parsed.agentRepos === "object" &&
-            !Array.isArray(parsed.agentRepos)
-              ? {
-                  agentRepos: Object.fromEntries(
-                    Object.entries(parsed.agentRepos)
-                      .filter(([, repos]) => Array.isArray(repos))
-                      .map(([agentId, repos]) => [
-                        agentId,
-                        repos.filter(
-                          (item): item is string =>
-                            typeof item === "string" && SAFE_REPO_RE.test(item.trim()),
-                        ),
-                      ]),
-                  ),
-                }
-              : {}),
-          };
+          return normalizeStoredRecord(parsed);
         },
         catch: () => null,
       }).pipe(Effect.orElseSucceed(() => null));
     }
   }
 
+  const storedAccounts = (): ReadonlyArray<StoredGitHubAccount> => record?.accounts ?? [];
+
+  const defaultAccount = (): StoredGitHubAccount | null => {
+    const accounts = storedAccounts();
+    if (accounts.length === 0) return null;
+    if (record?.defaultLogin) {
+      const found = accounts.find(
+        (a) => a.login.toLowerCase() === record!.defaultLogin!.toLowerCase(),
+      );
+      if (found) return found;
+    }
+    return accounts[0] ?? null;
+  };
+
+  const accountForRepo = (
+    repoFullName?: string | null,
+    login?: string | null,
+  ): StoredGitHubAccount | null => {
+    const accounts = storedAccounts();
+    if (accounts.length === 0) return null;
+    if (login) {
+      const byLogin = accounts.find((a) => a.login.toLowerCase() === login.toLowerCase());
+      if (byLogin) return byLogin;
+    }
+    if (repoFullName) {
+      const needle = repoFullName.trim().toLowerCase();
+      const exactWrite = accounts.find((a) =>
+        a.repositories.some((r) => r.fullName.toLowerCase() === needle && r.canWrite),
+      );
+      if (exactWrite) return exactWrite;
+      const exact = accounts.find((a) =>
+        a.repositories.some((r) => r.fullName.toLowerCase() === needle),
+      );
+      if (exact) return exact;
+      const owner = needle.split("/")[0];
+      if (owner) {
+        const byOwner = accounts.find((a) => a.login.toLowerCase() === owner);
+        if (byOwner) return byOwner;
+      }
+    }
+    return defaultAccount();
+  };
+
   const syncCliCredentials = Effect.fn("OpenBot.githubSyncCliCredentials")(function* (
     next: StoredGitHubRecord | null,
   ) {
-    if (!next) {
+    if (!next || !next.accounts || next.accounts.length === 0) {
       yield* fs.remove(cliDir, { recursive: true, force: true }).pipe(Effect.ignore);
       return;
     }
@@ -204,13 +346,21 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
     yield* fs.makeDirectory(ghDir, { recursive: true }).pipe(Effect.ignore);
     yield* fs.chmod(cliDir, 0o700).pipe(Effect.ignore);
     yield* fs.chmod(ghDir, 0o700).pipe(Effect.ignore);
-    const hostsYaml = [
+    const lines = [
       "github.com:",
       `  user: ${next.login}`,
       `  oauth_token: ${next.token}`,
       "  git_protocol: https",
-      "",
-    ].join("\n");
+    ];
+    if (next.accounts.length > 1) {
+      lines.push("  users:");
+      for (const account of next.accounts) {
+        lines.push(`    ${account.login}:`);
+        lines.push(`      oauth_token: ${account.token}`);
+      }
+    }
+    lines.push("");
+    const hostsYaml = lines.join("\n");
     const hostsPath = path.join(ghDir, "hosts.yml");
     const tokenPath = path.join(cliDir, "token");
     yield* fs.writeFileString(hostsPath, hostsYaml).pipe(Effect.ignore);
@@ -228,11 +378,20 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
       yield* syncCliCredentials(null);
       return;
     }
-    const encrypted = cipher.encrypt(encodeJsonUnknown(next)).toString("base64");
+    const normalized = normalizeStoredRecord(next);
+    if (!normalized) {
+      if (yield* fs.exists(filePath)) {
+        yield* fs.remove(filePath).pipe(Effect.ignore);
+      }
+      record = null;
+      yield* syncCliCredentials(null);
+      return;
+    }
+    const encrypted = cipher.encrypt(encodeJsonUnknown(normalized)).toString("base64");
     yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
     yield* fs.writeFileString(filePath, encodeJsonUnknown({ version: 1, record: encrypted }));
-    record = next;
-    yield* syncCliCredentials(next);
+    record = normalized;
+    yield* syncCliCredentials(normalized);
   });
 
   if (record) {
@@ -302,38 +461,57 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
     };
   });
 
-  const snapshot = (): OpenBotGitHubSnapshot => ({
-    connected: record !== null,
-    state: record
-      ? "connected"
-      : pendingDevice
-        ? "pending"
-        : expiredState
+  const snapshot = (): OpenBotGitHubSnapshot => {
+    const accounts = storedAccounts();
+    const primary = defaultAccount();
+    const publicAccounts: OpenBotGitHubAccount[] = accounts.map((account) => ({
+      login: account.login,
+      avatarUrl: account.avatarUrl,
+      state: account.state,
+      isDefault: primary !== null && account.login.toLowerCase() === primary.login.toLowerCase(),
+      repositories: account.repositories.map((repo) => ({
+        fullName: repo.fullName,
+        private: repo.private,
+      })),
+    }));
+    const anyConnected = accounts.some((a) => a.state === "connected");
+    const state = pendingDevice
+      ? "pending"
+      : anyConnected
+        ? "connected"
+        : accounts.length > 0 || expiredState
           ? "expired"
-          : "disconnected",
-    login: record?.login ?? null,
-    avatarUrl: record?.avatarUrl ?? null,
-    ...(pendingDevice
-      ? {
-          userCode: pendingDevice.code.userCode,
-          verificationUri: pendingDevice.code.verificationUri,
-        }
-      : { userCode: null, verificationUri: null }),
-    webhookSecretSet: Boolean(record?.webhookSecret),
-    webhookPath: OPENBOT_GITHUB_WEBHOOK_PATH,
-    repositories: (record?.repositories ?? []).map((repo) => ({
-      fullName: repo.fullName,
-      private: repo.private,
-    })),
-    ...(record?.agentRepos
-      ? {
-          botRepos: Object.fromEntries(
-            Object.entries(record.agentRepos).map(([agentId, repos]) => [agentId, [...repos]]),
-          ),
-        }
-      : {}),
-    error: lastError,
-  });
+          : "disconnected";
+
+    return {
+      connected: accounts.length > 0 && anyConnected,
+      state,
+      login: primary?.login ?? null,
+      avatarUrl: primary?.avatarUrl ?? null,
+      defaultLogin: primary?.login ?? null,
+      accounts: publicAccounts,
+      ...(pendingDevice
+        ? {
+            userCode: pendingDevice.code.userCode,
+            verificationUri: pendingDevice.code.verificationUri,
+          }
+        : { userCode: null, verificationUri: null }),
+      webhookSecretSet: Boolean(record?.webhookSecret),
+      webhookPath: OPENBOT_GITHUB_WEBHOOK_PATH,
+      repositories: (record?.repositories ?? []).map((repo) => ({
+        fullName: repo.fullName,
+        private: repo.private,
+      })),
+      ...(record?.agentRepos
+        ? {
+            botRepos: Object.fromEntries(
+              Object.entries(record.agentRepos).map(([agentId, repos]) => [agentId, [...repos]]),
+            ),
+          }
+        : {}),
+      error: lastError,
+    };
+  };
 
   const catalog = () =>
     Effect.sync(() => ({
@@ -349,14 +527,15 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
 
   const options = Effect.fn("OpenBot.githubOptions")(function* (rawRepo: string) {
     const repo = rawRepo.trim();
-    if (!record || !SAFE_REPO_RE.test(repo)) {
+    const account = accountForRepo(repo);
+    if (!account || !SAFE_REPO_RE.test(repo)) {
       return { labels: [] as string[], assignees: [] as string[] };
     }
     const [owner, name] = repo.split("/");
     if (!owner || !name) {
       return { labels: [] as string[], assignees: [] as string[] };
     }
-    const headers = githubHeaders(record.token);
+    const headers = githubHeaders(account.token);
     const encodedOwner = encodeURIComponent(owner);
     const encodedName = encodeURIComponent(name);
 
@@ -406,13 +585,17 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
     readonly method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
     readonly apiPath: string;
     readonly body?: unknown;
+    readonly login?: string | undefined;
+    readonly repo?: string | undefined;
   }) {
-    if (!record) return yield* refused("GitHub is not connected.");
+    const inferredRepo = input.repo ?? extractRepoFromApiPath(input.apiPath);
+    const account = accountForRepo(inferredRepo, input.login);
+    if (!account) return yield* refused("GitHub is not connected.");
     const url = input.apiPath.startsWith("https://")
       ? input.apiPath
       : `https://api.github.com${input.apiPath.startsWith("/") ? input.apiPath : `/${input.apiPath}`}`;
     const headers: Record<string, string> = {
-      ...githubHeaders(record.token),
+      ...githubHeaders(account.token),
       ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
     };
     const response = yield* Effect.tryPromise({
@@ -458,11 +641,50 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
 
   const workflowApi: WorkflowGitHubApi = createGitHubRest({
     fetch: httpFetch,
-    tokens: () => Effect.succeed(record ? { user: record.token, bot: record.token } : null),
+    tokens: (repository) => {
+      const account = accountForRepo(repository);
+      return Effect.succeed(account ? { user: account.token, bot: account.token } : null);
+    },
     download: (url, maxBytes) =>
       Effect.promise(
         async () => (await downloadMirrorAttachment(url, maxBytes)) ?? new Uint8Array(),
       ),
+  });
+
+  const upsertAccount = Effect.fn("OpenBot.githubUpsertAccount")(function* (
+    nextAccount: StoredGitHubAccount,
+    opts?: {
+      readonly webhookSecret?: string | null | undefined;
+      readonly makeDefault?: boolean | undefined;
+    },
+  ) {
+    const existing = storedAccounts();
+    const index = existing.findIndex(
+      (a) => a.login.toLowerCase() === nextAccount.login.toLowerCase(),
+    );
+    if (index < 0 && existing.length >= OPENBOT_MAX_GITHUB_ACCOUNTS) {
+      return yield* refused(
+        `You can connect at most ${OPENBOT_MAX_GITHUB_ACCOUNTS} GitHub accounts.`,
+      );
+    }
+    const updatedAccounts =
+      index >= 0
+        ? existing.map((a, i) => (i === index ? nextAccount : a))
+        : [...existing, nextAccount];
+    const defaultLogin =
+      opts?.makeDefault || !record?.defaultLogin ? nextAccount.login : record.defaultLogin;
+    const webhookSecret =
+      opts?.webhookSecret !== undefined ? opts.webhookSecret : (record?.webhookSecret ?? null);
+    yield* persist({
+      token: nextAccount.token,
+      login: nextAccount.login,
+      avatarUrl: nextAccount.avatarUrl,
+      repositories: mergeRepositories(updatedAccounts),
+      webhookSecret,
+      defaultLogin,
+      accounts: updatedAccounts,
+      ...(record?.agentRepos ? { agentRepos: record.agentRepos } : {}),
+    }).pipe(Effect.mapError(() => refused("Could not save GitHub connection.")));
   });
 
   const cancelPendingDeviceFlow = Effect.fn("OpenBot.githubCancelDeviceFlow")(function* () {
@@ -484,7 +706,8 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
     return yield* lock.withPermit(
       Effect.gen(function* () {
         switch (input._tag) {
-          case "connect": {
+          case "connect":
+          case "addAccount": {
             yield* cancelPendingDeviceFlow();
             const token = input.token.trim();
             if (!token) return yield* refused("GitHub token is required.");
@@ -499,17 +722,61 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
             lastError = null;
             expiredState = false;
             const webhookSecret =
-              input.webhookSecret !== undefined
-                ? input.webhookSecret.trim() || null
-                : (record?.webhookSecret ?? null);
+              input.webhookSecret !== undefined ? input.webhookSecret.trim() || null : undefined;
+            const makeDefault =
+              input.makeDefault !== undefined
+                ? input.makeDefault
+                : input._tag === "connect" || storedAccounts().length === 0;
+            yield* upsertAccount(
+              {
+                token,
+                login: account.login,
+                avatarUrl: account.avatarUrl,
+                state: "connected",
+                repositories: account.repositories,
+              },
+              { webhookSecret, makeDefault },
+            );
+            changed();
+            return snapshot();
+          }
+          case "setDefaultAccount": {
+            if (!record) return yield* refused("Connect GitHub first.");
+            const found = storedAccounts().find(
+              (a) => a.login.toLowerCase() === input.login.trim().toLowerCase(),
+            );
+            if (!found) return yield* notFound(`GitHub account "${input.login}" is not connected.`);
+            yield* persist({ ...record, defaultLogin: found.login }).pipe(
+              Effect.mapError(() => refused("Could not update default GitHub account.")),
+            );
+            changed();
+            return snapshot();
+          }
+          case "removeAccount": {
+            if (!record) return snapshot();
+            const target = input.login.trim().toLowerCase();
+            const remaining = storedAccounts().filter((a) => a.login.toLowerCase() !== target);
+            if (remaining.length === storedAccounts().length) {
+              return yield* notFound(`GitHub account "${input.login}" is not connected.`);
+            }
+            if (remaining.length === 0) {
+              yield* cancelPendingDeviceFlow();
+              lastError = null;
+              expiredState = false;
+              yield* persist(null).pipe(Effect.ignore);
+              invokeDisconnectListeners(disconnectListeners);
+              changed();
+              return snapshot();
+            }
+            const nextDefault =
+              record.defaultLogin?.toLowerCase() === target
+                ? remaining[0]!.login
+                : record.defaultLogin;
             yield* persist({
-              token,
-              webhookSecret,
-              login: account.login,
-              avatarUrl: account.avatarUrl,
-              repositories: account.repositories,
-              ...(record?.agentRepos ? { agentRepos: record.agentRepos } : {}),
-            }).pipe(Effect.mapError(() => refused("Could not save GitHub connection.")));
+              ...record,
+              defaultLogin: nextDefault,
+              accounts: remaining,
+            }).pipe(Effect.mapError(() => refused("Could not remove GitHub account.")));
             changed();
             return snapshot();
           }
@@ -545,20 +812,22 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
                     pendingDevice = null;
                     lastError = null;
                     expiredState = false;
-                    yield* persist({
-                      token: tokenSet.accessToken,
-                      refreshToken: tokenSet.refreshToken,
-                      expiresAt:
-                        tokenSet.accessTokenExpiresAt !== null
-                          ? DateTime.formatIso(DateTime.makeUnsafe(tokenSet.accessTokenExpiresAt))
-                          : null,
-                      clientId,
-                      webhookSecret: record?.webhookSecret ?? null,
-                      login: account.login,
-                      avatarUrl: account.avatarUrl,
-                      repositories: account.repositories,
-                      ...(record?.agentRepos ? { agentRepos: record.agentRepos } : {}),
-                    }).pipe(Effect.ignore);
+                    yield* upsertAccount(
+                      {
+                        token: tokenSet.accessToken,
+                        refreshToken: tokenSet.refreshToken,
+                        expiresAt:
+                          tokenSet.accessTokenExpiresAt !== null
+                            ? DateTime.formatIso(DateTime.makeUnsafe(tokenSet.accessTokenExpiresAt))
+                            : null,
+                        clientId,
+                        login: account.login,
+                        avatarUrl: account.avatarUrl,
+                        state: "connected",
+                        repositories: account.repositories,
+                      },
+                      { makeDefault: storedAccounts().length === 0 },
+                    ).pipe(Effect.ignore);
                     changed();
                   }),
                 );
@@ -619,43 +888,66 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
           }
           case "refresh": {
             if (!record) return snapshot();
-            let activeToken = record.token;
-            if (record.refreshToken && record.clientId) {
-              const refreshed = yield* refreshGitHubToken({
-                clientId: record.clientId,
-                refreshToken: record.refreshToken,
-                fetch: httpFetch,
-              }).pipe(Effect.orElseSucceed(() => null));
-              if (refreshed) {
-                activeToken = refreshed.accessToken;
-                record = {
-                  ...record,
-                  token: refreshed.accessToken,
-                  refreshToken: refreshed.refreshToken ?? record.refreshToken,
-                  expiresAt:
+            const targetLogin = input.login?.trim().toLowerCase();
+            const currentAccounts = storedAccounts();
+            const updatedAccounts: StoredGitHubAccount[] = [];
+            let firstError: OpenBotChannelError | null = null;
+
+            for (const entry of currentAccounts) {
+              if (targetLogin && entry.login.toLowerCase() !== targetLogin) {
+                updatedAccounts.push(entry);
+                continue;
+              }
+              let activeToken = entry.token;
+              let nextRefresh = entry.refreshToken;
+              let nextExpiresAt = entry.expiresAt;
+              if (entry.refreshToken && entry.clientId) {
+                const refreshed = yield* refreshGitHubToken({
+                  clientId: entry.clientId,
+                  refreshToken: entry.refreshToken,
+                  fetch: httpFetch,
+                }).pipe(Effect.orElseSucceed(() => null));
+                if (refreshed) {
+                  activeToken = refreshed.accessToken;
+                  nextRefresh = refreshed.refreshToken ?? entry.refreshToken;
+                  nextExpiresAt =
                     refreshed.accessTokenExpiresAt !== null
                       ? DateTime.formatIso(DateTime.makeUnsafe(refreshed.accessTokenExpiresAt))
-                      : record.expiresAt,
-                };
+                      : entry.expiresAt;
+                }
+              }
+              const fetched = yield* fetchAccount(activeToken).pipe(
+                Effect.map((acc) => ({ ok: true as const, acc })),
+                Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+              );
+              if (!fetched.ok) {
+                firstError ??= fetched.error;
+                updatedAccounts.push({ ...entry, state: "expired" });
+              } else {
+                updatedAccounts.push({
+                  ...entry,
+                  token: activeToken,
+                  ...(nextRefresh ? { refreshToken: nextRefresh } : {}),
+                  ...(nextExpiresAt ? { expiresAt: nextExpiresAt } : {}),
+                  login: fetched.acc.login,
+                  avatarUrl: fetched.acc.avatarUrl,
+                  state: "connected",
+                  repositories: fetched.acc.repositories,
+                });
               }
             }
-            const account = yield* fetchAccount(activeToken).pipe(
-              Effect.tapError((error) =>
-                Effect.sync(() => {
-                  lastError = redactSecrets(error.message);
-                  changed();
-                }),
-              ),
-            );
-            lastError = null;
+
+            if (firstError && updatedAccounts.every((a) => a.state === "expired")) {
+              lastError = redactSecrets(firstError.message);
+              yield* persist({ ...record, accounts: updatedAccounts }).pipe(Effect.ignore);
+              changed();
+              return yield* firstError;
+            }
+            lastError = firstError ? redactSecrets(firstError.message) : null;
             expiredState = false;
-            yield* persist({
-              ...record,
-              token: activeToken,
-              login: account.login,
-              avatarUrl: account.avatarUrl,
-              repositories: account.repositories,
-            }).pipe(Effect.mapError(() => refused("Could not update GitHub connection.")));
+            yield* persist({ ...record, accounts: updatedAccounts }).pipe(
+              Effect.mapError(() => refused("Could not update GitHub connection.")),
+            );
             changed();
             return snapshot();
           }
@@ -680,8 +972,16 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
     restRequest,
     action,
     workflowApi,
-    login: () => record?.login ?? null,
-    token: () => record?.token ?? null,
+    login: () => defaultAccount()?.login ?? null,
+    token: (login?: string) => accountForRepo(undefined, login)?.token ?? null,
+    tokenForRepo: (repoFullName: string) => accountForRepo(repoFullName)?.token ?? null,
+    accounts: () =>
+      storedAccounts().map((a) => ({
+        login: a.login,
+        avatarUrl: a.avatarUrl,
+        state: a.state,
+        repositories: a.repositories,
+      })),
     allowedReposForAgent: (agentId: string): ReadonlyArray<string> => {
       if (!record) return [];
       const explicit = record.agentRepos?.[agentId];

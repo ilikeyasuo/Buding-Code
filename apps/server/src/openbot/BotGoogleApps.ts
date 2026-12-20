@@ -1140,6 +1140,31 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     return yield* lock.withPermit(completeOAuthLocked(input));
   });
 
+  const gmailTokensForAgent = Effect.fn("BotGoogleApps.gmailTokensForAgent")(function* (
+    agentId: string,
+  ): Effect.fn.Return<readonly { readonly accountId: string; readonly token: string }[]> {
+    const policy = state.agentPolicies[agentId];
+    if (policy && (!policy.enabled || permissionRank(policy.apps.gmail) < permissionRank("read"))) {
+      return [];
+    }
+    const allowedSet =
+      policy && policy.allowedAccountIds.length > 0 ? new Set(policy.allowedAccountIds) : null;
+    const candidates = state.accounts.filter(
+      (account) =>
+        account.status === "connected" &&
+        account.apps.includes("gmail") &&
+        (allowedSet === null || allowedSet.has(account.id)),
+    );
+    const out: Array<{ readonly accountId: string; readonly token: string }> = [];
+    for (const account of candidates) {
+      const token = yield* decryptAccountAccessToken(account).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (token) out.push({ accountId: account.id, token });
+    }
+    return out;
+  });
+
   return {
     snapshot,
     usage: () => usageView(options.now ? options.now() : clock.currentTimeMillisUnsafe()),
@@ -1148,6 +1173,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     give,
     googleApiRequest,
     handleOAuthCallback,
+    gmailTokensForAgent,
   };
 });
 

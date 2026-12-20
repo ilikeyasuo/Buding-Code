@@ -469,6 +469,24 @@ export const OpenBotEmailAction = Schema.Union([
     editedSubject: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
     editedBody: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200_000))),
   }),
+  Schema.TaggedStruct("messageLink", {
+    accountId: Id,
+    ref: OpenBotEmailMessageRef,
+    webOrigin: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  }),
+  Schema.TaggedStruct("resolveDeepLink", {
+    url: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(2048))),
+    accountId: Schema.optionalKey(Id),
+    messageId: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(1024))),
+  }),
+  Schema.TaggedStruct("saveAttachmentToWorkspace", {
+    agentId: Id,
+    accountId: Schema.optionalKey(Id),
+    ref: Schema.optionalKey(OpenBotEmailMessageRef),
+    part: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(64))),
+    gmailId: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(256))),
+    subdir: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  }),
 ]);
 export type OpenBotEmailAction = typeof OpenBotEmailAction.Type;
 
@@ -531,6 +549,30 @@ export const OpenBotEmailResult = Schema.Union([
     name: Schema.String,
     type: Schema.String,
     dataBase64: Schema.String,
+  }),
+  Schema.TaggedStruct("messageLink", {
+    ok: Schema.Boolean,
+    serverId: Schema.optionalKey(Schema.String),
+    accountId: Schema.optionalKey(Schema.String),
+    messageId: Schema.optionalKey(Schema.String),
+    openbotUrl: Schema.optionalKey(Schema.String),
+    webUrl: Schema.optionalKey(Schema.String),
+    error: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("deepLink", {
+    ok: Schema.Boolean,
+    serverId: Schema.optionalKey(Schema.String),
+    accountId: Schema.optionalKey(Schema.String),
+    messageId: Schema.optionalKey(Schema.String),
+    ref: Schema.optionalKey(OpenBotEmailMessageRef),
+    threadRefs: Schema.optionalKey(Schema.Array(OpenBotEmailMessageRef)),
+    error: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("savedAttachments", {
+    ok: Schema.Boolean,
+    saved: Schema.Array(Schema.String),
+    notSaved: Schema.Array(Schema.String),
+    error: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type OpenBotEmailResult = typeof OpenBotEmailResult.Type;

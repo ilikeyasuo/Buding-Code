@@ -4336,6 +4336,27 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotMobileBridgeAction]: (input) =>
             withChannels((api) => api.mobileBridgeAction(input)),
+          [WS_METHODS.openbotFollowUps]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.followUps
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotFollowUpsAction]: (input) =>
+            withChannels((api) => api.followUpsAction(input)),
+          [WS_METHODS.openbotOutlook]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.outlook
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotOutlookAction]: (input) =>
+            withChannels((api) => api.outlookAction(input)),
+          [WS_METHODS.openbotArchivedThreads]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.archivedThreads
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotArchivedThreadsAction]: (input) =>
+            withChannels((api) => api.archivedThreadsAction(input)),
+          [WS_METHODS.openbotSpreadsheetAction]: (input) =>
+            withChannels((api) => api.spreadsheetAction(input)),
+          [WS_METHODS.openbotMeetAction]: (input) => withChannels((api) => api.meetAction(input)),
           [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)

@@ -1,3 +1,4 @@
+import { OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL } from "@t3tools/contracts";
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -9,12 +10,35 @@ export type AgentMemoryMode = "openbot" | "off" | ExternalMemoryApp;
 export interface ExternalMemorySource {
   readonly app: ExternalMemoryApp;
   readonly mcpServerId: string;
+  readonly localHindsightUrl?: string | null | undefined;
+  readonly bankId?: string | null | undefined;
+  readonly apiKey?: string | null | undefined;
 }
 
 export const EXTERNAL_MEMORY_APP_NAMES: Readonly<Record<ExternalMemoryApp, string>> = {
   hindsight: "Hindsight",
   mem0: "Mem0",
 };
+
+export const HINDSIGHT_LOCAL_DEFAULT_URL = OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL;
+
+export function isValidLocalHindsightUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  const parsed = URL.parse(trimmed);
+  return (
+    parsed !== null &&
+    (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+    parsed.hostname.length > 0 &&
+    parsed.username === "" &&
+    parsed.password === "" &&
+    parsed.hash === ""
+  );
+}
 
 const EXTERNAL_MEMORY_TEXT_LIMIT = 4_000;
 const EXTERNAL_MEMORY_RESULT_LIMIT = 16_000;
@@ -64,6 +88,8 @@ export type ExternalMemoryMcpInvoker = (input: {
   readonly mcpServerId: string;
   readonly tool: string;
   readonly arguments: Readonly<Record<string, unknown>>;
+  readonly overrideUrl?: string | undefined;
+  readonly overrideApiKey?: string | undefined;
 }) => Effect.Effect<{ readonly result: unknown } | { readonly error: string }>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -81,8 +107,8 @@ function extractMcpAnswerText(answer: unknown): string {
 }
 
 /**
- * Translates OpenBot memory tool invocations into Hindsight or Mem0 MCP calls with redaction,
- * matching upstream `src/backend/agent/external-memory.ts`.
+ * Translates OpenBot memory tool invocations into Hindsight (cloud or local URL) or Mem0 MCP
+ * calls with redaction, matching upstream `src/backend/agent/external-memory.ts`.
  */
 export const handleExternalMemoryTool = Effect.fn("OpenBot.externalMemoryTool")(function* (input: {
   readonly tool: string;
@@ -101,7 +127,10 @@ export const handleExternalMemoryTool = Effect.fn("OpenBot.externalMemoryTool")(
     };
   }
 
-  const scope = agentMemoryAppAccountId(input.agentId);
+  const scope =
+    input.source.app === "hindsight" && input.source.bankId?.trim()
+      ? input.source.bankId.trim()
+      : agentMemoryAppAccountId(input.agentId);
   const mapper = EXTERNAL_MEMORY_TOOL_MAP[input.source.app];
   const args = isRecord(input.arguments) ? input.arguments : {};
   let call: ExternalMemoryMcpCall;
@@ -129,10 +158,21 @@ export const handleExternalMemoryTool = Effect.fn("OpenBot.externalMemoryTool")(
     call = mapper.remember(redact(redactSecrets(text.slice(0, EXTERNAL_MEMORY_TEXT_LIMIT))), scope);
   }
 
+  const overrideUrl =
+    input.source.app === "hindsight" && input.source.localHindsightUrl?.trim()
+      ? input.source.localHindsightUrl.trim()
+      : undefined;
+  const overrideApiKey =
+    input.source.app === "hindsight" && input.source.apiKey?.trim()
+      ? input.source.apiKey.trim()
+      : undefined;
+
   const outcome = yield* input.invoke({
     mcpServerId: input.source.mcpServerId,
     tool: call.tool,
     arguments: call.arguments,
+    ...(overrideUrl ? { overrideUrl } : {}),
+    ...(overrideApiKey ? { overrideApiKey } : {}),
   });
 
   if ("error" in outcome) {

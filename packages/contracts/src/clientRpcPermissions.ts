@@ -156,6 +156,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotAccessAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotClientBrowserAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotMobileBridgeAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotFollowUpsAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotOutlookAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotArchivedThreadsAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotSpreadsheetAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotMeetAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteDesktopAction]: AuthAccessWriteScope,
   [WS_METHODS.deviceManagementAction]: AuthAccessWriteScope,
   [WS_METHODS.agentSkillsAction]: AuthAccessWriteScope,
@@ -232,6 +237,7 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotAdminPoliciesAction ||
     method == WS_METHODS.openbotBrowserProfilesAction ||
     method == WS_METHODS.openbotGoogleAppsAction ||
+    method == WS_METHODS.openbotOutlookAction ||
     method == WS_METHODS.openbotApprovalAutomationAction ||
     method == WS_METHODS.openbotAccessAction ||
     method == WS_METHODS.openbotClientBrowserAction ||

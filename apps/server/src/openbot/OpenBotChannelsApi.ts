@@ -130,6 +130,19 @@ import {
   type OpenBotMobileBridgeAction,
   type OpenBotMobileBridgeResult,
   type OpenBotMobileBridgeSnapshot,
+  type OpenBotFollowUpsAction,
+  type OpenBotFollowUpsResult,
+  type OpenBotFollowUpsSnapshot,
+  type OpenBotOutlookAction,
+  type OpenBotOutlookResult,
+  type OpenBotOutlookSnapshot,
+  type OpenBotArchivedThreadsAction,
+  type OpenBotArchivedThreadsResult,
+  type OpenBotArchivedThreadsSnapshot,
+  type OpenBotSpreadsheetAction,
+  type OpenBotSpreadsheetResult,
+  type OpenBotMeetAction,
+  type OpenBotMeetResult,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -429,6 +442,24 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly mobileBridgeAction: (
       input: OpenBotMobileBridgeAction,
     ) => Effect.Effect<OpenBotMobileBridgeResult, OpenBotChannelError>;
+    readonly followUps: Stream.Stream<OpenBotFollowUpsSnapshot, OpenBotChannelError>;
+    readonly followUpsAction: (
+      input: OpenBotFollowUpsAction,
+    ) => Effect.Effect<OpenBotFollowUpsResult, OpenBotChannelError>;
+    readonly outlook: Stream.Stream<OpenBotOutlookSnapshot, OpenBotChannelError>;
+    readonly outlookAction: (
+      input: OpenBotOutlookAction,
+    ) => Effect.Effect<OpenBotOutlookResult, OpenBotChannelError>;
+    readonly archivedThreads: Stream.Stream<OpenBotArchivedThreadsSnapshot, OpenBotChannelError>;
+    readonly archivedThreadsAction: (
+      input: OpenBotArchivedThreadsAction,
+    ) => Effect.Effect<OpenBotArchivedThreadsResult, OpenBotChannelError>;
+    readonly spreadsheetAction: (
+      input: OpenBotSpreadsheetAction,
+    ) => Effect.Effect<OpenBotSpreadsheetResult, OpenBotChannelError>;
+    readonly meetAction: (
+      input: OpenBotMeetAction,
+    ) => Effect.Effect<OpenBotMeetResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -1478,6 +1509,36 @@ const make = Effect.gen(function* () {
     mobileBridgeAction: Effect.fn("OpenBotChannelsApi.mobileBridgeAction")((input) =>
       channels.mobileBridge.action(input),
     ),
+    followUps: changes(
+      (event) =>
+        event.type == "followUps" ||
+        event.type == "bots" ||
+        event.type == "email" ||
+        event.type == "github",
+      ChannelViewer.pipe(Effect.map((viewer) => channels.followUps.snapshot(viewer.id))),
+    ),
+    followUpsAction: Effect.fn("OpenBotChannelsApi.followUpsAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      return yield* channels.followUps.action(input, viewer.id);
+    }),
+    outlook: changes(
+      (event) => event.type == "outlook",
+      Effect.sync(() => channels.outlook.snapshot()),
+    ),
+    outlookAction: Effect.fn("OpenBotChannelsApi.outlookAction")((input) =>
+      channels.outlook.action(input),
+    ),
+    archivedThreads: changes(
+      (event) => event.type == "archivedThreads" || event.type == "agentTasks",
+      Effect.sync(() => channels.archivedThreads.snapshot()),
+    ),
+    archivedThreadsAction: Effect.fn("OpenBotChannelsApi.archivedThreadsAction")((input) =>
+      channels.archivedThreads.action(input),
+    ),
+    spreadsheetAction: Effect.fn("OpenBotChannelsApi.spreadsheetAction")((input) =>
+      channels.spreadsheet.action(input),
+    ),
+    meetAction: Effect.fn("OpenBotChannelsApi.meetAction")((input) => channels.meet.action(input)),
     webhooks: (target) =>
       changes(
         (event) =>

@@ -651,6 +651,23 @@ import {
   OpenBotGoogleAppsSnapshot,
 } from "./openbotGoogleApps.ts";
 import {
+  OpenBotFollowUpsAction,
+  OpenBotFollowUpsResult,
+  OpenBotFollowUpsSnapshot,
+} from "./openbotFollowUps.ts";
+import {
+  OpenBotOutlookAction,
+  OpenBotOutlookResult,
+  OpenBotOutlookSnapshot,
+} from "./openbotOutlook.ts";
+import {
+  OpenBotArchivedThreadsAction,
+  OpenBotArchivedThreadsResult,
+  OpenBotArchivedThreadsSnapshot,
+} from "./openbotArchivedThreads.ts";
+import { OpenBotSpreadsheetAction, OpenBotSpreadsheetResult } from "./openbotSpreadsheet.ts";
+import { OpenBotMeetAction, OpenBotMeetResult } from "./openbotMeet.ts";
+import {
   OpenBotClientBrowserAction,
   OpenBotClientBrowserResult,
   OpenBotClientBrowserSnapshot,
@@ -999,6 +1016,14 @@ export const WS_METHODS = {
   openbotClientBrowserAction: "openbot.clientBrowser.action",
   openbotMobileBridge: "openbot.mobileBridge",
   openbotMobileBridgeAction: "openbot.mobileBridge.action",
+  openbotFollowUps: "openbot.followUps",
+  openbotFollowUpsAction: "openbot.followUps.action",
+  openbotOutlook: "openbot.outlook",
+  openbotOutlookAction: "openbot.outlook.action",
+  openbotArchivedThreads: "openbot.archivedThreads",
+  openbotArchivedThreadsAction: "openbot.archivedThreads.action",
+  openbotSpreadsheetAction: "openbot.spreadsheet.action",
+  openbotMeetAction: "openbot.meet.action",
   remoteDesktopSnapshot: "remoteDesktop.snapshot",
   remoteDesktopAction: "remoteDesktop.action",
   deviceManagementSnapshot: "deviceManagement.snapshot",
@@ -3522,6 +3547,49 @@ const WsOpenBotMobileBridgeActionRpc = Rpc.make(WS_METHODS.openbotMobileBridgeAc
   success: OpenBotMobileBridgeResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotFollowUpsRpc = Rpc.make(WS_METHODS.openbotFollowUps, {
+  payload: Schema.Struct({}),
+  success: OpenBotFollowUpsSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotFollowUpsActionRpc = Rpc.make(WS_METHODS.openbotFollowUpsAction, {
+  payload: OpenBotFollowUpsAction,
+  success: OpenBotFollowUpsResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotOutlookRpc = Rpc.make(WS_METHODS.openbotOutlook, {
+  payload: Schema.Struct({}),
+  success: OpenBotOutlookSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotOutlookActionRpc = Rpc.make(WS_METHODS.openbotOutlookAction, {
+  payload: OpenBotOutlookAction,
+  success: OpenBotOutlookResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotArchivedThreadsRpc = Rpc.make(WS_METHODS.openbotArchivedThreads, {
+  payload: Schema.Struct({}),
+  success: OpenBotArchivedThreadsSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotArchivedThreadsActionRpc = Rpc.make(WS_METHODS.openbotArchivedThreadsAction, {
+  payload: OpenBotArchivedThreadsAction,
+  success: OpenBotArchivedThreadsResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotSpreadsheetActionRpc = Rpc.make(WS_METHODS.openbotSpreadsheetAction, {
+  payload: OpenBotSpreadsheetAction,
+  success: OpenBotSpreadsheetResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotMeetActionRpc = Rpc.make(WS_METHODS.openbotMeetAction, {
+  payload: OpenBotMeetAction,
+  success: OpenBotMeetResult,
+  error: OpenBotChannelRpcError,
+});
 const RemoteDesktopRpcError = Schema.Union([RemoteDesktopError, EnvironmentAuthorizationError]);
 const WsRemoteDesktopSnapshotRpc = Rpc.make(WS_METHODS.remoteDesktopSnapshot, {
   payload: Schema.Struct({}),
@@ -3994,6 +4062,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotClientBrowserActionRpc,
   WsOpenBotMobileBridgeRpc,
   WsOpenBotMobileBridgeActionRpc,
+  WsOpenBotFollowUpsRpc,
+  WsOpenBotFollowUpsActionRpc,
+  WsOpenBotOutlookRpc,
+  WsOpenBotOutlookActionRpc,
+  WsOpenBotArchivedThreadsRpc,
+  WsOpenBotArchivedThreadsActionRpc,
+  WsOpenBotSpreadsheetActionRpc,
+  WsOpenBotMeetActionRpc,
   WsRemoteDesktopSnapshotRpc,
   WsRemoteDesktopActionRpc,
   WsDeviceManagementSnapshotRpc,

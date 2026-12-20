@@ -494,15 +494,45 @@ export const OpenBotBotMemory = Schema.Struct({
   userControlled: Schema.optional(Schema.Boolean),
   /** Compare against this selection revision when applying a change. */
   revision: Schema.optional(Schema.Number),
+  site: Schema.optionalKey(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
 export type OpenBotBotMemory = typeof OpenBotBotMemory.Type;
 
+export const OpenBotArchivedMemory = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  origin: Schema.Literals(["automatic", "manual"]),
+  sourceTurnId: Schema.NullOr(Schema.String),
+  site: Schema.optionalKey(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  archivedAt: Schema.String,
+});
+export type OpenBotArchivedMemory = typeof OpenBotArchivedMemory.Type;
+
+export const OpenBotAgentMemoryMode = Schema.Literals(["openbot", "off", "hindsight", "mem0"]);
+export type OpenBotAgentMemoryMode = typeof OpenBotAgentMemoryMode.Type;
+
+export const OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL = "http://localhost:8888/mcp";
+
+export const OpenBotAgentMemorySettings = Schema.Struct({
+  mode: OpenBotAgentMemoryMode,
+  mcpServerId: Schema.NullOr(Schema.String),
+  localHindsightUrl: Schema.NullOr(Schema.String),
+  bankId: Schema.NullOr(Schema.String),
+  hasApiKey: Schema.Boolean,
+});
+export type OpenBotAgentMemorySettings = typeof OpenBotAgentMemorySettings.Type;
+
 export const OpenBotBotMemories = Schema.Struct({
   memories: Schema.Array(OpenBotBotMemory),
   essentialBytes: Schema.Number,
   essentialBudgetBytes: Schema.Number,
+  archivedMemories: Schema.optionalKey(Schema.Array(OpenBotArchivedMemory)),
+  archivedCount: Schema.optionalKey(Schema.Int),
+  memorySettings: Schema.optionalKey(OpenBotAgentMemorySettings),
 });
 export type OpenBotBotMemories = typeof OpenBotBotMemories.Type;
 
@@ -526,6 +556,17 @@ export const OpenBotBotMemoryInput = Schema.Struct({
       inclusion: Schema.Literals(["essential", "searchable", "automatic"]),
       /** Selection version shown to the user when editing. */
       expectedRevision: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    }),
+    Schema.TaggedStruct("archive", { memoryId: TrimmedNonEmptyString }),
+    Schema.TaggedStruct("restore", { memoryId: TrimmedNonEmptyString }),
+    Schema.TaggedStruct("update-settings", {
+      mode: OpenBotAgentMemoryMode,
+      mcpServerId: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(256)))),
+      localHindsightUrl: Schema.optionalKey(
+        Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048))),
+      ),
+      bankId: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
+      apiKey: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(1024)))),
     }),
     Schema.TaggedStruct("delete", { memoryId: TrimmedNonEmptyString }),
     Schema.TaggedStruct("clear", {}),

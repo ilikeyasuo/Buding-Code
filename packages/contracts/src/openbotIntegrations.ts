@@ -16,11 +16,27 @@ export const OpenBotGitHubState = Schema.Literals([
 ]);
 export type OpenBotGitHubState = typeof OpenBotGitHubState.Type;
 
+export const OPENBOT_MAX_GITHUB_ACCOUNTS = 10;
+
+export const OpenBotGitHubAccountState = Schema.Literals(["connected", "expired"]);
+export type OpenBotGitHubAccountState = typeof OpenBotGitHubAccountState.Type;
+
+export const OpenBotGitHubAccount = Schema.Struct({
+  login: Schema.String,
+  avatarUrl: Schema.NullOr(Schema.String),
+  state: OpenBotGitHubAccountState,
+  isDefault: Schema.Boolean,
+  repositories: Schema.optionalKey(Schema.Array(OpenBotGitHubRepository)),
+});
+export type OpenBotGitHubAccount = typeof OpenBotGitHubAccount.Type;
+
 export const OpenBotGitHubSnapshot = Schema.Struct({
   connected: Schema.Boolean,
   state: Schema.optionalKey(OpenBotGitHubState),
   login: Schema.NullOr(Schema.String),
   avatarUrl: Schema.NullOr(Schema.String),
+  defaultLogin: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  accounts: Schema.optionalKey(Schema.Array(OpenBotGitHubAccount)),
   userCode: Schema.optionalKey(Schema.NullOr(Schema.String)),
   verificationUri: Schema.optionalKey(Schema.NullOr(Schema.String)),
   webhookSecretSet: Schema.Boolean,
@@ -35,6 +51,18 @@ export const OpenBotGitHubAction = Schema.Union([
   Schema.TaggedStruct("connect", {
     token: Schema.NonEmptyString.check(Schema.isMaxLength(512)),
     webhookSecret: Schema.optionalKey(Schema.String),
+    makeDefault: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.TaggedStruct("addAccount", {
+    token: Schema.NonEmptyString.check(Schema.isMaxLength(512)),
+    webhookSecret: Schema.optionalKey(Schema.String),
+    makeDefault: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.TaggedStruct("setDefaultAccount", {
+    login: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  }),
+  Schema.TaggedStruct("removeAccount", {
+    login: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
   }),
   Schema.TaggedStruct("startDeviceFlow", {
     clientId: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(128))),
@@ -47,7 +75,9 @@ export const OpenBotGitHubAction = Schema.Union([
   Schema.TaggedStruct("setWebhookSecret", {
     secret: Schema.String,
   }),
-  Schema.TaggedStruct("refresh", {}),
+  Schema.TaggedStruct("refresh", {
+    login: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(128))),
+  }),
   Schema.TaggedStruct("disconnect", {}),
 ]);
 export type OpenBotGitHubAction = typeof OpenBotGitHubAction.Type;
@@ -126,6 +156,58 @@ export const OpenBotMessagingAttachment = Schema.Struct({
 });
 export type OpenBotMessagingAttachment = typeof OpenBotMessagingAttachment.Type;
 
+export const OPENBOT_MESSAGING_STATUS_KEYS = [
+  "working",
+  "queued",
+  "busy",
+  "delegated",
+  "stopped",
+  "failed",
+  "noAnswer",
+] as const;
+export type OpenBotMessagingStatusKey = (typeof OPENBOT_MESSAGING_STATUS_KEYS)[number];
+export const OPENBOT_MESSAGING_STATUS_LIMIT = 240;
+
+export const OpenBotMessagingStatusTexts = Schema.Struct({
+  working: Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  queued: Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  busy: Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  delegated: Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  stopped: Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  failed: Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  noAnswer: Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+});
+export type OpenBotMessagingStatusTexts = typeof OpenBotMessagingStatusTexts.Type;
+
+export const OpenBotMessagingStatusTextsPatch = Schema.Struct({
+  working: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  ),
+  queued: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  ),
+  busy: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT))),
+  delegated: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  ),
+  stopped: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  ),
+  failed: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  ),
+  noAnswer: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(OPENBOT_MESSAGING_STATUS_LIMIT)),
+  ),
+});
+export type OpenBotMessagingStatusTextsPatch = typeof OpenBotMessagingStatusTextsPatch.Type;
+
+export const OpenBotWhatsAppFailureNotices = Schema.Struct({
+  privateGroups: Schema.Boolean,
+  language: Schema.String.check(Schema.isMaxLength(32)),
+});
+export type OpenBotWhatsAppFailureNotices = typeof OpenBotWhatsAppFailureNotices.Type;
+
 export const OpenBotMessagingConnection = Schema.Struct({
   id: Id,
   platform: OpenBotMessagingPlatform,
@@ -153,6 +235,9 @@ export const OpenBotMessagingConnection = Schema.Struct({
   whatsappPendingRequests: Schema.optionalKey(Schema.Array(OpenBotWhatsAppPairingRequest)),
   whatsappAgentStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
   whatsappAgentOwnerId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  whatsappFailureNotices: Schema.optionalKey(OpenBotWhatsAppFailureNotices),
+  locale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
+  statusTexts: Schema.optionalKey(OpenBotMessagingStatusTexts),
   everyMessage: Schema.optionalKey(Schema.Boolean),
   readOnly: Schema.optionalKey(Schema.Boolean),
   statusReactions: Schema.optionalKey(Schema.Boolean),
@@ -188,6 +273,9 @@ export const OpenBotMessagingAction = Schema.Union([
     readOnly: Schema.optionalKey(Schema.Boolean),
     statusReactions: Schema.optionalKey(Schema.Boolean),
     workingMessage: Schema.optionalKey(Schema.Boolean),
+    locale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
+    statusTexts: Schema.optionalKey(OpenBotMessagingStatusTextsPatch),
+    whatsappFailureNotices: Schema.optionalKey(OpenBotWhatsAppFailureNotices),
     botId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     channelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     defaultChatId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -212,6 +300,9 @@ export const OpenBotMessagingAction = Schema.Union([
     readOnly: Schema.optionalKey(Schema.Boolean),
     statusReactions: Schema.optionalKey(Schema.Boolean),
     workingMessage: Schema.optionalKey(Schema.Boolean),
+    locale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
+    statusTexts: Schema.optionalKey(OpenBotMessagingStatusTextsPatch),
+    whatsappFailureNotices: Schema.optionalKey(OpenBotWhatsAppFailureNotices),
     botId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     channelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     defaultChatId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -274,6 +365,20 @@ export const OpenBotMessagingAction = Schema.Union([
   Schema.TaggedStruct("addPlatformOrchestrator", {
     connectionId: Id,
   }),
+  Schema.TaggedStruct("setStatusTexts", {
+    connectionId: Id,
+    texts: OpenBotMessagingStatusTextsPatch,
+  }),
+  Schema.TaggedStruct("getStatusTexts", {
+    connectionId: Id,
+  }),
+  Schema.TaggedStruct("setWhatsAppFailureNotices", {
+    connectionId: Id,
+    failureNotices: Schema.Struct({
+      privateGroups: Schema.optionalKey(Schema.Boolean),
+      language: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32))),
+    }),
+  }),
   Schema.TaggedStruct("send", {
     connectionId: Id,
     placeId: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
@@ -295,6 +400,10 @@ export const OpenBotMessagingResult = Schema.Union([
   Schema.TaggedStruct("orchestratorAdded", {
     botId: Schema.String,
     snapshot: OpenBotMessagingSnapshot,
+  }),
+  Schema.TaggedStruct("statusTexts", {
+    texts: OpenBotMessagingStatusTexts,
+    defaults: OpenBotMessagingStatusTexts,
   }),
 ]);
 export type OpenBotMessagingResult = typeof OpenBotMessagingResult.Type;

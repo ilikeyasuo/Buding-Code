@@ -11,6 +11,8 @@ import {
   type OpenBotMessagingPlatform,
   type OpenBotMessagingResult,
   type OpenBotMessagingSnapshot,
+  type OpenBotMessagingStatusTexts,
+  type OpenBotWhatsAppFailureNotices,
   type OpenBotWhatsAppGroup,
   type OpenBotWhatsAppMode,
   type OpenBotWhatsAppSender,
@@ -135,6 +137,9 @@ interface StoredConnection {
   readonly readOnly?: boolean;
   readonly statusReactions?: boolean;
   readonly workingMessage?: boolean;
+  readonly locale?: string | null;
+  readonly statusTexts?: Partial<OpenBotMessagingStatusTexts>;
+  readonly whatsappFailureNotices?: OpenBotWhatsAppFailureNotices;
   readonly enabled: boolean;
   readonly accountLabel: string | null;
   readonly botId: string | null;
@@ -333,6 +338,7 @@ export interface BotMessagingHooks {
   readonly retryBaseDelayMs?: number;
   readonly rateLimitDelayMs?: (ms: number) => Effect.Effect<void>;
   readonly isAgentExternalMessagingAllowed?: (agentId: string) => boolean;
+  readonly resolveLocale?: () => string;
   readonly onAudit?: (entry: AppendAuditInput) => Effect.Effect<void>;
   readonly prepareImportedAttachments?: (
     paths: readonly string[],
@@ -1888,8 +1894,158 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           personalWhatsApp.get(c.id)?.phoneNumber === workspaceId),
     );
 
+  const resolveSystemLocale = (): string => {
+    const configured = hooks.resolveLocale?.()?.trim();
+    if (configured && configured.toLowerCase() !== "system") return configured;
+    try {
+      const detected = Intl.DateTimeFormat().resolvedOptions().locale;
+      if (detected) return detected;
+    } catch {
+      // Fallback to en if runtime Intl locale is unavailable.
+    }
+    return "en";
+  };
+
+  const defaultStatusTextsForLocale = (locale: string): OpenBotMessagingStatusTexts => {
+    const lang = locale.toLowerCase().split("-")[0] ?? "en";
+    if (lang === "zh") {
+      return {
+        working: "正在处理…",
+        queued: "已加入队列，马上处理。",
+        busy: "当前正忙，请稍后再试。",
+        delegated: "已交给团队成员处理。",
+        stopped: "已停止处理。",
+        failed: "处理失败，请重试。",
+        noAnswer: "暂时没有回复。",
+      };
+    }
+    if (lang === "es") {
+      return {
+        working: "Trabajando en ello…",
+        queued: "En cola, enseguida me pongo con ello.",
+        busy: "Ocupado en este momento. Inténtalo de nuevo en breve.",
+        delegated: "Delegado a un compañero.",
+        stopped: "Detenido.",
+        failed: "Algo salió mal. Inténtalo de nuevo.",
+        noAnswer: "Sin respuesta por ahora.",
+      };
+    }
+    if (lang === "fr") {
+      return {
+        working: "En cours de traitement…",
+        queued: "En file d'attente, je m'en occupe bientôt.",
+        busy: "Occupé pour le moment. Réessayez dans un instant.",
+        delegated: "Transmis à un coéquipier.",
+        stopped: "Arrêté.",
+        failed: "Une erreur est survenue. Veuillez réessayer.",
+        noAnswer: "Aucune réponse pour le moment.",
+      };
+    }
+    if (lang === "de") {
+      return {
+        working: "Arbeite daran…",
+        queued: "In der Warteschlange, ich kümmere mich gleich darum.",
+        busy: "Gerade beschäftigt. Bitte gleich noch einmal versuchen.",
+        delegated: "An ein Teammitglied weitergegeben.",
+        stopped: "Gestoppt.",
+        failed: "Etwas ist schiefgelaufen. Bitte erneut versuchen.",
+        noAnswer: "Derzeit keine Antwort.",
+      };
+    }
+    if (lang === "ja") {
+      return {
+        working: "対応中です…",
+        queued: "順番待ちです。まもなく対応します。",
+        busy: "現在混み合っています。少し待ってから再度お試しください。",
+        delegated: "チームメンバーに引き継ぎました。",
+        stopped: "停止しました。",
+        failed: "エラーが発生しました。もう一度お試しください。",
+        noAnswer: "現在回答はありません。",
+      };
+    }
+    return {
+      working: "Working on it…",
+      queued: "Queued, I'll get to this shortly.",
+      busy: "Busy right now. Please try again in a moment.",
+      delegated: "Handed off to a teammate.",
+      stopped: "Stopped.",
+      failed: "Something went wrong. Please try again.",
+      noAnswer: "No answer right now.",
+    };
+  };
+
+  const resolveConnectionStatusTexts = (
+    conn: StoredConnection,
+  ): {
+    readonly texts: OpenBotMessagingStatusTexts;
+    readonly defaults: OpenBotMessagingStatusTexts;
+  } => {
+    const locale =
+      conn.locale && conn.locale.trim().toLowerCase() !== "system"
+        ? conn.locale.trim()
+        : resolveSystemLocale();
+    const defaults = defaultStatusTextsForLocale(locale);
+    const custom = conn.statusTexts ?? {};
+    return {
+      defaults,
+      texts: {
+        working: custom.working?.trim() ? custom.working : defaults.working,
+        queued: custom.queued?.trim() ? custom.queued : defaults.queued,
+        busy: custom.busy?.trim() ? custom.busy : defaults.busy,
+        delegated: custom.delegated?.trim() ? custom.delegated : defaults.delegated,
+        stopped: custom.stopped?.trim() ? custom.stopped : defaults.stopped,
+        failed: custom.failed?.trim() ? custom.failed : defaults.failed,
+        noAnswer: custom.noAnswer?.trim() ? custom.noAnswer : defaults.noAnswer,
+      },
+    };
+  };
+
+  const resolveWhatsAppLocale = ():
+    | "ar"
+    | "de"
+    | "en"
+    | "es"
+    | "fr"
+    | "he"
+    | "it"
+    | "ja"
+    | "ko"
+    | "nl"
+    | "pl"
+    | "pt"
+    | "ru"
+    | "th"
+    | "tr"
+    | "zh"
+    | "zh-Hant" => {
+    const raw = resolveSystemLocale().trim();
+    if (/^zh-(?:hant|tw|hk|mo)/iu.test(raw)) return "zh-Hant";
+    const base = raw.toLowerCase().split(/[-_]/u)[0] ?? "en";
+    switch (base) {
+      case "ar":
+      case "de":
+      case "en":
+      case "es":
+      case "fr":
+      case "he":
+      case "it":
+      case "ja":
+      case "ko":
+      case "nl":
+      case "pl":
+      case "pt":
+      case "ru":
+      case "th":
+      case "tr":
+      case "zh":
+        return base;
+      default:
+        return "en";
+    }
+  };
+
   whatsappRuntime.setPolicy({
-    locale: () => "en",
+    locale: () => resolveWhatsAppLocale(),
     rules: (workspaceId) => {
       const conn = findPersonalWhatsAppByWorkspace(workspaceId);
       if (!conn) {
@@ -2274,6 +2430,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       connection.enabled &&
       !connection.readOnly &&
       Boolean(connection.channelId || connection.botId);
+    const { texts: resolvedStatusTexts } = resolveConnectionStatusTexts(connection);
     const base = {
       id: connection.id,
       platform: connection.platform,
@@ -2292,6 +2449,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         connection.platform === "whatsapp" && whatsappMode === "personal"
           ? null
           : webhookPathFor(connection.platform, connection.id),
+      locale: connection.locale ?? null,
+      statusTexts: resolvedStatusTexts,
       twoWayAutoReply,
       error: connection.error,
       updatedAt: connection.updatedAt,
@@ -2319,12 +2478,19 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     }
     if (connection.platform === "whatsapp") {
       const live = personalWhatsApp.get(connection.id);
+      const { texts } = resolveConnectionStatusTexts(connection);
       const commonWhatsApp = {
         whatsappMode,
         everyMessage: connection.everyMessage ?? false,
         readOnly: connection.readOnly ?? false,
         statusReactions: connection.statusReactions !== false,
         workingMessage: connection.workingMessage !== false,
+        locale: connection.locale ?? null,
+        statusTexts: texts,
+        whatsappFailureNotices: connection.whatsappFailureNotices ?? {
+          privateGroups: false,
+          language: "system",
+        },
       };
       if (whatsappMode === "personal") {
         return {
@@ -6607,7 +6773,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           .pipe(Effect.ignore);
       }
       if (conn.workingMessage !== false && !conn.readOnly) {
-        yield* adapter.post(inbound.target, { text: "Working on it…" }).pipe(Effect.ignore);
+        const { texts } = resolveConnectionStatusTexts(conn);
+        yield* adapter.post(inbound.target, { text: texts.working }).pipe(Effect.ignore);
       }
 
       const attachments: OpenBotMessagingAttachment[] = [];
@@ -7753,8 +7920,13 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                     readOnly: input.readOnly ?? false,
                     statusReactions: input.statusReactions ?? true,
                     workingMessage: input.workingMessage ?? true,
+                    ...(input.whatsappFailureNotices
+                      ? { whatsappFailureNotices: input.whatsappFailureNotices }
+                      : {}),
                   }
                 : {}),
+              ...(input.locale !== undefined ? { locale: input.locale?.trim() || null } : {}),
+              ...(input.statusTexts !== undefined ? { statusTexts: { ...input.statusTexts } } : {}),
               ...(input.platform === "whatsapp-agent"
                 ? {
                     whatsappAgentWorkspaceId: whatsAppAgentWorkspaceId(token),
@@ -7912,8 +8084,23 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       input.workingMessage !== undefined
                         ? input.workingMessage
                         : (existing.workingMessage ?? true),
+                    ...(input.whatsappFailureNotices !== undefined
+                      ? { whatsappFailureNotices: input.whatsappFailureNotices }
+                      : existing.whatsappFailureNotices !== undefined
+                        ? { whatsappFailureNotices: existing.whatsappFailureNotices }
+                        : {}),
                   }
                 : {}),
+              ...(input.locale !== undefined
+                ? { locale: input.locale?.trim() || null }
+                : existing.locale !== undefined
+                  ? { locale: existing.locale }
+                  : {}),
+              ...(input.statusTexts !== undefined
+                ? { statusTexts: { ...existing.statusTexts, ...input.statusTexts } }
+                : existing.statusTexts !== undefined
+                  ? { statusTexts: existing.statusTexts }
+                  : {}),
               ...(existing.platform === "whatsapp-agent"
                 ? {
                     whatsappAgentWorkspaceId:
@@ -8078,6 +8265,61 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           case "addPlatformOrchestrator": {
             const result = yield* addPlatformOrchestratorLocked(input.connectionId);
             return { _tag: "orchestratorAdded" as const, ...result };
+          }
+          case "setStatusTexts": {
+            const existing = connections.find((c) => c.id === input.connectionId);
+            if (!existing) return yield* notFound("Messaging connection not found.");
+            const mergedCustom: Partial<OpenBotMessagingStatusTexts> = {
+              ...existing.statusTexts,
+              ...input.texts,
+            };
+            const updated: StoredConnection = {
+              ...existing,
+              statusTexts: mergedCustom,
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+            };
+            yield* persist(connections.map((c) => (c.id === existing.id ? updated : c))).pipe(
+              Effect.mapError(() => refused("Could not save custom chat status text.")),
+            );
+            hooks.changed();
+            const resolved = resolveConnectionStatusTexts(updated);
+            return {
+              _tag: "statusTexts" as const,
+              texts: resolved.texts,
+              defaults: resolved.defaults,
+            };
+          }
+          case "getStatusTexts": {
+            const existing = connections.find((c) => c.id === input.connectionId);
+            if (!existing) return yield* notFound("Messaging connection not found.");
+            const resolved = resolveConnectionStatusTexts(existing);
+            return {
+              _tag: "statusTexts" as const,
+              texts: resolved.texts,
+              defaults: resolved.defaults,
+            };
+          }
+          case "setWhatsAppFailureNotices": {
+            const existing = connections.find((c) => c.id === input.connectionId);
+            if (!existing) return yield* notFound("Messaging connection not found.");
+            const prev = existing.whatsappFailureNotices ?? {
+              privateGroups: false,
+              language: "system",
+            };
+            const nextNotices: OpenBotWhatsAppFailureNotices = {
+              privateGroups: input.failureNotices.privateGroups ?? prev.privateGroups,
+              language: input.failureNotices.language?.trim() || prev.language,
+            };
+            const updated: StoredConnection = {
+              ...existing,
+              whatsappFailureNotices: nextNotices,
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+            };
+            yield* persist(connections.map((c) => (c.id === existing.id ? updated : c))).pipe(
+              Effect.mapError(() => refused("Could not save WhatsApp failure notice settings.")),
+            );
+            hooks.changed();
+            return { _tag: "snapshot" as const, snapshot: snapshot() };
           }
           case "send": {
             const attachments = input.attachments ?? [];
