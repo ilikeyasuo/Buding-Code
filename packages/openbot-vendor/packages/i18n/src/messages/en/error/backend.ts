@@ -165,6 +165,8 @@ export const messages = defineMessages("error.backend", {
   "error.backend.routineCheckScriptInvalid":
     "The check script must be the name of a file in the agent's scripts folder.",
   "error.backend.routineRunGone": "This routine run no longer exists.",
+  "error.backend.routineProviderFailures":
+    "Provider requests failed in the last three scheduled runs of “{name}”. The schedule is still active. Check the run history and the agent’s model.",
   "error.backend.routineRunFailedNoReason":
     "The run stopped with an error, but no reason came with it. Open the run to see what the agent did.",
   "error.backend.turnNotStarted": "The provider did not start this turn.",
@@ -179,6 +181,10 @@ export const messages = defineMessages("error.backend", {
   "error.backend.agentMemoryLimit": "An agent can have up to {limit} memories.",
   "error.backend.agentMemoryLimitReached":
     "You have {saved} of {limit} memories. To make room, update one memory by memoryId with the combined text of two related memories, then forget the other one, or forget a memory that is no longer true. Then try again.",
+  "error.backend.agentMemoryArchivesLeastUsed":
+    "You have {saved} of {limit} memories. When this memory is saved, your least recently used memory moves to the archive. search_memories also finds archived memories and restores them.",
+  "error.backend.agentMemoryArchiveFull":
+    "This agent has {limit} memories, and none of them can move to the archive. Delete or archive a memory first.",
   "error.backend.agentMemoryLimitExceeded":
     "You have {saved} memories, and the limit is {limit}. The user set the limit below the number of saved memories. Do not forget memories to make room. Tell the user that this memory was not saved.",
   "error.backend.channelHistoryArriving": "A shared message is still arriving. Resume when it is complete.",
@@ -353,6 +359,8 @@ export const messages = defineMessages("error.backend", {
   "error.backend.mcpServerFailedToStart": "The server did not start: {reason}",
   "error.backend.mcpServerProgramMissing":
     "OpenBot could not start the MCP server {name}, because its program is not installed on the computer that runs OpenBot. Install the app that gives {name} on that computer, or turn {name} off in Marketplace, Apps.",
+  "error.backend.mcpServerToolNameUnsupported":
+    "{provider} cannot use the MCP server {name} because it does not accept the tool name {tool}. Other providers can still use {name}.",
   "error.backend.mcpServerToolSchemaUnsupported":
     "{provider} cannot use the MCP server {name}, because its tool {tool} has an input format that {provider} does not support. {provider} agents work without {name}. Agents with other providers can still use it.",
   "error.backend.mcpServerToolCheckPending":
@@ -398,6 +406,12 @@ export const messages = defineMessages("error.backend", {
     "The MCP server refused this request, but the sign-in to it is still active. Possibly the account cannot use this tool, or the sign-in did not give all the necessary access. The user can examine the plan and the access of the account at the service, or sign in to the server again in OpenBot and allow all the access that it asks for.",
   "error.backend.mcpOAuthScopeNeeded":
     "The MCP server needs more access for this request than the sign-in gives. The sign-in is kept for the other tools. The user must sign in to the server again in OpenBot and allow the access that it asks for.",
+  "error.backend.mcpApprovalDeclined":
+    "The user did not approve this action in OpenBot, so the app did not do it. Do not try it again unless the user asks for it.",
+  "error.backend.mcpApprovalClosed":
+    "The approval for this action closed before the user answered, so the app did not do it. Ask the user before you try it again.",
+  "error.backend.mcpApprovalNobodyAnswers":
+    "This app asks for the user's approval for this action, but nobody can answer an approval in this conversation, for example in a chat-app conversation, or when OpenBot cannot tell which chat made the call. The app did not do it. Ask the user to do it in an OpenBot chat, or in the app itself.",
   "error.backend.mcpApprovalUnavailable":
     "This app asks for the user's approval for this action, but this agent cannot show the approval yet. Nothing was changed. The user can do this action in the app itself, for example on its web page.",
   "error.backend.mcpServerUnreachable": "OpenBot could not reach the server. Check the URL and your network.",
@@ -448,7 +462,7 @@ export const messages = defineMessages("error.backend", {
   "error.backend.dashboardPageContent":
     "The page title or text is empty or too long, or its sources or routine are not valid.",
   "error.backend.dashboardPageMasked":
-    "OpenBot hides secrets when it shows a page, and it would hide part of this text, such as the value of a field named key. Rename the field or remove the secret, then write the page again.",
+    "OpenBot hides secrets when it shows a page, and it would hide part of the {field} text at line {line}, character {column}. A saved password, PIN or key can be part of a word or a colour there, or a field there can have a secret name such as key. Change that part, then write the page again.",
   "error.backend.workflowFolderLimit": "A server can have up to {limit} workflow folders.",
   "error.backend.workflowFolderPlacementLimit": "Too many workflows are in folders.",
   "error.backend.sectionNameDuplicate": "Section names must be unique.",
@@ -460,6 +474,9 @@ export const messages = defineMessages("error.backend", {
   "error.backend.sharedPathIsFolder": "Shared path is a folder, not a file.",
   "error.backend.pathIsFolder":
     "This link points to a folder, not a file. Ask the agent for a link to a file in the folder.",
+  "error.backend.spreadsheetTooLarge": "This workbook is too large to edit here. Open it in another app.",
+  "error.backend.spreadsheetSheetMissing": "This sheet is no longer in the workbook. Open the file again.",
+  "error.backend.spreadsheetEditFailed": "OpenBot could not change this workbook.",
   "error.backend.sharedPathNotFile": "Shared path is not a file.",
   "error.backend.workspaceFileOutside": "Workspace file must be inside the agent workspace.",
   "error.backend.workspacePathNotFile": "Workspace path is not a file.",
@@ -609,8 +626,11 @@ export const messages = defineMessages("error.backend", {
   "error.backend.gmailDraftChanged":
     "The draft changed after OpenBot showed it, so it was not sent. Ask the agent to show it again.",
   "error.backend.gmailSendFailed": "Gmail did not send the draft: {reason}",
+  "error.backend.outlookSendFailed": "Outlook did not send the draft: {reason}",
   "error.backend.memorySourceSignedOut":
     "{name} is not signed in for this agent. Ask the user to sign in again in your settings.",
+  "error.backend.memorySourceUnavailable":
+    "{name} is not available for this agent. Ask the user to reconnect it in your settings.",
   "error.backend.webhookDomainInvalid": "Enter a domain name, for example hooks.example.com.",
   "error.backend.webhookDomainUnreachable":
     "OpenBot could not reach https://{domain}. Check the DNS record and the TLS certificate, then try again.",

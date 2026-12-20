@@ -11,7 +11,7 @@
       "import": "./dist/client/packages/contracts/src/event-filter-value.js"
     },
     "./calendar-dates": "./packages/team-client/src/routine-calendar-dates.ts",
-    "./chart-view": "./apps/mobile/src/features/dashboard/model/chart-view-document.generated.ts",
+    "./chart-view": "./apps/mobile/src/shared/components/chart-view-document.generated.ts",
     "./database-host": {
       "types": "./dist/database-host.d.mts",
       "import": "./dist/database-host.mjs"

@@ -36,6 +36,7 @@ export default defineConfig({
       { find: /^(.*\/SKILL\.md)$/u, replacement: "$1?raw" },
       { find: /^@openbot\/contracts\/(.*)$/, replacement: here("./packages/contracts/src/$1") },
       { find: /^@openbot\/brand\/(.*)$/, replacement: here("./packages/brand/src/$1") },
+      { find: "@openbot/i18n/locale", replacement: here("./packages/i18n/src/locale.ts") },
       { find: "@openbot/i18n/source", replacement: here("./packages/i18n/src/source-text.ts") },
       { find: "@openbot/logging", replacement: here("./packages/logging/src/index.ts") },
       { find: "@openbot/telemetry", replacement: here("./packages/telemetry/src/index.ts") },
