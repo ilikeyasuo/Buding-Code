@@ -399,15 +399,40 @@ const handlers = {
             .pipe(Effect.orElseSucceed(() => null));
           const bot = shell ? openbotOpt.value.bots.forProject(shell.projectId) : undefined;
           const agentId = bot ? bot.id : "code";
-          const override = openbotOpt.value.adminPolicies
-            .agentOverrides(agentId)
-            .browserProfileId?.trim();
-          if (override) {
-            policyProfileId = override;
+          const sqliteProfile = openbotOpt.value.browserProfiles.resolveForAgent(agentId);
+          if (sqliteProfile.kind === "profile" && sqliteProfile.profileId) {
+            policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
+            if (
+              sqliteProfile.proxy?.kind === "address" &&
+              sqliteProfile.proxy.scheme === "socks5"
+            ) {
+              yield* openbotOpt.value.browserProfiles
+                .openRelayForProfile(sqliteProfile.profileId)
+                .pipe(Effect.ignore);
+            }
+          } else if (sqliteProfile.kind === "agent" && sqliteProfile.profileId) {
+            policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
           } else {
-            const configured = yield* readOpenBotActiveBrowserProfile(agentId);
-            if (configured && configured !== DEFAULT_BROWSER_PROFILE_ID) {
-              policyProfileId = configured;
+            const override = openbotOpt.value.adminPolicies
+              .agentOverrides(agentId)
+              .browserProfileId?.trim();
+            if (override) {
+              const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(override);
+              policyProfileId = resolveConfiguredBrowserProfileId(matched?.id ?? override);
+              if (matched) {
+                const conn = openbotOpt.value.browserProfiles.connectionForProfile(matched.id);
+                if (conn?.kind === "address" && conn.scheme === "socks5") {
+                  yield* openbotOpt.value.browserProfiles
+                    .openRelayForProfile(matched.id)
+                    .pipe(Effect.ignore);
+                }
+              }
+            } else {
+              const configured = yield* readOpenBotActiveBrowserProfile(agentId);
+              if (configured && configured !== DEFAULT_BROWSER_PROFILE_ID) {
+                const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(configured);
+                policyProfileId = resolveConfiguredBrowserProfileId(matched?.id ?? configured);
+              }
             }
           }
         }

@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { runOpenBotMigrations } from "./OpenBotMigrations.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 const BROWSER_PROFILE_LIMIT = 100;
@@ -56,13 +57,7 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
   const proxyStore = new BrowserProxyStore(database);
   const lock = Semaphore.makeUnsafe(1);
   const db = database.connection;
-
-  db.exec(`CREATE TABLE IF NOT EXISTS t3_openbot_agent_browser_profiles (
-    agent_id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    profile_id TEXT,
-    updated_at TEXT NOT NULL
-  )`);
+  runOpenBotMigrations(db);
 
   const stmtAgentList = db.prepare(
     `SELECT agent_id, kind, profile_id FROM t3_openbot_agent_browser_profiles`,
@@ -420,9 +415,72 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
     );
   });
 
+  const findProfileByNameOrId = (nameOrId: string): OpenBotBrowserProfile | null => {
+    const trimmed = nameOrId.trim();
+    if (!trimmed) return null;
+    const assignmentsMap = proxyStore.assignments();
+    const byId = profileStore.get(trimmed);
+    if (byId) return toProfileView(byId, assignmentsMap);
+    const keyName = normalizeProfileNameKey(trimmed);
+    const byName = profileStore
+      .list()
+      .find((entry) => normalizeProfileNameKey(entry.name) === keyName);
+    return byName ? toProfileView(byName, assignmentsMap) : null;
+  };
+
+  const resolveForAgent = (
+    agentId: string,
+  ): {
+    readonly kind: "shared" | "agent" | "profile";
+    readonly profileId: string | null;
+    readonly profileName: string | null;
+    readonly partition: string | null;
+    readonly proxy: BrowserProxyConnection | null;
+  } => {
+    const binding = readAgentProfiles()[agentId];
+    if (!binding || binding.kind === "shared") {
+      return {
+        kind: "shared",
+        profileId: null,
+        profileName: null,
+        partition: null,
+        proxy: null,
+      };
+    }
+    if (binding.kind === "agent") {
+      const profileId = `agent-${agentId}`;
+      return {
+        kind: "agent",
+        profileId,
+        profileName: profileId,
+        partition: `persist:openbot-agent-${agentId}`,
+        proxy: null,
+      };
+    }
+    const record = profileStore.get(binding.profileId);
+    if (!record) {
+      return {
+        kind: "shared",
+        profileId: null,
+        profileName: null,
+        partition: null,
+        proxy: null,
+      };
+    }
+    return {
+      kind: "profile",
+      profileId: record.id,
+      profileName: record.name,
+      partition: `${PROFILE_PARTITION_PREFIX}${record.id}`,
+      proxy: connectionForProfile(record.id),
+    };
+  };
+
   return {
     snapshot,
     action,
+    findProfileByNameOrId,
+    resolveForAgent,
     connectionForProfile,
     openRelayForProfile,
     releaseRelay,

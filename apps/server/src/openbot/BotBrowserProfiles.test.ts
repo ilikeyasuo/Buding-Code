@@ -80,6 +80,23 @@ describe("BotBrowserProfiles", () => {
               proxyId: savedProxy.proxy.id,
             });
             expect(service.snapshot().profiles[0]?.proxyId).toBe(savedProxy.proxy.id);
+            expect(service.findProfileByNameOrId("work chrome")?.id).toBe(created.profile.id);
+            expect(service.findProfileByNameOrId(created.profile.id)?.name).toBe("Work Chrome");
+            expect(service.resolveForAgent("bot-ops")).toMatchObject({
+              kind: "profile",
+              profileId: created.profile.id,
+              profileName: "Work Chrome",
+              proxy: {
+                kind: "address",
+                scheme: "socks5",
+                host: "proxy.example.test",
+                port: 1080,
+              },
+            });
+            expect(service.resolveForAgent("bot-unbound")).toMatchObject({
+              kind: "shared",
+              profileId: null,
+            });
 
             // Deleting the proxy clears the profile's proxyId.
             yield* service.action({ _tag: "deleteProxy", proxyId: savedProxy.proxy.id });

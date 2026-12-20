@@ -1909,8 +1909,19 @@ export const layer: Layer.Layer<
         const hostPolicies = openbot.value.adminPolicies.turnPromptBlock();
         if (hostPolicies) openbotPrefixParts.push(hostPolicies);
         const bot = openbot.value.bots.forProject(projection.thread.projectId);
-        const memories = openbot.value.botMemories.essentialBlock(bot ? bot.id : "code");
-        if (memories) openbotPrefixParts.push(memories);
+        if (bot) {
+          const developerBlocks = yield* openbot.value.buildTurnContext({
+            threadKey: projection.thread.id,
+            agentId: bot.id,
+            inChannel: false,
+          });
+          openbotPrefixParts.push(...developerBlocks);
+        }
+        const memoryAgentId = bot ? bot.id : "code";
+        if (openbot.value.isAgentMemoryEnabled(memoryAgentId)) {
+          const memories = openbot.value.botMemories.essentialBlock(memoryAgentId);
+          if (memories) openbotPrefixParts.push(memories);
+        }
         const spokenPrefix = openbot.value.agentExtras.getSpokenReplyPromptPrefix();
         if (spokenPrefix) openbotPrefixParts.push(spokenPrefix);
         const apiReference = yield* openbot.value.agentExtras
@@ -3602,75 +3613,89 @@ export const layer: Layer.Layer<
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
-      return runExecution.startRootRun({
-        commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
-        appThread: projection.thread,
-        providerSessionId,
-        session: deliverySession,
-        run: runningRun,
-        rootNode: runningRootNode,
-        checkpointScope,
-        providerThread: runningProviderThread,
-        attempt: runningAttempt,
-        attemptId: attempt.id,
-        baseline: providerSessions.holdForTurnStart(
-          {
-            providerSessionId,
-            providerThreadId: runningProviderThread.id,
-            runOrdinal: runningRun.ordinal,
+      if (openbot._tag === "Some") {
+        openbot.value.markTurnStarted(run.id);
+      }
+      return runExecution
+        .startRootRun({
+          commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
+          appThread: projection.thread,
+          providerSessionId,
+          session: deliverySession,
+          run: runningRun,
+          rootNode: runningRootNode,
+          checkpointScope,
+          providerThread: runningProviderThread,
+          attempt: runningAttempt,
+          attemptId: attempt.id,
+          baseline: providerSessions.holdForTurnStart(
+            {
+              providerSessionId,
+              providerThreadId: runningProviderThread.id,
+              runOrdinal: runningRun.ordinal,
+            },
+            baseline,
+          ),
+          recoverLostNativeSession,
+          loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
+          relatedThreadIds: routableSubagents.flatMap((subagent) =>
+            subagent.childThreadId === null ? [] : [subagent.childThreadId],
+          ),
+          relatedProviderThreadIds: routableSubagents.flatMap((subagent) =>
+            subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
+          ),
+          providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
+          resume: manualResume && unsentResumeMessage === undefined,
+          nativeThreadHasTurns:
+            acceptedAttempts.some(
+              (source) =>
+                source.nativeThreadId !== undefined &&
+                source.nativeThreadId === loadedProviderThread.nativeThreadRef?.nativeId,
+            ) ||
+            (acceptedAttempts.length > 0 &&
+              sameNativeThread &&
+              !acceptedAttempts.some((source) => source.nativeThreadId !== undefined)),
+          readLatestProviderTurnOrdinal: runControls.readLatestProviderTurnOrdinal,
+          shouldStartProviderTurn: runControls.shouldStartProviderTurn,
+          shouldFinalizeRun: runControls.shouldFinalizeRun,
+          hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
+          loadRunInterruptReason: runControls.loadRunInterruptReason,
+          hasWorkspaceMoved: runControls.hasWorkspaceMoved,
+          loadDroppedInlineHandoffs: () =>
+            inlineDeliveryLock.withPermits(1)(
+              Effect.sync(() => {
+                promptDroppedOnTerminal = true;
+                return inlineDeliveredHandoffs;
+              }),
+            ),
+          loadUnsettledWork: runControls.loadUnsettledWork,
+          message: {
+            messageId: message.id,
+            text: userText,
+            attachments: promptAttachments,
+            ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
+            createdBy: message.createdBy,
+            creationSource: message.creationSource,
+            ...(message.scheduledTaskId === undefined
+              ? {}
+              : { scheduledTaskId: message.scheduledTaskId }),
+            ...(message.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: message.senderThreadId }),
           },
-          baseline,
-        ),
-        recoverLostNativeSession,
-        loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
-        relatedThreadIds: routableSubagents.flatMap((subagent) =>
-          subagent.childThreadId === null ? [] : [subagent.childThreadId],
-        ),
-        relatedProviderThreadIds: routableSubagents.flatMap((subagent) =>
-          subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
-        ),
-        providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && unsentResumeMessage === undefined,
-        nativeThreadHasTurns:
-          acceptedAttempts.some(
-            (source) =>
-              source.nativeThreadId !== undefined &&
-              source.nativeThreadId === loadedProviderThread.nativeThreadRef?.nativeId,
-          ) ||
-          (acceptedAttempts.length > 0 &&
-            sameNativeThread &&
-            !acceptedAttempts.some((source) => source.nativeThreadId !== undefined)),
-        readLatestProviderTurnOrdinal: runControls.readLatestProviderTurnOrdinal,
-        shouldStartProviderTurn: runControls.shouldStartProviderTurn,
-        shouldFinalizeRun: runControls.shouldFinalizeRun,
-        hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
-        loadRunInterruptReason: runControls.loadRunInterruptReason,
-        hasWorkspaceMoved: runControls.hasWorkspaceMoved,
-        loadDroppedInlineHandoffs: () =>
-          inlineDeliveryLock.withPermits(1)(
+          modelSelection: run.modelSelection,
+          runtimePolicy: resolvedRuntimePolicy,
+        })
+        .pipe(
+          Effect.onError(() =>
             Effect.sync(() => {
-              promptDroppedOnTerminal = true;
-              return inlineDeliveredHandoffs;
+              if (openbot._tag === "Some") {
+                openbot.value.markTurnFinished(run.id);
+                openbot.value.botMemories.actions.finishTurn(run.id, "failed");
+              }
             }),
           ),
-        loadUnsettledWork: runControls.loadUnsettledWork,
-        message: {
-          messageId: message.id,
-          text: userText,
-          attachments: promptAttachments,
-          ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
-          createdBy: message.createdBy,
-          creationSource: message.creationSource,
-          ...(message.scheduledTaskId === undefined
-            ? {}
-            : { scheduledTaskId: message.scheduledTaskId }),
-          ...(message.senderThreadId === undefined
-            ? {}
-            : { senderThreadId: message.senderThreadId }),
-        },
-        modelSelection: run.modelSelection,
-        runtimePolicy: resolvedRuntimePolicy,
-      });
+        );
     });
 
     const sharedCheckoutRoots = Effect.fn("ProviderTurnStartService.sharedCheckoutRoots")(

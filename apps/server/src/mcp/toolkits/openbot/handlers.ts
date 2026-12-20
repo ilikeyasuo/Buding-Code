@@ -445,18 +445,84 @@ const decodeMutation = Schema.decodeUnknownEffect(Schema.fromJsonString(MemoryMu
 const decodeError = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
 );
+const encodeJsonValue = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const memoryTool = Effect.fn("OpenBotTools.memory")(function* (tool: string, input: unknown) {
   const caller = yield* currentThreadCaller();
   const { channels, scope, callerId, threadId, inChannel } = caller;
   const runId = caller.isBot ? scope.openbotRunId : caller.turnId;
   if (!runId) return yield* invalid("Memory tools require an active bot turn.");
+  let channelLink: ReturnType<typeof channels.links.byT3Thread> | undefined;
   if (inChannel) {
-    const link = channels.links.byT3Thread(threadId);
-    if (!link || link.agentId != callerId || !currentBotChannel(channels, link))
+    channelLink = channels.links.byT3Thread(threadId);
+    if (
+      !channelLink ||
+      channelLink.agentId != callerId ||
+      !currentBotChannel(channels, channelLink)
+    )
       return yield* invalid("This channel is no longer available.");
   }
   const callId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  if (tool === "remember" && channelLink) {
+    const channelId = channels.service.store.channelForThread(channelLink.openbotThreadId);
+    if (
+      channelId !== null &&
+      channels.service.store.exists(channelId) &&
+      channels.service.store.get(channelId).isolated
+    ) {
+      const args =
+        typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
+      if (args.memoryId !== undefined) {
+        return yield* invalid(
+          "This channel is isolated, so a memory from it cannot change your own memories. Save the corrected fact without memoryId: it becomes a channel memory.",
+        );
+      }
+      const savedChannelMemory = yield* channels.service
+        .tool(channelId, callerId, runId, callId, "channel_remember", { text: args.text })
+        .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+      return encodeJsonValue(
+        typeof savedChannelMemory === "object" &&
+          savedChannelMemory !== null &&
+          "accepted" in savedChannelMemory &&
+          savedChannelMemory.accepted === true
+          ? {
+              status: "saved",
+              savedAs: "channel memory",
+              note: "This channel is isolated: the members of this channel see the memory here, and your other chats do not.",
+            }
+          : { status: "saved", savedAs: "channel memory" },
+      );
+    }
+  }
+  if (!channels.isAgentMemoryEnabled(callerId)) {
+    return yield* invalid(
+      "OpenBot memory is off for you, so this tool does not work. Use a connected memory app instead, or tell the user that they can turn on OpenBot memory in your settings.",
+    );
+  }
+  const externalMemory = channels.agentExternalMemory(callerId);
+  if (externalMemory) {
+    const externalOutcome = yield* channels.callExternalMemoryTool({
+      tool,
+      arguments: input,
+      agentId: callerId,
+      source: externalMemory,
+    });
+    if (!externalOutcome.ok) return yield* invalid(externalOutcome.text);
+    if (
+      tool === "search_memories" &&
+      externalOutcome.payload &&
+      typeof externalOutcome.payload === "object"
+    ) {
+      const payload = externalOutcome.payload as { source?: string; results?: string };
+      return encodeJsonValue({
+        memories: [],
+        hasMore: false,
+        ...(payload.source ? { source: payload.source } : {}),
+        ...(payload.results !== undefined ? { results: payload.results } : {}),
+      });
+    }
+    return externalOutcome.text;
+  }
   const result = channels.botMemories.actions.handleTool(
     {
       tool,
@@ -467,6 +533,8 @@ const memoryTool = Effect.fn("OpenBotTools.memory")(function* (tool: string, inp
       turnId: runId,
     },
     callerId,
+    redactSecrets,
+    channels.isTurnActive(runId),
   );
   const text = result?.contentItems[0]?.text;
   if (!text) return yield* invalid("The memory tool did not return a result.");
@@ -1898,6 +1966,263 @@ const requireAgentExternalMessaging = (channels: OpenBotChannels["Service"], cal
     ? Effect.fail(invalid("External messaging is disabled for this agent by host admin policy."))
     : Effect.void;
 
+const MESSAGING_HISTORY_MESSAGE_CHARS = 2_000;
+const MESSAGING_HISTORY_TOTAL_CHARS = 24_000;
+const DISCORD_EMBEDS_MAX = 10;
+const DISCORD_EMBED_TOTAL_TEXT_MAX = 6_000;
+const DISCORD_EMBED_URL_MAX = 2_048;
+
+const isHttpUrl = (value: string): boolean => {
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      value.length <= DISCORD_EMBED_URL_MAX
+    );
+  } catch {
+    return false;
+  }
+};
+
+const resolveActiveMessagingRoute = (
+  channels: OpenBotChannels["Service"],
+  caller: ThreadCallerContext,
+) => {
+  if (caller.turnId) {
+    const deliveries = channels.mailbox.findDeliveriesByTurn(caller.callerId, caller.turnId);
+    for (const { delivery } of deliveries) {
+      const route = channels.messaging.getInboundRoute(`delivery:${delivery.id}`);
+      if (route) return route;
+    }
+  }
+  if (caller.inChannel) {
+    const link = channels.links.byT3Thread(caller.threadId);
+    const channelId = link ? channels.service.store.channelForThread(link.openbotThreadId) : null;
+    if (channelId && channels.service.store.exists(channelId)) {
+      const latestTask = channels.service.store
+        .tasks(channelId)
+        .filter((task) => task.ownerAgentId === caller.callerId)
+        .at(-1);
+      if (latestTask) {
+        const route = channels.messaging.getInboundRoute(
+          `channel:${channelId}:task:${latestTask.rootTaskId ?? latestTask.id}`,
+        );
+        if (route) return route;
+      }
+    }
+  }
+  return null;
+};
+
+const isDirectMessageMessagingTarget = (
+  platform: string,
+  chatId: string | null,
+  activeChatId: string | null,
+): boolean => {
+  const effectiveChatId = (activeChatId ?? chatId ?? "").trim();
+  if (platform === "whatsapp-agent") return true;
+  if (!effectiveChatId) return false;
+  if (platform === "slack") return /^D[A-Z0-9]+$/u.test(effectiveChatId);
+  if (platform === "telegram") return /^\d+$/u.test(effectiveChatId);
+  if (platform === "whatsapp") {
+    return !effectiveChatId.endsWith("@g.us");
+  }
+  if (platform === "discord") {
+    return /^dm:/iu.test(effectiveChatId);
+  }
+  return false;
+};
+
+const boundMessagingHistory = <
+  T extends { readonly id: string; readonly authorName: string; readonly text: string },
+>(
+  messages: ReadonlyArray<T>,
+): T[] => {
+  const kept: T[] = [];
+  let totalChars = 0;
+  for (const message of [...messages].reverse()) {
+    const text =
+      message.text.length > MESSAGING_HISTORY_MESSAGE_CHARS
+        ? `${message.text.slice(0, MESSAGING_HISTORY_MESSAGE_CHARS)}…`
+        : message.text;
+    totalChars += message.id.length + message.authorName.length + text.length;
+    if (totalChars > MESSAGING_HISTORY_TOTAL_CHARS && kept.length > 0) break;
+    kept.unshift({ ...message, text });
+  }
+  return kept;
+};
+
+const extractMessagingPings = (text: string, platform?: string): string[] => {
+  if (!text) return [];
+  const pings = new Set<string>();
+  for (const match of text.matchAll(/<@!?([A-Za-z0-9_-]+)>/gu)) {
+    if (match[1]) pings.add(match[1]);
+  }
+  if (platform === "telegram" || platform === "whatsapp" || !platform) {
+    for (const match of text.matchAll(/(?:^|[\s(])@([A-Za-z0-9_]{2,64})\b/gu)) {
+      if (match[1]) pings.add(`@${match[1]}`);
+    }
+  }
+  return [...pings];
+};
+
+const validateAndRedactDiscordEmbeds = Effect.fn("OpenBotTools.validateDiscordEmbeds")(function* (
+  embeds: ReadonlyArray<Record<string, unknown>>,
+): Effect.fn.Return<Array<Record<string, unknown>>, OrchestratorMcpFailure> {
+  if (embeds.length === 0) return [];
+  if (embeds.length > DISCORD_EMBEDS_MAX) {
+    return yield* invalid(`At most ${DISCORD_EMBEDS_MAX} embeds are allowed.`);
+  }
+  let totalText = 0;
+  const sanitized: Array<Record<string, unknown>> = [];
+  for (let index = 0; index < embeds.length; index += 1) {
+    const raw = embeds[index]!;
+    const out: Record<string, unknown> = {};
+    // Tight per-field validation loop covered by the outer validateDiscordEmbeds span.
+    const takeText = Effect.fnUntraced(function* (value: unknown, max: number, label: string) {
+      if (value === undefined) return undefined;
+      if (typeof value !== "string" || value.trim().length === 0) {
+        return yield* invalid(`embeds[${index}].${label} must be a non-empty string.`);
+      }
+      const clean = redactSecrets(value.trim());
+      if (clean.length > max) {
+        return yield* invalid(`embeds[${index}].${label} exceeds ${max} characters.`);
+      }
+      totalText += clean.length;
+      return clean;
+    });
+    const takeUrl = Effect.fnUntraced(function* (value: unknown, label: string) {
+      if (value === undefined) return undefined;
+      if (typeof value !== "string" || !isHttpUrl(value.trim())) {
+        return yield* invalid(`embeds[${index}].${label} must be a valid http(s) URL.`);
+      }
+      return value.trim();
+    });
+
+    const title = yield* takeText(raw.title, 256, "title");
+    if (title !== undefined) out.title = title;
+    const description = yield* takeText(raw.description, 4_096, "description");
+    if (description !== undefined) out.description = description;
+    const url = yield* takeUrl(raw.url, "url");
+    if (url !== undefined) out.url = url;
+    if (raw.color !== undefined) {
+      if (
+        typeof raw.color !== "number" ||
+        !Number.isInteger(raw.color) ||
+        raw.color < 0 ||
+        raw.color > 0xffffff
+      ) {
+        return yield* invalid(`embeds[${index}].color must be an integer between 0 and 0xffffff.`);
+      }
+      out.color = raw.color;
+    }
+    if (raw.timestamp !== undefined) {
+      if (typeof raw.timestamp !== "string" || Number.isNaN(Date.parse(raw.timestamp))) {
+        return yield* invalid(`embeds[${index}].timestamp must be a valid ISO timestamp.`);
+      }
+      out.timestamp = raw.timestamp;
+    }
+    if (raw.author !== undefined) {
+      if (typeof raw.author !== "object" || raw.author === null || Array.isArray(raw.author)) {
+        return yield* invalid(`embeds[${index}].author must be an object.`);
+      }
+      const author = raw.author as Record<string, unknown>;
+      const name = yield* takeText(author.name, 256, "author.name");
+      if (name === undefined) {
+        return yield* invalid(`embeds[${index}].author.name is required.`);
+      }
+      const authorUrl = yield* takeUrl(author.url, "author.url");
+      const iconUrl = yield* takeUrl(author.icon_url, "author.icon_url");
+      out.author = {
+        name,
+        ...(authorUrl ? { url: authorUrl } : {}),
+        ...(iconUrl ? { icon_url: iconUrl } : {}),
+      };
+    }
+    if (raw.footer !== undefined) {
+      if (typeof raw.footer !== "object" || raw.footer === null || Array.isArray(raw.footer)) {
+        return yield* invalid(`embeds[${index}].footer must be an object.`);
+      }
+      const footer = raw.footer as Record<string, unknown>;
+      const text = yield* takeText(footer.text, 2_048, "footer.text");
+      if (text === undefined) {
+        return yield* invalid(`embeds[${index}].footer.text is required.`);
+      }
+      const iconUrl = yield* takeUrl(footer.icon_url, "footer.icon_url");
+      out.footer = { text, ...(iconUrl ? { icon_url: iconUrl } : {}) };
+    }
+    if (raw.thumbnail !== undefined) {
+      if (
+        typeof raw.thumbnail !== "object" ||
+        raw.thumbnail === null ||
+        Array.isArray(raw.thumbnail)
+      ) {
+        return yield* invalid(`embeds[${index}].thumbnail must be an object.`);
+      }
+      const thumbUrl = yield* takeUrl(
+        (raw.thumbnail as Record<string, unknown>).url,
+        "thumbnail.url",
+      );
+      if (!thumbUrl) return yield* invalid(`embeds[${index}].thumbnail.url is required.`);
+      out.thumbnail = { url: thumbUrl };
+    }
+    if (raw.image !== undefined) {
+      if (typeof raw.image !== "object" || raw.image === null || Array.isArray(raw.image)) {
+        return yield* invalid(`embeds[${index}].image must be an object.`);
+      }
+      const imageUrl = yield* takeUrl((raw.image as Record<string, unknown>).url, "image.url");
+      if (!imageUrl) return yield* invalid(`embeds[${index}].image.url is required.`);
+      out.image = { url: imageUrl };
+    }
+    if (raw.fields !== undefined) {
+      if (!Array.isArray(raw.fields) || raw.fields.length > 25) {
+        return yield* invalid(`embeds[${index}].fields must be an array of at most 25 items.`);
+      }
+      const fields: Array<{ name: string; value: string; inline?: boolean }> = [];
+      for (let f = 0; f < raw.fields.length; f += 1) {
+        const entry = raw.fields[f];
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+          return yield* invalid(`embeds[${index}].fields[${f}] must be an object.`);
+        }
+        const field = entry as Record<string, unknown>;
+        const name = yield* takeText(field.name, 256, `fields[${f}].name`);
+        const value = yield* takeText(field.value, 1_024, `fields[${f}].value`);
+        if (name === undefined || value === undefined) {
+          return yield* invalid(`embeds[${index}].fields[${f}] requires non-empty name and value.`);
+        }
+        fields.push({
+          name,
+          value,
+          ...(typeof field.inline === "boolean" ? { inline: field.inline } : {}),
+        });
+      }
+      out.fields = fields;
+    }
+
+    const hasContent = Boolean(
+      out.title ||
+      out.description ||
+      out.author ||
+      out.footer ||
+      out.image ||
+      out.thumbnail ||
+      (Array.isArray(out.fields) && out.fields.length > 0),
+    );
+    if (!hasContent) {
+      return yield* invalid(
+        `embeds[${index}] needs a title, description, author, footer, image, thumbnail, or field.`,
+      );
+    }
+    sanitized.push(out);
+  }
+  if (totalText > DISCORD_EMBED_TOTAL_TEXT_MAX) {
+    return yield* invalid(
+      `The text of all embeds is longer than ${DISCORD_EMBED_TOTAL_TEXT_MAX} characters.`,
+    );
+  }
+  return sanitized;
+});
+
 const requireComputerUseInput = (
   channels: OpenBotChannels["Service"],
   callerId: string,
@@ -2236,14 +2561,55 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   messaging_history: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
-      return yield* channels.messaging.listHistory({
-        connectionId: input.connectionId,
-        ...(input.chatId !== undefined ? { chatId: input.chatId } : {}),
+      const caller = yield* currentThreadCaller();
+      const { channels } = caller;
+      const scope = input.scope ?? "channel";
+      const activeRoute = resolveActiveMessagingRoute(channels, caller);
+      const connectionId = input.connectionId ?? activeRoute?.connectionId;
+      if (!connectionId) {
+        return yield* invalid(
+          "Provide connectionId (from messaging_list_places), or call messaging_history from a turn answering an external chat.",
+        );
+      }
+      if (
+        scope === "conversation" &&
+        input.connectionId !== undefined &&
+        activeRoute &&
+        (input.connectionId !== activeRoute.connectionId ||
+          (input.chatId !== undefined && input.chatId !== activeRoute.chatId))
+      ) {
+        return yield* invalid(
+          "scope='conversation' works only on the current external conversation; omit scope or use scope='channel' for another place.",
+        );
+      }
+      const chatId = input.chatId ?? activeRoute?.chatId;
+      const result = yield* channels.messaging.listHistory({
+        connectionId,
+        ...(chatId !== undefined ? { chatId } : {}),
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
         ...(input.query !== undefined ? { query: input.query } : {}),
         ...(input.before !== undefined ? { before: input.before } : {}),
       });
+      const rawMessages = Array.isArray(result.messages) ? result.messages : [];
+      const scopedMessages =
+        scope === "conversation" && activeRoute
+          ? rawMessages.filter((entry) => {
+              if (entry.chatId !== activeRoute.chatId) return false;
+              const routeThread = activeRoute.threadTs ?? activeRoute.replyToMessageId;
+              if (!routeThread) return true;
+              const record = entry as unknown as Record<string, unknown>;
+              return (
+                entry.id === routeThread ||
+                record.threadTs === routeThread ||
+                record.replyToMessageId === routeThread
+              );
+            })
+          : rawMessages;
+      return {
+        ...result,
+        scope,
+        messages: boundMessagingHistory(scopedMessages),
+      };
     }),
   ),
   messaging_list_places: McpToolAccess.readsAsCaller((input) =>
@@ -2256,13 +2622,30 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   messaging_remember: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId } = caller;
       yield* requireAgentExternalMessaging(channels, callerId);
+      const conn = channels.messaging
+        .snapshot()
+        .connections.find((candidate) => candidate.id === input.connectionId);
+      const activeRoute = resolveActiveMessagingRoute(channels, caller);
+      const targetChatId =
+        activeRoute && activeRoute.connectionId === input.connectionId
+          ? activeRoute.chatId
+          : (conn?.defaultChatId ?? null);
+      if (
+        conn &&
+        isDirectMessageMessagingTarget(conn.platform, targetChatId, activeRoute?.chatId ?? null)
+      ) {
+        return yield* invalid(
+          "messaging_remember works only in a shared channel, server, or group, not in a direct message.",
+        );
+      }
       return yield* channels.messaging
         .rememberPlatformNote({
           connectionId: input.connectionId,
           key: input.key,
-          value: input.value,
+          value: redactSecrets(input.value),
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
     }),
@@ -2283,24 +2666,89 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
     Effect.gen(function* () {
       const { channels, callerId, workspacePath } = yield* currentThreadCaller();
       yield* requireAgentExternalMessaging(channels, callerId);
-      const pathOpt = yield* Effect.serviceOption(Path.Path);
-      const resolvedFiles = input.files?.map((file) =>
-        Option.isSome(pathOpt) && !pathOpt.value.isAbsolute(file)
-          ? pathOpt.value.resolve(workspacePath, file)
-          : file,
-      );
-      const sendExternal = channels.messaging.postMessage;
+      const rawText = input.text?.trim() ?? "";
+      const rawEmbeds = input.embeds ?? [];
+      const rawFiles = input.files ?? [];
+      if (!rawText && rawEmbeds.length === 0 && rawFiles.length === 0) {
+        return yield* invalid("Provide text, files, embeds, or more than one.");
+      }
+      const conn = channels.messaging
+        .snapshot()
+        .connections.find((candidate) => candidate.id === input.connectionId);
+      if (rawEmbeds.length > 0 && conn && conn.platform !== "discord") {
+        return yield* invalid("embeds is supported only for Discord connections.");
+      }
+      const sanitizedEmbeds = yield* validateAndRedactDiscordEmbeds(rawEmbeds);
+      const redactedText = rawText ? redactSecrets(rawText) : "";
+      const pings = extractMessagingPings(redactedText, conn?.platform);
+
+      const [pathOpt, fsOpt] = yield* Effect.all([
+        Effect.serviceOption(Path.Path),
+        Effect.serviceOption(FileSystem.FileSystem),
+      ]);
+      const validFiles: string[] = [];
+      const skippedFiles: string[] = [];
+      for (const file of rawFiles) {
+        const resolved =
+          Option.isSome(pathOpt) && !pathOpt.value.isAbsolute(file)
+            ? pathOpt.value.resolve(workspacePath, file)
+            : file;
+        if (Option.isSome(fsOpt)) {
+          const exists = yield* fsOpt.value
+            .exists(resolved)
+            .pipe(Effect.orElseSucceed(() => false));
+          if (!exists) {
+            skippedFiles.push(file);
+            continue;
+          }
+        }
+        validFiles.push(resolved);
+      }
+      if (!redactedText && sanitizedEmbeds.length === 0 && validFiles.length === 0) {
+        return yield* invalid(
+          "No postable text, embeds, or existing files remained after checking attachments.",
+        );
+      }
+      const sendExternal = channels.messaging.postMessage as (payload: {
+        readonly connectionId: string;
+        readonly chatId: string;
+        readonly text: string;
+        readonly replyTo?: string | null;
+        readonly files?: ReadonlyArray<string>;
+        readonly embeds?: ReadonlyArray<Record<string, unknown>>;
+      }) => Effect.Effect<
+        | { readonly posted: true; readonly messageId?: string; readonly url?: string }
+        | { readonly failure: string }
+      >;
       const sent = yield* sendExternal({
         connectionId: input.connectionId,
         chatId: input.chatId,
-        text: input.text,
+        text: redactedText,
         ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
-        ...(resolvedFiles !== undefined ? { files: resolvedFiles } : {}),
+        ...(validFiles.length > 0 ? { files: validFiles } : {}),
+        ...(sanitizedEmbeds.length > 0 ? { embeds: sanitizedEmbeds } : {}),
       });
       if ("failure" in sent) {
         return yield* invalid(`Could not post external message (${sent.failure}).`);
       }
-      return { posted: true };
+      if (pings.length > 0) {
+        channels.recordMessagingPing({
+          connectionId: input.connectionId,
+          chatId: input.chatId,
+          agentId: callerId,
+          targets: pings,
+          messageId: sent.messageId ?? null,
+        });
+      }
+      return {
+        posted: true as const,
+        ...(typeof sent.messageId === "string" && sent.messageId.length > 0
+          ? { messageId: sent.messageId }
+          : {}),
+        ...(typeof sent.url === "string" && sent.url.length > 0 ? { url: sent.url } : {}),
+        ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
+        ...(pings.length > 0 ? { pings } : {}),
+      };
     }),
   ),
   openbot_email_list: McpToolAccess.readsAsCaller((input) =>
@@ -4035,7 +4483,24 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         const { stateDir, fs, path } = yield* requireStateServices();
         const serverBrowserOpt = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
         const filePath = path.join(stateDir, BROWSER_PROFILES_FILE);
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const sqliteSnap = channels.browserProfiles.snapshot();
         let state = yield* readBrowserProfiles(fs, filePath);
+        if (sqliteSnap.profiles.length > 0) {
+          state = normalizeBrowserProfilesState(
+            {
+              ...state,
+              profiles: [
+                ...sqliteSnap.profiles.map((profile) => ({
+                  name: profile.name,
+                  createdAt: now,
+                })),
+                ...state.profiles,
+              ],
+            },
+            now,
+          );
+        }
         if (Option.isSome(serverBrowserOpt)) {
           const reportedPath = path.join(stateDir, "server-browser", "reported-profiles.json");
           const reportedRaw = yield* fs
@@ -4046,7 +4511,6 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
               Effect.option,
             );
             if (Option.isSome(decoded)) {
-              const now = DateTime.formatIso(yield* DateTime.now);
               const mergedProfiles = [
                 ...state.profiles,
                 ...decoded.value.profiles.map((profile) => ({
@@ -4058,27 +4522,43 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             }
           }
         }
+        const activeByBot: Record<string, string> = { ...state.activeByBot };
+        for (const [botId, binding] of Object.entries(sqliteSnap.agentProfiles)) {
+          if (binding.kind === "profile") {
+            const match = sqliteSnap.profiles.find((entry) => entry.id === binding.profileId);
+            if (match) activeByBot[botId] = match.name;
+          } else if (binding.kind === "agent") {
+            activeByBot[botId] = `agent-${botId}`;
+          }
+        }
+        const sqliteResolved = channels.browserProfiles.resolveForAgent(targetBotId);
         const policyProfileId =
           channels.adminPolicies.agentOverrides(targetBotId).browserProfileId?.trim() || null;
         const currentActive =
-          policyProfileId ?? state.activeByBot[targetBotId] ?? state.activeProfile;
+          sqliteResolved.profileName ??
+          policyProfileId ??
+          activeByBot[targetBotId] ??
+          state.activeProfile;
         if (input.action === "list") {
           return {
             profiles: state.profiles,
+            sqliteProfiles: sqliteSnap.profiles,
+            proxies: sqliteSnap.proxies,
+            assignments: sqliteSnap.assignments,
+            agentProfiles: sqliteSnap.agentProfiles,
             activeProfile: currentActive,
             hostActiveProfile: state.activeProfile,
-            activeByBot: state.activeByBot,
+            activeByBot,
             serverBrowserSynced: Option.isSome(serverBrowserOpt),
           };
         }
         const profile =
           state.profiles.find((entry) => entry.name === currentActive) ??
-          (policyProfileId
-            ? { name: policyProfileId, createdAt: DateTime.formatIso(yield* DateTime.now) }
-            : state.profiles[0]!);
+          (policyProfileId ? { name: policyProfileId, createdAt: now } : state.profiles[0]!);
         return {
           profileName: profile.name,
           profile,
+          sqliteProfile: sqliteResolved,
           botId: targetBotId,
           hostActiveProfile: state.activeProfile,
           serverBrowserSynced: Option.isSome(serverBrowserOpt),
@@ -4097,15 +4577,19 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         const serverBrowserOpt = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
         const filePath = path.join(stateDir, BROWSER_PROFILES_FILE);
         const state = yield* readBrowserProfiles(fs, filePath);
-        const currentActive = state.activeByBot[targetBotId] ?? state.activeProfile;
+        const sqliteResolved = channels.browserProfiles.resolveForAgent(targetBotId);
+        const currentActive =
+          sqliteResolved.profileName ?? state.activeByBot[targetBotId] ?? state.activeProfile;
         if (input.action === "set") {
           const rawName = yield* required(input.profileName, "profileName");
           if (/[\\/\0]/u.test(rawName)) {
             return yield* invalid("Profile name cannot contain path separators or null bytes.");
           }
-          const existing = state.profiles.find(
-            (entry) => entry.name.toLowerCase() === rawName.toLowerCase(),
-          );
+          const sqliteMatch = channels.browserProfiles.findProfileByNameOrId(rawName);
+          const existing =
+            sqliteMatch !== null
+              ? { name: sqliteMatch.name, createdAt: DateTime.formatIso(yield* DateTime.now) }
+              : state.profiles.find((entry) => entry.name.toLowerCase() === rawName.toLowerCase());
           if (!existing && state.profiles.length >= BROWSER_PROFILE_LIMIT) {
             return yield* invalid(
               `Cannot create more than ${BROWSER_PROFILE_LIMIT} browser profiles.`,
@@ -4116,8 +4600,40 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             title: `Switch browser profile to "${rawName}"`,
             message: `Allow ${caller.callerName} to ${existing ? "switch to" : "create and switch to"} browser profile "${rawName}"?`,
           });
-          const resolvedName = existing ? existing.name : rawName;
-          const nextProfiles = existing
+          let targetSqliteId: string | null = sqliteMatch?.id ?? null;
+          let resolvedName = existing ? existing.name : rawName;
+          if (resolvedName.toLowerCase() === DEFAULT_BROWSER_PROFILE) {
+            resolvedName = DEFAULT_BROWSER_PROFILE;
+            yield* channels.browserProfiles
+              .action({
+                _tag: "setAgentProfile",
+                agentId: targetBotId,
+                profile: { kind: "shared" },
+              })
+              .pipe(Effect.mapError((error) => invalid(error.message)));
+          } else {
+            if (!targetSqliteId) {
+              const created = yield* channels.browserProfiles
+                .action({ _tag: "createProfile", name: resolvedName })
+                .pipe(Effect.mapError((error) => invalid(error.message)));
+              if (created._tag === "profile") {
+                targetSqliteId = created.profile.id;
+                resolvedName = created.profile.name;
+              }
+            }
+            if (targetSqliteId) {
+              yield* channels.browserProfiles
+                .action({
+                  _tag: "setAgentProfile",
+                  agentId: targetBotId,
+                  profile: { kind: "profile", profileId: targetSqliteId },
+                })
+                .pipe(Effect.mapError((error) => invalid(error.message)));
+            }
+          }
+          const nextProfiles = state.profiles.some(
+            (entry) => entry.name.toLowerCase() === resolvedName.toLowerCase(),
+          )
             ? state.profiles
             : [
                 ...state.profiles,
@@ -4139,6 +4655,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             status: changed ? "changed" : "unchanged",
             created: !existing,
             profileName: resolvedName,
+            ...(targetSqliteId ? { profileId: targetSqliteId } : {}),
             activeProfile: resolvedName,
             botId: targetBotId,
             profiles: nextProfiles,
@@ -4149,9 +4666,11 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         if (rawName.toLowerCase() === DEFAULT_BROWSER_PROFILE) {
           return yield* invalid('Cannot delete the "default" browser profile.');
         }
-        const existing = state.profiles.find(
-          (entry) => entry.name.toLowerCase() === rawName.toLowerCase(),
-        );
+        const sqliteMatch = channels.browserProfiles.findProfileByNameOrId(rawName);
+        const existing =
+          sqliteMatch !== null
+            ? { name: sqliteMatch.name }
+            : state.profiles.find((entry) => entry.name.toLowerCase() === rawName.toLowerCase());
         if (!existing) {
           return yield* invalid(`No browser profile named "${rawName}".`);
         }
@@ -4162,12 +4681,21 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           danger: true,
           approveLabel: "Delete",
         });
-        const nextProfiles = state.profiles.filter((entry) => entry.name !== existing.name);
+        if (sqliteMatch) {
+          yield* channels.browserProfiles
+            .action({ _tag: "deleteProfile", profileId: sqliteMatch.id })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+        }
+        const nextProfiles = state.profiles.filter(
+          (entry) => entry.name.toLowerCase() !== existing.name.toLowerCase(),
+        );
         const nextHostActive =
-          state.activeProfile === existing.name ? DEFAULT_BROWSER_PROFILE : state.activeProfile;
+          state.activeProfile.toLowerCase() === existing.name.toLowerCase()
+            ? DEFAULT_BROWSER_PROFILE
+            : state.activeProfile;
         const nextActiveByBot: Record<string, string> = {};
         for (const [entryBotId, entryProfile] of Object.entries(state.activeByBot)) {
-          if (entryProfile !== existing.name) {
+          if (entryProfile.toLowerCase() !== existing.name.toLowerCase()) {
             nextActiveByBot[entryBotId] = entryProfile;
           }
         }
@@ -4178,7 +4706,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         });
         if (Option.isSome(serverBrowserOpt)) {
           yield* serverBrowserOpt.value
-            .clearProfile(toBrowserProfileId(existing.name))
+            .clearProfile(toBrowserProfileId(sqliteMatch?.id ?? existing.name))
             .pipe(Effect.ignore);
           yield* syncServerBrowserProfiles(serverBrowserOpt.value, nextProfiles, nextHostActive);
         }

@@ -182,6 +182,8 @@ export const MemoryRecall = Schema.Struct({
   memories: Schema.Array(BotMemoryInfo),
   hasMore: Schema.Boolean,
   nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
+  source: Schema.optional(Schema.String),
+  results: Schema.optional(Schema.String),
 });
 
 export const MemoryMutation = Schema.Struct({
@@ -190,6 +192,9 @@ export const MemoryMutation = Schema.Struct({
   inclusion: Schema.optional(OpenBotBotMemoryInclusion),
   site: Schema.optional(Schema.String),
   note: Schema.optional(Schema.String),
+  savedAs: Schema.optional(Schema.String),
+  savedIn: Schema.optional(Schema.String),
+  result: Schema.optional(Schema.String),
 });
 
 const ListChannelsTool = Tool.make("openbot_list_channels", {
@@ -634,10 +639,11 @@ const SendExternalMessageTool = Tool.make("openbot_send_external_message", {
 
 const MessagingHistoryTool = Tool.make("messaging_history", {
   description:
-    "Read archived external messaging history for a connected Telegram, Discord, Slack, or WhatsApp connection, with optional chat, keyword, cursor, and limit filters.",
+    "Read archived external messaging history for a connected Telegram, Discord, Slack, or WhatsApp connection. Supports scope: 'channel' (default) or 'conversation' (current thread/reply chain), plus optional chat, keyword, cursor, and limit filters.",
   parameters: Schema.Struct({
-    connectionId: TrimmedNonEmptyString,
+    connectionId: Schema.optional(TrimmedNonEmptyString),
     chatId: Schema.optional(TrimmedNonEmptyString),
+    scope: Schema.optional(Schema.Literals(["channel", "conversation"])),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
     before: Schema.optional(TrimmedNonEmptyString),
@@ -674,7 +680,7 @@ const MessagingListPlacesTool = Tool.make("messaging_list_places", {
 
 const MessagingRememberTool = Tool.make("messaging_remember", {
   description:
-    "Save or update a durable platform note (key/value) attached to an external messaging connection.",
+    "Save or update a durable platform note (key/value) attached to a shared external messaging channel, server, or group. Blocked in direct messages.",
   parameters: Schema.Struct({
     connectionId: TrimmedNonEmptyString,
     key: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
@@ -710,15 +716,24 @@ const MessagingForgetMemoryTool = Tool.make("messaging_forget_memory", {
 
 const MessagingPostTool = Tool.make("messaging_post", {
   description:
-    "Post a message (with optional reply target and local file attachments) to a specific chat or channel on a connected Telegram, Discord, Slack, or WhatsApp connection.",
+    "Post a message (with optional reply target, local file attachments, and Discord embeds) to a specific chat or channel on a connected Telegram, Discord, Slack, or WhatsApp connection.",
   parameters: Schema.Struct({
     connectionId: TrimmedNonEmptyString,
     chatId: TrimmedNonEmptyString,
-    text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+    text: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(8_000))),
     replyTo: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     files: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(10))),
+    embeds: Schema.optional(
+      Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).check(Schema.isMaxLength(10)),
+    ),
   }),
-  success: Schema.Struct({ posted: Schema.Boolean }),
+  success: Schema.Struct({
+    posted: Schema.Boolean,
+    messageId: Schema.optional(Schema.String),
+    url: Schema.optional(Schema.String),
+    skippedFiles: Schema.optional(Schema.Array(Schema.String)),
+    pings: Schema.optional(Schema.Array(Schema.String)),
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [

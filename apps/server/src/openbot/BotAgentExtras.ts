@@ -211,41 +211,52 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
               extrasFailure(error, "Could not open Gemini Live secret store."),
             ),
           );
-      } else if (
-        yield* fs.exists(geminiFallbackCipherKeyFile).pipe(Effect.orElseSucceed(() => false))
-      ) {
-        const encodedKey = yield* fs
-          .readFileString(geminiFallbackCipherKeyFile)
-          .pipe(
-            Effect.mapError((error) => extrasFailure(error, "Could not read Gemini key material.")),
-          );
-        const decoded = Buffer.from(encodedKey.trim(), "base64");
-        if (decoded.length !== 32) {
-          return yield* new OpenBotChannelError({
-            reason: "failed",
-            message: "Gemini Live local encryption key is corrupted.",
-          });
-        }
-        keyBytes = decoded;
       } else {
-        keyBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
-        yield* fs
-          .makeDirectory(path.dirname(geminiFallbackCipherKeyFile), { recursive: true })
-          .pipe(
-            Effect.mapError((error) =>
-              extrasFailure(error, "Could not create Gemini Live key directory."),
-            ),
-          );
-        yield* fs
-          .writeFileString(geminiFallbackCipherKeyFile, Buffer.from(keyBytes).toString("base64"), {
-            mode: 0o600,
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              extrasFailure(error, "Could not write Gemini Live key material."),
-            ),
-          );
-        yield* fs.chmod(geminiFallbackCipherKeyFile, 0o600).pipe(Effect.ignore);
+        yield* Effect.logWarning(
+          "ServerSecretStore is unavailable; falling back to local file-backed encryption key for Gemini Live API key.",
+          { keyPath: geminiFallbackCipherKeyFile },
+        );
+        if (yield* fs.exists(geminiFallbackCipherKeyFile).pipe(Effect.orElseSucceed(() => false))) {
+          yield* fs.chmod(geminiFallbackCipherKeyFile, 0o600).pipe(Effect.ignore);
+          const encodedKey = yield* fs
+            .readFileString(geminiFallbackCipherKeyFile)
+            .pipe(
+              Effect.mapError((error) =>
+                extrasFailure(error, "Could not read Gemini key material."),
+              ),
+            );
+          const decoded = Buffer.from(encodedKey.trim(), "base64");
+          if (decoded.length !== 32) {
+            return yield* new OpenBotChannelError({
+              reason: "failed",
+              message: "Gemini Live local encryption key is corrupted.",
+            });
+          }
+          keyBytes = decoded;
+        } else {
+          keyBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+          yield* fs
+            .makeDirectory(path.dirname(geminiFallbackCipherKeyFile), { recursive: true })
+            .pipe(
+              Effect.mapError((error) =>
+                extrasFailure(error, "Could not create Gemini Live key directory."),
+              ),
+            );
+          yield* fs
+            .writeFileString(
+              geminiFallbackCipherKeyFile,
+              Buffer.from(keyBytes).toString("base64"),
+              {
+                mode: 0o600,
+              },
+            )
+            .pipe(
+              Effect.mapError((error) =>
+                extrasFailure(error, "Could not write Gemini Live key material."),
+              ),
+            );
+          yield* fs.chmod(geminiFallbackCipherKeyFile, 0o600).pipe(Effect.ignore);
+        }
       }
       cachedCipher = routineCipher(keyBytes);
       return cachedCipher;

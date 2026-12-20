@@ -49,6 +49,7 @@ import {
   toConversationSnapshot,
 } from "./conversationSnapshot.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
+import { makeTurnCostEstimator } from "./TurnCostEstimator.ts";
 
 const encodeDirectMessage = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -79,6 +80,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   threads: ChannelThreads["Service"],
 ) {
   const { service, mailbox, bots, database, links, limits, turns } = channels;
+  const turnCostEstimator = yield* makeTurnCostEstimator();
   const scope = yield* Effect.scope;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   // The channel layer reads conversations synchronously; T3 threads are read ahead into here.
@@ -181,10 +183,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     status: string,
     observed?: ReadonlySet<string>,
   ): void => {
+    channels.markTurnFinished(turnId);
     channels.botMemories.actions.finishTurn(turnId, status);
     if (observed) {
       for (const runId of observed) {
-        if (runId !== turnId) channels.botMemories.actions.finishTurn(runId, status);
+        if (runId !== turnId) {
+          channels.markTurnFinished(runId);
+          channels.botMemories.actions.finishTurn(runId, status);
+        }
       }
     }
   };
@@ -356,6 +362,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   yield* threads.finishedRuns.pipe(
     Stream.runForEach((run) =>
       Effect.gen(function* () {
+        channels.markTurnFinished(run.id);
+        channels.botMemories.actions.finishTurn(run.id, run.status);
         if (run.status == "failed")
           yield* threads
             .resumeLimitedChat(run, limits)
@@ -805,6 +813,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       failure !== undefined ? "failed" : ended.status,
       active.get(turn.threadId)?.observedRunIds,
     );
+    const turnCostUsd = yield* turnCostEstimator.estimateTurnCostUsd({
+      threadId: turn.threadId,
+      turnId: turn.turnId,
+      selection,
+    });
+    if (turnCostUsd !== null) {
+      channels.recordTurnCost(agentId, turn.turnId, turnCostUsd);
+    }
     if (openbotThreadId !== null && links.get(openbotThreadId)?.t3ThreadId !== turn.threadId)
       return { _tag: "done" as const };
     if (ended.usageLimit !== null) {
@@ -891,9 +907,6 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           item.phase != "commentary" &&
           item.text.trim().length > 0,
       );
-      if (ended.status === "completed") {
-        channels.recordTurnCost(agentId, turn.turnId, 0);
-      }
       const effectiveAnswer = quiet ? undefined : answer;
       if (delivery.sender.kind == "routine" && !context.continuesWait) {
         if (ended.status == "completed" && effectiveAnswer) {
@@ -1193,6 +1206,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         );
         if (Result.isSuccess(started)) {
           const turn = started.success;
+          channels.markTurnStarted(turn.turnId);
           limits.recordContextCharacters(turn.threadId, prompt.length);
           if (agentTask) {
             links.put({ openbotThreadId: agentTask.threadId, t3ThreadId: turn.threadId, agentId });
@@ -1320,7 +1334,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const before = sessions.get(packet.threadId);
     const delta = service.delta(context.delivery.id);
     const hostPolicies = channels.adminPolicies.turnPromptBlock();
-    const essentialMemories = channels.botMemories.essentialBlock(agentId);
+    const developerBlocks = yield* channels.buildTurnContext({
+      threadKey: packet.threadId,
+      agentId,
+      inChannel: true,
+    });
+    const essentialMemories = channels.isAgentMemoryEnabled(agentId)
+      ? channels.botMemories.essentialBlock(agentId)
+      : null;
     const assignment = service.store.assignmentForDelivery(context.delivery.id);
     const task = assignment ? service.store.task(assignment.channelId, assignment.taskId) : null;
     const backupFallback =
@@ -1339,8 +1360,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           before !== undefined && before.instanceId == selection.instanceId ? before.key : "",
         );
       const text = sendsDelta ? delta.text : packet.text;
-      const prefixParts = [hostPolicies, essentialMemories].filter(
-        (part): part is string => part !== null,
+      const prefixParts = [hostPolicies, ...developerBlocks, essentialMemories].filter(
+        (part): part is string => part !== null && part.length > 0,
       );
       const prompt = prefixParts.length > 0 ? `${prefixParts.join("\n\n")}\n\n${text}` : text;
       const started = yield* Effect.result(
@@ -1364,6 +1385,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       );
       if (Result.isSuccess(started)) {
         const turn = started.success;
+        channels.markTurnStarted(turn.turnId);
         links.put({ openbotThreadId: packet.threadId, t3ThreadId: turn.threadId, agentId });
         turns.begin(turn.turnId);
         active.set(turn.threadId, {

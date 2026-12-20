@@ -28,11 +28,13 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Mime from "effect/http/Mime";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -95,6 +97,27 @@ import { makeBotRoutineResults } from "./BotRoutineResults.ts";
 import { makeBotLibrary } from "./BotLibrary.ts";
 import { makeBotAdminPolicies, type AppendAuditInput } from "./BotAdminPolicies.ts";
 import { makeBotBrowserProfiles } from "./BotBrowserProfiles.ts";
+import {
+  AGENT_ACCESS_FILE,
+  makeAgentAccessStore,
+  type AgentAccessStoreHandle,
+} from "./AgentAccessStore.ts";
+import {
+  buildIncrementalOpenBotTurnContext,
+  readPromptInstructionsFile,
+  type OpenBotResponseStyle,
+  type OpenBotSectionTeammates,
+  type OpenBotThreadDeliveredContext,
+} from "./DeveloperInstructions.ts";
+import {
+  handleExternalMemoryTool,
+  type AgentMemoryMode,
+  type ExternalMemoryCallResult,
+  type ExternalMemoryMcpInvoker,
+  type ExternalMemorySource,
+} from "./ExternalMemory.ts";
+import { runOpenBotMigrations } from "./OpenBotMigrations.ts";
+import { makeServerSafeMode, type ServerSafeModeHandle } from "./ServerSafeMode.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -136,6 +159,8 @@ export class OpenBotChannels extends Context.Service<
     readonly library: Effect.Success<ReturnType<typeof makeBotLibrary>>;
     readonly adminPolicies: Effect.Success<ReturnType<typeof makeBotAdminPolicies>>;
     readonly browserProfiles: Effect.Success<ReturnType<typeof makeBotBrowserProfiles>>;
+    readonly agentAccess: AgentAccessStoreHandle;
+    readonly safeMode: ServerSafeModeHandle;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -214,6 +239,36 @@ export class OpenBotChannels extends Context.Service<
       }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
     }) => void;
     readonly recordTurnCost: (agentId: string, turnId: string, costUsd: number) => void;
+    readonly markTurnStarted: (turnId: string) => void;
+    readonly markTurnFinished: (turnId: string) => void;
+    readonly isTurnActive: (turnId: string) => boolean;
+    readonly isAgentMemoryEnabled: (agentId: string) => boolean;
+    readonly agentMemoryChoice: (agentId: string) => AgentMemoryMode;
+    readonly agentExternalMemory: (agentId: string) => ExternalMemorySource | null;
+    readonly setAgentMemorySetting: (
+      agentId: string,
+      setting: { readonly mode: AgentMemoryMode; readonly mcpServerId?: string | null },
+    ) => void;
+    readonly callExternalMemoryTool: (input: {
+      readonly tool: string;
+      readonly arguments: unknown;
+      readonly agentId: string;
+      readonly source: ExternalMemorySource;
+    }) => Effect.Effect<ExternalMemoryCallResult>;
+    readonly bindExternalMemoryInvoker: (invoker: ExternalMemoryMcpInvoker | null) => void;
+    readonly buildTurnContext: (input: {
+      readonly threadKey: string;
+      readonly agentId: string;
+      readonly inChannel?: boolean;
+      readonly responseStyle?: OpenBotResponseStyle;
+    }) => Effect.Effect<ReadonlyArray<string>>;
+    readonly recordMessagingPing: (input: {
+      readonly connectionId: string;
+      readonly chatId: string;
+      readonly agentId: string;
+      readonly targets: ReadonlyArray<string>;
+      readonly messageId?: string | null;
+    }) => void;
     readonly recordDeliveryAnswer: (input: {
       readonly agentId: string;
       readonly deliveryId: string;
@@ -280,6 +335,7 @@ const make = Effect.gen(function* () {
     (opened) => Effect.sync(() => opened.close()),
   );
   yield* database.initialize();
+  runOpenBotMigrations(database.connection);
   const mailbox = new MailboxStore(database);
   const events = yield* PubSub.unbounded<ChannelEvent>();
   // Bots read their model and permissions from their projects' settings, synchronously, as
@@ -324,6 +380,22 @@ const make = Effect.gen(function* () {
   });
   const auditAdmin = (entry: AppendAuditInput) =>
     adminPolicies.appendAudit(entry).pipe(Effect.asVoid, Effect.ignore);
+  const agentAccess = yield* makeAgentAccessStore({
+    filePath: path.join(config.stateDir, AGENT_ACCESS_FILE),
+    audit: (serverId, _before, after, actor) =>
+      auditAdmin({
+        actor: actor ?? "owner",
+        action: "agent_access.update",
+        target: `server:${serverId}`,
+        summary: `Updated agent access rules (revision ${after.revision})`,
+        outcome: "succeeded",
+      }),
+  });
+  yield* agentAccess.load();
+  const safeMode = yield* makeServerSafeMode({
+    stateDir: config.stateDir,
+  });
+  yield* safeMode.load();
   let delivery = idleDeliveryPort;
   let channelService!: ChannelService;
   const logError = (message: string, error: unknown) => runSync(Effect.logError(message, error));
@@ -368,9 +440,6 @@ const make = Effect.gen(function* () {
   });
 
   const parallelLimitDb = database.connection;
-  parallelLimitDb.exec(
-    "CREATE TABLE IF NOT EXISTS t3_channel_parallel_config (channel_id TEXT PRIMARY KEY, parallel_limit INTEGER NOT NULL)",
-  );
   const clampParallelLimit = (value: number): number => {
     if (!Number.isFinite(value)) return OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT;
     return Math.min(
@@ -414,6 +483,8 @@ const make = Effect.gen(function* () {
     skipAtLimit: (task) => routines.skipAtLimit(task.channelId, task.requestMessageId),
     quietRoutineRequest: (requestMessageId) => routines.quietRun(requestMessageId),
     channelParallelLimit,
+    agentAccess,
+    safeMode,
     emit: (event) => runSync(PubSub.publish(events, event)),
     logError,
   });
@@ -1197,13 +1268,6 @@ const make = Effect.gen(function* () {
       }
     }
   };
-  database.connection.exec(`CREATE TABLE IF NOT EXISTS t3_openbot_turn_costs (
-    agent_id TEXT NOT NULL,
-    turn_id TEXT NOT NULL,
-    cost_usd REAL NOT NULL,
-    recorded_at TEXT NOT NULL,
-    PRIMARY KEY (agent_id, turn_id)
-  )`);
   const stmtUpsertTurnCost = database.connection.prepare(
     `INSERT INTO t3_openbot_turn_costs (agent_id, turn_id, cost_usd, recorded_at)
      VALUES (?, ?, ?, ?)
@@ -1524,20 +1588,6 @@ const make = Effect.gen(function* () {
       onAudit: auditAdmin,
     },
   );
-  database.connection.exec(`
-    CREATE TABLE IF NOT EXISTS t3_openbot_mcp_senders (
-      message_id TEXT PRIMARY KEY,
-      sender_id TEXT NOT NULL,
-      sender_name TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS t3_openbot_mcp_member_deliveries (
-      member_id TEXT NOT NULL,
-      delivery_id TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      PRIMARY KEY (member_id, delivery_id)
-    );
-  `);
   const mcpSenderMembers = new Map<string, { id: string; name: string }>();
   const mcpMemberDeliveries = new Map<string, string[]>();
   for (const row of database.connection
@@ -2456,6 +2506,300 @@ const make = Effect.gen(function* () {
     );
   }
 
+  const MAX_FINISHED_TURNS = 2_000;
+  const finishedTurnIds = new Set<string>();
+  const markTurnStarted = (turnId: string): void => {
+    if (turnId.length > 0) finishedTurnIds.delete(turnId);
+  };
+  const markTurnFinished = (turnId: string): void => {
+    if (turnId.length === 0) return;
+    finishedTurnIds.delete(turnId);
+    finishedTurnIds.add(turnId);
+    if (finishedTurnIds.size > MAX_FINISHED_TURNS) {
+      const oldest = finishedTurnIds.values().next().value;
+      if (oldest !== undefined) finishedTurnIds.delete(oldest);
+    }
+  };
+  // Matches upstream `turnUnfinished(turnId)`: any active/unfinished turn stages memory mutations.
+  const isTurnActive = (turnId: string): boolean =>
+    turnId.length > 0 && !finishedTurnIds.has(turnId);
+
+  const stmtReadAgentMemorySetting = database.connection.prepare(
+    `SELECT mode, mcp_server_id FROM t3_openbot_agent_memory_settings WHERE agent_id = ?`,
+  );
+  const stmtUpsertAgentMemorySetting = database.connection.prepare(
+    `INSERT INTO t3_openbot_agent_memory_settings (agent_id, mode, mcp_server_id, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(agent_id) DO UPDATE SET
+       mode = excluded.mode,
+       mcp_server_id = excluded.mcp_server_id,
+       updated_at = excluded.updated_at`,
+  );
+  const parseMemoryMode = (raw: unknown): AgentMemoryMode =>
+    raw === "off" || raw === "hindsight" || raw === "mem0" ? raw : "openbot";
+  const readAgentMemorySetting = (
+    agentId: string,
+  ): { readonly mode: AgentMemoryMode; readonly mcpServerId: string | null } => {
+    try {
+      const row = stmtReadAgentMemorySetting.get(agentId) as
+        | { mode?: unknown; mcp_server_id?: unknown }
+        | undefined;
+      if (!row) return { mode: "openbot", mcpServerId: null };
+      const mode = parseMemoryMode(row.mode);
+      const mcpServerId =
+        typeof row.mcp_server_id === "string" && row.mcp_server_id.trim().length > 0
+          ? row.mcp_server_id.trim()
+          : null;
+      return { mode, mcpServerId };
+    } catch {
+      return { mode: "openbot", mcpServerId: null };
+    }
+  };
+  const agentMemoryChoice = (agentId: string): AgentMemoryMode =>
+    readAgentMemorySetting(agentId).mode;
+  const isAgentMemoryEnabled = (agentId: string): boolean => agentMemoryChoice(agentId) !== "off";
+  const agentExternalMemory = (agentId: string): ExternalMemorySource | null => {
+    const setting = readAgentMemorySetting(agentId);
+    if ((setting.mode === "hindsight" || setting.mode === "mem0") && setting.mcpServerId) {
+      return { app: setting.mode, mcpServerId: setting.mcpServerId };
+    }
+    return null;
+  };
+  const setAgentMemorySetting = (
+    agentId: string,
+    setting: { readonly mode: AgentMemoryMode; readonly mcpServerId?: string | null },
+  ): void => {
+    const mcpServerId =
+      setting.mode === "hindsight" || setting.mode === "mem0"
+        ? setting.mcpServerId?.trim() || null
+        : null;
+    stmtUpsertAgentMemorySetting.run(
+      agentId,
+      setting.mode,
+      mcpServerId,
+      DateTime.formatIso(DateTime.nowUnsafe()),
+    );
+    runSync(PubSub.publish(events, { type: "botMemories", botId: agentId }));
+  };
+
+  let externalMemoryInvoker: ExternalMemoryMcpInvoker | null = null;
+  const httpClientOpt = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const defaultExternalMemoryInvoker: ExternalMemoryMcpInvoker = Effect.fn(
+    "OpenBot.defaultExternalMemoryInvoker",
+  )(function* ({ mcpServerId, tool, arguments: toolArgs }) {
+    const serverConfig = (settings.mcpServers as Record<string, unknown> | undefined)?.[
+      mcpServerId
+    ];
+    if (
+      !serverConfig ||
+      typeof serverConfig !== "object" ||
+      !("url" in serverConfig) ||
+      typeof serverConfig.url !== "string" ||
+      serverConfig.url.trim().length === 0
+    ) {
+      return {
+        error: `External memory MCP server "${mcpServerId}" is not configured or signed in.`,
+      };
+    }
+    if (Option.isNone(httpClientOpt)) {
+      return { error: `HTTP client is unavailable for external memory server "${mcpServerId}".` };
+    }
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    if (
+      "headers" in serverConfig &&
+      serverConfig.headers &&
+      typeof serverConfig.headers === "object"
+    ) {
+      for (const [k, v] of Object.entries(serverConfig.headers as Record<string, unknown>)) {
+        if (typeof v === "string") headers[k] = v;
+      }
+    }
+    const body = yield* encodeUnknownJson({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: tool, arguments: toolArgs },
+    }).pipe(Effect.orElseSucceed(() => "{}"));
+    const request = HttpClientRequest.post(serverConfig.url).pipe(
+      HttpClientRequest.setHeaders(headers),
+      HttpClientRequest.bodyText(body, "application/json"),
+    );
+    const response = yield* Effect.result(httpClientOpt.value.execute(request));
+    if (Result.isFailure(response)) {
+      const cause = response.failure;
+      return {
+        error: `External memory MCP call failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      };
+    }
+    if (response.success.status < 200 || response.success.status >= 300) {
+      return { error: `External memory MCP server returned HTTP ${response.success.status}.` };
+    }
+    const parsed = yield* Effect.result(response.success.json);
+    if (Result.isFailure(parsed)) {
+      const cause = parsed.failure;
+      return {
+        error: `Invalid JSON response from external memory server: ${cause instanceof Error ? cause.message : String(cause)}`,
+      };
+    }
+    const value =
+      typeof parsed.success === "object" && parsed.success !== null
+        ? (parsed.success as Record<string, unknown>)
+        : {};
+    if ("error" in value && value.error) {
+      const errObj = value.error as { message?: unknown };
+      return {
+        error:
+          typeof errObj?.message === "string"
+            ? errObj.message
+            : "External memory MCP tool returned an error.",
+      };
+    }
+    return { result: value.result ?? value };
+  });
+
+  const callExternalMemoryTool = (input: {
+    readonly tool: string;
+    readonly arguments: unknown;
+    readonly agentId: string;
+    readonly source: ExternalMemorySource;
+  }): Effect.Effect<ExternalMemoryCallResult> =>
+    handleExternalMemoryTool({
+      ...input,
+      invoke: externalMemoryInvoker ?? defaultExternalMemoryInvoker,
+      redact: redactSecrets,
+    });
+
+  const stmtInsertMessagingPing = database.connection.prepare(
+    `INSERT INTO t3_openbot_messaging_pings (id, connection_id, chat_id, agent_id, target, message_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const recordMessagingPing = (input: {
+    readonly connectionId: string;
+    readonly chatId: string;
+    readonly agentId: string;
+    readonly targets: ReadonlyArray<string>;
+    readonly messageId?: string | null;
+  }): void => {
+    if (input.targets.length === 0) return;
+    const createdAt = DateTime.formatIso(DateTime.nowUnsafe());
+    for (const target of input.targets) {
+      const trimmed = target.trim();
+      if (!trimmed) continue;
+      try {
+        stmtInsertMessagingPing.run(
+          runSync(random.uuidV4()),
+          input.connectionId,
+          input.chatId,
+          input.agentId,
+          trimmed,
+          input.messageId ?? null,
+          createdAt,
+        );
+      } catch {
+        // Ignore persistence errors if database is closing.
+      }
+    }
+  };
+
+  const MAX_TRACKED_THREAD_CONTEXTS = 512;
+  const threadDeliveredContexts = new Map<string, OpenBotThreadDeliveredContext>();
+  const clearThreadDeliveredContext = (threadKey: string): void => {
+    threadDeliveredContexts.delete(threadKey);
+  };
+
+  const resolveSectionTeammates = (agentId: string): OpenBotSectionTeammates | null => {
+    const layout = sidebar.getSnapshot();
+    const sectionId = layout.agentAssignments[agentId];
+    if (!sectionId) return null;
+    const section = layout.sections.find((candidate) => candidate.id === sectionId);
+    if (!section) return null;
+    const activeById = new Map(bots.all().map((bot) => [bot.id, bot] as const));
+    const members = Object.entries(layout.agentAssignments)
+      .filter(
+        ([candidateId, assignedSection]) =>
+          assignedSection === sectionId && candidateId !== agentId,
+      )
+      .flatMap(([candidateId]) => {
+        const teammate = activeById.get(candidateId);
+        return teammate
+          ? [{ id: teammate.id, name: teammate.name, title: teammate.title.trim() }]
+          : [];
+      });
+    if (members.length === 0) return null;
+    return { name: section.name, members };
+  };
+
+  const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
+    readonly threadKey: string;
+    readonly agentId: string;
+    readonly inChannel?: boolean;
+    readonly responseStyle?: OpenBotResponseStyle;
+  }): Effect.fn.Return<ReadonlyArray<string>> {
+    const bot = bots.get(input.agentId);
+    if (!bot) return [];
+    const policies = adminPolicies.policies();
+    const overrides = adminPolicies.agentOverrides(bot.id);
+    const vaultSnap = vault.snapshot();
+    const hasPasswordManager =
+      vaultSnap.bitwarden.connected ||
+      vaultSnap.onePassword?.connected === true ||
+      vaultSnap.protonPass.connected;
+    const hasVaultLogins = vaultSnap.items.some((item) => item.kind === "login");
+    const hasVaultCards = vaultSnap.items.some((item) => item.kind === "card");
+    const hasVaultContacts = vaultSnap.items.some((item) => item.kind === "contact");
+    const vaultAvailable =
+      vaultSnap.agentScope && (vaultSnap.status === "ready" || hasPasswordManager);
+    const cuaSnap = computerUse.snapshot();
+    const cuaEnabled =
+      cuaSnap.enabled && !cuaSnap.emergencyStopped && overrides.allowComputerUse !== false;
+    const cuaReady = cuaEnabled && cuaSnap.supported && cuaSnap.cuaDriverAvailable;
+    const instructionsFile = yield* readPromptInstructionsFile(bot.workspacePath);
+    const previous = threadDeliveredContexts.get(input.threadKey);
+    const { blocks, nextState } = buildIncrementalOpenBotTurnContext(previous, {
+      agent: {
+        id: bot.id,
+        name: bot.name,
+        title: bot.title,
+        workspacePath: bot.workspacePath,
+        access: bot.access,
+      },
+      responseStyle: input.responseStyle ?? "natural",
+      sharedInstructions: {
+        enabled:
+          policies.sharedPersonality.trim().length > 0 ||
+          policies.sharedInstructions.trim().length > 0,
+        aboutUser: policies.sharedPersonality,
+        rules: policies.sharedInstructions,
+      },
+      sectionTeammates: resolveSectionTeammates(bot.id),
+      vault: {
+        available: vaultAvailable,
+        savedLogins: vaultAvailable && (hasVaultLogins || hasPasswordManager),
+        cards: hasVaultCards,
+        contacts: hasVaultContacts,
+      },
+      computerUse: {
+        enabled: cuaEnabled,
+        ready: cuaReady,
+        inputRefused: cuaEnabled && !cuaSnap.allowInputControl,
+      },
+      memoryMode: agentMemoryChoice(bot.id),
+      instructionsFile,
+      inChannel: input.inChannel === true,
+      timezone: adminPolicies.effectiveTimezone(),
+    });
+    threadDeliveredContexts.delete(input.threadKey);
+    threadDeliveredContexts.set(input.threadKey, nextState);
+    if (threadDeliveredContexts.size > MAX_TRACKED_THREAD_CONTEXTS) {
+      const oldest = threadDeliveredContexts.keys().next().value;
+      if (oldest !== undefined) threadDeliveredContexts.delete(oldest);
+    }
+    return blocks;
+  });
+
   const sendMessage = yield* makeBotMessages(bots, mailbox, config.attachmentsDir, (id) =>
     delivery.schedule(id),
   );
@@ -2498,6 +2842,8 @@ const make = Effect.gen(function* () {
     library,
     adminPolicies,
     browserProfiles,
+    agentAccess,
+    safeMode,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,
@@ -2522,14 +2868,20 @@ const make = Effect.gen(function* () {
     database,
     bots,
     links,
-    clearThreadHistory: Effect.fn("OpenBotChannels.clearThreadHistory")((threadId) =>
-      delivery.forgetThread(threadId, true),
-    ),
-    chatCleared: Effect.fn("OpenBotChannels.chatCleared")((botId, threadId) =>
-      delivery.chatCleared(botId, threadId),
-    ),
+    clearThreadHistory: Effect.fn("OpenBotChannels.clearThreadHistory")((threadId) => {
+      clearThreadDeliveredContext(threadId);
+      const linked = links.get(threadId);
+      if (linked) clearThreadDeliveredContext(linked.t3ThreadId);
+      return delivery.forgetThread(threadId, true);
+    }),
+    chatCleared: Effect.fn("OpenBotChannels.chatCleared")((botId, threadId) => {
+      clearThreadDeliveredContext(threadId);
+      return delivery.chatCleared(botId, threadId);
+    }),
     retireThread: (threadId) => {
+      clearThreadDeliveredContext(threadId);
       const current = links.get(threadId);
+      if (current) clearThreadDeliveredContext(current.t3ThreadId);
       delivery.retireThread(threadId, current?.t3ThreadId);
       links.retire(threadId);
     },
@@ -2554,6 +2906,19 @@ const make = Effect.gen(function* () {
       mcpBotMutator = mutator;
     },
     recordTurnCost,
+    markTurnStarted,
+    markTurnFinished,
+    isTurnActive,
+    isAgentMemoryEnabled,
+    agentMemoryChoice,
+    agentExternalMemory,
+    setAgentMemorySetting,
+    callExternalMemoryTool,
+    bindExternalMemoryInvoker: (invoker) => {
+      externalMemoryInvoker = invoker;
+    },
+    buildTurnContext,
+    recordMessagingPing,
     recordDeliveryAnswer: ({ agentId, deliveryId, turnId, text, status }) => {
       if (text !== null && text.trim().length > 0) {
         recordTurnAnswer(agentId, turnId, text);
