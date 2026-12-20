@@ -291,96 +291,98 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     };
   };
 
+  const refreshAccountTokenLocked = Effect.fn("OpenBot.outlookRefreshAccountTokenLocked")(
+    function* (
+      account: StoredOutlookAccount,
+      refreshOptions?: { readonly force?: boolean; readonly failedToken?: string },
+    ): Effect.fn.Return<string, OpenBotChannelError> {
+      const latest = stored.accounts.find((entry) => entry.id === account.id) ?? account;
+      const nowBefore = yield* nowMs();
+      const latestExpiresMs = latest.expiresAt ? Date.parse(latest.expiresAt) : Number.NaN;
+      const latestDecrypted = decryptString(latest.encryptedAccessToken);
+      if (latestDecrypted && latest.status === "connected") {
+        if (refreshOptions?.force) {
+          if (refreshOptions.failedToken && latestDecrypted !== refreshOptions.failedToken) {
+            return latestDecrypted;
+          }
+        } else if (!Number.isFinite(latestExpiresMs) || latestExpiresMs > nowBefore + 60_000) {
+          return latestDecrypted;
+        }
+      }
+      if (!latest.encryptedRefreshToken) {
+        latest.status = "expired";
+        latest.lastError = "No refresh token available. Please sign in to Outlook again.";
+        yield* persist().pipe(Effect.ignore);
+        changed();
+        return yield* refused(latest.lastError);
+      }
+      const clientId = stored.oauth.clientId || DEFAULT_MICROSOFT_CLIENT_ID;
+      const refreshToken = decryptString(latest.encryptedRefreshToken);
+      if (!refreshToken) {
+        latest.status = "expired";
+        latest.lastError =
+          "Could not decrypt Microsoft OAuth refresh token. Please sign in to Outlook again.";
+        yield* persist().pipe(Effect.ignore);
+        changed();
+        return yield* refused(latest.lastError);
+      }
+      const body = new URLSearchParams({
+        client_id: clientId,
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        scope: latest.scopes.join(" ") || OUTLOOK_APP_SCOPES.mail.join(" "),
+      });
+      if (stored.oauth.encryptedClientSecret) {
+        const clientSecret = decryptString(stored.oauth.encryptedClientSecret);
+        if (!clientSecret) {
+          return yield* failed("Could not decrypt Microsoft OAuth client secret.");
+        }
+        body.set("client_secret", clientSecret);
+      }
+      const response = yield* Effect.tryPromise({
+        try: () =>
+          httpFetch(oauthEndpoints().token, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: body.toString(),
+          }),
+        catch: () => failed("Could not reach Microsoft OAuth token endpoint."),
+      });
+      if (!response.ok) {
+        latest.status = "expired";
+        latest.lastError = `Microsoft token refresh failed (HTTP ${response.status}).`;
+        yield* persist().pipe(Effect.ignore);
+        changed();
+        return yield* refused(latest.lastError);
+      }
+      const tokenPayload = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => failed("Invalid Microsoft OAuth token response."),
+      })) as Record<string, unknown>;
+      if (typeof tokenPayload.access_token !== "string" || !tokenPayload.access_token) {
+        return yield* failed("Microsoft OAuth refresh did not return an access token.");
+      }
+      const now = yield* nowMs();
+      latest.encryptedAccessToken = encryptString(tokenPayload.access_token);
+      if (typeof tokenPayload.refresh_token === "string" && tokenPayload.refresh_token) {
+        latest.encryptedRefreshToken = encryptString(tokenPayload.refresh_token);
+      }
+      if (typeof tokenPayload.expires_in === "number" && Number.isFinite(tokenPayload.expires_in)) {
+        latest.expiresAt = isoFromMs(now + tokenPayload.expires_in * 1_000);
+      }
+      latest.status = "connected";
+      latest.lastError = null;
+      yield* persist();
+      changed();
+      return tokenPayload.access_token;
+    },
+  );
+
   const refreshAccountToken = Effect.fn("OpenBot.outlookRefreshAccountToken")(function* (
     account: StoredOutlookAccount,
     refreshOptions?: { readonly force?: boolean; readonly failedToken?: string },
   ): Effect.fn.Return<string, OpenBotChannelError> {
-    return yield* lock.withPermit(
-      Effect.gen(function* () {
-        const latest = stored.accounts.find((entry) => entry.id === account.id) ?? account;
-        const nowBefore = yield* nowMs();
-        const latestExpiresMs = latest.expiresAt ? Date.parse(latest.expiresAt) : Number.NaN;
-        const latestDecrypted = decryptString(latest.encryptedAccessToken);
-        if (latestDecrypted && latest.status === "connected") {
-          if (refreshOptions?.force) {
-            if (refreshOptions.failedToken && latestDecrypted !== refreshOptions.failedToken) {
-              return latestDecrypted;
-            }
-          } else if (!Number.isFinite(latestExpiresMs) || latestExpiresMs > nowBefore + 60_000) {
-            return latestDecrypted;
-          }
-        }
-        if (!latest.encryptedRefreshToken) {
-          latest.status = "expired";
-          latest.lastError = "No refresh token available. Please sign in to Outlook again.";
-          yield* persist().pipe(Effect.ignore);
-          changed();
-          return yield* refused(latest.lastError);
-        }
-        const clientId = stored.oauth.clientId || DEFAULT_MICROSOFT_CLIENT_ID;
-        const refreshToken = decryptString(latest.encryptedRefreshToken);
-        if (!refreshToken) {
-          latest.status = "expired";
-          latest.lastError =
-            "Could not decrypt Microsoft OAuth refresh token. Please sign in to Outlook again.";
-          yield* persist().pipe(Effect.ignore);
-          changed();
-          return yield* refused(latest.lastError);
-        }
-        const body = new URLSearchParams({
-          client_id: clientId,
-          grant_type: "refresh_token",
-          refresh_token: refreshToken,
-          scope: latest.scopes.join(" ") || OUTLOOK_APP_SCOPES.mail.join(" "),
-        });
-        if (stored.oauth.encryptedClientSecret) {
-          const clientSecret = decryptString(stored.oauth.encryptedClientSecret);
-          if (!clientSecret) {
-            return yield* failed("Could not decrypt Microsoft OAuth client secret.");
-          }
-          body.set("client_secret", clientSecret);
-        }
-        const response = yield* Effect.tryPromise({
-          try: () =>
-            httpFetch(oauthEndpoints().token, {
-              method: "POST",
-              headers: { "content-type": "application/x-www-form-urlencoded" },
-              body: body.toString(),
-            }),
-          catch: () => failed("Could not reach Microsoft OAuth token endpoint."),
-        });
-        if (!response.ok) {
-          latest.status = "expired";
-          latest.lastError = `Microsoft token refresh failed (HTTP ${response.status}).`;
-          yield* persist().pipe(Effect.ignore);
-          changed();
-          return yield* refused(latest.lastError);
-        }
-        const tokenPayload = (yield* Effect.tryPromise({
-          try: () => response.json(),
-          catch: () => failed("Invalid Microsoft OAuth token response."),
-        })) as Record<string, unknown>;
-        if (typeof tokenPayload.access_token !== "string" || !tokenPayload.access_token) {
-          return yield* failed("Microsoft OAuth refresh did not return an access token.");
-        }
-        const now = yield* nowMs();
-        latest.encryptedAccessToken = encryptString(tokenPayload.access_token);
-        if (typeof tokenPayload.refresh_token === "string" && tokenPayload.refresh_token) {
-          latest.encryptedRefreshToken = encryptString(tokenPayload.refresh_token);
-        }
-        if (
-          typeof tokenPayload.expires_in === "number" &&
-          Number.isFinite(tokenPayload.expires_in)
-        ) {
-          latest.expiresAt = isoFromMs(now + tokenPayload.expires_in * 1_000);
-        }
-        latest.status = "connected";
-        latest.lastError = null;
-        yield* persist();
-        changed();
-        return tokenPayload.access_token;
-      }),
-    );
+    return yield* lock.withPermit(refreshAccountTokenLocked(account, refreshOptions));
   });
 
   const resolveAccountAndToken = Effect.fn("OpenBot.outlookResolveToken")(function* (
@@ -1281,7 +1283,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           case "refreshToken": {
             const account = stored.accounts.find((a) => a.id === input.accountId);
             if (!account) return yield* notFound(`Outlook account ${input.accountId} not found.`);
-            yield* refreshAccountToken(account);
+            yield* refreshAccountTokenLocked(account, { force: true });
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }
           case "respondSendConfirmation": {

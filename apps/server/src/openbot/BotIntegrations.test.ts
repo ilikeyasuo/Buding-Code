@@ -2947,4 +2947,77 @@ describe("OpenBot GitHub and External Messaging", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "forces Outlook refreshToken inside action() without self-deadlocking and keeps lock healthy for subsequent writes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-outlook-ref-" });
+          const { makeBotOutlook } = yield* Effect.promise(() => import("./BotOutlook.ts"));
+          let refreshCalls = 0;
+          const authHeaders: string[] = [];
+
+          const mockFetch: typeof fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes("/oauth2/v2.0/token")) {
+              refreshCalls += 1;
+              return makeJsonResponse({
+                access_token: `fresh-outlook-token-${refreshCalls}`,
+                refresh_token: `fresh-refresh-${refreshCalls}`,
+                expires_in: 7200,
+              });
+            }
+            if (url.includes("/me/mailFolders")) {
+              const auth =
+                init?.headers && !Array.isArray(init.headers)
+                  ? String((init.headers as Record<string, string>).Authorization ?? "")
+                  : "";
+              authHeaders.push(auth);
+              return makeJsonResponse({ value: [{ id: "inbox", displayName: "Inbox" }] });
+            }
+            return makeJsonResponse({ ok: true });
+          };
+
+          yield* Effect.gen(function* () {
+            const nowMs = Date.parse("2026-12-20T12:00:00.000Z");
+            const outlook = yield* makeBotOutlook(baseDir, () => {}, {
+              httpFetch: mockFetch,
+              now: () => nowMs,
+            });
+            yield* outlook.action({
+              _tag: "connectToken",
+              email: "alice@outlook.com",
+              accessToken: "initial-unexpired-token",
+              refreshToken: "initial-refresh-token",
+              expiresAt: "2026-12-20T13:00:00.000Z",
+              apps: ["mail"],
+            });
+            const accountId = outlook.snapshot().accounts[0]!.id;
+
+            // Manual refreshToken must force refresh (even for unexpired token) without self-deadlock.
+            const refreshed = yield* outlook.action({ _tag: "refreshToken", accountId });
+            expect(refreshed._tag).toBe("snapshot");
+            expect(refreshCalls).toBe(1);
+
+            // Subsequent Graph tool call uses the freshly rotated token, and subsequent write action succeeds.
+            yield* outlook.executeGraphTool({
+              app: "mail",
+              tool: "list_folders",
+              args: {},
+              accountId,
+            });
+            expect(authHeaders).toEqual(["Bearer fresh-outlook-token-1"]);
+            const afterWrite = yield* outlook.action({
+              _tag: "setOAuthConfig",
+              clientId: null,
+              tenantId: "organizations",
+            });
+            expect(afterWrite._tag).toBe("snapshot");
+          }).pipe(Effect.provide(testLayer("t3-openbot-outlook-ref-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
