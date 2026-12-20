@@ -2,6 +2,7 @@ import * as NodeModule from "node:module";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { NavigationState } from "@react-navigation/native";
+import { openBotMarketLink, openBotPluginLink } from "@t3tools/shared/openbotLinks";
 import {
   consumeInitialAppURL,
   openBotSettingsPath,
@@ -18,11 +19,44 @@ describe("shouldHandleAppLink", () => {
   it("keeps unrelated OpenBot callbacks out of navigation and routes previews into Settings", () => {
     expect(shouldHandleAppLink("openbot://mcp-auth?code=test", true)).toBe(false);
     expect(shouldHandleAppLink("openbot://marketplace/skills/translate", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://channels/env-1/ch-9", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://bots/env-1/bot-4", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://sections/tasks", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://join/invite-123", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://connect/pair-123", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://plugins/acme/weather", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://templates/research-bot", false)).toBe(true);
     const target =
       "settings/bots?openbot=" +
       encodeURIComponent("https://openbot.run/marketplace/skills/translate");
     expect(openBotSettingsPath("marketplace/skills/translate")).toEqual(target);
     expect(openBotSettingsPath("/app?marketplaceSkill=translate")).toEqual(target);
+    expect(openBotSettingsPath("channels/env-1/ch-9")).toEqual("settings/bots/channel/env-1/ch-9");
+    expect(openBotSettingsPath("bots/env-1/bot-4")).toEqual("settings/bots/bot/env-1/bot-4");
+    expect(openBotSettingsPath("sections/tasks?focusTaskId=t-1")).toEqual(
+      "settings/bots/section/default/tasks?focusTaskId=t-1",
+    );
+    expect(openBotSettingsPath("sections/env-1/vault")).toEqual(
+      "settings/bots/section/env-1/vault",
+    );
+    expect(openBotSettingsPath("plugins/weather")).toEqual(
+      `settings/bots/section/default/extensions?openbot=${encodeURIComponent("https://openbot.run/plugins/weather")}`,
+    );
+    expect(openBotPluginLink("https://openbot.run/plugins/weather")).not.toBeNull();
+    const templateIdPath = openBotSettingsPath("templates/abcdefghijklmnopqrstuv");
+    expect(templateIdPath).toEqual(
+      `settings/bots/section/default/marketplace?openbot=${encodeURIComponent("https://openbot.run/agents/abcdefghijklmnopqrstuv")}`,
+    );
+    expect(
+      openBotMarketLink(decodeURIComponent(templateIdPath.split("?openbot=")[1] ?? "")),
+    ).not.toBeNull();
+    const templateSlugPath = openBotSettingsPath("templates/research-bot");
+    expect(templateSlugPath).toEqual(
+      `settings/bots/section/default/marketplace?openbot=${encodeURIComponent("https://openbot.run/marketplace/agents/research-bot")}`,
+    );
+    expect(
+      openBotMarketLink(decodeURIComponent(templateSlugPath.split("?openbot=")[1] ?? "")),
+    ).not.toBeNull();
     expect(openBotSettingsPath("threads/env/task")).toEqual("threads/env/task");
   });
   it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
@@ -157,6 +191,14 @@ describe("takeCachedAndroidNotificationPath", () => {
     expect(takeCachedAndroidNotificationPath(linking)).toBe("/threads/env-1/thread-1");
     expect(takeCachedAndroidNotificationPath(linking)).toBeUndefined();
     expect(linking.clearInitialURL).toHaveBeenCalledTimes(1);
+
+    const taskLinking = cachedLinking(
+      "t3code://settings/bots/section/env-1/tasks?focusTaskId=task-42",
+    );
+    expect(takeCachedAndroidNotificationPath(taskLinking)).toBe(
+      "/settings/bots/section/env-1/tasks?focusTaskId=task-42",
+    );
+    expect(taskLinking.clearInitialURL).toHaveBeenCalledTimes(1);
   });
 
   it("leaves other cached links and a newer cached tap alone", () => {

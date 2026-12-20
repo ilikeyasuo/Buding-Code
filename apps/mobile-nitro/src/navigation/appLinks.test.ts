@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { openBotMarketLink, openBotPluginLink } from "@t3tools/shared/openbotLinks";
 
 import { parseAppLink } from "./appLinks.ts";
 import { notificationLinkFromBody } from "./notificationLinks.ts";
@@ -16,6 +17,69 @@ describe("parseAppLink", () => {
       });
     }
     expect(parseAppLink("openbot://marketplace/skills/ops?install=1")).toBeNull();
+  });
+
+  it("parses expanded openbot:// and /settings/bots/... deep links", () => {
+    expect(parseAppLink("openbot://channels/env-1/ch-9")).toEqual({
+      kind: "openbot-channel",
+      environmentId: "env-1",
+      channelId: "ch-9",
+    });
+    expect(parseAppLink("t3nitro://settings/bots/channel/env-1/ch-9")).toEqual({
+      kind: "openbot-channel",
+      environmentId: "env-1",
+      channelId: "ch-9",
+    });
+    expect(parseAppLink("openbot://bots/env-1/bot-4")).toEqual({
+      kind: "openbot-bot",
+      environmentId: "env-1",
+      botId: "bot-4",
+    });
+    expect(parseAppLink("openbot://sections/tasks?focusTaskId=task-2")).toEqual({
+      kind: "openbot-section",
+      section: "tasks",
+      focusTaskId: "task-2",
+    });
+    expect(parseAppLink("openbot://sections/env-1/vault")).toEqual({
+      kind: "openbot-section",
+      environmentId: "env-1",
+      section: "vault",
+    });
+    expect(parseAppLink("openbot://connect/pair-1?pairingUrl=https%3A%2F%2Fbox.test")).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl: "https://box.test" },
+    });
+    expect(parseAppLink("openbot://join/invite-1")).toEqual({
+      kind: "settings",
+      screen: { name: "OpenBot", openbot: "openbot://join/invite-1" },
+    });
+    const pluginLink = parseAppLink("openbot://plugins/weather");
+    expect(pluginLink).toEqual({
+      kind: "openbot-section",
+      section: "extensions",
+      openbot: "https://openbot.run/plugins/weather",
+    });
+    expect(
+      pluginLink?.kind === "openbot-section" && openBotPluginLink(pluginLink.openbot),
+    ).not.toBeNull();
+    const templateIdLink = parseAppLink("openbot://templates/abcdefghijklmnopqrstuv");
+    expect(templateIdLink).toEqual({
+      kind: "openbot-section",
+      section: "marketplace",
+      openbot: "https://openbot.run/agents/abcdefghijklmnopqrstuv",
+    });
+    expect(
+      templateIdLink?.kind === "openbot-section" && openBotMarketLink(templateIdLink.openbot),
+    ).not.toBeNull();
+    const templateSlugLink = parseAppLink("openbot://templates/research-bot");
+    expect(templateSlugLink).toEqual({
+      kind: "openbot-section",
+      section: "marketplace",
+      openbot: "https://openbot.run/marketplace/agents/research-bot",
+    });
+    expect(
+      templateSlugLink?.kind === "openbot-section" && openBotMarketLink(templateSlugLink.openbot),
+    ).not.toBeNull();
   });
   it("maps apps/mobile paths across t3nitro, t3code, and https://app.t3.codes", () => {
     expect(parseAppLink("t3nitro://threads/env%201/thread-1")).toEqual({
@@ -230,5 +294,28 @@ describe("notificationLinkFromBody", () => {
     expect(
       notificationLinkFromBody('{"deepLink":"/settings","environmentId":"e","threadId":"t"}'),
     ).toEqual({ kind: "thread", environmentId: "e", threadId: "t" });
+    expect(notificationLinkFromBody('{"deepLink":"openbot://channels/env-1/ch-2"}')).toEqual({
+      kind: "openbot-channel",
+      environmentId: "env-1",
+      channelId: "ch-2",
+    });
+    expect(notificationLinkFromBody('{"environmentId":"env-1","channelId":"ch-2"}')).toEqual({
+      kind: "openbot-channel",
+      environmentId: "env-1",
+      channelId: "ch-2",
+    });
+    expect(notificationLinkFromBody('{"environmentId":"env-1","botId":"bot-5"}')).toEqual({
+      kind: "openbot-bot",
+      environmentId: "env-1",
+      botId: "bot-5",
+    });
+    expect(
+      notificationLinkFromBody('{"environmentId":"env-1","kind":"openbot-task","taskId":"t-9"}'),
+    ).toEqual({
+      kind: "openbot-section",
+      environmentId: "env-1",
+      section: "tasks",
+      focusTaskId: "t-9",
+    });
   });
 });

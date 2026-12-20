@@ -14,6 +14,8 @@ import { Platform } from "nitro-ui-core";
 import { loadDeviceId, loadOrCreateDeviceId } from "../../connection/backgroundActivity.ts";
 import { connectionAtomRuntime } from "../../connection/runtime.ts";
 import { m } from "../../i18n/messages.ts";
+import { notificationLinkFromBody } from "../../navigation/notificationLinks.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { t3Platform } from "../../platform/native.ts";
 import { markStartupPhase } from "../../platform/startupTrace.ts";
@@ -573,6 +575,14 @@ function toPermission(value: string): NotificationPermission {
 
 export async function readNotificationPermission(): Promise<NotificationPermission> {
   return toPermission(await t3Platform().getNotificationPermission());
+}
+
+/** Parses and routes an incoming push notification payload (thread or OpenBot channel/bot/section). */
+export function handleIncomingNotificationPayload(body: string): boolean {
+  const link = notificationLinkFromBody(body);
+  if (link === null) return false;
+  openAppLink(link);
+  return true;
 }
 
 /** Asks for notification access when undetermined, and registers the token once granted. */

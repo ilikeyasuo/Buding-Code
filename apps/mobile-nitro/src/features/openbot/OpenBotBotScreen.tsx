@@ -23,6 +23,7 @@ import { ChannelFoldersSection } from "./OpenBotChannelFolders.tsx";
 import { OpenBotMemoryText } from "./OpenBotMemoryText.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
 import {
   OPENBOT_BACKUP_MODEL_LIMIT,
   OPENBOT_BOT_NAME_MAX_LENGTH,
@@ -32,12 +33,10 @@ import {
   type OpenBotBot,
   OPENBOT_TASK_LIMITS,
   AuthFilesystemReadScope,
-  OPENBOT_SKILL_LEARNING_MODES,
   OPENBOT_POOL_STRATEGIES,
   openBotAccountGroups,
   type ServerSettingsPatch,
   AuthSettingsWriteScope,
-  OPENBOT_MEMORY_REVIEW_INTERVALS,
   type OpenBotRunSettings,
   type OpenBotBotMemoryInclusion,
   type RuntimeMode,
@@ -50,9 +49,10 @@ import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navi
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
-import type { SettingsRoutes } from "../../routes.ts";
+import type { DetailRoutes, SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope, serverEnvironment } from "../../state/server.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
@@ -65,7 +65,7 @@ import { ActionRow, SettingsPage, ToggleRow } from "../settings/controls.tsx";
 import { BotPictureSection } from "./OpenBotPictureEditors.tsx";
 import { formatEssentialBudget, reportOpenBotFailure } from "./openbotHelpers.ts";
 
-type Navigation = StackNavigationProp<SettingsRoutes>;
+type Navigation = StackNavigationProp<SettingsRoutes & DetailRoutes>;
 
 export function OpenBotBotScreen() {
   const { environmentId, botId } = useRoute().params as SettingsRoutes["OpenBotBot"];
@@ -98,6 +98,9 @@ function BotEditorForm({
   const m = useMessages();
   const theme = useTheme();
   const navigation = useNavigation<Navigation>();
+  const directThreads = openBotDirectThreads(
+    useAtomValue(environmentThreadShells.quietThreadShellsAtom),
+  );
 
   const poolSettings = useAtomValue(
     serverEnvironment.settingsValueAtom(environmentId),
@@ -445,6 +448,52 @@ function BotEditorForm({
         </View>
       </GroupedSection>
 
+      {bot ? (
+        <GroupedSection title={m(msg("Live Browser"))}>
+          {(() => {
+            const latestThread = directThreads(environmentId, bot)[0] ?? null;
+            return (
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  paddingLeft: 18,
+                  paddingRight: 18,
+                  paddingTop: 12,
+                  paddingBottom: 12,
+                }}
+              >
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text fontSize={15} color={theme.foreground}>
+                    {m(msg("Bot browser session"))}
+                  </Text>
+                  <Text fontSize={12} color={theme.secondary}>
+                    {latestThread
+                      ? m(msg("Watch and control this bot's live browser tabs."))
+                      : m(msg("Start a chat with this bot to open its live browser."))}
+                  </Text>
+                </View>
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={!latestThread}
+                  label={m(msg("Live Browser"))}
+                  onPress={() => {
+                    if (!latestThread) return;
+                    navigation.push("ThreadBrowserPreview", {
+                      environmentId,
+                      threadId: latestThread.id,
+                    });
+                  }}
+                />
+              </View>
+            );
+          })()}
+        </GroupedSection>
+      ) : null}
+
       <GroupedSection title={m(msg("Model"))}>
         <Pressable onPress={pickModel}>
           <View
@@ -727,19 +776,6 @@ function BotMemoriesSection({
 }) {
   const m = useMessages();
   const theme = useTheme();
-  const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const learning = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (s) => s?.openbotSkillLearning,
-  );
-  const interval = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (s) => s?.openbotMemoryReviewInterval,
-  );
-  const commitCoAuthor = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (s) => s?.openbotCommitCoAuthor,
-  );
 
   const result = useAtomValue(
     serverEnvironment.openbotBotMemoriesLive({ environmentId, input: { botId: bot.id } }),
@@ -793,84 +829,6 @@ function BotMemoriesSection({
 
   return (
     <GroupedSection title={m(msg("Memories"))}>
-      {canConfigure && learning != null ? (
-        <View layout={{ padding: 16, gap: 8 }}>
-          <Text fontSize={14} color={theme.primaryText} numberOfLines={0}>
-            {m(msg("Skill learning"))}
-          </Text>
-          <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-            {m(msg("During memory reviews, bots can learn reusable skills from private chats."))}
-          </Text>
-          <SegmentedControl
-            selected={learning}
-            onSelect={(value) =>
-              void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
-                environmentId,
-                input: { patch: { openbotSkillLearning: value } },
-              })
-            }
-            options={OPENBOT_SKILL_LEARNING_MODES.map((value) => ({
-              value,
-              label:
-                value == "automatic"
-                  ? m(msg("Automatic"))
-                  : value == "ask"
-                    ? m(msg("Ask first"))
-                    : m(msg("Off")),
-            }))}
-          />
-        </View>
-      ) : null}
-      {canConfigure && interval != null ? (
-        <View layout={{ padding: 16, gap: 8 }}>
-          <Text fontSize={14} color={theme.primaryText}>
-            {m(msg("Memory review interval (turns)"))}
-          </Text>
-          <Text fontSize={12} color={theme.secondary}>
-            {m(
-              msg(
-                "Applies to all bots on this server. After three turns, an idle chat is also reviewed after 15 minutes.",
-              ),
-            )}
-          </Text>
-          <SegmentedControl
-            selected={interval}
-            onSelect={(value) =>
-              void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
-                environmentId,
-                input: { patch: { openbotMemoryReviewInterval: value } },
-              })
-            }
-            options={OPENBOT_MEMORY_REVIEW_INTERVALS.map((value) => ({
-              value,
-              label: value == 0 ? m(msg("Off")) : String(value),
-            }))}
-          />
-        </View>
-      ) : null}
-      {canConfigure && commitCoAuthor != null ? (
-        <View layout={{ padding: 16, gap: 8 }}>
-          <Text fontSize={14} color={theme.primaryText}>
-            {m(msg("Git commit co-author"))}
-          </Text>
-          <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-            {m(msg("Add a Co-Authored-By trailer when bots commit changes on this server."))}
-          </Text>
-          <SegmentedControl
-            selected={commitCoAuthor ? "on" : "off"}
-            onSelect={(value) =>
-              void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
-                environmentId,
-                input: { patch: { openbotCommitCoAuthor: value === "on" } },
-              })
-            }
-            options={[
-              { value: "on", label: m(msg("On")) },
-              { value: "off", label: m(msg("Off")) },
-            ]}
-          />
-        </View>
-      ) : null}
       {snapshot ? (
         <View
           layout={{

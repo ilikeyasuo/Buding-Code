@@ -26,6 +26,15 @@ import { HomeScreen } from "./features/home/HomeScreen.tsx";
 import { IssuesScreen } from "./features/issues/IssuesScreen.tsx";
 import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKeyboardCommandProvider.tsx";
 import { ForgeListScreen } from "./features/forge/forgeList.tsx";
+import { OpenBotBotScreen } from "./features/openbot/OpenBotBotScreen.tsx";
+import { OpenBotChannelScreen } from "./features/openbot/OpenBotChannelScreen.tsx";
+import { OpenBotChannelSettingsScreen } from "./features/openbot/OpenBotChannelSettingsScreen.tsx";
+import { OpenBotScreen } from "./features/openbot/OpenBotScreen.tsx";
+import {
+  OpenBotSectionScreen,
+  openBotSectionTitle,
+} from "./features/openbot/OpenBotSectionScreen.tsx";
+import { useOpenBotUnreadBadge } from "./features/openbot/useOpenBotUnreadBadge.ts";
 import { SettingsTab } from "./features/settings/SettingsTab.tsx";
 import { installIncomingShareRuntime } from "./features/sharing/incomingShareRuntime.ts";
 import { installAgentThreadRowLayout } from "./features/home/agentThreadRowLayout.ts";
@@ -54,7 +63,13 @@ import {
 } from "./navigation/rootNavigation.ts";
 import { SplitEmptyDetail } from "./navigation/SplitEmptyDetail.tsx";
 import { subscribeTabSplitLayout } from "./navigation/splitView.ts";
-import type { RootRoutes, TabRoutes, TabStackRoutes, UsageRoutes } from "./routes.ts";
+import type {
+  BotsStackRoutes,
+  RootRoutes,
+  TabRoutes,
+  TabStackRoutes,
+  UsageRoutes,
+} from "./routes.ts";
 import { beginNewChat, restoreUnsentNewChats } from "./state/newChat.ts";
 import { preferencesAtom, preferencesLoadedAtom } from "./state/preferences.ts";
 import { installIdleThreadPages } from "./state/threads.ts";
@@ -73,6 +88,7 @@ const UsageStack = createStackNavigator<UsageRoutes>();
 // Tab roots sit in native split navigators (collapsing to a single stack on phones and expanding
 // to sidebar + detail columns on iPad, iPhone Duo, foldables, and tablets).
 const TabStack = createSheetSplitNavigator<TabStackRoutes>();
+const BotsStack = createSheetSplitNavigator<BotsStackRoutes>();
 
 /** Selector-scoped visible tab list so unrelated preference changes never re-render TabsScreen. */
 const visibleTabsKeyAtom = Atom.map(preferencesAtom, (prefs) =>
@@ -154,8 +170,55 @@ function UsageTab() {
   );
 }
 
+function BotsTab() {
+  const m = useMessages();
+  return (
+    <BotsStack.Navigator
+      tabName="BotsTab"
+      initialRouteName="OpenBot"
+      screenOptions={routePresentation}
+      placeholder={<SplitEmptyDetail kind="bots" />}
+    >
+      <BotsStack.Screen
+        name="OpenBot"
+        component={OpenBotScreen}
+        options={{ title: m(msg("Bots & channels")) }}
+      />
+      <BotsStack.Screen
+        name="OpenBotSection"
+        component={OpenBotSectionScreen}
+        options={({ route }) => ({
+          title: openBotSectionTitle(m, route.params.section),
+        })}
+      />
+      <BotsStack.Screen
+        name="OpenBotChannel"
+        component={OpenBotChannelScreen}
+        options={{ title: m(msg("Channel")) }}
+      />
+      <BotsStack.Screen
+        name="OpenBotChannelSettings"
+        component={OpenBotChannelSettingsScreen}
+        options={({ route }) => ({
+          title:
+            route.params.channelId === null ? m(msg("New channel")) : m(msg("Channel settings")),
+        })}
+      />
+      <BotsStack.Screen
+        name="OpenBotBot"
+        component={OpenBotBotScreen}
+        options={({ route }) => ({
+          title: route.params.botId === null ? m(msg("New bot")) : m(msg("Bot")),
+        })}
+      />
+      {detailScreens(m)}
+    </BotsStack.Navigator>
+  );
+}
+
 const ROUTE_FOR_TAB: Readonly<Record<NavigationTab, keyof TabRoutes>> = {
   threads: "Chats",
+  bots: "BotsTab",
   pullRequests: "PullRequests",
   issues: "IssuesTab",
   usage: "UsageTab",
@@ -241,6 +304,7 @@ function NativeChromeSync() {
 
 function TabsScreen() {
   const m = useMessages();
+  const botsBadge = useOpenBotUnreadBadge();
   const visibleTabsKey = useAtomValue(visibleTabsKeyAtom);
   const visibleTabs = (
     visibleTabsKey ? visibleTabsKey.split(",") : []
@@ -269,8 +333,14 @@ function TabsScreen() {
     const activeTabs = (
       visibleTabsKey ? visibleTabsKey.split(",") : []
     ) as ReadonlyArray<NavigationTab>;
-    // Selected-state symbols per tab, in active tab order: Chats fills its bubble like apps/mobile.
-    const selectedSymbols = activeTabs.map((tab) => (tab === "threads" ? "text.bubble.fill" : ""));
+    // Selected-state symbols per tab, in active tab order: Chats and Bots fill their bubbles like apps/mobile.
+    const selectedSymbols = activeTabs.map((tab) =>
+      tab === "threads"
+        ? "text.bubble.fill"
+        : tab === "bots"
+          ? "bubble.left.and.bubble.right.fill"
+          : "",
+    );
     installComposeTab(composeTitle, "square.and.pencil", selectedSymbols, () => {
       beginNewChat();
       openNewChatWithDraft();
@@ -295,6 +365,26 @@ function TabsScreen() {
                     title: m(NAVIGATION_TAB_LABELS.threads),
                     tabBarIcon: Platform.select({
                       ios: { sfSymbol: "text.bubble" },
+                      android: commentIcon,
+                    }),
+                    tabBarSelectedIcon: Platform.select({
+                      ios: undefined,
+                      android: commentFillIcon,
+                    }),
+                  }}
+                />
+              );
+            case "bots":
+              return (
+                <Tabs.Screen
+                  key="BotsTab"
+                  name="BotsTab"
+                  component={BotsTab}
+                  options={{
+                    title: m(NAVIGATION_TAB_LABELS.bots),
+                    ...(botsBadge !== undefined ? { tabBarBadge: botsBadge } : {}),
+                    tabBarIcon: Platform.select({
+                      ios: { sfSymbol: "bubble.left.and.bubble.right" },
                       android: commentIcon,
                     }),
                     tabBarSelectedIcon: Platform.select({

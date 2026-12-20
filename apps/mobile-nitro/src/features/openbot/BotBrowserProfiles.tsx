@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
 import type {
   EnvironmentId,
   OpenBotAgentBrowserProfile,
@@ -9,11 +10,14 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useState } from "react";
+import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -52,6 +56,10 @@ function BrowserProfilesBody({
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const directThreads = openBotDirectThreads(
+    useAtomValue(environmentThreadShells.quietThreadShellsAtom),
+  );
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotBrowserProfiles({ environmentId, input: {} }),
   );
@@ -296,15 +304,38 @@ function BrowserProfilesBody({
           </Text>
           {bots.map((bot) => {
             const currentKey = agentProfileKey(snapshot.agentProfiles[bot.id]);
+            const latestThread = directThreads(environmentId, bot)[0];
             return (
               <View
                 key={bot.id}
                 layout={{ gap: 6, padding: 10 }}
                 style={{ background: theme.subtle, cornerRadius: 10 }}
               >
-                <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
-                  {bot.name}
-                </Text>
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
+                    {bot.name}
+                  </Text>
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={!latestThread}
+                    label={m(msg("Live Browser"))}
+                    onPress={() => {
+                      if (!latestThread) return;
+                      navigation.push("ThreadBrowserPreview", {
+                        environmentId,
+                        threadId: latestThread.id,
+                      });
+                    }}
+                  />
+                </View>
                 <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                   <Button
                     compact

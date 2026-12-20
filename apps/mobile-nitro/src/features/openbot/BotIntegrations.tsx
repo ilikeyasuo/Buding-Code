@@ -22,6 +22,7 @@ import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, chooseOption, confirm } from "../../ui/uikit.ts";
+import { OpenBotQrCode } from "./OpenBotQrCode.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 const PLATFORMS = [
@@ -1304,14 +1305,68 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                       </View>
                     )}
                     {conn.whatsappPairingCode ? (
-                      <Text color={theme.foreground} fontSize={14}>
-                        {`${m(msg("Pairing code"))}: ${conn.whatsappPairingCode}`}
-                      </Text>
+                      <View
+                        layout={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          padding: 10,
+                        }}
+                        style={{ background: theme.subtle, cornerRadius: 10 }}
+                      >
+                        <View layout={{ flex: 1, gap: 2 }}>
+                          <Text color={theme.secondary} fontSize={12}>
+                            {m(msg("Pairing code"))}
+                          </Text>
+                          <Text color={theme.foreground} fontSize={16} fontWeight="semibold">
+                            {conn.whatsappPairingCode}
+                          </Text>
+                        </View>
+                        <Button
+                          compact
+                          tone="secondary"
+                          label={m(msg("Copy"))}
+                          onPress={() => {
+                            if (!conn.whatsappPairingCode) return;
+                            copyText(conn.whatsappPairingCode);
+                            void alert(m(msg("Pairing code copied")), conn.whatsappPairingCode);
+                          }}
+                        />
+                      </View>
                     ) : null}
                     {conn.whatsappQr ? (
-                      <Text color={theme.secondary} fontSize={12}>
-                        {`${m(msg("QR data"))}: ${conn.whatsappQr}`}
-                      </Text>
+                      <View
+                        layout={{ alignItems: "center", gap: 8, padding: 12 }}
+                        style={{ background: theme.subtle, cornerRadius: 12 }}
+                      >
+                        <OpenBotQrCode value={conn.whatsappQr} size={200} />
+                        <Text
+                          color={theme.secondary}
+                          fontSize={12}
+                          textAlign="center"
+                          numberOfLines={0}
+                        >
+                          {m(
+                            msg(
+                              "Open WhatsApp on your phone → Linked Devices → Link a Device, then scan this QR code.",
+                            ),
+                          )}
+                        </Text>
+                        <Button
+                          compact
+                          tone="secondary"
+                          label={m(msg("Copy QR payload"))}
+                          onPress={() => {
+                            if (!conn.whatsappQr) return;
+                            copyText(conn.whatsappQr);
+                            void alert(
+                              m(msg("QR payload copied")),
+                              m(msg("You can paste this payload into another device if needed.")),
+                            );
+                          }}
+                        />
+                      </View>
                     ) : null}
                     {canMessaging ? (
                       <View

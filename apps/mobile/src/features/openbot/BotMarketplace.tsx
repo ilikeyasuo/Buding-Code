@@ -10,7 +10,7 @@ import {
 } from "@t3tools/shared/openbotMarketplace";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { msg, useMessages } from "gt-react-native";
-import { View, TextInput } from "react-native";
+import { Modal, Pressable, TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { serverEnvironment } from "../../state/server";
@@ -24,6 +24,8 @@ export function BotMarketplace(
   const m = useMessages();
   const [state, setState] = useState<MarketplaceState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [verifyChallengeId, setVerifyChallengeId] = useState<string | null>(null);
+  const [verifyCode, setVerifyCode] = useState("");
   const { environmentId } = props;
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const request = useAtomCommand(serverEnvironment.openBotMarketplace, { reportFailure: false });
@@ -54,6 +56,15 @@ export function BotMarketplace(
   }, [allowed, props.incoming?.autoOpen]);
   if (!allowed) return null;
 
+  const submitVerifyCode = async () => {
+    const challengeId = verifyChallengeId;
+    const code = verifyCode.trim();
+    if (!challengeId || !code || busy) return;
+    setVerifyChallengeId(null);
+    setVerifyCode("");
+    await run({ _tag: "verify", challengeId, code });
+  };
+
   return (
     <SettingsSection title={title}>
       <View className="gap-2 px-4 py-3">
@@ -67,7 +78,7 @@ export function BotMarketplace(
         {state
           ? marketplaceItems(state, props, m).map((item) => {
               if (item.kind == "field")
-                return (
+                return item.type == "code" ? null : (
                   <TextInput
                     key={item.type}
                     value={state.value}
@@ -75,7 +86,6 @@ export function BotMarketplace(
                     autoCapitalize="none"
                     autoCorrect={false}
                     maxLength={item.maxLength}
-                    secureTextEntry={item.type == "code"}
                     keyboardType={item.type == "email" ? "email-address" : "default"}
                     placeholder={item.label}
                     accessibilityLabel={item.label}
@@ -97,6 +107,22 @@ export function BotMarketplace(
                     {item.text}
                   </Text>
                 );
+              if (item.action._tag == "verify") {
+                const { challengeId } = item.action;
+                return (
+                  <Button
+                    key={item.key}
+                    size="compact"
+                    tone={item.primary ? "primary" : "secondary"}
+                    label={item.label}
+                    disabled={busy}
+                    onPress={() => {
+                      setVerifyCode("");
+                      setVerifyChallengeId(challengeId);
+                    }}
+                  />
+                );
+              }
               return (
                 <Button
                   key={item.key}
@@ -110,6 +136,57 @@ export function BotMarketplace(
             })
           : null}
       </View>
+      <Modal
+        visible={verifyChallengeId !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setVerifyChallengeId(null)}
+      >
+        <Pressable
+          className="flex-1 items-center justify-center bg-black/60 px-6"
+          onPress={() => setVerifyChallengeId(null)}
+        >
+          <Pressable
+            className="w-full max-w-sm gap-3 rounded-2xl border border-border bg-surface p-4"
+            onPress={() => undefined}
+          >
+            <Text className="font-t3-semibold text-base text-foreground">{title}</Text>
+            <Text className="text-xs text-foreground-muted">
+              {m(msg("Enter the verification code sent to your email."))}
+            </Text>
+            <TextInput
+              value={verifyCode}
+              onChangeText={setVerifyCode}
+              placeholder={m(msg("Verification code"))}
+              accessibilityLabel={m(msg("Verification code"))}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoFocus
+              secureTextEntry
+              className="rounded-xl border border-border bg-screen px-3 py-2.5 text-sm text-foreground"
+              onSubmitEditing={() => void submitVerifyCode()}
+            />
+            <View className="flex-row justify-end gap-2">
+              <Button
+                size="compact"
+                tone="secondary"
+                label={m(msg("Cancel"))}
+                onPress={() => {
+                  setVerifyChallengeId(null);
+                  setVerifyCode("");
+                }}
+              />
+              <Button
+                size="compact"
+                tone="primary"
+                label={m(msg("Sign in"))}
+                disabled={busy || !verifyCode.trim()}
+                onPress={() => void submitVerifyCode()}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SettingsSection>
   );
 }
