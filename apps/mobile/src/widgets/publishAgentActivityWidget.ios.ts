@@ -2,10 +2,12 @@ import { requireOptionalNativeModule } from "expo";
 
 import { getMessages } from "gt-react-native";
 import type { MessageResolver } from "../i18n/messages";
+import { getActiveOpenBotLiveActivityItems } from "../features/agent-awareness/openbotLiveActivity";
 import {
   agentActivityWidgetTimeline,
   type AgentActivityWidgetSource,
 } from "./agentActivityWidgetTimeline";
+import { collectOpenBotWidgetSnapshot } from "./openbotWidgetBridge";
 
 let last: { readonly source: AgentActivityWidgetSource; readonly publishedAt: number } | null =
   null;
@@ -31,7 +33,37 @@ async function updateTimeline(
 ) {
   if (!requireOptionalNativeModule("ExpoWidgets")) return;
   const { default: widget } = await import("./AgentActivityWidget");
-  widget.updateTimeline(
-    agentActivityWidgetTimeline(source, publishedAt, resolve ?? (await getMessages())),
-  );
+  const m = resolve ?? (await getMessages());
+  const openbotActivities = [
+    ...getActiveOpenBotLiveActivityItems(),
+    ...collectOpenBotWidgetSnapshot(m).activeActivities,
+  ];
+  const mergedSource: AgentActivityWidgetSource =
+    source.kind === "snapshot" && openbotActivities.length > 0
+      ? {
+          kind: "snapshot",
+          aggregate: source.aggregate
+            ? {
+                ...source.aggregate,
+                activeCount: source.aggregate.activeCount + openbotActivities.length,
+                activities: [
+                  ...source.aggregate.activities,
+                  ...openbotActivities.filter(
+                    (row) =>
+                      !source.aggregate!.activities.some(
+                        (existing) => existing.threadId === row.threadId,
+                      ),
+                  ),
+                ],
+              }
+            : {
+                title: "Bud Code",
+                subtitle: openbotActivities[0]!.status,
+                activeCount: openbotActivities.length,
+                updatedAt: new Date(publishedAt).toISOString(),
+                activities: openbotActivities,
+              },
+        }
+      : source;
+  widget.updateTimeline(agentActivityWidgetTimeline(mergedSource, publishedAt, m));
 }

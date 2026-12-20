@@ -24,7 +24,7 @@ import {
   type OpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages, Var } from "gt-react-native";
+import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { type ComponentProps, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
@@ -69,6 +69,9 @@ import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";
 import { ComposerPopoverAnchor } from "../threads/ComposerPopoverAnchor";
 import { useVoiceConversation, VoiceConversationBar } from "../voice-input/VoiceConversation";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { syncOpenBotLiveActivity } from "../agent-awareness/openbotLiveActivity";
+import { pendingOpenBotVoiceLaunchAtom } from "../shortcuts/openbotShortcutsRuntime";
 import { readAloudController } from "../read-aloud/playback";
 import {
   ComposerDictationButton,
@@ -308,6 +311,51 @@ export function OpenBotChannelComposer(props: {
     `${environmentId}:openbot-channel:${channel.id}:`,
     async (text) => ((await props.onSend(text, [])) ? replySource() : null),
   );
+  const pendingVoiceLaunch = useAtomValue(pendingOpenBotVoiceLaunchAtom);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fulfills pending Siri/Shortcut OpenBot voice launch for this channel
+  useEffect(() => {
+    if (
+      !pendingVoiceLaunch ||
+      pendingVoiceLaunch.environmentId !== environmentId ||
+      pendingVoiceLaunch.channelId !== channel.id ||
+      Date.now() - pendingVoiceLaunch.requestedAt > 15_000
+    ) {
+      return;
+    }
+    appAtomRegistry.set(pendingOpenBotVoiceLaunchAtom, null);
+    if (conversation.available && !conversation.open) {
+      void conversation.start();
+    }
+  }, [pendingVoiceLaunch, environmentId, channel.id, conversation]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs active OpenBot voice session to iOS Live Activity
+  useEffect(() => {
+    if (!conversation.open) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "voice",
+        targetId: channel.id,
+        targetName: channel.name,
+        statusText: m(msg("Voice ended")),
+        phase: "completed",
+      });
+      return;
+    }
+    const statusText =
+      conversation.state.phase === "starting"
+        ? m(msg("Connecting voice…"))
+        : conversation.state.phase === "speaking"
+          ? m(msg("Speaking"))
+          : m(msg("Listening"));
+    void syncOpenBotLiveActivity({
+      environmentId,
+      kind: "voice",
+      targetId: channel.id,
+      targetName: channel.name,
+      statusText,
+      phase: conversation.state.phase === "starting" ? "starting" : "running",
+    });
+  }, [conversation.open, conversation.state.phase, environmentId, channel.id, channel.name, m]);
   const presentation = resolveVoiceComposerPresentation(voice.state, m);
   const recording = voice.state.phase === "recording";
   const showsDictationLevel = recording || voice.state.phase === "transcribing";

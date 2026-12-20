@@ -99,6 +99,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import { WorkflowFlowCanvas } from "./WorkflowFlowCanvas";
 
 function Field({ label, value, change, multi, limit }: FieldProps) {
   return (
@@ -553,16 +554,26 @@ function WorkflowDetail(
   const input = { workflowId };
   const detail = useAtomValue(serverEnvironment.openbotWorkflowDetail({ environmentId, input }));
   const runs = useAtomValue(serverEnvironment.openbotWorkflowRuns({ environmentId, input }));
-  const [editing, edit] = useState(props.mode == "edit");
+  const [editing, edit] = useState<{ readonly initialNodeId?: string } | null>(
+    props.mode == "edit" ? {} : null,
+  );
   const [pane, setPane] = useState<"flow" | "list" | "builder" | "runs" | "queue" | "versions">(
     props.mode == "runs" ? "runs" : "flow",
   );
   const info = AsyncResult.getOrElse(detail, () => null);
   const live = AsyncResult.getOrElse(runs, () => null);
   const editable = allowed && !info?.needsNewerApp;
-  const closeEditor = () => edit(false);
+  const closeEditor = () => edit(null);
   if (editing && editable && info)
-    return <Editor {...props} detail={info} back={closeEditor} saved={closeEditor} />;
+    return (
+      <Editor
+        {...props}
+        detail={info}
+        initialNodeId={editing.initialNodeId}
+        back={closeEditor}
+        saved={closeEditor}
+      />
+    );
   const start = async (fromNodeId?: string) => {
     const started = await act({
       _tag: "start",
@@ -612,7 +623,7 @@ function WorkflowDetail(
               size="compact"
               label={m(msg("Edit"))}
               disabled={busy}
-              onPress={() => edit(true)}
+              onPress={() => edit({})}
             />
             <ExportWorkflow {...props} />
             <Button
@@ -743,21 +754,60 @@ function WorkflowDetail(
                   ))}
               </View>
             ))}
-          <Flow
-            graph={graph}
-            flow={pane == "flow"}
-            latest={latest?.steps}
-            actions={(node) =>
-              editable && !busy && node.kind != "trigger"
-                ? props.menu(workflowStepName(node, m), [
-                    { title: m(msg("Run from here")), run: () => void start(node.id) },
-                    ...(node.kind == "approval"
-                      ? []
-                      : [{ title: m(msg("Run this step")), run: () => void step(node.id) }]),
-                  ])
-                : null
-            }
-          />
+          {pane == "flow" ? (
+            <WorkflowFlowCanvas
+              graph={graph}
+              bots={props.bots}
+              latest={latest?.steps}
+              editable={editable}
+              busy={busy}
+              onOpenStep={editable ? (node) => edit({ initialNodeId: node.id }) : undefined}
+              onRunFrom={editable ? (nodeId) => void start(nodeId) : undefined}
+              onRunStep={editable ? (nodeId) => void step(nodeId) : undefined}
+              actions={(node) =>
+                editable && !busy
+                  ? props.menu(workflowStepName(node, m), [
+                      {
+                        title:
+                          node.kind == "trigger"
+                            ? m(msg("Configure trigger"))
+                            : m(msg("Edit step")),
+                        run: () => edit({ initialNodeId: node.id }),
+                      },
+                      ...(node.kind != "trigger"
+                        ? [
+                            { title: m(msg("Run from here")), run: () => void start(node.id) },
+                            ...(node.kind == "approval"
+                              ? []
+                              : [
+                                  {
+                                    title: m(msg("Run this step")),
+                                    run: () => void step(node.id),
+                                  },
+                                ]),
+                          ]
+                        : []),
+                    ])
+                  : null
+              }
+            />
+          ) : (
+            <Flow
+              graph={graph}
+              flow={false}
+              latest={latest?.steps}
+              actions={(node) =>
+                editable && !busy && node.kind != "trigger"
+                  ? props.menu(workflowStepName(node, m), [
+                      { title: m(msg("Run from here")), run: () => void start(node.id) },
+                      ...(node.kind == "approval"
+                        ? []
+                        : [{ title: m(msg("Run this step")), run: () => void step(node.id) }]),
+                    ])
+                  : null
+              }
+            />
+          )}
           {triggers.map((trigger) => (
             <Trigger key={trigger.nodeId} {...props} trigger={trigger} />
           ))}
@@ -1483,11 +1533,12 @@ type EditedNode = { id: string; graph: WorkflowGraph };
 function Editor(
   props: Session & {
     detail: OpenBotWorkflowDetail | null;
+    initialNodeId?: string | undefined;
     back: () => void;
     saved: (id: string) => void;
   },
 ) {
-  const { detail, saved, back, busy, act, menu, bots } = props;
+  const { detail, initialNodeId, saved, back, busy, act, menu, bots } = props;
   const m = useMessages();
   const [draft, update] = useState(() =>
     workflowDraft(detail ?? { revision: 0, graph: startGraph }),
@@ -1495,7 +1546,12 @@ function Editor(
   const [original, remember] = useState(draft.graph);
   const [originalName, savedName] = useState(detail?.summary.title ?? "");
   const [name, setName] = useState(originalName);
-  const [selection, select] = useState<EditedNode | null>(null);
+  const [selection, select] = useState<EditedNode | null>(() => {
+    if (!initialNodeId) return null;
+    return draft.graph.nodes.some((node) => node.id == initialNodeId)
+      ? { id: initialNodeId, graph: draft.graph }
+      : null;
+  });
   const [adding, add] = useState<{ place: GraphPlace | null } | null>(null);
   const [conflict, resolve] = useState<Extract<OpenBotWorkflowResult, { _tag: "conflict" }> | null>(
     null,
@@ -1676,7 +1732,7 @@ function Editor(
         />
         <Button
           size="compact"
-          label={m(flow ? msg("List") : msg("Flow"))}
+          label={m(flow ? msg("List") : msg("Canvas"))}
           onPress={() => setFlow(!flow)}
         />
         <Button
@@ -1686,7 +1742,19 @@ function Editor(
           onPress={() => add({ place: null })}
         />
       </View>
-      <Flow graph={graph} flow={flow} actions={actions} add={(place) => add({ place })} />
+      {flow ? (
+        <WorkflowFlowCanvas
+          graph={graph}
+          bots={bots}
+          editable
+          busy={busy}
+          actions={actions}
+          onAdd={(place) => add({ place })}
+          onOpenStep={(node) => select({ id: node.id, graph })}
+        />
+      ) : (
+        <Flow graph={graph} flow={false} actions={actions} add={(place) => add({ place })} />
+      )}
     </>
   );
 }

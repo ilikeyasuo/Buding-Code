@@ -31,10 +31,24 @@ export interface IntentCatalog {
     readonly title: string;
     readonly environmentLabel: string;
   }>;
+  readonly openbotBots: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly botId: string;
+    readonly name: string;
+    readonly environmentLabel: string;
+  }>;
+  readonly openbotChannels: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly channelId: string;
+    readonly name: string;
+    readonly title: string;
+    readonly environmentLabel: string;
+  }>;
 }
 
 /** Siri and Shortcuts list these; more than this is noise in a picker. */
 const MAX_THREADS = 50;
+const MAX_OPENBOT_TARGETS = 40;
 const NEEDS_YOU = new Set(["approval", "input", "request", "action"]);
 const RUNNING = new Set(["working", "preparing"]);
 
@@ -51,6 +65,19 @@ export interface IntentCatalogSource {
     readonly environmentId: EnvironmentId;
     readonly id: string;
     readonly title: string;
+  }>;
+  readonly openbotBots?: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly id: string;
+    readonly name: string;
+    readonly hidden?: boolean;
+  }>;
+  readonly openbotChannels?: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly id: string;
+    readonly name: string;
+    readonly title: string;
+    readonly archived?: boolean;
   }>;
 }
 
@@ -119,5 +146,38 @@ export function buildIntentCatalog(
             },
           ];
     }),
+    openbotBots: (source.openbotBots ?? [])
+      .filter((bot) => !bot.hidden)
+      .slice(0, MAX_OPENBOT_TARGETS)
+      .flatMap((bot) => {
+        const environmentLabel = label(bot.environmentId);
+        return environmentLabel === undefined
+          ? []
+          : [
+              {
+                environmentId: bot.environmentId,
+                botId: bot.id,
+                name: bot.name,
+                environmentLabel,
+              },
+            ];
+      }),
+    openbotChannels: (source.openbotChannels ?? [])
+      .filter((channel) => !channel.archived)
+      .slice(0, MAX_OPENBOT_TARGETS)
+      .flatMap((channel) => {
+        const environmentLabel = label(channel.environmentId);
+        return environmentLabel === undefined
+          ? []
+          : [
+              {
+                environmentId: channel.environmentId,
+                channelId: channel.id,
+                name: channel.name,
+                title: channel.title,
+                environmentLabel,
+              },
+            ];
+      }),
   };
 }

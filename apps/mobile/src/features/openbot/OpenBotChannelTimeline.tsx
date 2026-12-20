@@ -51,6 +51,8 @@ export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
   readonly onCite?: (entry: OpenBotChannelMessage, citation: AssistantCitation) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
+  readonly onTogglePin?: (entry: OpenBotChannelMessage) => void;
+  readonly pinnedIds?: ReadonlySet<string>;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onJumpToMessage?: (messageId: string) => void;
 }
@@ -651,9 +653,22 @@ function MessageRow(props: {
             attributes: { destructive: true },
           },
         ]),
+    ...(ctx.actions.onTogglePin
+      ? [
+          {
+            id: "pin",
+            title: ctx.actions.pinnedIds?.has(entry.id) ? gt`Unpin message` : gt`Pin message`,
+            image: ctx.actions.pinnedIds?.has(entry.id) ? "pin.slash" : "pin",
+          },
+        ]
+      : []),
   ];
+  const isPinned = ctx.actions.pinnedIds?.has(entry.id) === true;
   const tools = (
     <View className="flex-row items-center gap-1">
+      {isPinned ? (
+        <SymbolView name="pin" size={12} tintColorClassName="accent-foreground-muted" />
+      ) : null}
       {readable ? (
         <ReadAloudButton
           id={channelMessageReadAloudId(ctx.environmentId, entry)}
@@ -677,6 +692,7 @@ function MessageRow(props: {
               if (snippet) citeSelection(snippet);
             } else if (nativeEvent.event === "copy")
               copyTextWithHaptic(channelMessageCopyText(message.text));
+            else if (nativeEvent.event === "pin") ctx.actions.onTogglePin?.(entry);
             else if (nativeEvent.event === "delete") ctx.actions.onDelete(entry);
           }}
         >

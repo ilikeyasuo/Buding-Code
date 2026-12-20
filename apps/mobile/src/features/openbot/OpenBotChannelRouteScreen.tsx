@@ -83,6 +83,14 @@ import {
 } from "./OpenBotChannelComposer";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests";
 import {
+  OpenBotChannelPinsModal,
+  OpenBotQueuedMessagesModal,
+  OpenBotTurnThinkingModal,
+  loadChannelPinIds,
+  saveChannelPinIds,
+} from "./OpenBotChannelOverlays";
+import { syncOpenBotLiveActivity } from "../agent-awareness/openbotLiveActivity";
+import {
   ChannelMessagesContext,
   ChannelTimelineContext,
   ChannelTimelineRow,
@@ -221,6 +229,12 @@ function ChannelView(props: {
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
+  const [thinkingModalOpen, setThinkingModalOpen] = useState(false);
+  const [queueModalOpen, setQueueModalOpen] = useState(false);
+  const [pinsModalOpen, setPinsModalOpen] = useState(false);
+  const [pinIds, setPinIds] = useState<string[]>(() =>
+    loadChannelPinIds(environmentId, channel.id),
+  );
   const [awaitingOpen, setAwaitingOpen] = useState(false);
   const [stoppedOpen, setStoppedOpen] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
@@ -563,6 +577,14 @@ function ChannelView(props: {
     if (result._tag !== "Success") return false;
     setReplyTo(null);
     scrollToBottom(true);
+    void syncOpenBotLiveActivity({
+      environmentId,
+      kind: "channel",
+      targetId: channel.id,
+      targetName: channel.name,
+      statusText: gt`Working in #${{ channel: channel.name }}`,
+      phase: "starting",
+    });
     return true;
   };
   const onTask = async (
@@ -619,6 +641,75 @@ function ChannelView(props: {
   const workingSteps: readonly OpenBotChannelWorkStep[] = channel.archived
     ? []
     : (page.workingSteps ?? []);
+  const queuedTasks = useMemo(
+    () =>
+      channel.archived
+        ? []
+        : page.tasks.filter(
+            (task) =>
+              task.state === "queued" || task.state === "waiting" || task.state === "paused",
+          ),
+    [channel.archived, page.tasks],
+  );
+  const commentaryMessages = useMemo(
+    () =>
+      allMessages.filter(
+        (entry) =>
+          entry.message.itemType === "commentary" ||
+          entry.message.itemType === "plan" ||
+          entry.message.itemType === "subagents",
+      ),
+    [allMessages],
+  );
+  const pinnedIdSet = useMemo(() => new Set(pinIds), [pinIds]);
+  const pinnedMessages = useMemo(
+    () => allMessages.filter((entry) => pinnedIdSet.has(entry.id)),
+    [allMessages, pinnedIdSet],
+  );
+  const togglePin = useStableCallback((entry: OpenBotChannelMessage) => {
+    setPinIds((prev) => {
+      const next = prev.includes(entry.id)
+        ? prev.filter((id) => id !== entry.id)
+        : [entry.id, ...prev];
+      saveChannelPinIds(environmentId, channel.id, next);
+      return next;
+    });
+  });
+
+  const liveActivityWorkingCount = working.length;
+  const liveActivityStepLabel = workingSteps.at(-1)?.label ?? "";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes live channel execution updates to OS Live Activity
+  useEffect(() => {
+    if (channel.archived) return;
+    if (liveActivityWorkingCount > 0 || activeRuns.length > 0) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "channel",
+        targetId: channel.id,
+        targetName: channel.name,
+        statusText: liveActivityStepLabel || gt`Working in #${{ channel: channel.name }}`,
+        phase: "running",
+      });
+    } else {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "channel",
+        targetId: channel.id,
+        targetName: channel.name,
+        statusText: gt`Done`,
+        phase: "completed",
+      });
+    }
+  }, [
+    channel.archived,
+    channel.id,
+    channel.name,
+    environmentId,
+    liveActivityWorkingCount,
+    liveActivityStepLabel,
+    activeRuns.length,
+    gt,
+  ]);
   const showSteps = stepsOpen && workingSteps.length > 0;
   const latestStep = workingSteps.at(-1) ?? null;
   let latestRunningStepId: string | null = null;
@@ -709,10 +800,12 @@ function ChannelView(props: {
       onReply: setReplyTo,
       onCite: stableOnCite,
       onDelete: stableOnDelete,
+      onTogglePin: togglePin,
+      pinnedIds: pinnedIdSet,
       onPressPreview: setPreviewFile,
       onJumpToMessage: stableOnJumpToMessage,
     }),
-    [stableOnCite, stableOnDelete, stableOnJumpToMessage],
+    [stableOnCite, stableOnDelete, togglePin, pinnedIdSet, stableOnJumpToMessage],
   );
   const timelineContext = useMemo<ChannelTimelineContextValue>(
     () => ({
@@ -1255,6 +1348,42 @@ function ChannelView(props: {
                 </View>
               ) : null}
 
+              {workingSteps.length > 0 ||
+              commentaryMessages.length > 0 ||
+              queuedTasks.length > 0 ||
+              pinnedMessages.length > 0 ? (
+                <View className="mx-3 mb-1 flex-row flex-wrap items-center gap-1.5">
+                  {workingSteps.length > 0 || commentaryMessages.length > 0 ? (
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      label={
+                        workingSteps.length > 0
+                          ? gt`Thinking (${{ count: workingSteps.length }})`
+                          : gt`Thinking`
+                      }
+                      onPress={() => setThinkingModalOpen(true)}
+                    />
+                  ) : null}
+                  {queuedTasks.length > 0 ? (
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      label={gt`Queue (${{ count: queuedTasks.length }})`}
+                      onPress={() => setQueueModalOpen(true)}
+                    />
+                  ) : null}
+                  {pinnedMessages.length > 0 ? (
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      label={gt`Pinned (${{ count: pinnedMessages.length }})`}
+                      onPress={() => setPinsModalOpen(true)}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+
               {!channel.archived ? (
                 <OpenBotChannelRequests
                   environmentId={environmentId}
@@ -1310,6 +1439,37 @@ function ChannelView(props: {
       </KeyboardStickyView>
 
       <FilePreviewModal source={previewFile} onRequestClose={() => setPreviewFile(null)} />
+      <OpenBotTurnThinkingModal
+        visible={thinkingModalOpen}
+        onClose={() => setThinkingModalOpen(false)}
+        steps={workingSteps}
+        commentary={commentaryMessages}
+        nameOf={nameOf}
+      />
+      <OpenBotQueuedMessagesModal
+        visible={queueModalOpen}
+        onClose={() => setQueueModalOpen(false)}
+        tasks={queuedTasks}
+        waits={page.waits ?? []}
+        nameOf={nameOf}
+        stopping={stopping}
+        onStopTask={(taskId) => void stop([taskId])}
+        onContinueTask={(taskId) => void onTask(taskId, "resume")}
+        onJumpToMessage={stableOnJumpToMessage}
+      />
+      <OpenBotChannelPinsModal
+        visible={pinsModalOpen}
+        onClose={() => setPinsModalOpen(false)}
+        pinnedMessages={pinnedMessages}
+        onJumpToMessage={stableOnJumpToMessage}
+        onUnpin={(messageId) => {
+          setPinIds((prev) => {
+            const next = prev.filter((id) => id !== messageId);
+            saveChannelPinIds(environmentId, channel.id, next);
+            return next;
+          });
+        }}
+      />
     </View>
   );
 }

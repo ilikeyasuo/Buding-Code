@@ -10,13 +10,29 @@ export interface RecentThreadShortcut {
   readonly title: string;
 }
 
+export interface OpenBotShortcutTarget {
+  readonly kind: "channel" | "bot";
+  readonly environmentId: EnvironmentId;
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string;
+}
+
 const MAX_RECENT_THREAD_SHORTCUTS = 3;
+const MAX_OPENBOT_SHORTCUTS = 2;
 const NEW_TASK_SHORTCUT_ID = "new-task";
 const NEW_TASK_SHORTCUT_HREF = "/new";
 const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
+const OPENBOT_SHORTCUT_HREF_PATTERN =
+  /^\/settings\/bots\/(?:channel|bot|section)\/[^/?#]+\/[^/?#]+$/;
 
 function threadShortcutHref(thread: RecentThreadShortcut): string {
   return `/threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
+}
+
+export function openbotShortcutHref(target: OpenBotShortcutTarget): string {
+  const segment = target.kind === "channel" ? "channel" : "bot";
+  return `/settings/bots/${segment}/${encodeURIComponent(target.environmentId)}/${encodeURIComponent(target.id)}`;
 }
 
 function threadShortcutLabel(thread: RecentThreadShortcut, resolve: MessageResolver): string {
@@ -30,7 +46,9 @@ function threadShortcutLabel(thread: RecentThreadShortcut, resolve: MessageResol
 export function shortcutHref(href: string | null | undefined): string | null {
   if (typeof href !== "string") return null;
   const trimmed = href.trim();
-  return trimmed === NEW_TASK_SHORTCUT_HREF || THREAD_SHORTCUT_HREF_PATTERN.test(trimmed)
+  return trimmed === NEW_TASK_SHORTCUT_HREF ||
+    THREAD_SHORTCUT_HREF_PATTERN.test(trimmed) ||
+    OPENBOT_SHORTCUT_HREF_PATTERN.test(trimmed)
     ? trimmed
     : null;
 }
@@ -56,7 +74,22 @@ export function withRecentThreadShortcut(
 export function buildAppShortcutItems(
   recents: ReadonlyArray<RecentThreadShortcut>,
   resolve: MessageResolver = m,
+  openbotTargets: ReadonlyArray<OpenBotShortcutTarget> = [],
 ): AppShortcutItem[] {
+  const openbotItems = openbotTargets
+    .slice(0, MAX_OPENBOT_SHORTCUTS)
+    .map((target): AppShortcutItem => {
+      const href = openbotShortcutHref(target);
+      const label = target.kind === "channel" ? `#${target.title}` : target.title;
+      return {
+        id: `openbot:${href}`,
+        title: label,
+        subtitle: target.subtitle ?? "",
+        href,
+        icon: target.kind === "channel" ? "bubble.left.and.bubble.right" : "cpu",
+      };
+    });
+  const maxThreads = Math.max(1, MAX_RECENT_THREAD_SHORTCUTS - openbotItems.length);
   return [
     {
       id: NEW_TASK_SHORTCUT_ID,
@@ -65,7 +98,7 @@ export function buildAppShortcutItems(
       href: NEW_TASK_SHORTCUT_HREF,
       icon: "square.and.pencil",
     },
-    ...recents.slice(0, MAX_RECENT_THREAD_SHORTCUTS).map((thread): AppShortcutItem => {
+    ...recents.slice(0, maxThreads).map((thread): AppShortcutItem => {
       const href = threadShortcutHref(thread);
       return {
         id: `thread:${href}`,
@@ -75,6 +108,7 @@ export function buildAppShortcutItems(
         icon: "text.bubble",
       };
     }),
+    ...openbotItems,
   ];
 }
 

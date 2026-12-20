@@ -24,6 +24,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import { OpenBotLockGate } from "./OpenBotAppLock";
 
 const AUTH_MODES: readonly RemoteDesktopAuthMode[] = [
   "temp_only",
@@ -102,6 +103,14 @@ async function promptOptionalBiometricUnlock(
 }
 
 export function BotRemoteDesktop({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  return (
+    <OpenBotLockGate scope="remoteDesktop">
+      <BotRemoteDesktopContent environmentId={environmentId} />
+    </OpenBotLockGate>
+  );
+}
+
+function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   const snapshotResult = useAtomValue(
     serverEnvironment.remoteDesktop({ environmentId, input: {} }),

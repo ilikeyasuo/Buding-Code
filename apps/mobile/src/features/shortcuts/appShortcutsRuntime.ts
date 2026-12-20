@@ -20,6 +20,7 @@ import {
   buildShortcutActions,
   shortcutHref,
   withRecentThreadShortcut,
+  type OpenBotShortcutTarget,
 } from "./appShortcuts";
 
 export interface RecentThreadShortcutsDependencies {
@@ -146,6 +147,14 @@ export function recordAppShortcutNavigationState(state: NavigationState): void {
   appAtomRegistry.set(activeThreadRefAtom, next);
 }
 
+let openbotTargetsReader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null = null;
+
+export function registerOpenBotShortcutTargetsReader(
+  reader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null,
+): void {
+  openbotTargetsReader = reader;
+}
+
 /**
  * App-lifetime quick actions. `navigate` must queue until navigation is ready:
  * a cold-start shortcut arrives as the launch action, and pushing it over the
@@ -188,7 +197,10 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
   const recents = createRecentThreadShortcuts({
     load: loadRecentThreadShortcuts,
     save: saveRecentThreadShortcuts,
-    publish: async (list) => QuickActions.setItems(buildShortcutActions(list, await getMessages())),
+    publish: async (list) =>
+      QuickActions.setItems(
+        buildShortcutActions(list, await getMessages(), openbotTargetsReader?.() ?? []),
+      ),
   });
   installedRecents = recents;
   const unsubscribe = appAtomRegistry.subscribe(

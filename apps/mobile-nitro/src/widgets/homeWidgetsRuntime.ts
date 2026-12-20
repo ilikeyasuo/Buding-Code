@@ -55,7 +55,28 @@ export const homeWidgetSourcesAtom = Atom.make((get): HomeWidgetSources => {
         AsyncResult.isFailure(result) && isUnsupportedServer(result.cause)
         ? []
         : null;
-    environments.push({ environmentId, label: presentation.entry.target.label, widgets });
+    const obWidgetsResult = get(serverEnvironment.openbotWidgets({ environmentId, input: {} }));
+    const openbotWidgets = AsyncResult.isSuccess(obWidgetsResult)
+      ? obWidgetsResult.value.widgets
+      : AsyncResult.isFailure(obWidgetsResult) && isUnsupportedServer(obWidgetsResult.cause)
+        ? []
+        : null;
+    const obChannelsResult = get(
+      serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
+    );
+    const openbotChannels = AsyncResult.isSuccess(obChannelsResult)
+      ? obChannelsResult.value.channels
+      : null;
+    const obBotsResult = get(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+    const openbotBots = AsyncResult.isSuccess(obBotsResult) ? obBotsResult.value.bots : null;
+    environments.push({
+      environmentId,
+      label: presentation.entry.target.label,
+      widgets,
+      openbotWidgets,
+      openbotChannels,
+      openbotBots,
+    });
   }
   return { catalog, environments };
 }).pipe(

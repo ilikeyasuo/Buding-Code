@@ -32,7 +32,7 @@ import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { renderRoot, Text, View, ViewController } from "nitro-ui-renderer";
+import { renderRoot, Text, TextInput, View, ViewController } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
@@ -43,7 +43,7 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
-import { confirmAlert, showAlert } from "../../ui/uikit.ts";
+import { confirmAlert, copyText, showAlert } from "../../ui/uikit.ts";
 import { useTheme } from "../../ui/theme.ts";
 
 type Action = OpenBotMessageChange["change"];
@@ -415,6 +415,7 @@ function BotPinsSheetContent(props: {
   const theme = useTheme();
   const m = useMessages();
   const [scope, setScope] = useState<"current" | "all">("current");
+  const [query, setQuery] = useState("");
   const state = AsyncResult.getOrElse(
     useAtomValue(
       serverEnvironment.openbotMessageState({
@@ -426,7 +427,16 @@ function BotPinsSheetContent(props: {
   );
   const allPins = state?.pins ?? [];
   const currentPins = allPins.filter((pin) => pin.threadId === thread.threadId);
-  const visiblePins = scope === "current" ? currentPins : allPins;
+  const scopedPins = scope === "current" ? currentPins : allPins;
+  const trimmed = query.trim().toLocaleLowerCase();
+  const visiblePins =
+    trimmed.length === 0
+      ? scopedPins
+      : scopedPins.filter(
+          (pin) =>
+            pin.text.toLocaleLowerCase().includes(trimmed) ||
+            (pin.threadTitle ?? "").toLocaleLowerCase().includes(trimmed),
+        );
 
   const openPin = (pin: OpenBotMessageState["pins"][number]) => {
     onClose();
@@ -475,6 +485,16 @@ function BotPinsSheetContent(props: {
           },
         ]}
       />
+      {scopedPins.length > 2 ? (
+        <View layout={{ padding: 10 }} style={{ background: theme.screen, cornerRadius: 12 }}>
+          <TextInput
+            defaultValue={query}
+            placeholder={m(msg("Filter pinned messages…"))}
+            onTextChanged={(event) => setQuery(event.text)}
+            layout={{ minHeight: 28 }}
+          />
+        </View>
+      ) : null}
       {visiblePins.length === 0 ? (
         <View
           layout={{
@@ -576,6 +596,17 @@ function BotPinsSheetContent(props: {
                       {meta}
                     </Text>
                   ) : null}
+                </Pressable>
+                <Pressable
+                  onPress={() => copyText(pin.text)}
+                  layout={{
+                    width: 32,
+                    height: 32,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Icon name="doc.on.doc" size={15} color={theme.secondary} />
                 </Pressable>
                 {canOperate ? (
                   <Pressable

@@ -18,6 +18,7 @@ import { GroupedSection } from "../../ui/Grouped.tsx";
 import { cameraPermission, QrScanner, requestCameraPermission } from "../../ui/QrScanner.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, confirmAlert, copyText } from "../../ui/uikit.ts";
+import { OpenBotAppLockSettings, OpenBotLockGate } from "./OpenBotAppLock.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 import {
   formatGroupedTotpCode,
@@ -139,11 +140,14 @@ function formatTotpCode(code: string): string {
 export function BotVault({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   return (
-    <GroupedSection title={m(msg("Vault"))}>
-      <View layout={{ gap: 10, padding: 16 }}>
-        <VaultContent environmentId={environmentId} />
-      </View>
-    </GroupedSection>
+    <OpenBotLockGate scope="vault">
+      <GroupedSection title={m(msg("Vault"))}>
+        <View layout={{ gap: 10, padding: 16 }}>
+          <VaultContent environmentId={environmentId} />
+        </View>
+      </GroupedSection>
+      <OpenBotAppLockSettings />
+    </OpenBotLockGate>
   );
 }
 
