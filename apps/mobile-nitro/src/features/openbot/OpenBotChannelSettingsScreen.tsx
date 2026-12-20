@@ -322,35 +322,43 @@ function ChannelSettingsForm({
           value={decisionRoutingEnabled}
           onChange={setDecisionRoutingEnabled}
         />
-        <View
-          layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}
-        >
-          <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
-            {m(msg("Max concurrent bots"))}
-          </Text>
-          <Text fontSize={12} color={theme.secondary}>
-            {m(
-              msg(
-                "How many bots can work at the same time in this channel. Extra bots queue until a slot frees up.",
-              ),
-            )}
-          </Text>
-          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {parallelOptions.map((option) => (
-              <Button
-                key={option}
-                compact
-                tone={parallelLimit === option ? "primary" : "secondary"}
-                label={
-                  option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
-                    ? `${option} (${m(msg("default"))})`
-                    : String(option)
-                }
-                onPress={() => setParallelLimit(option)}
-              />
-            ))}
+        {!existing?.archived ? (
+          <View
+            layout={{
+              gap: 8,
+              paddingLeft: 18,
+              paddingRight: 18,
+              paddingTop: 10,
+              paddingBottom: 12,
+            }}
+          >
+            <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
+              {m(msg("Max concurrent bots"))}
+            </Text>
+            <Text fontSize={12} color={theme.secondary}>
+              {m(
+                msg(
+                  "How many bots can work at the same time in this channel. Extra bots queue until a slot frees up.",
+                ),
+              )}
+            </Text>
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {parallelOptions.map((option) => (
+                <Button
+                  key={option}
+                  compact
+                  tone={parallelLimit === option ? "primary" : "secondary"}
+                  label={
+                    option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                      ? `${option} (${m(msg("default"))})`
+                      : String(option)
+                  }
+                  onPress={() => setParallelLimit(option)}
+                />
+              ))}
+            </View>
           </View>
-        </View>
+        ) : null}
         {channelId ? (
           <View
             layout={{

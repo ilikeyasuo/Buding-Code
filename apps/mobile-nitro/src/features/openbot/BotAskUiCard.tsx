@@ -9,7 +9,7 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -27,6 +27,25 @@ const EMPTY_DRAFT: AskUiDraft = {
   values: {},
   text: "",
 };
+
+const REQUEST_ALLOWANCE_TTL_MS = 5 * 60_000;
+
+interface RequestAllowanceEntry {
+  readonly actionId: string;
+  readonly expiresAt: number;
+}
+
+function askUiAllowanceKey(environmentId: EnvironmentId, req: OpenBotAskUiRequest): string | null {
+  if (req.danger) return null;
+  if (req.fields.some((field) => field.required)) return null;
+  return `${environmentId}:${req.threadId ?? ""}:${req.agentId}:${req.kind}:${req.title ?? ""}`;
+}
+
+function primaryAllowAction(req: OpenBotAskUiRequest): OpenBotAskUiButton | null {
+  const nonCancel = req.actions.filter((action) => !isCancelAction(action));
+  if (nonCancel.length === 0) return null;
+  return nonCancel.find((action) => action.style === "primary") ?? nonCancel[0] ?? null;
+}
 
 function filterRequests(
   requests: ReadonlyArray<OpenBotAskUiRequest>,
@@ -108,15 +127,49 @@ export function BotAskUiCard({
   const [drafts, setDrafts] = useState<Readonly<Record<string, AskUiDraft>>>({});
   const [validationErrors, setValidationErrors] = useState<Readonly<Record<string, string>>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [requestAllowances, setRequestAllowances] = useState<
+    Readonly<Record<string, RequestAllowanceEntry>>
+  >({});
+  const autoApprovedIds = useRef(new Set<string>());
+
+  const pending = AsyncResult.isSuccess(snapshotResult)
+    ? filterRequests(snapshotResult.value.pendingRequests, {
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(channelId !== undefined ? { channelId } : {}),
+        ...(threadIds !== undefined ? { threadIds } : {}),
+        ...(agentIds !== undefined ? { agentIds } : {}),
+      })
+    : [];
+
+  useEffect(() => {
+    if (!canRespond || pending.length === 0) return;
+    const now = Date.now();
+    for (const req of pending) {
+      if (autoApprovedIds.current.has(req.requestId)) continue;
+      const key = askUiAllowanceKey(environmentId, req);
+      if (!key) continue;
+      const allowance = requestAllowances[key];
+      if (!allowance || allowance.expiresAt <= now) continue;
+      const matched = req.actions.find((action) => action.id === allowance.actionId);
+      if (!matched || isCancelAction(matched)) continue;
+      autoApprovedIds.current.add(req.requestId);
+      void runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.openbotAskUiAction,
+        {
+          environmentId,
+          input: {
+            _tag: "respond",
+            requestId: req.requestId,
+            actionId: matched.id,
+          },
+        },
+        { label: "interactive confirmation request", reportFailure: false },
+      );
+    }
+  }, [canRespond, environmentId, pending, requestAllowances]);
 
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
-
-  const pending = filterRequests(snapshotResult.value.pendingRequests, {
-    ...(threadId !== undefined ? { threadId } : {}),
-    ...(channelId !== undefined ? { channelId } : {}),
-    ...(threadIds !== undefined ? { threadIds } : {}),
-    ...(agentIds !== undefined ? { agentIds } : {}),
-  });
   if (pending.length === 0) return null;
 
   const allPlans = pending.every((request) => request.kind === "acknowledge_request");
@@ -200,6 +253,17 @@ export function BotAskUiCard({
       return;
     }
     clearRequest(req.requestId);
+  };
+
+  const allowForRequest = async (req: OpenBotAskUiRequest, action: OpenBotAskUiButton) => {
+    const key = askUiAllowanceKey(environmentId, req);
+    if (key) {
+      setRequestAllowances((current) => ({
+        ...current,
+        [key]: { actionId: action.id, expiresAt: Date.now() + REQUEST_ALLOWANCE_TTL_MS },
+      }));
+    }
+    await respond(req, action);
   };
 
   const skip = async (req: OpenBotAskUiRequest) => {
@@ -342,6 +406,20 @@ export function BotAskUiCard({
                 disabled={!canRespond || busy}
                 onPress={() => void skip(req)}
               />
+              {(() => {
+                const allowKey = askUiAllowanceKey(environmentId, req);
+                const allowAction = allowKey ? primaryAllowAction(req) : null;
+                if (!allowAction) return null;
+                return (
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={m(msg("Allow for this request"))}
+                    disabled={!canRespond || busy}
+                    onPress={() => void allowForRequest(req, allowAction)}
+                  />
+                );
+              })()}
               {req.actions.map((action, index) => (
                 <Button
                   key={action.id}

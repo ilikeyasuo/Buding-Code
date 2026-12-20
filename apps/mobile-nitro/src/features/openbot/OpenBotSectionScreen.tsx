@@ -17,6 +17,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { SettingsPage } from "../settings/controls.tsx";
 import { BotAdminPolicies } from "./BotAdminPolicies.tsx";
 import { BotAgentTasks } from "./BotAgentTasks.tsx";
+import { BotArchivedThreads } from "./BotArchivedThreads.tsx";
 import { BotBrowserProfiles } from "./BotBrowserProfiles.tsx";
 import { BotComputerUse } from "./BotComputerUse.tsx";
 import { BotConversationSearch } from "./BotConversationSearch.tsx";
@@ -24,6 +25,7 @@ import { BotCrm } from "./BotCrm.tsx";
 import { BotDashboard } from "./BotDashboard.tsx";
 import { BotEmail } from "./BotEmail.tsx";
 import { BotExtensions } from "./BotExtensions.tsx";
+import { BotFollowUps } from "./BotFollowUps.tsx";
 import { BotImport } from "./BotImport.tsx";
 import { BotIntegrations } from "./BotIntegrations.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
@@ -37,6 +39,8 @@ import { BotWorkflows } from "./BotWorkflows.tsx";
 export type OpenBotHubSection =
   | "search"
   | "tasks"
+  | "followUps"
+  | "archivedThreads"
   | "dashboard"
   | "workflows"
   | "schedule"
@@ -68,6 +72,8 @@ export interface OpenBotHubSectionGroup {
 export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "search", icon: "magnifyingglass", label: msg("Search conversations") },
   { id: "tasks", icon: "checkmark.circle", label: msg("Agent tasks") },
+  { id: "followUps", icon: "bell.badge", label: msg("Follow-ups") },
+  { id: "archivedThreads", icon: "archivebox", label: msg("Archived threads") },
   { id: "dashboard", icon: "chart.bar.xaxis", label: msg("Dashboard") },
   {
     id: "workflows",
@@ -140,6 +146,8 @@ function OpenBotSectionContent({
 }) {
   const navigation = useNavigation<Navigation>();
   switch (section) {
+    case "followUps":
+      return <BotFollowUps environmentId={environmentId} />;
     case "vault":
       return <BotVault environmentId={environmentId} />;
     case "crm":
@@ -188,6 +196,7 @@ function OpenBotContextSectionContent({
   readonly environmentId: EnvironmentId;
   readonly section: Exclude<
     OpenBotHubSection,
+    | "followUps"
     | "vault"
     | "crm"
     | "integrations"
@@ -253,6 +262,8 @@ function OpenBotContextSectionContent({
       );
     case "policies":
       return <BotAdminPolicies environmentId={environmentId} bots={bots} channels={channels} />;
+    case "archivedThreads":
+      return <BotArchivedThreads environmentId={environmentId} bots={bots} />;
     case "browserProfiles":
       return <BotBrowserProfiles environmentId={environmentId} bots={bots} />;
     case "tasks":

@@ -43,7 +43,6 @@ import {
   channelTaskInlineInstruction,
   channelTaskInstructionPreview,
   stoppedChannelTasks,
-  type ChannelRow,
 } from "@t3tools/shared/openbotChannelPresentation";
 import {
   appendOpenBotMention,
@@ -141,7 +140,12 @@ import {
 } from "./OpenBotChannelOverlays.tsx";
 import { syncOpenBotLiveActivity } from "../notifications/openbotLiveActivity.ts";
 import { pendingOpenBotVoiceLaunchAtom } from "../intents/intentsRuntime.ts";
-import { ChannelTimelineRow, type ChannelTimelineActions } from "./OpenBotChannelTimeline.tsx";
+import {
+  ChannelTimelineRow,
+  foldConsecutiveRoutineRuns,
+  type ChannelTimelineActions,
+  type DisplayChannelRow,
+} from "./OpenBotChannelTimeline.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
@@ -161,7 +165,7 @@ type ChannelListRows = {
   };
   row: {
     readonly threadRef: ScopedThreadRef;
-    readonly row: ChannelRow;
+    readonly row: DisplayChannelRow;
     readonly messages: ReadonlyArray<OpenBotChannelMessage>;
     readonly bots: ReadonlyArray<OpenBotBot>;
     readonly waits: ReadonlyArray<ReactNode> | undefined;
@@ -368,7 +372,7 @@ function ChannelView(props: {
         : page.messages,
     [history, page.messages],
   );
-  const rows = useMemo(
+  const rawRows = useMemo(
     () => channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks),
     [allMessages, history, page.tasks],
   );
@@ -377,13 +381,17 @@ function ChannelView(props: {
   const unreadFromId = useMemo(
     () =>
       unreadAtOpen > 0
-        ? (rows
+        ? (rawRows
             .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
             .at(-unreadAtOpen)?.key ??
-          rows.find((row) => row.kind != "day")?.key ??
+          rawRows.find((row) => row.kind != "day")?.key ??
           null)
         : null,
-    [rows, unreadAtOpen],
+    [rawRows, unreadAtOpen],
+  );
+  const rows = useMemo(
+    () => foldConsecutiveRoutineRuns(rawRows, unreadFromId),
+    [rawRows, unreadFromId],
   );
   const memberIds = useMemo(
     () => channel.members.map((member) => member.agentId),

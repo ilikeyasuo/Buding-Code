@@ -1,8 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
+import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
@@ -15,8 +18,17 @@ import {
   savePreferences,
 } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
+import {
+  isMyOpenBotAgent,
+  openbotNotificationFilterAtom,
+  setOpenBotOnlyMyAgents,
+  toggleOpenBotAgentOwnership,
+} from "../openbot/openbotNotificationFilter.ts";
 import {
   applyLiveActivityUpdatesPreference,
   isLiveActivityEnvironmentUpdateError,
@@ -60,6 +72,7 @@ export function NotificationsScreen() {
   const preferences = useAtomValue(preferencesAtom);
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const agentFilter = useAtomValue(openbotNotificationFilterAtom);
   const [permission, setPermission] = useState<NotificationPermission | "checking">("checking");
   const [requesting, setRequesting] = useState(false);
   const [liveActivityUpdating, setLiveActivityUpdating] = useState(false);
@@ -344,11 +357,82 @@ export function NotificationsScreen() {
           />
         ) : null}
       </GroupedSection>
+      <GroupedSection title={m(msg("OpenBot agents"))}>
+        <ToggleRow
+          title={m(msg("Only my agents"))}
+          description={m(
+            msg("Silence alerts from bots marked as belonging to other members on shared servers."),
+          )}
+          value={agentFilter.onlyMyAgents}
+          onChange={(value) => setOpenBotOnlyMyAgents(appAtomRegistry, value)}
+        />
+        {[...catalog.entries.values()].map((entry) => (
+          <EnvironmentAgentOwnershipRows
+            key={entry.target.environmentId}
+            environmentId={entry.target.environmentId}
+            environmentLabel={entry.target.label}
+          />
+        ))}
+      </GroupedSection>
       {!isSignedIn && accountLoaded ? (
         <Note>
           {m(msg`Sign in to ${{ product: "T3 Connect" }} to receive notifications on this device.`)}
         </Note>
       ) : null}
     </SettingsPage>
+  );
+}
+
+function EnvironmentAgentOwnershipRows({
+  environmentId,
+  environmentLabel,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const agentFilter = useAtomValue(openbotNotificationFilterAtom);
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  if (bots.length === 0) return null;
+
+  return (
+    <View layout={{ gap: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 8, paddingBottom: 10 }}>
+      <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+        {environmentLabel}
+      </Text>
+      {bots.map((bot) => {
+        const mine = isMyOpenBotAgent(agentFilter, environmentId, bot.id);
+        return (
+          <View
+            key={bot.id}
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingTop: 4,
+              paddingBottom: 4,
+            }}
+          >
+            <View layout={{ flex: 1, gap: 2 }}>
+              <Text fontSize={14} color={theme.foreground} numberOfLines={1}>
+                {bot.name}
+              </Text>
+              <Text fontSize={12} color={theme.secondary}>
+                {mine ? m(msg("My agent")) : m(msg("Other member"))}
+              </Text>
+            </View>
+            <Button
+              compact
+              tone={mine ? "primary" : "secondary"}
+              label={mine ? m(msg("My agent")) : m(msg("Other member"))}
+              onPress={() => toggleOpenBotAgentOwnership(appAtomRegistry, environmentId, bot.id)}
+            />
+          </View>
+        );
+      })}
+    </View>
   );
 }
