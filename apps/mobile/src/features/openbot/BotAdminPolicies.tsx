@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  AuthSettingsWriteScope,
   OPENBOT_ADMIN_POLICY_LIMITS,
+  OPENBOT_MEMORY_REVIEW_INTERVALS,
+  OPENBOT_SKILL_LEARNING_MODES,
   type EnvironmentId,
   type OpenBotAdminPoliciesAction,
   type OpenBotAgentPolicyOverrides,
@@ -11,27 +14,29 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
-import { useState } from "react";
-import { Switch, TextInput, View } from "react-native";
+import { Fragment, useState } from "react";
+import { Pressable, TextInput, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { ListRow } from "../../components/ui/ListRow";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { useHardwareBack } from "../../lib/backHandler";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { reportOpenBotFailure } from "./openbotHelpers";
+
+type AdminPoliciesView = "defaults" | "notifications" | "agents" | "audit";
 
 type TriStateOverride = "inherit" | "allow" | "deny";
 
 function booleanToTriState(value: boolean | undefined): TriStateOverride {
   if (value === true) return "allow";
   if (value === false) return "deny";
-  return "inherit";
-}
-
-function nextTriState(current: TriStateOverride): TriStateOverride {
-  if (current === "inherit") return "allow";
-  if (current === "allow") return "deny";
   return "inherit";
 }
 
@@ -88,22 +93,31 @@ export function BotAdminPolicies({
   readonly bots: readonly OpenBotBot[];
   readonly channels: readonly OpenBotChannelSummary[];
 }) {
-  const [open, setOpen] = useState(false);
-  const m = useMessages();
+  return <AdminPoliciesContent environmentId={environmentId} bots={bots} channels={channels} />;
+}
+
+function PoliciesBackBar({
+  label,
+  onPress,
+}: {
+  readonly label: string;
+  readonly onPress: () => void;
+}) {
   return (
-    <SettingsSection title={m(msg("Admin Policies"))}>
-      <View className="gap-3 px-4 py-3">
-        <Button
-          size="compact"
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? (
-          <AdminPoliciesContent environmentId={environmentId} bots={bots} channels={channels} />
-        ) : null}
-      </View>
-    </SettingsSection>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      className="flex-row items-center gap-1.5 self-start py-1 active:opacity-70"
+    >
+      <SymbolView
+        name="chevron.left"
+        size={15}
+        tintColorClassName="accent-primary-text"
+        weight="semibold"
+      />
+      <Text className="font-t3-medium text-sm text-primary-text">{label}</Text>
+    </Pressable>
   );
 }
 
@@ -139,31 +153,68 @@ function AdminPoliciesContent({
   const canManage = useAtomValue(
     serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
   );
+  const canConfigureSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const learning = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotSkillLearning,
+  );
+  const memoryReviewInterval = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotMemoryReviewInterval,
+  );
+  const commitCoAuthor = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotCommitCoAuthor,
+  );
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
   const runAction = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction, {
     reportFailure: false,
   });
 
+  const [activeView, setActiveView] = useState<AdminPoliciesView | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<PoliciesDraft | null>(null);
   const [newScopeKey, setNewScopeKey] = useState("");
   const [newScopeMode, setNewScopeMode] = useState<OpenBotNotificationMode>("mentions");
   const [newScopeSound, setNewScopeSound] = useState(true);
-  const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [agentMetaDrafts, setAgentMetaDrafts] = useState<
     Record<string, { browserProfileId: string; voiceId: string; accentColor: string }>
   >({});
   const [auditSearch, setAuditSearch] = useState("");
   const [loadedAudit, setLoadedAudit] = useState<readonly OpenBotServerAuditEntry[] | null>(null);
 
+  useHardwareBack(activeView !== null || selectedAgentId !== null, () => {
+    if (selectedAgentId !== null) {
+      setSelectedAgentId(null);
+      return true;
+    }
+    if (activeView !== null) {
+      setActiveView(null);
+      return true;
+    }
+    return false;
+  });
+
   if (AsyncResult.isFailure(snapshotResult)) {
     return (
-      <Text className="text-xs text-foreground-muted">
-        {m(msg("Could not load admin policies."))}
-      </Text>
+      <SettingsSection title={m(msg("Admin policies"))}>
+        <View className="px-4 py-3">
+          <Text className="text-xs text-foreground-muted">
+            {m(msg("Could not load admin policies."))}
+          </Text>
+        </View>
+      </SettingsSection>
     );
   }
   if (!AsyncResult.isSuccess(snapshotResult)) {
-    return <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>;
+    return (
+      <SettingsSection title={m(msg("Admin policies"))}>
+        <View className="px-4 py-3">
+          <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>
+        </View>
+      </SettingsSection>
+    );
   }
 
   const snapshot = snapshotResult.value;
@@ -287,417 +338,600 @@ function AdminPoliciesContent({
     });
   };
 
-  return (
-    <View className="gap-4">
-      <View className="gap-2.5 rounded-lg border border-border/60 p-3">
-        <Text className="text-xs font-semibold text-foreground">
-          {m(msg("Host Admin Policies"))}
-        </Text>
+  if (activeView === null) {
+    return (
+      <SettingsSection title={m(msg("Admin policies"))}>
+        <ListRow
+          icon="slider.horizontal.3"
+          label={m(msg("Agent defaults & limits"))}
+          description={m(msg("Shared personality, instructions, limits & learning"))}
+          detail={dirty ? m(msg("Unsaved")) : undefined}
+          onPress={() => setActiveView("defaults")}
+        />
+        <View className="ml-4 h-px bg-border-subtle" />
+        <ListRow
+          icon="bell.badge"
+          label={m(msg("Notification exceptions"))}
+          detail={String(exceptions.length)}
+          onPress={() => setActiveView("notifications")}
+        />
+        <View className="ml-4 h-px bg-border-subtle" />
+        <ListRow
+          icon="person.2"
+          label={m(msg("Per-agent access overrides"))}
+          detail={String(agentRows.length)}
+          onPress={() => {
+            setSelectedAgentId(null);
+            setActiveView("agents");
+          }}
+        />
+        <View className="ml-4 h-px bg-border-subtle" />
+        <ListRow
+          icon="doc.text"
+          label={m(msg("Server audit log"))}
+          detail={String(snapshot.auditCount)}
+          onPress={() => setActiveView("audit")}
+        />
+      </SettingsSection>
+    );
+  }
 
-        <View className="gap-1">
-          <Text className="text-xs text-foreground-muted">{m(msg("Shared personality"))}</Text>
-          <TextInput
-            value={current.sharedPersonality}
-            onChangeText={(sharedPersonality) => updateDraft({ sharedPersonality })}
-            placeholder={m(msg("Tone and personality shared by all bots…"))}
-            multiline
-            editable={canManage && !busy}
-            className="min-h-16 rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          />
-        </View>
+  if (activeView === "defaults") {
+    return (
+      <View className="gap-4">
+        <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
 
-        <View className="gap-1">
-          <Text className="text-xs text-foreground-muted">{m(msg("Shared instructions"))}</Text>
-          <TextInput
-            value={current.sharedInstructions}
-            onChangeText={(sharedInstructions) => updateDraft({ sharedInstructions })}
-            placeholder={m(msg("Standing instructions applied to all bots…"))}
-            multiline
-            editable={canManage && !busy}
-            className="min-h-16 rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          />
-        </View>
+        <SettingsSection title={m(msg("Host admin policies"))}>
+          <View className="gap-3 px-4 py-3">
+            <View className="gap-1">
+              <Text className="text-xs text-foreground-muted">{m(msg("Shared personality"))}</Text>
+              <TextInput
+                value={current.sharedPersonality}
+                onChangeText={(sharedPersonality) => updateDraft({ sharedPersonality })}
+                placeholder={m(msg("Tone and personality shared by all bots…"))}
+                multiline
+                editable={canManage && !busy}
+                className="min-h-16 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              />
+            </View>
 
-        <View className="gap-1">
-          <Text className="text-xs text-foreground-muted">
-            {`${m(msg("Timezone override"))} (${m(msg("host"))}: ${snapshot.systemTimezone})`}
-          </Text>
-          <TextInput
-            value={current.timezone}
-            onChangeText={(timezone) => updateDraft({ timezone })}
-            placeholder={snapshot.systemTimezone}
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={canManage && !busy}
-            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          />
-        </View>
+            <View className="gap-1">
+              <Text className="text-xs text-foreground-muted">{m(msg("Shared instructions"))}</Text>
+              <TextInput
+                value={current.sharedInstructions}
+                onChangeText={(sharedInstructions) => updateDraft({ sharedInstructions })}
+                placeholder={m(msg("Standing instructions applied to all bots…"))}
+                multiline
+                editable={canManage && !busy}
+                className="min-h-16 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              />
+            </View>
 
-        <View className="flex-row gap-2">
-          <View className="flex-1 gap-1">
-            <Text className="text-xs text-foreground-muted">{m(msg("Max turns / run"))}</Text>
-            <TextInput
-              value={current.maxTurnsPerRun}
-              onChangeText={(maxTurnsPerRun) => updateDraft({ maxTurnsPerRun })}
-              placeholder={m(msg("Default"))}
-              keyboardType="number-pad"
-              editable={canManage && !busy}
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-            />
+            <View className="gap-1">
+              <Text className="text-xs text-foreground-muted">
+                {`${m(msg("Timezone override"))} (${m(msg("host"))}: ${snapshot.systemTimezone})`}
+              </Text>
+              <TextInput
+                value={current.timezone}
+                onChangeText={(timezone) => updateDraft({ timezone })}
+                placeholder={snapshot.systemTimezone}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={canManage && !busy}
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              />
+            </View>
+
+            <View className="flex-row gap-2">
+              <View className="flex-1 gap-1">
+                <Text className="text-xs text-foreground-muted">{m(msg("Max turns / run"))}</Text>
+                <TextInput
+                  value={current.maxTurnsPerRun}
+                  onChangeText={(maxTurnsPerRun) => updateDraft({ maxTurnsPerRun })}
+                  placeholder={m(msg("Default"))}
+                  keyboardType="number-pad"
+                  editable={canManage && !busy}
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                />
+              </View>
+              <View className="flex-1 gap-1">
+                <Text className="text-xs text-foreground-muted">{m(msg("Max agents"))}</Text>
+                <TextInput
+                  value={current.maxAgents}
+                  onChangeText={(maxAgents) => updateDraft({ maxAgents })}
+                  placeholder={m(msg("Unlimited"))}
+                  keyboardType="number-pad"
+                  editable={canManage && !busy}
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                />
+              </View>
+            </View>
           </View>
-          <View className="flex-1 gap-1">
-            <Text className="text-xs text-foreground-muted">{m(msg("Max agents"))}</Text>
-            <TextInput
-              value={current.maxAgents}
-              onChangeText={(maxAgents) => updateDraft({ maxAgents })}
-              placeholder={m(msg("Unlimited"))}
-              keyboardType="number-pad"
-              editable={canManage && !busy}
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-            />
-          </View>
-        </View>
 
-        <View className="flex-row items-center justify-between">
-          <Text className="text-xs text-foreground">{m(msg("Browsing memory enabled"))}</Text>
-          <Switch
+          <View className="ml-4 h-px bg-border-subtle" />
+          <SettingsSwitchRow
+            label={m(msg("Browsing memory enabled"))}
             value={current.browsingMemoryEnabled}
             disabled={!canManage || busy}
             onValueChange={(browsingMemoryEnabled) => updateDraft({ browsingMemoryEnabled })}
           />
-        </View>
+          <View className="ml-4 h-px bg-border-subtle" />
 
-        <View className="gap-1.5">
-          <Text className="text-xs text-foreground-muted">{m(msg("Notification defaults"))}</Text>
-          <View className="flex-row flex-wrap gap-1.5">
-            {(["all", "mentions", "muted"] as const).map((mode) => (
-              <Button
-                key={mode}
-                size="compact"
-                tone={current.notificationMode === mode ? "primary" : "secondary"}
-                disabled={!canManage || busy}
-                label={modeLabel(mode)}
-                onPress={() => updateDraft({ notificationMode: mode })}
-              />
-            ))}
-          </View>
-          <View className="flex-row items-center justify-between">
-            <Text className="text-xs text-foreground">{m(msg("Notification sound"))}</Text>
-            <Switch
-              value={current.notificationSound}
-              disabled={!canManage || busy}
-              onValueChange={(notificationSound) => updateDraft({ notificationSound })}
-            />
-          </View>
-        </View>
-
-        {canManage && dirty ? (
-          <View className="flex-row gap-2 pt-1">
-            <Button
-              size="compact"
-              tone="primary"
-              disabled={busy}
-              label={m(msg("Save policies"))}
-              onPress={() => void handleSavePolicies()}
-            />
-            <Button
-              size="compact"
-              tone="secondary"
-              disabled={busy}
-              label={m(msg("Reset"))}
-              onPress={() => setDraft(null)}
-            />
-          </View>
-        ) : null}
-      </View>
-
-      <View className="gap-2 rounded-lg border border-border/60 p-3">
-        <Text className="text-xs font-semibold text-foreground">
-          {m(msg("Notification Exceptions"))}
-        </Text>
-        {exceptions.length === 0 ? (
-          <Text className="text-xs text-foreground-muted">
-            {m(msg("No notification exceptions."))}
-          </Text>
-        ) : (
-          exceptions.map(([scopeKey, rule]) => (
+          <View className="gap-2 px-4 py-3">
+            <Text className="text-xs text-foreground-muted">{m(msg("Notification defaults"))}</Text>
             <View
-              key={scopeKey}
-              className="flex-row items-center justify-between gap-2 rounded-md border border-border/50 px-2.5 py-2"
+              pointerEvents={!canManage || busy ? "none" : "auto"}
+              className={!canManage || busy ? "opacity-45" : undefined}
             >
-              <View className="min-w-0 flex-1">
-                <Text className="text-xs font-medium text-foreground" numberOfLines={1}>
-                  {scopeKey}
-                </Text>
-                <Text className="text-xs text-foreground-muted">
-                  {`${modeLabel(rule.mode)} · ${rule.sound ? m(msg("Sound on")) : m(msg("Sound off"))}`}
-                </Text>
-              </View>
-              {canManage ? (
-                <Button
-                  size="compact"
-                  tone="danger"
-                  disabled={busy}
-                  label={m(msg("Remove"))}
-                  onPress={() => {
-                    void dispatch(m(msg("Could not remove exception")), {
-                      _tag: "removeNotificationException",
-                      scopeKey,
-                    });
-                  }}
-                />
-              ) : null}
+              <SegmentedControl
+                selected={current.notificationMode}
+                onSelect={(mode) => {
+                  if (canManage && !busy) updateDraft({ notificationMode: mode });
+                }}
+                options={(["all", "mentions", "muted"] as const).map((mode) => ({
+                  value: mode,
+                  label: modeLabel(mode),
+                }))}
+              />
             </View>
-          ))
-        )}
+          </View>
+          <View className="ml-4 h-px bg-border-subtle" />
+          <SettingsSwitchRow
+            label={m(msg("Notification sound"))}
+            value={current.notificationSound}
+            disabled={!canManage || busy}
+            onValueChange={(notificationSound) => updateDraft({ notificationSound })}
+          />
 
-        {canManage ? (
-          <View className="gap-2 border-t border-border/50 pt-2">
-            <TextInput
-              value={newScopeKey}
-              onChangeText={setNewScopeKey}
-              placeholder={m(msg("Scope key (e.g. channel:id or agent:id)"))}
-              autoCapitalize="none"
-              autoCorrect={false}
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-            />
-            {scopeQuickPicks.length > 0 ? (
-              <View className="flex-row flex-wrap gap-1.5">
-                {scopeQuickPicks.slice(0, 8).map((item) => (
-                  <Button
-                    key={item.key}
-                    size="compact"
-                    tone={newScopeKey === item.key ? "primary" : "secondary"}
-                    label={item.label}
-                    onPress={() => setNewScopeKey(item.key)}
-                  />
-                ))}
+          {canManage && dirty ? (
+            <View className="flex-row gap-2 border-t border-border-subtle px-4 py-3">
+              <Button
+                size="compact"
+                tone="primary"
+                disabled={busy}
+                label={m(msg("Save policies"))}
+                onPress={() => void handleSavePolicies()}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy}
+                label={m(msg("Reset"))}
+                onPress={() => setDraft(null)}
+              />
+            </View>
+          ) : null}
+        </SettingsSection>
+
+        {canConfigureSettings &&
+        (learning != null || memoryReviewInterval != null || commitCoAuthor != null) ? (
+          <SettingsSection title={m(msg("Memory & learning defaults"))}>
+            {learning != null ? (
+              <View className="gap-2 px-4 py-3">
+                <Text className="text-sm text-foreground">{m(msg("Skill learning"))}</Text>
+                <Text className="text-xs text-foreground-muted">
+                  {m(
+                    msg(
+                      "During memory reviews, bots can learn reusable skills from private chats.",
+                    ),
+                  )}
+                </Text>
+                <SegmentedControl
+                  selected={learning}
+                  onSelect={(value) =>
+                    void updateSettings({
+                      environmentId,
+                      input: { patch: { openbotSkillLearning: value } },
+                    })
+                  }
+                  options={OPENBOT_SKILL_LEARNING_MODES.map((value) => ({
+                    value,
+                    label:
+                      value == "automatic"
+                        ? m(msg("Automatic"))
+                        : value == "ask"
+                          ? m(msg("Ask first"))
+                          : m(msg("Off")),
+                  }))}
+                />
               </View>
             ) : null}
-            <View className="flex-row flex-wrap gap-1.5">
-              {(["all", "mentions", "muted"] as const).map((mode) => (
-                <Button
-                  key={mode}
-                  size="compact"
-                  tone={newScopeMode === mode ? "primary" : "secondary"}
-                  label={modeLabel(mode)}
-                  onPress={() => setNewScopeMode(mode)}
+            {memoryReviewInterval != null ? (
+              <View className="gap-2 border-t border-border-subtle px-4 py-3">
+                <Text className="text-sm text-foreground">
+                  {m(msg("Memory review interval (turns)"))}
+                </Text>
+                <Text className="text-xs text-foreground-muted">
+                  {m(
+                    msg(
+                      "Applies to all bots on this server. After three turns, an idle chat is also reviewed after 15 minutes.",
+                    ),
+                  )}
+                </Text>
+                <SegmentedControl
+                  selected={memoryReviewInterval}
+                  onSelect={(value) =>
+                    void updateSettings({
+                      environmentId,
+                      input: { patch: { openbotMemoryReviewInterval: value } },
+                    })
+                  }
+                  options={OPENBOT_MEMORY_REVIEW_INTERVALS.map((value) => ({
+                    value,
+                    label: value == 0 ? m(msg("Off")) : String(value),
+                  }))}
                 />
-              ))}
-            </View>
-            <View className="flex-row items-center justify-between">
-              <Text className="text-xs text-foreground">{m(msg("Play sound"))}</Text>
-              <Switch value={newScopeSound} onValueChange={setNewScopeSound} />
-            </View>
-            <Button
-              size="compact"
-              tone="primary"
-              disabled={busy || newScopeKey.trim().length === 0}
-              label={m(msg("Save exception"))}
-              onPress={() => {
-                const scopeKey = newScopeKey.trim();
-                if (!scopeKey) return;
-                void dispatch(m(msg("Could not save exception")), {
-                  _tag: "setNotificationException",
-                  scopeKey,
-                  rule: { mode: newScopeMode, sound: newScopeSound },
-                }).then((res) => {
-                  if (res) setNewScopeKey("");
-                });
-              }}
-            />
-          </View>
+              </View>
+            ) : null}
+            {commitCoAuthor != null ? (
+              <>
+                <View className="ml-4 h-px bg-border-subtle" />
+                <SettingsSwitchRow
+                  label={m(msg("Git commit co-author"))}
+                  subtitle={m(
+                    msg("Add a Co-Authored-By trailer when bots commit changes on this server."),
+                  )}
+                  value={commitCoAuthor}
+                  onValueChange={(value) =>
+                    void updateSettings({
+                      environmentId,
+                      input: { patch: { openbotCommitCoAuthor: value } },
+                    })
+                  }
+                />
+              </>
+            ) : null}
+          </SettingsSection>
         ) : null}
       </View>
+    );
+  }
 
-      <View className="gap-2 rounded-lg border border-border/60 p-3">
-        <Text className="text-xs font-semibold text-foreground">
-          {m(msg("Per-Agent Access Overrides"))}
-        </Text>
-        {agentRows.length === 0 ? (
-          <Text className="text-xs text-foreground-muted">{m(msg("No bots configured."))}</Text>
-        ) : (
-          agentRows.map((agent) => {
-            const overrides = policies.agentAccessMatrix[agent.id];
-            const computerUse = booleanToTriState(overrides?.allowComputerUse);
-            const newChat = booleanToTriState(overrides?.allowNewChat);
-            const extMessaging = booleanToTriState(overrides?.allowExternalMessaging);
-            const isExpanded = expandedAgentId === agent.id;
-            const metaDraft = agentMetaDrafts[agent.id] ?? {
-              browserProfileId: overrides?.browserProfileId ?? "",
-              voiceId: overrides?.voiceId ?? "",
-              accentColor: overrides?.accentColor ?? "",
-            };
+  if (activeView === "notifications") {
+    return (
+      <View className="gap-4">
+        <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
 
-            const cycleOverride = (
-              field: "allowComputerUse" | "allowNewChat" | "allowExternalMessaging",
-              currentTri: TriStateOverride,
-            ) => {
-              const nextBool = triStateToBoolean(nextTriState(currentTri));
-              const merged: OpenBotAgentPolicyOverrides = {
-                ...overrides,
-                ...(nextBool === undefined ? { [field]: undefined } : { [field]: nextBool }),
-              };
-              void dispatch(m(msg("Could not update agent overrides")), {
-                _tag: "setAgentOverrides",
-                agentId: agent.id,
-                overrides: cleanAgentOverrides(merged),
-              });
-            };
+        <SettingsSection title={m(msg("Notification exceptions"))}>
+          {exceptions.length === 0 ? (
+            <View className="px-4 py-3">
+              <Text className="text-xs text-foreground-muted">
+                {m(msg("No notification exceptions."))}
+              </Text>
+            </View>
+          ) : (
+            exceptions.map(([scopeKey, rule], index) => (
+              <Fragment key={scopeKey}>
+                {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+                <View className="flex-row items-center justify-between gap-2 px-4 py-3">
+                  <View className="min-w-0 flex-1">
+                    <Text className="text-sm font-t3-medium text-foreground" numberOfLines={1}>
+                      {scopeKey}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {`${modeLabel(rule.mode)} · ${rule.sound ? m(msg("Sound on")) : m(msg("Sound off"))}`}
+                    </Text>
+                  </View>
+                  {canManage ? (
+                    <Button
+                      size="compact"
+                      tone="danger"
+                      disabled={busy}
+                      label={m(msg("Remove"))}
+                      onPress={() => {
+                        void dispatch(m(msg("Could not remove exception")), {
+                          _tag: "removeNotificationException",
+                          scopeKey,
+                        });
+                      }}
+                    />
+                  ) : null}
+                </View>
+              </Fragment>
+            ))
+          )}
+        </SettingsSection>
 
-            return (
-              <View key={agent.id} className="gap-2 rounded-md border border-border/50 p-2.5">
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text
-                    className="min-w-0 flex-1 text-xs font-medium text-foreground"
-                    numberOfLines={1}
-                  >
-                    {agent.name}
-                  </Text>
-                  <View className="flex-row gap-1.5">
+        {canManage ? (
+          <SettingsSection title={m(msg("Add exception"))}>
+            <View className="gap-2.5 px-4 py-3">
+              <TextInput
+                value={newScopeKey}
+                onChangeText={setNewScopeKey}
+                placeholder={m(msg("Scope key (e.g. channel:id or agent:id)"))}
+                autoCapitalize="none"
+                autoCorrect={false}
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              />
+              {scopeQuickPicks.length > 0 ? (
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={m(msg("Pick channel or bot"))}
+                  onPress={() =>
+                    void Dialog.choose(
+                      m(msg("Pick channel or bot")),
+                      scopeQuickPicks.map((item) => ({
+                        text: item.label,
+                        onPress: () => setNewScopeKey(item.key),
+                      })),
+                    )
+                  }
+                />
+              ) : null}
+              <SegmentedControl
+                selected={newScopeMode}
+                onSelect={setNewScopeMode}
+                options={(["all", "mentions", "muted"] as const).map((mode) => ({
+                  value: mode,
+                  label: modeLabel(mode),
+                }))}
+              />
+            </View>
+            <View className="ml-4 h-px bg-border-subtle" />
+            <SettingsSwitchRow
+              label={m(msg("Play sound"))}
+              value={newScopeSound}
+              onValueChange={setNewScopeSound}
+            />
+            <View className="border-t border-border-subtle px-4 py-3">
+              <Button
+                size="compact"
+                tone="primary"
+                disabled={busy || newScopeKey.trim().length === 0}
+                label={m(msg("Save exception"))}
+                onPress={() => {
+                  const scopeKey = newScopeKey.trim();
+                  if (!scopeKey) return;
+                  void dispatch(m(msg("Could not save exception")), {
+                    _tag: "setNotificationException",
+                    scopeKey,
+                    rule: { mode: newScopeMode, sound: newScopeSound },
+                  }).then((res) => {
+                    if (res) setNewScopeKey("");
+                  });
+                }}
+              />
+            </View>
+          </SettingsSection>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (activeView === "agents") {
+    const selectedAgent =
+      selectedAgentId !== null ? (agentRows.find((a) => a.id === selectedAgentId) ?? null) : null;
+
+    if (selectedAgent !== null) {
+      const overrides = policies.agentAccessMatrix[selectedAgent.id];
+      const computerUse = booleanToTriState(overrides?.allowComputerUse);
+      const newChat = booleanToTriState(overrides?.allowNewChat);
+      const extMessaging = booleanToTriState(overrides?.allowExternalMessaging);
+      const metaDraft = agentMetaDrafts[selectedAgent.id] ?? {
+        browserProfileId: overrides?.browserProfileId ?? "",
+        voiceId: overrides?.voiceId ?? "",
+        accentColor: overrides?.accentColor ?? "",
+      };
+
+      const setOverride = (
+        field: "allowComputerUse" | "allowNewChat" | "allowExternalMessaging",
+        nextTri: TriStateOverride,
+      ) => {
+        const nextBool = triStateToBoolean(nextTri);
+        const merged: OpenBotAgentPolicyOverrides = {
+          ...overrides,
+          ...(nextBool === undefined ? { [field]: undefined } : { [field]: nextBool }),
+        };
+        void dispatch(m(msg("Could not update agent overrides")), {
+          _tag: "setAgentOverrides",
+          agentId: selectedAgent.id,
+          overrides: cleanAgentOverrides(merged),
+        });
+      };
+
+      const browserProfileOptions = [
+        { value: "", label: m(msg("Inherit default")) },
+        { value: "shared", label: m(msg("Shared")) },
+        { value: "agent", label: m(msg("Dedicated per bot")) },
+        ...browserProfiles.map((profile) => ({
+          value: profile.id,
+          label: profile.name,
+        })),
+      ];
+      const currentBrowserProfileLabel =
+        browserProfileOptions.find((opt) => opt.value === metaDraft.browserProfileId)?.label ??
+        metaDraft.browserProfileId;
+
+      return (
+        <View className="gap-4">
+          <PoliciesBackBar
+            label={m(msg("Per-agent access overrides"))}
+            onPress={() => setSelectedAgentId(null)}
+          />
+
+          <SettingsSection title={selectedAgent.name}>
+            <View
+              pointerEvents={!canManage || busy ? "none" : "auto"}
+              className={!canManage || busy ? "gap-3 px-4 py-3 opacity-45" : "gap-3 px-4 py-3"}
+            >
+              <View className="gap-1.5">
+                <Text className="text-xs text-foreground-muted">{m(msg("Computer Use"))}</Text>
+                <SegmentedControl
+                  selected={computerUse}
+                  onSelect={(val) => {
+                    if (canManage && !busy) setOverride("allowComputerUse", val);
+                  }}
+                  options={(["inherit", "allow", "deny"] as const).map((val) => ({
+                    value: val,
+                    label: triStateLabel(val),
+                  }))}
+                />
+              </View>
+              <View className="gap-1.5">
+                <Text className="text-xs text-foreground-muted">{m(msg("New Chat"))}</Text>
+                <SegmentedControl
+                  selected={newChat}
+                  onSelect={(val) => {
+                    if (canManage && !busy) setOverride("allowNewChat", val);
+                  }}
+                  options={(["inherit", "allow", "deny"] as const).map((val) => ({
+                    value: val,
+                    label: triStateLabel(val),
+                  }))}
+                />
+              </View>
+              <View className="gap-1.5">
+                <Text className="text-xs text-foreground-muted">
+                  {m(msg("External Messaging"))}
+                </Text>
+                <SegmentedControl
+                  selected={extMessaging}
+                  onSelect={(val) => {
+                    if (canManage && !busy) setOverride("allowExternalMessaging", val);
+                  }}
+                  options={(["inherit", "allow", "deny"] as const).map((val) => ({
+                    value: val,
+                    label: triStateLabel(val),
+                  }))}
+                />
+              </View>
+            </View>
+          </SettingsSection>
+
+          <SettingsSection title={m(msg("Runtime overrides"))}>
+            <ListRow
+              icon="safari"
+              label={m(msg("Browser profile"))}
+              detail={currentBrowserProfileLabel}
+              disabled={!canManage || busy}
+              onPress={() =>
+                void Dialog.choose(
+                  m(msg("Browser profile")),
+                  browserProfileOptions.map((option) => ({
+                    text: option.label,
+                    onPress: () =>
+                      setAgentMetaDrafts((prev) => ({
+                        ...prev,
+                        [selectedAgent.id]: { ...metaDraft, browserProfileId: option.value },
+                      })),
+                  })),
+                )
+              }
+            />
+            <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
+              <TextInput
+                value={metaDraft.voiceId}
+                onChangeText={(voiceId) =>
+                  setAgentMetaDrafts((prev) => ({
+                    ...prev,
+                    [selectedAgent.id]: { ...metaDraft, voiceId },
+                  }))
+                }
+                placeholder={m(msg("Voice ID (inherit default)"))}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={canManage && !busy}
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              />
+              <TextInput
+                value={metaDraft.accentColor}
+                onChangeText={(accentColor) =>
+                  setAgentMetaDrafts((prev) => ({
+                    ...prev,
+                    [selectedAgent.id]: { ...metaDraft, accentColor },
+                  }))
+                }
+                placeholder={m(msg("Accent color (e.g. #2563eb)"))}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={canManage && !busy}
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              />
+              {canManage ? (
+                <View className="flex-row flex-wrap gap-2">
+                  <Button
+                    size="compact"
+                    tone="primary"
+                    disabled={busy}
+                    label={m(msg("Save runtime overrides"))}
+                    onPress={() => {
+                      const merged: OpenBotAgentPolicyOverrides = {
+                        ...overrides,
+                        browserProfileId: metaDraft.browserProfileId.trim() || null,
+                        voiceId: metaDraft.voiceId.trim() || null,
+                        accentColor: metaDraft.accentColor.trim() || null,
+                      };
+                      void dispatch(m(msg("Could not update runtime overrides")), {
+                        _tag: "setAgentOverrides",
+                        agentId: selectedAgent.id,
+                        overrides: cleanAgentOverrides(merged),
+                      });
+                    }}
+                  />
+                  {overrides ? (
                     <Button
                       size="compact"
                       tone="secondary"
-                      label={isExpanded ? m(msg("Hide runtime")) : m(msg("Runtime"))}
-                      onPress={() => setExpandedAgentId(isExpanded ? null : agent.id)}
+                      disabled={busy}
+                      label={m(msg("Reset"))}
+                      onPress={() => {
+                        void dispatch(m(msg("Could not reset overrides")), {
+                          _tag: "setAgentOverrides",
+                          agentId: selectedAgent.id,
+                          overrides: null,
+                        });
+                      }}
                     />
-                    {canManage && overrides ? (
-                      <Button
-                        size="compact"
-                        tone="secondary"
-                        disabled={busy}
-                        label={m(msg("Reset"))}
-                        onPress={() => {
-                          void dispatch(m(msg("Could not reset overrides")), {
-                            _tag: "setAgentOverrides",
-                            agentId: agent.id,
-                            overrides: null,
-                          });
-                        }}
-                      />
-                    ) : null}
-                  </View>
+                  ) : null}
                 </View>
+              ) : null}
+            </View>
+          </SettingsSection>
+        </View>
+      );
+    }
 
-                <View className="flex-row flex-wrap gap-1.5">
-                  <Button
-                    size="compact"
-                    tone={computerUse === "inherit" ? "secondary" : "primary"}
-                    disabled={!canManage || busy}
-                    label={`${m(msg("Computer Use"))}: ${triStateLabel(computerUse)}`}
-                    onPress={() => cycleOverride("allowComputerUse", computerUse)}
-                  />
-                  <Button
-                    size="compact"
-                    tone={newChat === "inherit" ? "secondary" : "primary"}
-                    disabled={!canManage || busy}
-                    label={`${m(msg("New Chat"))}: ${triStateLabel(newChat)}`}
-                    onPress={() => cycleOverride("allowNewChat", newChat)}
-                  />
-                  <Button
-                    size="compact"
-                    tone={extMessaging === "inherit" ? "secondary" : "primary"}
-                    disabled={!canManage || busy}
-                    label={`${m(msg("External Messaging"))}: ${triStateLabel(extMessaging)}`}
-                    onPress={() => cycleOverride("allowExternalMessaging", extMessaging)}
-                  />
-                </View>
+    return (
+      <View className="gap-4">
+        <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
 
-                {isExpanded ? (
-                  <View className="gap-2 border-t border-border/50 pt-2">
-                    <Text className="text-[11px] text-foreground-muted">
-                      {m(msg("Browser profile"))}
-                    </Text>
-                    <View className="flex-row flex-wrap gap-1.5">
-                      {[
-                        { value: "", label: m(msg("Inherit default")) },
-                        { value: "shared", label: m(msg("Shared")) },
-                        { value: "agent", label: m(msg("Dedicated per bot")) },
-                        ...browserProfiles.map((profile) => ({
-                          value: profile.id,
-                          label: profile.name,
-                        })),
-                      ].map((option) => (
-                        <Button
-                          key={option.value || "__inherit"}
-                          size="compact"
-                          tone={
-                            metaDraft.browserProfileId === option.value ? "primary" : "secondary"
-                          }
-                          disabled={!canManage || busy}
-                          label={option.label}
-                          onPress={() =>
-                            setAgentMetaDrafts((prev) => ({
-                              ...prev,
-                              [agent.id]: { ...metaDraft, browserProfileId: option.value },
-                            }))
-                          }
-                        />
-                      ))}
-                    </View>
-                    <TextInput
-                      value={metaDraft.voiceId}
-                      onChangeText={(voiceId) =>
-                        setAgentMetaDrafts((prev) => ({
-                          ...prev,
-                          [agent.id]: { ...metaDraft, voiceId },
-                        }))
-                      }
-                      placeholder={m(msg("Voice ID (inherit default)"))}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      editable={canManage && !busy}
-                      className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
-                    />
-                    <TextInput
-                      value={metaDraft.accentColor}
-                      onChangeText={(accentColor) =>
-                        setAgentMetaDrafts((prev) => ({
-                          ...prev,
-                          [agent.id]: { ...metaDraft, accentColor },
-                        }))
-                      }
-                      placeholder={m(msg("Accent color (e.g. #2563eb)"))}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      editable={canManage && !busy}
-                      className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
-                    />
-                    {canManage ? (
-                      <Button
-                        size="compact"
-                        tone="primary"
-                        disabled={busy}
-                        label={m(msg("Save runtime overrides"))}
-                        onPress={() => {
-                          const merged: OpenBotAgentPolicyOverrides = {
-                            ...overrides,
-                            browserProfileId: metaDraft.browserProfileId.trim() || null,
-                            voiceId: metaDraft.voiceId.trim() || null,
-                            accentColor: metaDraft.accentColor.trim() || null,
-                          };
-                          void dispatch(m(msg("Could not update runtime overrides")), {
-                            _tag: "setAgentOverrides",
-                            agentId: agent.id,
-                            overrides: cleanAgentOverrides(merged),
-                          });
-                        }}
-                      />
-                    ) : null}
-                  </View>
-                ) : null}
-              </View>
-            );
-          })
-        )}
+        <SettingsSection title={m(msg("Per-agent access overrides"))}>
+          {agentRows.length === 0 ? (
+            <View className="px-4 py-3">
+              <Text className="text-xs text-foreground-muted">{m(msg("No bots configured."))}</Text>
+            </View>
+          ) : (
+            agentRows.map((agent, index) => {
+              const overrides = policies.agentAccessMatrix[agent.id];
+              const overrideCount = overrides ? Object.keys(overrides).length : 0;
+              return (
+                <Fragment key={agent.id}>
+                  {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+                  <ListRow
+                    icon="robot"
+                    label={agent.name}
+                    detail={
+                      overrideCount > 0 ? `${overrideCount} ${m(msg("custom"))}` : m(msg("Default"))
+                    }
+                    onPress={() => setSelectedAgentId(agent.id)}
+                  />
+                </Fragment>
+              );
+            })
+          )}
+        </SettingsSection>
       </View>
+    );
+  }
 
-      <View className="gap-2 rounded-lg border border-border/60 p-3">
-        <View className="flex-row items-center justify-between gap-2">
-          <Text className="text-xs font-semibold text-foreground">
-            {`${m(msg("Server Audit Log"))} (${snapshot.auditCount})`}
-          </Text>
-          <View className="flex-row gap-1.5">
+  return (
+    <View className="gap-4">
+      <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
+
+      <SettingsSection title={`${m(msg("Server audit log"))} (${snapshot.auditCount})`}>
+        <View className="gap-2.5 border-b border-border-subtle px-4 py-3">
+          <View className="flex-row flex-wrap gap-2">
             <Button
               size="compact"
               tone="secondary"
@@ -722,47 +956,52 @@ function AdminPoliciesContent({
               />
             ) : null}
           </View>
+          <TextInput
+            value={auditSearch}
+            onChangeText={setAuditSearch}
+            placeholder={m(msg("Filter audit entries…"))}
+            autoCapitalize="none"
+            autoCorrect={false}
+            className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+          />
         </View>
-        <TextInput
-          value={auditSearch}
-          onChangeText={setAuditSearch}
-          placeholder={m(msg("Filter audit entries…"))}
-          autoCapitalize="none"
-          autoCorrect={false}
-          className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
-        />
         {visibleAudit.length === 0 ? (
-          <Text className="text-xs text-foreground-muted">{m(msg("No audit entries."))}</Text>
+          <View className="px-4 py-3">
+            <Text className="text-xs text-foreground-muted">{m(msg("No audit entries."))}</Text>
+          </View>
         ) : (
-          visibleAudit.slice(0, 40).map((entry) => (
-            <View key={entry.id} className="gap-0.5 rounded-md border border-border/50 px-2.5 py-2">
-              <View className="flex-row items-center justify-between gap-2">
-                <Text
-                  className="min-w-0 flex-1 text-xs font-medium text-foreground"
-                  numberOfLines={1}
-                >
-                  {`${entry.action} · ${entry.target}`}
-                </Text>
-                <Text
-                  className={
-                    entry.outcome === "succeeded"
-                      ? "text-xs text-foreground-muted"
-                      : "text-xs font-medium text-danger"
-                  }
-                >
-                  {entry.outcome}
+          visibleAudit.slice(0, 40).map((entry, index) => (
+            <Fragment key={entry.id}>
+              {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+              <View className="gap-0.5 px-4 py-3">
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text
+                    className="min-w-0 flex-1 text-xs font-t3-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {`${entry.action} · ${entry.target}`}
+                  </Text>
+                  <Text
+                    className={
+                      entry.outcome === "succeeded"
+                        ? "text-xs text-foreground-muted"
+                        : "text-xs font-t3-medium text-danger"
+                    }
+                  >
+                    {entry.outcome}
+                  </Text>
+                </View>
+                {entry.summary.length > 0 ? (
+                  <Text className="text-xs text-foreground-muted">{entry.summary}</Text>
+                ) : null}
+                <Text className="text-xs text-foreground-muted">
+                  {`${entry.actor} · ${formatAuditTime(entry.at)}`}
                 </Text>
               </View>
-              {entry.summary.length > 0 ? (
-                <Text className="text-xs text-foreground-muted">{entry.summary}</Text>
-              ) : null}
-              <Text className="text-xs text-foreground-muted">
-                {`${entry.actor} · ${formatAuditTime(entry.at)}`}
-              </Text>
-            </View>
+            </Fragment>
           ))
         )}
-      </View>
+      </SettingsSection>
     </View>
   );
 }

@@ -20,18 +20,11 @@ import { reportOpenBotFailure } from "./openbotHelpers";
 type CrmTab = "customers" | "payments" | "sources";
 
 export function BotCrm({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
   const m = useMessages();
   return (
     <SettingsSection title={m(msg("CRM"))}>
       <View className="gap-3 px-4 py-3">
-        <Button
-          size="compact"
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? <CrmContent environmentId={environmentId} /> : null}
+        <CrmContent environmentId={environmentId} />
       </View>
     </SettingsSection>
   );

@@ -16,7 +16,6 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
-import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
@@ -35,35 +34,10 @@ export function BotBrowserProfiles({
   readonly bots: ReadonlyArray<OpenBotBot>;
 }) {
   const m = useMessages();
-  const theme = useTheme();
-  const [open, setOpen] = useState(false);
-
   return (
     <GroupedSection title={m(msg("Browser profiles"))}>
       <View layout={{ padding: 14, gap: 10 }}>
-        <Pressable onPress={() => setOpen((value) => !value)}>
-          <View
-            layout={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-            }}
-          >
-            <View layout={{ flex: 1, gap: 2 }}>
-              <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
-                {m(msg("Host browser profiles & proxies"))}
-              </Text>
-              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-                {m(msg("Manage shared or dedicated browser profiles and per-profile proxies."))}
-              </Text>
-            </View>
-            <Text fontSize={12} color={theme.primaryText}>
-              {open ? m(msg("Hide")) : m(msg("Open"))}
-            </Text>
-          </View>
-        </Pressable>
-        {open ? <BrowserProfilesBody environmentId={environmentId} bots={bots} /> : null}
+        <BrowserProfilesBody environmentId={environmentId} bots={bots} />
       </View>
     </GroupedSection>
   );

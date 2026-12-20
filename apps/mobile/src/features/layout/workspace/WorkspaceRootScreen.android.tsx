@@ -79,7 +79,7 @@ function WorkspaceRoot() {
   const renderPane = (tab: WorkspaceTab) =>
     tab === "threads" ? (
       <HomeRouteScreen />
-    ) : tab === "usage" || tab === "workflows" ? (
+    ) : tab === "bots" || tab === "usage" || tab === "workflows" ? (
       <WorkspacePageFrame width={workspacePageWidth ?? null}>
         <WorkspaceExtraTab tab={tab} />
       </WorkspacePageFrame>
@@ -135,7 +135,7 @@ function WorkspaceRoot() {
                 renderTab={(tab) => (
                   <WorkspaceTabsContext value={paneContext}>
                     <AndroidHomeFabLayout
-                      disabled={layout.usesSplitView}
+                      disabled={layout.usesSplitView || tab === "bots"}
                       reserveSafeAreaBottom={!workspaceUsesColumns(tab)}
                       onStartNewTask={startNewTask}
                     >

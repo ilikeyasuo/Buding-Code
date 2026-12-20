@@ -19,7 +19,7 @@ export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
 /** Settings, Chats, pull requests and issues pair a list with a detail column; the others are one page. */
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
-  return settingsOpen || (tab !== "usage" && tab !== "workflows");
+  return settingsOpen || (tab !== "usage" && tab !== "workflows" && tab !== "bots");
 }
 
 export interface WorkspaceTabState {
@@ -61,6 +61,7 @@ export function initialWorkspaceTabsState(
     selectionRevision: 0,
     tabs: {
       threads: emptyTab(),
+      bots: emptyTab(),
       pullRequests: emptyTab(),
       issues: emptyTab(),
       workflows: emptyTab(),

@@ -1,9 +1,36 @@
-import { BotRoutineFeed } from "./BotRoutineFeed.tsx";
-import { BotSharedTables } from "./BotSharedTables.tsx";
-import { BotMarketplace } from "./BotMarketplace";
-import { ChannelRoutinesSection } from "./OpenBotChannelRoutines";
-import type { OpenBotGithubSkills } from "@t3tools/contracts";
-import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  StackActions,
+  useNavigation,
+  usePreventRemove,
+  useRoute,
+  type RouteProp,
+} from "@react-navigation/native";
+import {
+  AuthFilesystemReadScope,
+  AuthSettingsWriteScope,
+  OPENBOT_BACKUP_MODEL_LIMIT,
+  OPENBOT_BOT_NAME_MAX_LENGTH,
+  OPENBOT_INSTRUCTIONS_MAX_LENGTH,
+  OPENBOT_POOL_STRATEGIES,
+  OPENBOT_TASK_LIMITS,
+  openBotAccountGroups,
+  type EnvironmentId,
+  type OpenBotBackupModels,
+  type OpenBotBot,
+  type OpenBotBotMemoryInclusion,
+  type OpenBotGithubSkills,
+  type OpenBotProfileDraft,
+  type OpenBotRunSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
+import { openBotCopyName, openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
+import {
+  profileAppearance,
+  profileDraft,
+  profileDuties,
+  type ProfileAppearance,
+} from "@t3tools/shared/openbotProfile";
 import {
   emptySkill,
   skillDraftChange,
@@ -11,62 +38,55 @@ import {
   type SkillAction,
   type SkillDraft,
 } from "@t3tools/shared/openbotSkills";
-import { type OpenBotProfileDraft, OPENBOT_INSTRUCTIONS_MAX_LENGTH } from "@t3tools/contracts";
-import {
-  profileAppearance,
-  profileDraft,
-  profileDuties,
-  type ProfileAppearance,
-} from "@t3tools/shared/openbotProfile";
-import { MemberAvatar } from "./OpenBotAvatars";
-import { ChannelFoldersSection } from "./OpenBotChannelFolders";
-import { OpenBotMemoryText } from "./OpenBotMemoryText";
-import { useAtomValue } from "@effect/atom-react";
-import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
-import {
-  OPENBOT_BACKUP_MODEL_LIMIT,
-  OPENBOT_BOT_NAME_MAX_LENGTH,
-  type EnvironmentId,
-  type OpenBotBackupModels,
-  type OpenBotBot,
-  OPENBOT_TASK_LIMITS,
-  AuthFilesystemReadScope,
-  OPENBOT_SKILL_LEARNING_MODES,
-  OPENBOT_POOL_STRATEGIES,
-  openBotAccountGroups,
-  type ServerSettingsPatch,
-  AuthSettingsWriteScope,
-  OPENBOT_MEMORY_REVIEW_INTERVALS,
-  type OpenBotRunSettings,
-  type OpenBotBotMemoryInclusion,
-} from "@t3tools/contracts";
-import { openBotCopyName } from "@t3tools/shared/openbotChannelPresentation";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react-native";
-import { useEffect, useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, type ScrollViewInstance, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListRow } from "../../components/ui/ListRow";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
-import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
+import { BotRoutineFeed } from "./BotRoutineFeed";
+import { BotSharedTables } from "./BotSharedTables";
+import { MemberAvatar } from "./OpenBotAvatars";
 import { clearBotRuntimePicks, useBotRuntime } from "./OpenBotBotModelPicker";
-import { formatEssentialBudget, reportOpenBotFailure } from "./openbotHelpers";
+import { ChannelFoldersSection } from "./OpenBotChannelFolders";
+import { ChannelRoutinesSection } from "./OpenBotChannelRoutines";
+import { OpenBotMemoryText } from "./OpenBotMemoryText";
 import { BotPictureSection } from "./OpenBotPictureEditors";
+import { formatEssentialBudget, reportOpenBotFailure } from "./openbotHelpers";
 
 export interface OpenBotBotRouteParams {
   readonly environmentId: EnvironmentId;
   readonly botId: string | null;
 }
+
+type BotSubPage =
+  | "runtime"
+  | "backups"
+  | "pools"
+  | "memories"
+  | "skills"
+  | "tables"
+  | "routines"
+  | "routineFeed"
+  | "fileAccess"
+  | "folders"
+  | "concurrency";
 
 export function OpenBotBotRouteScreen() {
   const route = useRoute<RouteProp<Record<string, OpenBotBotRouteParams>, "SettingsOpenBotBot">>();
@@ -98,6 +118,10 @@ function BotEditorForm({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const leavingRef = useRef(false);
+
   const createBot = useAtomCommand(serverEnvironment.createOpenBotBot, { reportFailure: false });
   const updateBot = useAtomCommand(serverEnvironment.updateOpenBotBot, { reportFailure: false });
   const poolSettings = useAtomValue(
@@ -107,11 +131,18 @@ function BotEditorForm({
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const pools = poolSettings && providers ? openBotAccountGroups(providers, poolSettings) : [];
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canReadFilesystem = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const canEditSkills = useAtomValue(
+    serverEnvironment.changeOpenBotSkill.permissionAtom(environmentId),
+  );
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
   const savePool = (patch: ServerSettingsPatch) =>
     void updateSettings({ environmentId, input: { patch } });
   const canManageRoutines = useAtomValue(
     serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(environmentId),
+  );
+  const canManageRoutineFeed = useAtomValue(
+    serverEnvironment.changeOpenBotRoutineFeed.permissionAtom(environmentId),
   );
   const canMute = useAtomValue(serverEnvironment.setOpenBotBotMuted.permissionAtom(environmentId));
   const setMuted = useAtomCommand(serverEnvironment.setOpenBotBotMuted);
@@ -129,6 +160,7 @@ function BotEditorForm({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- unsaved model picks live in a shared atom for the picker route; leaving the editor drops them
   useEffect(() => () => clearBotRuntimePicks(runtimeKey), [runtimeKey]);
 
+  const [subPage, setSubPage] = useState<BotSubPage | null>(null);
   const [name, setName] = useState(bot?.name ?? "");
   const [title, setTitle] = useState(bot?.title ?? "");
   const [runChanges, setRunChanges] = useState<OpenBotRunSettings>({});
@@ -138,6 +170,7 @@ function BotEditorForm({
   const [duties, setDuties] = useState("");
   const [loadedDuties, setLoadedDuties] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [showAiGenerator, setShowAiGenerator] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [appearance, setAppearance] = useState<ProfileAppearance | null>(null);
   const [preview, setPreview] = useState<OpenBotProfileDraft | null>(null);
@@ -161,41 +194,22 @@ function BotEditorForm({
     appearance,
     sectionId: sectionId === undefined ? currentSection : sectionId,
   });
-  const generateProfile = async () => {
-    if (!runtime.selection) {
-      pickModel("model");
-      return;
-    }
-    if (!prompt.trim() || generating) return;
-    setGenerating(true);
-    const outcome = await generate({
-      environmentId,
-      input: {
-        modelSelection: runtime.selection,
-        prompt: prompt.trim(),
-        sections: folders.map(({ id, name }) => ({ id, name })),
-        ...(preview || draft ? { draft: preview ?? draft } : {}),
-      },
-    });
-    setGenerating(false);
-    if (outcome._tag != "Success") {
-      reportOpenBotFailure(gt`Could not generate profile`, outcome);
-      return;
-    }
-    setPreview(outcome.value);
-    setPrompt("");
-  };
-  const applyProfile = (profile: OpenBotProfileDraft) => {
-    setSectionId(profile.sectionId);
-    setAppearance(profileAppearance(profile));
-    setName(profile.name);
-    setTitle(profile.title);
-    setDuties(profileDuties(duties, bot != null).replace(profile.description));
-
-    setPreview(null);
-  };
   const portrait = preview ?? appearance;
   const [copying, setCopying] = useState(false);
+
+  const openSubPage = (next: BotSubPage) => {
+    setSubPage(next);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  };
+
+  usePreventRemove(subPage !== null, ({ data }) => {
+    if (leavingRef.current) {
+      navigation.dispatch(data.action);
+      return;
+    }
+    setSubPage(null);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads AGENTS.md from the server when opening an existing bot editor
   useEffect(() => {
@@ -222,6 +236,48 @@ function BotEditorForm({
       }),
     );
 
+  const generateProfile = async () => {
+    if (!runtime.selection) {
+      pickModel("model");
+      return;
+    }
+    if (!prompt.trim() || generating) return;
+    setGenerating(true);
+    const outcome = await generate({
+      environmentId,
+      input: {
+        modelSelection: runtime.selection,
+        prompt: prompt.trim(),
+        sections: folders.map(({ id, name: folderName }) => ({ id, name: folderName })),
+        ...(preview || draft ? { draft: preview ?? draft } : {}),
+      },
+    });
+    setGenerating(false);
+    if (outcome._tag != "Success") {
+      reportOpenBotFailure(gt`Could not generate profile`, outcome);
+      return;
+    }
+    setPreview(outcome.value);
+    setPrompt("");
+  };
+
+  const applyProfile = (profile: OpenBotProfileDraft) => {
+    setSectionId(profile.sectionId);
+    setAppearance(profileAppearance(profile));
+    setName(profile.name);
+    setTitle(profile.title);
+    setDuties(profileDuties(duties, bot != null).replace(profile.description));
+    setPreview(null);
+    setShowAiGenerator(false);
+  };
+
+  const canSave =
+    name.trim().length > 0 &&
+    !saving &&
+    preview === null &&
+    !generating &&
+    duties.length <= OPENBOT_INSTRUCTIONS_MAX_LENGTH;
+
   const handleSave = async () => {
     const trimmed = name.trim();
     if (!trimmed || saving) return;
@@ -242,6 +298,7 @@ function BotEditorForm({
       }).finally(() => setSaving(false));
       if (!reportOpenBotFailure(gt`Could not create bot`, outcome)) {
         clearBotRuntimePicks(runtime.key);
+        leavingRef.current = true;
         navigation.goBack();
       }
       return;
@@ -277,6 +334,7 @@ function BotEditorForm({
     } else {
       setSaving(false);
     }
+    leavingRef.current = true;
     navigation.goBack();
   };
 
@@ -297,6 +355,7 @@ function BotEditorForm({
     }).finally(() => setCopying(false));
     if (reportOpenBotFailure(gt`Could not duplicate ${{ bot: source.name }}`, outcome)) return;
     if (outcome._tag === "Success") {
+      leavingRef.current = true;
       navigation.dispatch(
         StackActions.replace("SettingsOpenBotBot", { environmentId, botId: outcome.value.id }),
       );
@@ -305,279 +364,357 @@ function BotEditorForm({
 
   const handleRemove = async (target: OpenBotBot) => {
     const outcome = await removeBot({ environmentId, input: { botId: target.id } });
-    if (!reportOpenBotFailure(gt`Could not remove bot`, outcome)) navigation.goBack();
+    if (!reportOpenBotFailure(gt`Could not remove bot`, outcome)) {
+      leavingRef.current = true;
+      navigation.goBack();
+    }
   };
 
+  const runtimeModeLabel =
+    runtime.runtimeMode === "approval-required"
+      ? gt`Supervised`
+      : runtime.runtimeMode === "auto"
+        ? gt`Auto`
+        : gt`Full`;
+
+  const fileAccessLabel =
+    (runSettings.access ?? "full") === "workspace" ? gt`Workspace only` : gt`Full`;
+
+  const busyLabel =
+    busyMode === "default" ? gt`Default` : busyMode === "queue" ? gt`Queue` : gt`Steer`;
+  const taskLimitLabel = taskLimit === "default" ? gt`Default` : String(taskLimit);
+  const concurrencySummary = `${busyLabel} · ${taskLimitLabel}`;
+
+  const screenTitle = (() => {
+    switch (subPage) {
+      case "runtime":
+        return gt`Runtime mode`;
+      case "backups":
+        return gt`Backup models`;
+      case "pools":
+        return gt`Account pools`;
+      case "memories":
+        return gt`Memories`;
+      case "skills":
+        return gt`Local skills`;
+      case "tables":
+        return gt`Shared tables`;
+      case "routines":
+        return gt`Routines`;
+      case "routineFeed":
+        return gt`Routine feed`;
+      case "fileAccess":
+        return gt`File access`;
+      case "folders":
+        return gt`Folders & exclusions`;
+      case "concurrency":
+        return gt`When busy & concurrency`;
+      case null:
+        return bot ? bot.name : gt`New bot`;
+    }
+  })();
+
+  const showSkillsRow = Boolean(bot?.workspacePath && canReadFilesystem && canEditSkills);
+  const showAutomationSection = Boolean(bot && (canManageRoutines || canManageRoutineFeed));
+
   return (
-    <SettingsScreen title={bot ? bot.name : gt`New bot`}>
-      <ScrollView contentContainerClassName="gap-6 px-4 py-4">
-        <BotMarketplace
-          environmentId={environmentId}
-          botId={bot?.id ?? null}
-          modelSelection={runtime.selection}
-          onInstall={() => navigation.goBack()}
-        />
-        {bot ? <BotRoutineFeed environmentId={environmentId} bots={bots} /> : null}
-        {bot ? <BotSharedTables environmentId={environmentId} bots={bots} /> : null}
-        {bot ? <BotPictureSection environmentId={environmentId} bot={bot} /> : null}
-        <SettingsSection title={gt`Profile`}>
-          <View className="gap-3 px-4 py-3">
-            {!bot || loadedDuties != null ? (
-              <View className="gap-2">
+    <SettingsScreen
+      title={screenTitle}
+      // Native Back pops before removal guards; a bar action lets the guard return to overview first.
+      guardBack={subPage !== null}
+      actions={[
+        {
+          accessibilityLabel: bot ? gt`Save bot` : gt`Create bot`,
+          icon: "checkmark",
+          disabled: !canSave,
+          loading: saving,
+          onPress: () => void handleSave(),
+        },
+      ]}
+    >
+      <ScrollView
+        ref={scrollRef}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentInsetAdjustmentBehavior="automatic"
+        className="flex-1"
+        contentContainerClassName="gap-5 px-4 pt-4"
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+      >
+        {subPage === null ? (
+          <>
+            {bot ? <BotPictureSection environmentId={environmentId} bot={bot} /> : null}
+
+            <SettingsSection title={gt`Profile`}>
+              <View className="gap-3 px-4 py-3">
                 <TextInput
-                  value={prompt}
-                  onChangeText={setPrompt}
-                  editable={!generating}
-                  className="min-h-12 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                  value={name}
+                  onChangeText={setName}
+                  placeholder={gt`Bot name`}
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                />
+                <TextInput
+                  value={title}
+                  onChangeText={setTitle}
+                  placeholder={gt`Role / title (optional)`}
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                />
+                <TextInput
+                  value={duties}
+                  onChangeText={setDuties}
+                  placeholder={gt`Duties & instructions (AGENTS.md)`}
                   multiline
-                  placeholder={gt`Describe the bot or a change to its profile`}
+                  className="min-h-24 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 />
-                <Button
-                  tone="secondary"
-                  label={generating ? gt`Generating…` : gt`Generate profile`}
-                  disabled={
-                    generating ||
-                    saving ||
-                    !prompt.trim() ||
-                    (draft != null && draft.description.length > 2000)
-                  }
-                  onPress={() => void generateProfile()}
+              </View>
+
+              {!bot || loadedDuties != null ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: showAiGenerator }}
+                    onPress={() => setShowAiGenerator((prev) => !prev)}
+                    className="flex-row items-center justify-between px-4 py-3 active:opacity-70"
+                  >
+                    <Text className="text-sm font-t3-medium text-primary-text">
+                      {showAiGenerator ? gt`Hide AI generator` : gt`Generate profile with AI`}
+                    </Text>
+                    <SymbolView
+                      name={showAiGenerator ? "chevron.up" : "chevron.down"}
+                      size={14}
+                      tintColorClassName="accent-primary-text"
+                    />
+                  </Pressable>
+                  {showAiGenerator ? (
+                    <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
+                      <TextInput
+                        value={prompt}
+                        onChangeText={setPrompt}
+                        editable={!generating}
+                        className="min-h-12 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                        multiline
+                        placeholder={gt`Describe the bot or a change to its profile`}
+                      />
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        label={generating ? gt`Generating…` : gt`Generate profile`}
+                        disabled={
+                          generating ||
+                          saving ||
+                          !prompt.trim() ||
+                          (draft != null && draft.description.length > 2000)
+                        }
+                        onPress={() => void generateProfile()}
+                      />
+                      {portrait ? (
+                        <MemberAvatar
+                          environmentId={environmentId}
+                          bots={[{ id: portrait.avatarSeed, avatarUrl: null, ...portrait }]}
+                          id={portrait.avatarSeed}
+                          name={preview ? preview.name : name}
+                          size={42}
+                        />
+                      ) : null}
+                      {preview ? (
+                        <View className="gap-2 rounded-xl border border-border-subtle p-3">
+                          <Text className="text-sm font-t3-medium text-foreground">
+                            {preview.name}
+                          </Text>
+                          {preview.title ? (
+                            <Text className="text-xs text-foreground-muted">{preview.title}</Text>
+                          ) : null}
+                          <Text className="text-xs text-foreground">{preview.description}</Text>
+                          {preview.sectionId ? (
+                            <Text className="text-xs text-foreground-muted">
+                              {folders.find((folder) => folder.id == preview.sectionId)?.path}
+                            </Text>
+                          ) : null}
+                          <View className="flex-row gap-2">
+                            <Button
+                              size="compact"
+                              tone="primary"
+                              disabled={generating}
+                              label={gt`Apply`}
+                              onPress={() => applyProfile(preview)}
+                            />
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              disabled={generating}
+                              label={gt`Discard`}
+                              onPress={() => setPreview(null)}
+                            />
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </>
+              ) : null}
+            </SettingsSection>
+
+            <SettingsSection title={gt`Model & runtime`}>
+              <ListRow
+                icon="brain"
+                label={gt`Model`}
+                detail={runtime.selection?.model ?? gt`Default model`}
+                onPress={() => pickModel("model")}
+              />
+              <View className="ml-4 h-px bg-border-subtle" />
+              <ListRow
+                icon="slider.horizontal.3"
+                label={gt`Runtime mode`}
+                detail={runtimeModeLabel}
+                onPress={() => openSubPage("runtime")}
+              />
+              {bot && runtime.selection ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <ListRow
+                    icon="arrow.left.arrow.right"
+                    label={gt`Backup models`}
+                    detail={String(runtime.backups.order.length)}
+                    onPress={() => openSubPage("backups")}
+                  />
+                </>
+              ) : null}
+              {canConfigure && pools.length > 0 ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <ListRow
+                    icon="person.2"
+                    label={gt`Account pools`}
+                    detail={String(pools.length)}
+                    onPress={() => openSubPage("pools")}
+                  />
+                </>
+              ) : null}
+            </SettingsSection>
+
+            {bot ? (
+              <SettingsSection title={gt`Knowledge`}>
+                <ListRow
+                  icon="brain"
+                  label={gt`Memories`}
+                  onPress={() => openSubPage("memories")}
                 />
-                {portrait ? (
-                  <MemberAvatar
-                    environmentId={environmentId}
-                    bots={[{ id: portrait.avatarSeed, avatarUrl: null, ...portrait }]}
-                    id={portrait.avatarSeed}
-                    name={preview ? preview.name : name}
-                    size={42}
+                {showSkillsRow ? (
+                  <>
+                    <View className="ml-4 h-px bg-border-subtle" />
+                    <ListRow
+                      icon="wrench.and.screwdriver"
+                      label={gt`Local skills`}
+                      onPress={() => openSubPage("skills")}
+                    />
+                  </>
+                ) : null}
+                <View className="ml-4 h-px bg-border-subtle" />
+                <ListRow
+                  icon="square.grid.2x2"
+                  label={gt`Shared tables`}
+                  onPress={() => openSubPage("tables")}
+                />
+              </SettingsSection>
+            ) : null}
+
+            {showAutomationSection ? (
+              <SettingsSection title={gt`Automation`}>
+                {canManageRoutines ? (
+                  <ListRow
+                    icon="calendar.badge.clock"
+                    label={gt`Routines`}
+                    onPress={() => openSubPage("routines")}
                   />
                 ) : null}
-                {preview ? (
-                  <View className="gap-2">
-                    <Text className="text-sm text-foreground">{preview.name}</Text>
-                    <Text className="text-sm text-foreground">{preview.title}</Text>
-                    <Text className="text-sm text-foreground">{preview.description}</Text>
-                    {preview.sectionId ? (
-                      <Text className="text-sm text-foreground-muted">
-                        {folders.find((folder) => folder.id == preview.sectionId)?.path}
-                      </Text>
-                    ) : null}
-                    <Button
-                      tone="secondary"
-                      disabled={generating}
-                      label={gt`Apply`}
-                      onPress={() => applyProfile(preview)}
-                    />
-                    <Button
-                      tone="text"
-                      disabled={generating}
-                      label={gt`Discard`}
-                      onPress={() => setPreview(null)}
-                    />
-                  </View>
+                {canManageRoutines && canManageRoutineFeed ? (
+                  <View className="ml-4 h-px bg-border-subtle" />
                 ) : null}
-              </View>
+                {canManageRoutineFeed ? (
+                  <ListRow
+                    icon="link"
+                    label={gt`Routine feed`}
+                    onPress={() => openSubPage("routineFeed")}
+                  />
+                ) : null}
+              </SettingsSection>
             ) : null}
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder={gt`Bot name`}
-              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-            />
-            <TextInput
-              value={title}
-              onChangeText={setTitle}
-              placeholder={gt`Role / title (optional)`}
-              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-            />
-            <TextInput
-              value={duties}
-              onChangeText={setDuties}
-              placeholder={gt`Duties & rules (AGENTS.md)`}
-              multiline
-              className="min-h-28 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-            />
-          </View>
-        </SettingsSection>
 
-        <SettingsSection title={gt`Model`}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => pickModel("model")}
-            className="flex-row items-center justify-between gap-3 border-b border-border-subtle px-4 py-3"
-          >
-            <Text className="text-sm text-foreground">
-              <T>Model</T>
-            </Text>
-            <View className="min-w-0 flex-row items-center gap-1">
-              <Text className="min-w-0 shrink text-sm text-foreground-muted" numberOfLines={1}>
-                {runtime.selection?.model ?? gt`Default model`}
-              </Text>
-              <SymbolView name="chevron.right" size={12} tintColorClassName="accent-chevron" />
-            </View>
-          </Pressable>
-          <View className="px-4 py-3">
-            <SegmentedControl
-              selected={runtime.runtimeMode}
-              onSelect={runtime.setRuntimeMode}
-              options={[
-                { value: "approval-required" as const, label: gt`Supervised` },
-                { value: "auto" as const, label: gt`Auto` },
-                { value: "full-access" as const, label: gt`Full` },
-              ]}
-            />
-          </View>
-        </SettingsSection>
-
-        <SettingsSection title={gt`File access`}>
-          <View className="px-4 py-3">
-            <SegmentedControl
-              selected={runSettings.access ?? "full"}
-              onSelect={(access) => setRunChanges({ ...runChanges, access })}
-              options={[
-                { value: "full" as const, label: gt`Full` },
-                { value: "workspace" as const, label: gt`Workspace only` },
-              ]}
-            />
-          </View>
-        </SettingsSection>
-        <SettingsSection title={gt`When busy`}>
-          <View className="px-4 py-3">
-            <SegmentedControl
-              selected={busyMode}
-              onSelect={(mode) =>
-                setRunChanges({
-                  ...runChanges,
-                  busyMessageMode: mode == "default" ? null : mode,
-                })
-              }
-              options={[
-                { value: "default" as const, label: gt`Default` },
-                { value: "queue" as const, label: gt`Queue` },
-                { value: "steer" as const, label: gt`Steer` },
-              ]}
-            />
-          </View>
-        </SettingsSection>
-        <SettingsSection title={gt`Concurrent tasks`}>
-          <View className="px-4 py-3">
-            <SegmentedControl
-              selected={taskLimit}
-              onSelect={(limit) =>
-                setRunChanges({ ...runChanges, taskLimit: limit == "default" ? null : limit })
-              }
-              options={[
-                { value: "default" as const, label: gt`Default` },
-                ...OPENBOT_TASK_LIMITS.map((value) => ({ value, label: String(value) })),
-              ]}
-            />
-          </View>
-        </SettingsSection>
-        {canConfigure &&
-          pools.map((pool) => (
-            <SettingsSection key={pool.driver} title={gt`Account pool`}>
-              <View className="gap-3 px-4 py-3">
-                <Text className="text-sm text-foreground">{pool.driver}</Text>
-                <SegmentedControl
-                  selected={pool.strategy}
-                  onSelect={(value) => savePool(pool.patch(value))}
-                  options={OPENBOT_POOL_STRATEGIES.map((value) => ({
-                    value,
-                    label:
-                      value == "off" ? gt`Off` : value == "fillFirst" ? gt`Fill first` : gt`Spread`,
-                  }))}
-                />
-                {pool.strategy != "off" &&
-                  pool.accounts.map((account) => (
-                    <View key={account.id} className="flex-row items-center justify-between gap-2">
-                      <Text className="flex-1 text-sm text-foreground">{account.label}</Text>
-                      <ThemedSwitch
-                        value={account.included}
-                        onValueChange={() => savePool(account.toggle())}
-                      />
-                    </View>
-                  ))}
-              </View>
+            <SettingsSection title={gt`Access & workspace`}>
+              <ListRow
+                icon="folder"
+                label={gt`File access`}
+                detail={fileAccessLabel}
+                onPress={() => openSubPage("fileAccess")}
+              />
+              {bot ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <ListRow
+                    icon="folder.badge.plus"
+                    label={gt`Folders & exclusions`}
+                    onPress={() => openSubPage("folders")}
+                  />
+                </>
+              ) : null}
+              <View className="ml-4 h-px bg-border-subtle" />
+              <ListRow
+                icon="clock"
+                label={gt`When busy & concurrency`}
+                detail={concurrencySummary}
+                onPress={() => openSubPage("concurrency")}
+              />
+              {bot && canMute ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <SettingsSwitchRow
+                    label={gt`Mute notifications`}
+                    value={bot.notificationLevel === "nothing"}
+                    onValueChange={(muted) =>
+                      void setMuted({
+                        environmentId,
+                        input: { botId: bot.id, muted },
+                      })
+                    }
+                  />
+                </>
+              ) : null}
+              {bot && canHide ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <SettingsSwitchRow
+                    label={gt`Hide bot`}
+                    value={bot.hiddenAt != null}
+                    onValueChange={(hidden) =>
+                      void setHidden({
+                        environmentId,
+                        input: { botId: bot.id, hidden },
+                      })
+                    }
+                  />
+                </>
+              ) : null}
+              {bot ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <ListActionRow
+                    icon="doc.on.doc"
+                    label={gt`Duplicate bot`}
+                    loading={copying}
+                    disabled={copying}
+                    onPress={() => void handleCopy(bot)}
+                  />
+                </>
+              ) : null}
             </SettingsSection>
-          ))}
-        {bot && runtime.selection ? (
-          <BackupModelsSection
-            botName={name.trim() || bot.name}
-            ownModel={runtime.selection.model}
-            value={runtime.backups}
-            onChange={runtime.setBackups}
-            onAdd={() => pickModel("backup")}
-          />
-        ) : null}
 
-        <Button
-          fullWidth
-          tone="primary"
-          label={bot ? gt`Save bot` : gt`Create bot`}
-          disabled={
-            name.trim().length === 0 ||
-            saving ||
-            preview != null ||
-            generating ||
-            duties.length > OPENBOT_INSTRUCTIONS_MAX_LENGTH
-          }
-          loading={saving}
-          onPress={() => void handleSave()}
-        />
-
-        {bot ? (
-          <>
-            <Button
-              fullWidth
-              tone="secondary"
-              label={gt`Duplicate bot`}
-              loading={copying}
-              disabled={copying}
-              onPress={() => void handleCopy(bot)}
-            />
-            {canMute ? (
-              <Button
-                fullWidth
-                tone="secondary"
-                label={bot.notificationLevel == "nothing" ? gt`Unmute bot` : gt`Mute bot`}
-                onPress={() =>
-                  void setMuted({
-                    environmentId,
-                    input: { botId: bot.id, muted: bot.notificationLevel != "nothing" },
-                  })
-                }
-              />
-            ) : null}
-            {canHide ? (
-              <Button
-                fullWidth
-                tone="secondary"
-                label={bot.hiddenAt == null ? gt`Hide bot` : gt`Show bot`}
-                onPress={() =>
-                  void setHidden({
-                    environmentId,
-                    input: { botId: bot.id, hidden: bot.hiddenAt == null },
-                  })
-                }
-              />
-            ) : null}
-            {bot.workspacePath ? (
-              <BotSkillSection environmentId={environmentId} botId={bot.id} />
-            ) : null}
-            {canManageRoutines ? (
-              <ChannelRoutinesSection environmentId={environmentId} target={{ botId: bot.id }} />
-            ) : null}
-            <ChannelFoldersSection environmentId={environmentId} bot={bot} />
-            {runSettings.access == "workspace" ? (
-              <ChannelFoldersSection environmentId={environmentId} bot={bot} exclusions />
-            ) : null}
-            <BotMemoriesSection environmentId={environmentId} bot={bot} />
-            <SettingsSection title={gt`Danger zone`}>
-              <View className="px-4 py-3">
-                <Button
-                  size="compact"
+            {bot ? (
+              <SettingsSection title={gt`Danger zone`}>
+                <ListActionRow
+                  icon="trash"
                   tone="danger"
-                  label={gt`Remove bot`}
+                  label={gt`Delete bot`}
                   onPress={() =>
                     Dialog.confirm({
                       title: gt`Remove ${{ name: bot.name }}?`,
@@ -587,6 +724,169 @@ function BotEditorForm({
                       onConfirm: () => void handleRemove(bot),
                     })
                   }
+                />
+              </SettingsSection>
+            ) : null}
+          </>
+        ) : null}
+
+        {subPage === "runtime" ? (
+          <SettingsSection title={gt`Runtime mode`}>
+            <ListChoiceRow
+              label={gt`Supervised`}
+              description={gt`Ask for approval before running tools or editing files.`}
+              selected={runtime.runtimeMode === "approval-required"}
+              onPress={() => runtime.setRuntimeMode("approval-required")}
+            />
+            <ListChoiceRow
+              separated
+              label={gt`Auto`}
+              description={gt`Run routine work automatically within workspace boundaries.`}
+              selected={runtime.runtimeMode === "auto"}
+              onPress={() => runtime.setRuntimeMode("auto")}
+            />
+            <ListChoiceRow
+              separated
+              label={gt`Full`}
+              description={gt`Full access to run commands and tools without prompts.`}
+              selected={runtime.runtimeMode === "full-access"}
+              onPress={() => runtime.setRuntimeMode("full-access")}
+            />
+          </SettingsSection>
+        ) : null}
+
+        {subPage === "backups" && bot && runtime.selection ? (
+          <BackupModelsSection
+            botName={name.trim() || bot.name}
+            ownModel={runtime.selection.model}
+            value={runtime.backups}
+            onChange={runtime.setBackups}
+            onAdd={() => pickModel("backup")}
+          />
+        ) : null}
+
+        {subPage === "pools" && canConfigure ? (
+          <>
+            {pools.map((pool) => (
+              <SettingsSection key={pool.driver} title={pool.driver}>
+                <View className="gap-3 px-4 py-3">
+                  <SegmentedControl
+                    selected={pool.strategy}
+                    onSelect={(value) => savePool(pool.patch(value))}
+                    options={OPENBOT_POOL_STRATEGIES.map((value) => ({
+                      value,
+                      label:
+                        value == "off"
+                          ? gt`Off`
+                          : value == "fillFirst"
+                            ? gt`Fill first`
+                            : gt`Spread`,
+                    }))}
+                  />
+                </View>
+                {pool.strategy != "off"
+                  ? pool.accounts.map((account) => (
+                      <View key={account.id}>
+                        <View className="ml-4 h-px bg-border-subtle" />
+                        <SettingsSwitchRow
+                          label={account.label}
+                          value={account.included}
+                          onValueChange={() => savePool(account.toggle())}
+                        />
+                      </View>
+                    ))
+                  : null}
+              </SettingsSection>
+            ))}
+          </>
+        ) : null}
+
+        {subPage === "memories" && bot ? (
+          <BotMemoriesSection environmentId={environmentId} bot={bot} />
+        ) : null}
+
+        {subPage === "skills" && bot && showSkillsRow ? (
+          <SettingsSection title={gt`Local skills`}>
+            <View className="gap-3 px-4 py-3">
+              <BotSkillList environmentId={environmentId} botId={bot.id} />
+            </View>
+          </SettingsSection>
+        ) : null}
+
+        {subPage === "tables" && bot ? (
+          <BotSharedTables environmentId={environmentId} bots={bots} />
+        ) : null}
+
+        {subPage === "routines" && bot && canManageRoutines ? (
+          <ChannelRoutinesSection environmentId={environmentId} target={{ botId: bot.id }} />
+        ) : null}
+
+        {subPage === "routineFeed" && bot && canManageRoutineFeed ? (
+          <BotRoutineFeed environmentId={environmentId} bots={bots} />
+        ) : null}
+
+        {subPage === "fileAccess" ? (
+          <SettingsSection title={gt`File access`}>
+            <ListChoiceRow
+              label={gt`Full`}
+              description={gt`Allow reading and editing files outside the bot workspace.`}
+              selected={(runSettings.access ?? "full") === "full"}
+              onPress={() => setRunChanges({ ...runChanges, access: "full" })}
+            />
+            <ListChoiceRow
+              separated
+              label={gt`Workspace only`}
+              description={gt`Restrict file access to the bot's workspace and allowed folders.`}
+              selected={(runSettings.access ?? "full") === "workspace"}
+              onPress={() => setRunChanges({ ...runChanges, access: "workspace" })}
+            />
+          </SettingsSection>
+        ) : null}
+
+        {subPage === "folders" && bot ? (
+          <>
+            <ChannelFoldersSection environmentId={environmentId} bot={bot} />
+            {runSettings.access == "workspace" ? (
+              <ChannelFoldersSection environmentId={environmentId} bot={bot} exclusions />
+            ) : null}
+          </>
+        ) : null}
+
+        {subPage === "concurrency" ? (
+          <>
+            <SettingsSection title={gt`When busy`}>
+              <View className="px-4 py-3">
+                <SegmentedControl
+                  selected={busyMode}
+                  onSelect={(mode) =>
+                    setRunChanges({
+                      ...runChanges,
+                      busyMessageMode: mode == "default" ? null : mode,
+                    })
+                  }
+                  options={[
+                    { value: "default" as const, label: gt`Default` },
+                    { value: "queue" as const, label: gt`Queue` },
+                    { value: "steer" as const, label: gt`Steer` },
+                  ]}
+                />
+              </View>
+            </SettingsSection>
+
+            <SettingsSection title={gt`Concurrent tasks`}>
+              <View className="px-4 py-3">
+                <SegmentedControl
+                  selected={taskLimit}
+                  onSelect={(limit) =>
+                    setRunChanges({
+                      ...runChanges,
+                      taskLimit: limit == "default" ? null : limit,
+                    })
+                  }
+                  options={[
+                    { value: "default" as const, label: gt`Default` },
+                    ...OPENBOT_TASK_LIMITS.map((value) => ({ value, label: String(value) })),
+                  ]}
                 />
               </View>
             </SettingsSection>
@@ -711,20 +1011,6 @@ function BotMemoriesSection({
   readonly bot: OpenBotBot;
 }) {
   const gt = useGT();
-  const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const learning = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (s) => s?.openbotSkillLearning,
-  );
-  const interval = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (s) => s?.openbotMemoryReviewInterval,
-  );
-  const commitCoAuthor = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (s) => s?.openbotCommitCoAuthor,
-  );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
   const result = useAtomValue(
     serverEnvironment.openbotBotMemoriesLive({ environmentId, input: { botId: bot.id } }),
   );
@@ -768,64 +1054,6 @@ function BotMemoriesSection({
 
   return (
     <SettingsSection title={gt`Memories`}>
-      {canConfigure && learning != null ? (
-        <View className="gap-2 px-4 py-3">
-          <Text className="text-sm text-foreground">{gt`Skill learning`}</Text>
-          <Text className="text-xs text-foreground-muted">{gt`During memory reviews, bots can learn reusable skills from private chats.`}</Text>
-          <SegmentedControl
-            selected={learning}
-            onSelect={(value) =>
-              void updateSettings({
-                environmentId,
-                input: { patch: { openbotSkillLearning: value } },
-              })
-            }
-            options={OPENBOT_SKILL_LEARNING_MODES.map((value) => ({
-              value,
-              label:
-                value == "automatic" ? gt`Automatic` : value == "ask" ? gt`Ask first` : gt`Off`,
-            }))}
-          />
-        </View>
-      ) : null}
-      {canConfigure && interval != null ? (
-        <View className="gap-2 px-4 py-3">
-          <Text className="text-sm text-foreground">{gt`Memory review interval (turns)`}</Text>
-          <Text className="text-xs text-foreground-muted">{gt`Applies to all bots on this server. After three turns, an idle chat is also reviewed after 15 minutes.`}</Text>
-          <SegmentedControl
-            selected={interval}
-            onSelect={(value) =>
-              void updateSettings({
-                environmentId,
-                input: { patch: { openbotMemoryReviewInterval: value } },
-              })
-            }
-            options={OPENBOT_MEMORY_REVIEW_INTERVALS.map((value) => ({
-              value,
-              label: value == 0 ? gt`Off` : String(value),
-            }))}
-          />
-        </View>
-      ) : null}
-      {canConfigure && commitCoAuthor != null ? (
-        <View className="gap-2 px-4 py-3">
-          <Text className="text-sm text-foreground">{gt`Git commit co-author`}</Text>
-          <Text className="text-xs text-foreground-muted">{gt`Add a Co-Authored-By trailer when bots commit changes on this server.`}</Text>
-          <SegmentedControl
-            selected={commitCoAuthor ? "on" : "off"}
-            onSelect={(value) =>
-              void updateSettings({
-                environmentId,
-                input: { patch: { openbotCommitCoAuthor: value === "on" } },
-              })
-            }
-            options={[
-              { value: "on", label: gt`On` },
-              { value: "off", label: gt`Off` },
-            ]}
-          />
-        </View>
-      ) : null}
       {snapshot ? (
         <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-2.5">
           <Text className="text-xs text-foreground-muted">
@@ -866,10 +1094,13 @@ function BotMemoriesSection({
             <OpenBotMemoryText
               text={memory.text}
               kind="bot"
-              onSave={async (text) => {
+              onSave={async (nextText) => {
                 const outcome = await change({
                   environmentId,
-                  input: { botId: bot.id, change: { _tag: "update", memoryId: memory.id, text } },
+                  input: {
+                    botId: bot.id,
+                    change: { _tag: "update", memoryId: memory.id, text: nextText },
+                  },
                 });
                 return !reportOpenBotFailure(gt`Could not update memory`, outcome);
               }}
@@ -942,27 +1173,8 @@ function BotMemoriesSection({
   );
 }
 
-type SkillProps = { environmentId: EnvironmentId; botId: string };
-function BotSkillSection({ environmentId, botId }: SkillProps) {
-  const gt = useGT();
-  const [open, setOpen] = useState(false);
-  const canRead = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
-  const canEdit = useAtomValue(serverEnvironment.changeOpenBotSkill.permissionAtom(environmentId));
-  if (!canRead || !canEdit) return null;
-  return (
-    <SettingsSection title={gt`Local skills`}>
-      <View className="gap-2 px-4 py-3">
-        <Button
-          size="compact"
-          tone="secondary"
-          label={open ? gt`Collapse` : gt`Manage skills`}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? <BotSkillList environmentId={environmentId} botId={botId} /> : null}
-      </View>
-    </SettingsSection>
-  );
-}
+type SkillProps = { readonly environmentId: EnvironmentId; readonly botId: string };
+
 function BotSkillList({ environmentId, botId }: SkillProps) {
   const gt = useGT();
   const changeSkill = useAtomCommand(serverEnvironment.changeOpenBotSkill, {
@@ -1036,7 +1248,7 @@ function BotSkillList({ environmentId, botId }: SkillProps) {
             editable={!busy}
             maxLength={2048}
             onChangeText={editLink}
-            className="rounded-lg border border-border px-3 py-2 text-foreground"
+            className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
             placeholder={gt`GitHub skill URL`}
           />
           <Button

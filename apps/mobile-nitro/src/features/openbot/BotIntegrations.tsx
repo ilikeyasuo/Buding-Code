@@ -42,18 +42,11 @@ const LIVE_STATUS_LABELS = {
 } as const satisfies Record<OpenBotMessagingLiveStatus, string>;
 
 export function BotIntegrations({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
   const m = useMessages();
   return (
     <GroupedSection title={m(msg("Connectors & External Channels"))}>
       <View layout={{ gap: 10, padding: 16 }}>
-        <Button
-          compact
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? <IntegrationsContent environmentId={environmentId} /> : null}
+        <IntegrationsContent environmentId={environmentId} />
       </View>
     </GroupedSection>
   );

@@ -37,12 +37,22 @@ import {
   appendOpenBotMention,
   editOpenBotMentionDraft,
   emptyOpenBotMentionDraft,
+  insertOpenBotMention,
   serializeOpenBotMentionDraft,
+  type OpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
 import {
   List,
@@ -84,7 +94,7 @@ import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConver
 import { Icon } from "../../ui/Icon.tsx";
 import { useDictation } from "../thread/dictation.ts";
 import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
-import { ChannelAvatar } from "./OpenBotAvatars.tsx";
+import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
 import { ChannelTimelineRow, type ChannelTimelineActions } from "./OpenBotChannelTimeline.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
@@ -225,6 +235,8 @@ function ChannelView(props: {
   } | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
+  const [awaitingOpen, setAwaitingOpen] = useState(false);
+  const [stoppedOpen, setStoppedOpen] = useState(false);
   const [nearBottom, setNearBottom] = useState(true);
   const [jumpTarget, setJumpTarget] = useState<{
     readonly key: string;
@@ -600,61 +612,93 @@ function ChannelView(props: {
         layout={{ flex: 1 }}
       />
 
-      <View layout={{ gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 6 }}>
-        {!channel.archived && memberIds.length == 0 ? (
-          <Text fontSize={12} color={theme.secondary}>
-            {m(msg("Add bots in the channel settings to start working."))}
-          </Text>
-        ) : null}
-        {awaiting.length > 0 ? (
-          <View layout={cardLayout} style={card}>
-            <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-              {`${m(msg("Waiting for replies"))} · ${awaiting.filter((item) => item.finished).length}/${awaiting.length}`}
+      {(!channel.archived && memberIds.length === 0) ||
+      awaiting.length > 0 ||
+      working.length > 0 ||
+      workingSteps.length > 0 ||
+      notes.size > 0 ||
+      stopped.length > 0 ? (
+        <View
+          layout={{ gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 4 }}
+        >
+          {!channel.archived && memberIds.length == 0 ? (
+            <Text fontSize={12} color={theme.secondary}>
+              {m(msg("Add bots in the channel settings to start working."))}
             </Text>
-            {awaiting.map(({ task, parent, finished }) => (
-              <View key={task.id} layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          ) : null}
+          {awaiting.length > 0 ? (
+            <View layout={cardLayout} style={card}>
+              <Pressable
+                disabled={awaiting.length === 1}
+                onPress={() => setAwaitingOpen((open) => !open)}
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
                 <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-                  {nameOf(task.ownerAgentId)}
+                  {`${m(msg("Waiting for replies"))} · ${awaiting.filter((item) => item.finished).length}/${awaiting.length}`}
                 </Text>
-                <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
-                  {channelTaskInstructionPreview(
-                    task.instruction,
-                    task.ownerAgentId,
-                    nameOf(task.ownerAgentId),
-                  ).slice(0, 160)}
-                </Text>
-                <Text fontSize={12} color={theme.secondary}>
-                  {task.state == "queued"
-                    ? m(msg("Asked"))
-                    : task.state == "completed"
-                      ? parent.ownerAgentId
-                        ? `${m(msg("Replied"))} · ${m(msg`${{ name: nameOf(parent.ownerAgentId) }} reads it next`)}`
-                        : m(msg("Replied"))
-                      : finished
-                        ? m(msg("Failed"))
-                        : m(msg("Working"))}
-                </Text>
-                {!finished ? (
-                  <Button
-                    compact
-                    tone="text"
-                    label={m(msg("Stop"))}
-                    disabled={stopping}
-                    onPress={() => void stop([task.id])}
+                {awaiting.length > 1 ? (
+                  <Icon
+                    name={awaitingOpen ? "chevron.up" : "chevron.down"}
+                    size={12}
+                    color={theme.iconMuted}
                   />
                 ) : null}
-              </View>
-            ))}
-          </View>
-        ) : null}
-        {working.length > 0 || activeRuns.length > 0 || workingSteps.length > 0 ? (
-          <View layout={{ gap: 6 }}>
-            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              </Pressable>
+              {awaiting.length === 1 || awaitingOpen
+                ? awaiting.map(({ task, parent, finished }) => (
+                    <View
+                      key={task.id}
+                      layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+                    >
+                      <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                        {nameOf(task.ownerAgentId)}
+                      </Text>
+                      <Text
+                        fontSize={12}
+                        color={theme.secondary}
+                        numberOfLines={1}
+                        layout={{ flex: 1 }}
+                      >
+                        {channelTaskInstructionPreview(
+                          task.instruction,
+                          task.ownerAgentId,
+                          nameOf(task.ownerAgentId),
+                        ).slice(0, 160)}
+                      </Text>
+                      <Text fontSize={12} color={theme.secondary}>
+                        {task.state == "queued"
+                          ? m(msg("Asked"))
+                          : task.state == "completed"
+                            ? parent.ownerAgentId
+                              ? `${m(msg("Replied"))} · ${m(msg`${{ name: nameOf(parent.ownerAgentId) }} reads it next`)}`
+                              : m(msg("Replied"))
+                            : finished
+                              ? m(msg("Failed"))
+                              : m(msg("Working"))}
+                      </Text>
+                      {!finished ? (
+                        <Button
+                          compact
+                          tone="text"
+                          label={m(msg("Stop"))}
+                          disabled={stopping}
+                          onPress={() => void stop([task.id])}
+                        />
+                      ) : null}
+                    </View>
+                  ))
+                : null}
+            </View>
+          ) : null}
+          {working.length > 0 || workingSteps.length > 0 ? (
+            <View layout={{ gap: 6 }}>
               {workingSteps.length > 0 ? (
-                <Pressable
-                  onPress={() => setStepsOpen((current) => !current)}
-                  layout={{ flex: 1, gap: 2 }}
-                >
+                <Pressable onPress={() => setStepsOpen((current) => !current)} layout={{ gap: 2 }}>
                   <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <View
                       layout={{ width: 6, height: 6 }}
@@ -703,7 +747,7 @@ function ChannelView(props: {
                   ) : null}
                 </Pressable>
               ) : (
-                <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <View
                     layout={{ width: 6, height: 6 }}
                     style={{ background: "#22c55e", cornerRadius: 3 }}
@@ -730,175 +774,194 @@ function ChannelView(props: {
                   </Text>
                 </View>
               )}
-              {activeRuns.length == 0 ? null : (
-                <Button
-                  compact
-                  tone="secondary"
-                  icon="stop.fill"
-                  label={m(msg("Stop"))}
-                  disabled={stopping}
-                  onPress={() => void stop(activeRuns)}
-                />
-              )}
-            </View>
-            {showSteps ? (
-              <View layout={cardLayout} style={card}>
-                <ScrollView layout={{ flex: undefined, maxHeight: 180 }}>
-                  <ScrollViewContent layout={{ gap: 6 }}>
-                    {workingSteps.map((step) => {
-                      const isLatestRunning = step.id === latestRunningStepId;
-                      const failed = step.status === "failed";
-                      return (
-                        <View key={step.id} layout={{ gap: 2 }}>
-                          <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                            <View
-                              layout={{
-                                width: 14,
-                                height: 14,
-                                alignItems: "center",
-                                justifyContent: "center",
-                              }}
-                            >
-                              {step.status === "running" ? (
-                                <View
-                                  layout={{ width: 6, height: 6 }}
-                                  style={{ background: "#22c55e", cornerRadius: 3 }}
-                                />
-                              ) : step.status === "completed" ? (
-                                <Icon name="checkmark" size={11} color={theme.iconMuted} />
-                              ) : (
-                                <View
-                                  layout={{ width: 6, height: 6 }}
-                                  style={{ background: theme.danger, cornerRadius: 3 }}
-                                />
-                              )}
+              {showSteps ? (
+                <View layout={cardLayout} style={card}>
+                  <ScrollView layout={{ flex: undefined, maxHeight: 180 }}>
+                    <ScrollViewContent layout={{ gap: 6 }}>
+                      {workingSteps.map((step) => {
+                        const isLatestRunning = step.id === latestRunningStepId;
+                        const failed = step.status === "failed";
+                        return (
+                          <View key={step.id} layout={{ gap: 2 }}>
+                            <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                              <View
+                                layout={{
+                                  width: 14,
+                                  height: 14,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                              >
+                                {step.status === "running" ? (
+                                  <View
+                                    layout={{ width: 6, height: 6 }}
+                                    style={{ background: "#22c55e", cornerRadius: 3 }}
+                                  />
+                                ) : step.status === "completed" ? (
+                                  <Icon name="checkmark" size={11} color={theme.iconMuted} />
+                                ) : (
+                                  <View
+                                    layout={{ width: 6, height: 6 }}
+                                    style={{ background: theme.danger, cornerRadius: 3 }}
+                                  />
+                                )}
+                              </View>
+                              <Icon
+                                name={workStepIcon(step.kind)}
+                                size={12}
+                                color={
+                                  failed
+                                    ? theme.danger
+                                    : isLatestRunning
+                                      ? theme.foreground
+                                      : theme.iconMuted
+                                }
+                              />
+                              {multiWorker ? (
+                                <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                                  {nameOf(step.agentId)}
+                                </Text>
+                              ) : null}
+                              <Text
+                                fontSize={12}
+                                fontWeight={isLatestRunning ? "medium" : undefined}
+                                color={
+                                  failed
+                                    ? theme.danger
+                                    : isLatestRunning
+                                      ? theme.foreground
+                                      : theme.secondary
+                                }
+                                numberOfLines={1}
+                                layout={{ flex: 1 }}
+                              >
+                                {step.label}
+                              </Text>
                             </View>
-                            <Icon
-                              name={workStepIcon(step.kind)}
-                              size={12}
-                              color={
-                                failed
-                                  ? theme.danger
-                                  : isLatestRunning
-                                    ? theme.foreground
-                                    : theme.iconMuted
-                              }
-                            />
-                            {multiWorker ? (
-                              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-                                {nameOf(step.agentId)}
+                            {step.error ? (
+                              <Text
+                                fontSize={12}
+                                color={theme.danger}
+                                numberOfLines={4}
+                                layout={{ paddingLeft: 20 }}
+                              >
+                                {step.error}
                               </Text>
                             ) : null}
-                            <Text
-                              fontSize={12}
-                              fontWeight={isLatestRunning ? "medium" : undefined}
-                              color={
-                                failed
-                                  ? theme.danger
-                                  : isLatestRunning
-                                    ? theme.foreground
-                                    : theme.secondary
-                              }
-                              numberOfLines={1}
-                              layout={{ flex: 1 }}
-                            >
-                              {step.label}
-                            </Text>
                           </View>
-                          {step.error ? (
-                            <Text
-                              fontSize={12}
-                              color={theme.danger}
-                              numberOfLines={4}
-                              layout={{ paddingLeft: 20 }}
-                            >
-                              {step.error}
-                            </Text>
-                          ) : null}
-                        </View>
-                      );
-                    })}
-                  </ScrollViewContent>
-                </ScrollView>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-        {[...notes].map((note) => (
-          <Text key={note} fontSize={12} color={theme.secondary} numberOfLines={0}>
-            {note}
-          </Text>
-        ))}
-        {stopped.map((task) => {
-          const owners = new Set(
-            page.tasks.flatMap((item) =>
-              item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
-            ),
-          );
-          const others = members.filter((member) => member.id !== task.ownerAgentId);
-          const ownerName = nameOf(task.ownerAgentId);
-          const instructionText = channelTaskInlineInstruction(
-            task.instruction,
-            task.ownerAgentId,
-            ownerName,
-          );
-          return (
-            <View key={task.id} layout={cardLayout} style={card}>
-              <Text fontSize={12} color={theme.foreground} numberOfLines={2}>
-                {instructionText ? `${ownerName} ${instructionText}` : ownerName}
-              </Text>
-              {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
-                <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-                  {owners.size > 1
-                    ? m(
-                        msg`${{ names: listOf([...owners].map(nameOf)) }} handed this task to each other too many times. It stopped so it does not loop.`,
-                      )
-                    : m(
-                        msg(
-                          "Members handed this task to each other too many times. It stopped so it does not loop.",
-                        ),
-                      )}
-                </Text>
-              ) : task.error ? (
-                <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
-                  {task.error}
-                </Text>
+                        );
+                      })}
+                    </ScrollViewContent>
+                  </ScrollView>
+                </View>
               ) : null}
-              <View
-                layout={{
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  justifyContent: "flex-end",
-                  gap: 6,
-                }}
-              >
-                {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
-                  <Button
-                    compact
-                    tone="primary"
-                    label={m(msg("Continue"))}
-                    onPress={() => void onTask(task.id, "resume")}
-                  />
-                ) : null}
-                {others.length > 0 ? (
-                  <Button
-                    compact
-                    tone="secondary"
-                    label={m(msg("Reassign"))}
-                    onPress={() => void reassign(task.id, others, false)}
-                  />
-                ) : null}
-                <Button
-                  compact
-                  tone="text"
-                  label={m(msg("Cancel task"))}
-                  onPress={() => void onTask(task.id, "cancel")}
-                />
-              </View>
             </View>
-          );
-        })}
-      </View>
+          ) : null}
+          {[...notes].map((note) => (
+            <Text key={note} fontSize={12} color={theme.secondary} numberOfLines={0}>
+              {note}
+            </Text>
+          ))}
+          {stopped.length > 1 ? (
+            <Pressable
+              onPress={() => setStoppedOpen((open) => !open)}
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                paddingLeft: 12,
+                paddingRight: 12,
+                paddingTop: 8,
+                paddingBottom: 8,
+              }}
+              style={card}
+            >
+              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                {m(msg`${{ count: stopped.length }} stopped tasks need attention`)}
+              </Text>
+              <Icon
+                name={stoppedOpen ? "chevron.up" : "chevron.down"}
+                size={12}
+                color={theme.iconMuted}
+              />
+            </Pressable>
+          ) : null}
+          {stopped.length === 1 || stoppedOpen
+            ? stopped.map((task) => {
+                const owners = new Set(
+                  page.tasks.flatMap((item) =>
+                    item.rootTaskId == task.rootTaskId && item.ownerAgentId
+                      ? [item.ownerAgentId]
+                      : [],
+                  ),
+                );
+                const others = members.filter((member) => member.id !== task.ownerAgentId);
+                const ownerName = nameOf(task.ownerAgentId);
+                const instructionText = channelTaskInlineInstruction(
+                  task.instruction,
+                  task.ownerAgentId,
+                  ownerName,
+                );
+                return (
+                  <View key={task.id} layout={cardLayout} style={card}>
+                    <Text fontSize={12} color={theme.foreground} numberOfLines={2}>
+                      {instructionText ? `${ownerName} ${instructionText}` : ownerName}
+                    </Text>
+                    {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
+                      <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                        {owners.size > 1
+                          ? m(
+                              msg`${{ names: listOf([...owners].map(nameOf)) }} handed this task to each other too many times. It stopped so it does not loop.`,
+                            )
+                          : m(
+                              msg(
+                                "Members handed this task to each other too many times. It stopped so it does not loop.",
+                              ),
+                            )}
+                      </Text>
+                    ) : task.error ? (
+                      <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
+                        {task.error}
+                      </Text>
+                    ) : null}
+                    <View
+                      layout={{
+                        flexDirection: "row",
+                        flexWrap: "wrap",
+                        justifyContent: "flex-end",
+                        gap: 6,
+                      }}
+                    >
+                      {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
+                        <Button
+                          compact
+                          tone="primary"
+                          label={m(msg("Continue"))}
+                          onPress={() => void onTask(task.id, "resume")}
+                        />
+                      ) : null}
+                      {others.length > 0 ? (
+                        <Button
+                          compact
+                          tone="secondary"
+                          label={m(msg("Reassign"))}
+                          onPress={() => void reassign(task.id, others, false)}
+                        />
+                      ) : null}
+                      <Button
+                        compact
+                        tone="text"
+                        label={m(msg("Cancel task"))}
+                        onPress={() => void onTask(task.id, "cancel")}
+                      />
+                    </View>
+                  </View>
+                );
+              })
+            : null}
+        </View>
+      ) : null}
 
       {!channel.archived ? (
         <OpenBotChannelRequests
@@ -919,6 +982,9 @@ function ChannelView(props: {
           bots={bots}
           replyTo={replyTo}
           pendingCitation={pendingCitation}
+          canStop={working.length > 0 || activeRuns.length > 0}
+          stopping={stopping}
+          onStop={() => void stop(activeRuns)}
           onCancelReply={() => setReplyTo(null)}
           onJumpToMessage={jumpToMessage}
           autoMentionRef={autoMentionRef}
@@ -961,6 +1027,37 @@ function ArchivedBar(props: { readonly onRestore: (() => void) | undefined }) {
   );
 }
 
+interface MentionQueryMatch {
+  readonly start: number;
+  readonly end: number;
+  readonly query: string;
+}
+
+function findActiveMentionQuery(
+  draft: OpenBotMentionDraft,
+  cursor: number,
+): MentionQueryMatch | null {
+  const end = Math.max(0, Math.min(cursor, draft.text.length));
+  let start = end - 1;
+  while (start >= 0 && !/\s/u.test(draft.text[start]!) && draft.text[start] !== "@") {
+    start -= 1;
+  }
+  if (start < 0 || draft.text[start] !== "@") return null;
+  if (start > 0 && !/\s/u.test(draft.text[start - 1]!)) return null;
+  if (
+    draft.mentions.some(
+      (mention) =>
+        mention.start === start &&
+        end <= mention.start + 1 + mention.name.length &&
+        draft.text.slice(mention.start, mention.start + 1 + mention.name.length) ===
+          `@${mention.name}`,
+    )
+  ) {
+    return null;
+  }
+  return { start, end, query: draft.text.slice(start + 1, end) };
+}
+
 function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: OpenBotChannel;
@@ -968,6 +1065,9 @@ function ChannelComposer(props: {
   readonly replyTo: OpenBotChannelMessage | null;
   readonly pendingCitation: { readonly snippet: string; readonly nonce: number } | null;
   readonly afterSequence: number;
+  readonly canStop?: boolean;
+  readonly stopping?: boolean;
+  readonly onStop?: () => void;
   readonly onCancelReply: () => void;
   readonly onJumpToMessage?: (messageId: string) => void;
   readonly autoMentionRef: { current: ((agentId: string, name: string) => void) | null };
@@ -979,7 +1079,11 @@ function ChannelComposer(props: {
   const { environmentId, channel } = props;
   const draftKey = `openbot-channel:${environmentId}:${channel.id}`;
   const [body, setBody] = useState(emptyOpenBotMentionDraft);
+  const bodyRef = useRef<OpenBotMentionDraft>(emptyOpenBotMentionDraft);
+  const [cursorEnd, setCursorEnd] = useState(0);
+  const [manualMentionOpen, setManualMentionOpen] = useState(false);
   const [dictated, setDictated] = useState(false);
+  const inputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const replySource = () => ({
     channel: serverEnvironment.openbotChannelLive({
       environmentId,
@@ -992,7 +1096,6 @@ function ChannelComposer(props: {
     `${environmentId}:openbot-channel:${channel.id}:`,
     async (text) => ((await props.onSend(text, [])) ? replySource() : null),
   );
-  const [inputResetKey, setInputResetKey] = useState(0);
   const [sending, setSending] = useState(false);
   const attachments = useDraftAttachments(draftKey);
   const uploadStatuses = useAttachmentUploadStatuses();
@@ -1001,9 +1104,15 @@ function ChannelComposer(props: {
     (config) => config !== null,
   );
   const botById = new Map(props.bots.map((bot) => [bot.id, bot]));
+  const applyDraft = (next: OpenBotMentionDraft, nextCursor?: number) => {
+    bodyRef.current = next;
+    setBody(next);
+    if (next.text.length === 0) setDictated(false);
+    inputRef.current?.setText(next.text);
+    setCursorEnd(nextCursor ?? next.text.length);
+  };
   const replace = (text: string) => {
-    setBody((current) => editOpenBotMentionDraft(current, text));
-    setInputResetKey((key) => key + 1);
+    applyDraft(editOpenBotMentionDraft(bodyRef.current, text));
   };
   const dictation = useDictation({
     disabled: sending,
@@ -1011,8 +1120,8 @@ function ChannelComposer(props: {
     label: channel.name,
     readDraft: () => ({
       ownerKey: draftKey,
-      text: body.text,
-      selection: { start: body.text.length, end: body.text.length },
+      text: bodyRef.current.text,
+      selection: { start: bodyRef.current.text.length, end: bodyRef.current.text.length },
     }),
     commitDraft: (text) => {
       replace(text);
@@ -1030,39 +1139,77 @@ function ChannelComposer(props: {
     !sending &&
     !capturing &&
     !transcribing;
+  const showsStop = Boolean(
+    props.canStop && props.onStop && text.length === 0 && attachments.length === 0 && !sending,
+  );
 
+  const { autoMentionRef, pendingCitation } = props;
+  const insertAutoMention = useEffectEvent((agentId: string, name: string) => {
+    const current = bodyRef.current;
+    if (current.mentions.some((entry) => entry.id === agentId)) return;
+    const next = appendOpenBotMention(current, { id: agentId, name });
+    if (next !== current) applyDraft(next);
+  });
   useEffect(() => {
-    const ref = props.autoMentionRef;
-    ref.current = (agentId: string, name: string) => {
-      setBody((current) => {
-        if (current.mentions.some((entry) => entry.id === agentId)) return current;
-        const next = appendOpenBotMention(current, { id: agentId, name });
-        if (next !== current) setInputResetKey((key) => key + 1);
-        return next;
-      });
-    };
+    autoMentionRef.current = insertAutoMention;
     return () => {
-      ref.current = null;
+      autoMentionRef.current = null;
     };
-  }, [props.autoMentionRef]);
+  }, [autoMentionRef]);
 
   const lastCitationNonceRef = useRef<number>(0);
-  useEffect(() => {
-    const citation = props.pendingCitation;
-    if (!citation || citation.nonce === lastCitationNonceRef.current) return;
-    lastCitationNonceRef.current = citation.nonce;
-    setBody((current) => {
+  const insertPendingCitation = useEffectEvent(
+    (citation: { readonly snippet: string; readonly nonce: number } | null) => {
+      if (!citation || citation.nonce === lastCitationNonceRef.current) return;
+      lastCitationNonceRef.current = citation.nonce;
+      const current = bodyRef.current;
       const prefix = current.text.length === 0 || /\s$/.test(current.text) ? "" : " ";
-      return editOpenBotMentionDraft(current, `${current.text}${prefix}${citation.snippet} `);
-    });
-    setInputResetKey((key) => key + 1);
-  }, [props.pendingCitation]);
+      const next = editOpenBotMentionDraft(current, `${current.text}${prefix}${citation.snippet} `);
+      applyDraft(next);
+    },
+  );
+  useEffect(() => {
+    insertPendingCitation(pendingCitation);
+  }, [pendingCitation]);
 
-  const appendMention = (agentId: string | null, label: string) => {
-    const next = appendOpenBotMention(body, agentId == null ? null : { id: agentId, name: label });
-    if (next === body) return;
-    setBody(next);
-    setInputResetKey((key) => key + 1);
+  const activeMention = channel.members.length > 0 ? findActiveMentionQuery(body, cursorEnd) : null;
+  const showMentionPopover =
+    channel.members.length > 0 && (activeMention !== null || manualMentionOpen);
+  const mentionFilter = activeMention ? activeMention.query.trim().toLowerCase() : "";
+  const mentionMembers = channel.members
+    .map((member) => {
+      const bot = botById.get(member.agentId);
+      const name = bot?.name ?? member.agentId;
+      return { id: member.agentId, name, title: bot?.title ?? "" };
+    })
+    .filter(
+      (member) =>
+        mentionFilter.length === 0 ||
+        member.name.toLowerCase().includes(mentionFilter) ||
+        member.title.toLowerCase().includes(mentionFilter),
+    );
+  const showEveryoneOption =
+    channel.members.length > 1 &&
+    (mentionFilter.length === 0 || "everyone".includes(mentionFilter));
+  const hasMentionMatches = showEveryoneOption || mentionMembers.length > 0;
+
+  const pickMention = (agentId: string | null, label: string) => {
+    const target = agentId == null ? null : { id: agentId, name: label };
+    if (activeMention) {
+      const next = insertOpenBotMention(
+        bodyRef.current,
+        target,
+        activeMention.start,
+        activeMention.end,
+      );
+      const inserted = target ? `@${target.name} ` : "@everyone ";
+      applyDraft(next, activeMention.start + inserted.length);
+      setManualMentionOpen(false);
+      return;
+    }
+    const next = appendOpenBotMention(bodyRef.current, target);
+    if (next !== bodyRef.current) applyDraft(next);
+    setManualMentionOpen(false);
   };
 
   const send = async () => {
@@ -1085,8 +1232,8 @@ function ChannelComposer(props: {
     conversation.call.dictated(dictated ? replySource() : null, conversation.scope);
     setDictated(false);
     discardAttachmentFiles(sendingAttachments);
-    setBody(emptyOpenBotMentionDraft);
-    setInputResetKey((key) => key + 1);
+    applyDraft(emptyOpenBotMentionDraft, 0);
+    setManualMentionOpen(false);
   };
 
   if (conversation.open) return <VoiceConversationBar {...conversation} />;
@@ -1127,39 +1274,91 @@ function ChannelComposer(props: {
           </Pressable>
         </View>
       ) : null}
-      {channel.members.length > 0 ? (
-        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {channel.members.length > 1 ? (
-            <Pressable onPress={() => appendMention(null, "everyone")}>
-              <View
-                layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
-                style={{ background: theme.subtle, cornerRadius: 12 }}
-              >
-                <Text fontSize={12} color={theme.secondary}>
-                  @everyone
-                </Text>
-              </View>
-            </Pressable>
-          ) : null}
-          {channel.members.map((member) => {
-            const name = botById.get(member.agentId)?.name ?? member.agentId;
-            const selected = body.mentions.some(({ id }) => id == member.agentId);
-            return (
-              <Pressable key={member.agentId} onPress={() => appendMention(member.agentId, name)}>
-                <View
-                  layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
-                  style={{
-                    background: selected ? theme.primary : theme.subtle,
-                    cornerRadius: 12,
+      {showMentionPopover && hasMentionMatches ? (
+        <View
+          layout={{ overflow: "hidden", maxHeight: 192 }}
+          style={{ background: theme.screen, cornerRadius: 12 }}
+        >
+          <ScrollView layout={{ flex: undefined, maxHeight: 192 }}>
+            <ScrollViewContent>
+              {showEveryoneOption ? (
+                <Pressable
+                  onPress={() => pickMention(null, "everyone")}
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    paddingLeft: 12,
+                    paddingRight: 12,
+                    paddingTop: 8,
+                    paddingBottom: 8,
                   }}
                 >
-                  <Text fontSize={12} color={selected ? theme.primaryForeground : theme.secondary}>
-                    {`@${name}`}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          })}
+                  <View
+                    layout={{
+                      width: 24,
+                      height: 24,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                    style={{ background: theme.subtle, cornerRadius: 12 }}
+                  >
+                    <Icon name="person.2" size={13} color={theme.iconMuted} />
+                  </View>
+                  <View layout={{ flex: 1 }}>
+                    <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+                      @everyone
+                    </Text>
+                    <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                      {m(msg("Notify all channel members"))}
+                    </Text>
+                  </View>
+                </Pressable>
+              ) : null}
+              {mentionMembers.map((member) => {
+                const selected = body.mentions.some(({ id }) => id === member.id);
+                return (
+                  <Pressable
+                    key={member.id}
+                    onPress={() => pickMention(member.id, member.name)}
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                      paddingLeft: 12,
+                      paddingRight: 12,
+                      paddingTop: 8,
+                      paddingBottom: 8,
+                    }}
+                  >
+                    <MemberAvatar
+                      environmentId={environmentId}
+                      bots={props.bots}
+                      id={member.id}
+                      name={member.name}
+                      size={24}
+                    />
+                    <View layout={{ flex: 1 }}>
+                      <Text
+                        fontSize={14}
+                        fontWeight="medium"
+                        color={theme.foreground}
+                        numberOfLines={1}
+                      >
+                        {`@${member.name}`}
+                      </Text>
+                      {member.title ? (
+                        <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                          {member.title}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {selected ? <Icon name="checkmark" size={14} color={theme.primary} /> : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollViewContent>
+          </ScrollView>
         </View>
       ) : null}
       <AttachmentStrip
@@ -1177,7 +1376,7 @@ function ChannelComposer(props: {
           {dictation.state.error ?? block ?? ""}
         </Text>
       ) : null}
-      <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         {capturing || transcribing ? (
           <>
             <Text fontSize={15} color={theme.secondary} layout={{ flex: 1 }}>
@@ -1203,6 +1402,29 @@ function ChannelComposer(props: {
                 void pickDraftAttachments({ key: draftKey, environmentId, source })
               }
             />
+            {channel.members.length > 0 ? (
+              <Pressable
+                disabled={sending}
+                onPress={() => setManualMentionOpen((open) => !open)}
+                layout={{
+                  width: 32,
+                  height: 32,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+                style={
+                  showMentionPopover ? { background: theme.subtle, cornerRadius: 16 } : undefined
+                }
+              >
+                <Text
+                  fontSize={17}
+                  fontWeight="semibold"
+                  color={showMentionPopover ? theme.primaryText : theme.secondary}
+                >
+                  @
+                </Text>
+              </Pressable>
+            ) : null}
             <View
               layout={{
                 flex: 1,
@@ -1214,13 +1436,19 @@ function ChannelComposer(props: {
               style={{ background: theme.screen, cornerRadius: 14 }}
             >
               <TextInput
-                key={inputResetKey}
-                defaultValue={body.text}
+                ref={inputRef}
+                defaultValue=""
                 placeholder={m(msg`Message ${{ channel: channel.name }}`)}
                 multiline
                 onTextChanged={(change) => {
                   if (!change.text) setDictated(false);
-                  setBody((current) => editOpenBotMentionDraft(current, change.text));
+                  const next = editOpenBotMentionDraft(bodyRef.current, change.text);
+                  bodyRef.current = next;
+                  setBody(next);
+                  setCursorEnd(change.selectedTextRange?.end ?? change.text.length);
+                }}
+                onSelectionChanged={(change) => {
+                  setCursorEnd(change.selectedTextRange?.end ?? change.text.length);
                 }}
                 layout={{ minHeight: 32 }}
               />
@@ -1229,7 +1457,8 @@ function ChannelComposer(props: {
             dictation.isAvailable &&
             !text &&
             !attachments.length &&
-            !sending ? (
+            !sending &&
+            !showsStop ? (
               <Pressable onPress={conversation.call.start} layout={{ padding: 8 }}>
                 <Icon name="headphones" size={18} color={theme.primaryText} />
               </Pressable>
@@ -1245,13 +1474,24 @@ function ChannelComposer(props: {
                 <Icon name="mic" size={18} color={theme.primaryText} />
               </Pressable>
             ) : null}
-            <Button
-              compact
-              tone="primary"
-              label={m(msg("Send"))}
-              disabled={!canSend}
-              onPress={() => void send()}
-            />
+            {showsStop ? (
+              <Button
+                compact
+                tone="contrast"
+                icon="stop.fill"
+                label={m(msg("Stop"))}
+                disabled={props.stopping}
+                onPress={() => props.onStop?.()}
+              />
+            ) : (
+              <Button
+                compact
+                tone="primary"
+                label={m(msg("Send"))}
+                disabled={!canSend}
+                onPress={() => void send()}
+              />
+            )}
           </>
         )}
       </View>

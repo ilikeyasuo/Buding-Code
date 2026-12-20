@@ -1,26 +1,11 @@
-import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
-import { BotAgentTasks } from "./BotAgentTasks.tsx";
-import { BotConversationSearch } from "./BotConversationSearch.tsx";
-import { BotRemoteDesktop } from "./BotRemoteDesktop.tsx";
-import { BotImport } from "./BotImport.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
-import { BotVault } from "./BotVault.tsx";
-import { BotCrm } from "./BotCrm.tsx";
-import { BotIntegrations } from "./BotIntegrations.tsx";
-import { BotEmail } from "./BotEmail.tsx";
-import { BotTransfer } from "./BotTransfer.tsx";
-import { BotComputerUse } from "./BotComputerUse.tsx";
-import { BotExtensions } from "./BotExtensions.tsx";
-import { BotLibrary } from "./BotLibrary.tsx";
-import { BotAdminPolicies } from "./BotAdminPolicies.tsx";
-import { BotBrowserProfiles } from "./BotBrowserProfiles.tsx";
 import {
   openBotDirectThreads,
   openBotReadState,
 } from "@t3tools/client-runtime/state/thread-status";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
-import { ThreadId, type OpenBotUnreadChange } from "@t3tools/contracts";
+import { type OpenBotUnreadChange } from "@t3tools/contracts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { prompt } from "../../ui/uikit.ts";
 import {
@@ -54,21 +39,72 @@ import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navi
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { Note, SettingsPage } from "../settings/controls.tsx";
 import { settingsTargetsAtom, type SettingsTarget } from "../settings/EnvironmentPicker.tsx";
-import { BotSchedule } from "./BotSchedule.tsx";
-import { BotDashboard } from "./BotDashboard.tsx";
-import { BotWorkflows } from "./BotWorkflows.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
+import {
+  OPENBOT_HUB_SECTION_GROUPS,
+  type OpenBotHubSection,
+  type OpenBotHubSectionItem,
+} from "./OpenBotSectionScreen.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+
+const PINNED_COLUMNS = 4;
+
+const WORKSPACE_TOOL_SECTION_IDS: readonly OpenBotHubSection[] = [
+  "search",
+  "tasks",
+  "dashboard",
+  "workflows",
+  "schedule",
+  "library",
+  "marketplace",
+  "remoteDesktop",
+  "email",
+  "crm",
+];
+
+const SERVER_SETTING_SECTION_IDS: readonly OpenBotHubSection[] = [
+  "policies",
+  "integrations",
+  "vault",
+  "browserProfiles",
+  "computerUse",
+  "extensions",
+  "transfer",
+];
+
+const SECTION_ITEM_BY_ID = new Map<OpenBotHubSection, OpenBotHubSectionItem>(
+  OPENBOT_HUB_SECTION_GROUPS.flatMap((group) => group.items.map((item) => [item.id, item])),
+);
+
+const HUB_SECTION_GROUPS = [
+  {
+    id: "workspace-tools",
+    title: msg("Workspace tools"),
+    items: WORKSPACE_TOOL_SECTION_IDS.flatMap((id) => {
+      const item = SECTION_ITEM_BY_ID.get(id);
+      return item ? [item] : [];
+    }),
+  },
+  {
+    id: "server-settings",
+    title: msg("Server settings"),
+    items: SERVER_SETTING_SECTION_IDS.flatMap((id) => {
+      const item = SECTION_ITEM_BY_ID.get(id);
+      return item ? [item] : [];
+    }),
+  },
+] as const;
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
 
@@ -174,10 +210,6 @@ function EnvironmentOpenBotSection({
   );
   const bots = botList?.bots ?? [];
   const [showHidden, setShowHidden] = useState(false);
-  const [focusedTask, setFocusedTask] = useState<{
-    readonly id: string;
-    readonly nonce: number;
-  } | null>(null);
   const hiddenBots = bots.filter((bot) => bot.hiddenAt != null).sort(compareHiddenBots);
   const visibleBots = bots.filter((bot) => bot.hiddenAt == null);
   const removedBots = botList?.removed ?? [];
@@ -240,12 +272,39 @@ function EnvironmentOpenBotSection({
   const groups = openBotFolderRows(layout, pins, visibleBots, activeChannels);
   const globalPins = openBotPinOrder(pins?.items ?? []);
   const folderPins = openBotPinOrder(pins?.folderItems ?? []);
-  const mainBotIds = groups.bots
-    .filter((bot) => !globalPins.has("agent", bot.id))
-    .map((bot) => bot.id);
-  const mainChannelIds = groups.channels
-    .filter((channel) => !globalPins.has("channel", channel.id))
-    .map((channel) => channel.id);
+  const unpinnedBots = groups.bots.filter((bot) => !globalPins.has("agent", bot.id));
+  const unpinnedChannels = groups.channels.filter(
+    (channel) => !globalPins.has("channel", channel.id),
+  );
+  const mainBotIds = unpinnedBots.map((bot) => bot.id);
+  const mainChannelIds = unpinnedChannels.map((channel) => channel.id);
+  const botById = new Map(visibleBots.map((bot) => [bot.id, bot]));
+  const channelById = new Map(activeChannels.map((channel) => [channel.id, channel]));
+  const pinnedEntries: Array<
+    | { readonly kind: "agent"; readonly bot: OpenBotBot }
+    | { readonly kind: "channel"; readonly channel: OpenBotChannelSummary }
+  > = [];
+  for (const item of pins?.items ?? []) {
+    if (item.kind === "agent") {
+      const bot = botById.get(item.id);
+      if (bot) pinnedEntries.push({ kind: "agent", bot });
+    } else {
+      const channel = channelById.get(item.id);
+      if (channel) pinnedEntries.push({ kind: "channel", channel });
+    }
+  }
+  const pinnedRows: Array<typeof pinnedEntries> = [];
+  for (let index = 0; index < pinnedEntries.length; index += PINNED_COLUMNS) {
+    pinnedRows.push(pinnedEntries.slice(index, index + PINNED_COLUMNS));
+  }
+  const openBot = (bot: OpenBotBot) => {
+    const latestDm = reads.get(bot.id)?.latest;
+    if (latestDm) {
+      openAppLink({ kind: "thread", environmentId, threadId: latestDm.id });
+      return;
+    }
+    navigation.push("OpenBotBot", { environmentId, botId: bot.id });
+  };
   const chatMenu = (
     kind: OpenBotSidebarPin["kind"],
     id: string,
@@ -254,6 +313,17 @@ function EnvironmentOpenBotSection({
   ) => {
     const sectionId = layout?.agentAssignments[id];
     const actions: Action[] = [];
+    if (kind === "agent") {
+      actions.push({
+        title: m(msg("Bot settings")),
+        run: () => navigation.push("OpenBotBot", { environmentId, botId: id }),
+      });
+    } else {
+      actions.push({
+        title: m(msg("Channel settings")),
+        run: () => navigation.push("OpenBotChannelSettings", { environmentId, channelId: id }),
+      });
+    }
     const read = kind == "agent" ? reads.get(id) : undefined;
     if (canMark && read?.latest) {
       const threadId = read.latest.id;
@@ -498,48 +568,53 @@ function EnvironmentOpenBotSection({
       {chatMenu("channel", channel.id, channel.name, siblings)}
     </View>
   );
-  const botRow = (bot: OpenBotBot, siblings?: readonly string[]) => (
-    <View key={bot.id} layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}>
-      <Pressable
-        layout={{ flex: 1 }}
-        onPress={() => navigation.push("OpenBotBot", { environmentId, botId: bot.id })}
-      >
-        <View
-          layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            paddingLeft: 18,
-            paddingRight: 18,
-            paddingTop: 12,
-            paddingBottom: 12,
-          }}
-        >
-          <MemberAvatar
-            environmentId={environmentId}
-            bots={bots}
-            id={bot.id}
-            name={bot.name}
-            size={36}
-          />
-          <View layout={{ flex: 1, gap: 2 }}>
-            <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-              {reads.get(bot.id)?.unread ? "● " : ""}
-              {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}
-            </Text>
-            <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-              {`${bot.modelSelection?.model ?? m(msg("Default model"))} · ${bot.runtimeMode}`}
-            </Text>
+  const botRow = (bot: OpenBotBot, siblings?: readonly string[]) => {
+    const read = reads.get(bot.id);
+    const hasUnread = Boolean(read?.unread);
+    return (
+      <View key={bot.id} layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}>
+        <Pressable layout={{ flex: 1 }} onPress={() => openBot(bot)}>
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              paddingLeft: 18,
+              paddingRight: 18,
+              paddingTop: 12,
+              paddingBottom: 12,
+            }}
+          >
+            <MemberAvatar
+              environmentId={environmentId}
+              bots={bots}
+              id={bot.id}
+              name={bot.name}
+              size={36}
+            />
+            <View layout={{ flex: 1, gap: 2 }}>
+              <Text fontSize={16} fontWeight="medium" color={theme.foreground} numberOfLines={1}>
+                {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}
+              </Text>
+              <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+                {read?.latest?.title
+                  ? read.latest.title
+                  : `${bot.modelSelection?.model ?? m(msg("Default model"))} · ${bot.runtimeMode}`}
+              </Text>
+            </View>
+            {hasUnread ? (
+              <View
+                layout={{ width: 8, height: 8 }}
+                style={{ background: theme.primary, cornerRadius: 4 }}
+              />
+            ) : null}
           </View>
-          <Text fontSize={13} color={theme.primaryText}>
-            {m(msg("Edit"))}
-          </Text>
-        </View>
-      </Pressable>
-      {chatMenu("agent", bot.id, bot.name, siblings)}
-    </View>
-  );
+        </Pressable>
+        {chatMenu("agent", bot.id, bot.name, siblings)}
+      </View>
+    );
+  };
   return (
     <View layout={{ gap: 20 }}>
       {showHeader ? (
@@ -557,33 +632,174 @@ function EnvironmentOpenBotSection({
           incoming={{ preview, bots, autoOpen: !showHeader }}
         />
       ) : null}
-      <BotDashboard environmentId={environmentId} bots={bots} menu={menu} />
-      <BotWorkflows
-        environmentId={environmentId}
-        bots={bots}
-        channels={activeChannels}
-        menu={menu}
-      />
-      <BotSchedule
-        environmentId={environmentId}
-        bots={bots}
-        channels={channelList?.channels ?? []}
-        menu={menu}
-      />
-      <BotVault environmentId={environmentId} />
-      <BotCrm environmentId={environmentId} />
-      <BotIntegrations environmentId={environmentId} />
-      <BotEmail environmentId={environmentId} />
-      <BotTransfer environmentId={environmentId} />
-      <BotComputerUse environmentId={environmentId} />
-      <BotLibrary environmentId={environmentId} />
-      <BotAdminPolicies
-        environmentId={environmentId}
-        bots={bots}
-        channels={channelList?.channels ?? []}
-      />
-      <BotExtensions environmentId={environmentId} />
-      {groups.folders.length > 0 || (layout && canEdit) ? (
+      {pinnedRows.length > 0 ? (
+        <GroupedSection title={m(msg("Pinned"))}>
+          <View
+            layout={{
+              gap: 8,
+              paddingLeft: 10,
+              paddingRight: 10,
+              paddingTop: 12,
+              paddingBottom: 12,
+            }}
+          >
+            {pinnedRows.map((row) => {
+              const rowKey = row
+                .map((entry) =>
+                  entry.kind === "agent" ? `agent:${entry.bot.id}` : `channel:${entry.channel.id}`,
+                )
+                .join("|");
+              const padSlots = ["pad-1", "pad-2", "pad-3"].slice(0, PINNED_COLUMNS - row.length);
+              return (
+                <View key={rowKey} layout={{ flexDirection: "row", gap: 4 }}>
+                  {row.map((entry) => {
+                    if (entry.kind === "channel") {
+                      const { channel } = entry;
+                      const showCount = channel.unreadCount > 0;
+                      const showDot = !showCount && channel.manualUnreadToken !== undefined;
+                      return (
+                        <Pressable
+                          key={`channel:${channel.id}`}
+                          layout={{
+                            flex: 1,
+                            alignItems: "center",
+                            gap: 6,
+                            paddingTop: 4,
+                            paddingBottom: 4,
+                          }}
+                          onPress={() =>
+                            navigation.push("OpenBotChannel", {
+                              environmentId,
+                              channelId: channel.id,
+                            })
+                          }
+                        >
+                          <View
+                            layout={{
+                              width: 52,
+                              height: 52,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <ChannelAvatar
+                              environmentId={environmentId}
+                              channel={channel}
+                              bots={bots}
+                              size={48}
+                            />
+                            {showCount ? (
+                              <View
+                                layout={{
+                                  position: "absolute",
+                                  top: 0,
+                                  right: 0,
+                                  minWidth: 18,
+                                  height: 18,
+                                  paddingLeft: 5,
+                                  paddingRight: 5,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                                style={{ background: theme.primary, cornerRadius: 9 }}
+                              >
+                                <Text
+                                  fontSize={11}
+                                  fontWeight="semibold"
+                                  color={theme.primaryForeground}
+                                >
+                                  {channel.unreadCount > 99 ? "99+" : String(channel.unreadCount)}
+                                </Text>
+                              </View>
+                            ) : showDot ? (
+                              <View
+                                layout={{
+                                  position: "absolute",
+                                  top: 2,
+                                  right: 2,
+                                  width: 10,
+                                  height: 10,
+                                }}
+                                style={{ background: theme.primary, cornerRadius: 5 }}
+                              />
+                            ) : null}
+                          </View>
+                          <Text
+                            fontSize={12}
+                            fontWeight="medium"
+                            color={theme.foreground}
+                            textAlign="center"
+                            numberOfLines={1}
+                          >
+                            {channel.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    }
+                    const { bot } = entry;
+                    const hasUnread = Boolean(reads.get(bot.id)?.unread);
+                    return (
+                      <Pressable
+                        key={`agent:${bot.id}`}
+                        layout={{
+                          flex: 1,
+                          alignItems: "center",
+                          gap: 6,
+                          paddingTop: 4,
+                          paddingBottom: 4,
+                        }}
+                        onPress={() => openBot(bot)}
+                      >
+                        <View
+                          layout={{
+                            width: 52,
+                            height: 52,
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <MemberAvatar
+                            environmentId={environmentId}
+                            bots={bots}
+                            id={bot.id}
+                            name={bot.name}
+                            size={48}
+                          />
+                          {hasUnread ? (
+                            <View
+                              layout={{
+                                position: "absolute",
+                                top: 2,
+                                right: 2,
+                                width: 10,
+                                height: 10,
+                              }}
+                              style={{ background: theme.primary, cornerRadius: 5 }}
+                            />
+                          ) : null}
+                        </View>
+                        <Text
+                          fontSize={12}
+                          fontWeight="medium"
+                          color={theme.foreground}
+                          textAlign="center"
+                          numberOfLines={1}
+                        >
+                          {bot.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  {padSlots.map((padKey) => (
+                    <View key={`${rowKey}:${padKey}`} layout={{ flex: 1 }} />
+                  ))}
+                </View>
+              );
+            })}
+          </View>
+        </GroupedSection>
+      ) : null}
+      {groups.folders.length > 0 ? (
         <GroupedSection title={m(msg("Folders"))}>
           {groups.groups.map(({ folder, rows }) => {
             if (folder.ancestors.some((id) => collapsed.includes(id))) return null;
@@ -652,7 +868,7 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          groups.channels.map((item) => channelRow(item, mainChannelIds))
+          unpinnedChannels.map((item) => channelRow(item, mainChannelIds))
         )}
         {canOperateChannels ? (
           <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
@@ -746,7 +962,7 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          groups.bots.map((item) => botRow(item, mainBotIds))
+          unpinnedBots.map((item) => botRow(item, mainBotIds))
         )}
         {hiddenBots.length > 0 ? (
           <Pressable onPress={() => setShowHidden((expanded) => !expanded)}>
@@ -850,34 +1066,19 @@ function EnvironmentOpenBotSection({
           </View>
         ) : null}
       </GroupedSection>
-      <BotConversationSearch
-        environmentId={environmentId}
-        bots={bots}
-        openChannel={(channelId) => navigation.push("OpenBotChannel", { environmentId, channelId })}
-        openDm={(hit) =>
-          openAppLink({
-            kind: "thread",
-            environmentId,
-            threadId: ThreadId.make(hit.conversationId),
-          })
-        }
-        openTask={(taskId) => {
-          setFocusedTask((prev) => ({ id: taskId, nonce: (prev?.nonce ?? 0) + 1 }));
-        }}
-      />
-      <BotAgentTasks
-        environmentId={environmentId}
-        bots={bots}
-        focusTaskId={focusedTask?.id ?? null}
-        focusNonce={focusedTask?.nonce ?? 0}
-      />
-      <BotRemoteDesktop environmentId={environmentId} />
-      <BotBrowserProfiles environmentId={environmentId} bots={bots} />
-      <BotImport
-        key={environmentId}
-        environmentId={environmentId}
-        openBot={(botId) => navigation.push("OpenBotBot", { environmentId, botId })}
-      />
+      {HUB_SECTION_GROUPS.map((group) => (
+        <GroupedSection key={group.id} title={m(group.title)}>
+          {group.items.map((item) => (
+            <GroupedRow
+              key={item.id}
+              icon={item.icon}
+              title={m(item.label)}
+              chevron
+              onPress={() => navigation.push("OpenBotSection", { environmentId, section: item.id })}
+            />
+          ))}
+        </GroupedSection>
+      ))}
     </View>
   );
 }

@@ -133,6 +133,7 @@ import {
   SettingsScheduledTaskEditRouteScreen,
 } from "./features/settings/SettingsScheduledTasksRouteScreen";
 import { OpenBotHubRouteScreen } from "./features/openbot/OpenBotHubRouteScreen";
+import { OpenBotSectionRouteScreen } from "./features/openbot/OpenBotSectionRouteScreen";
 import { OpenBotChannelRouteScreen } from "./features/openbot/OpenBotChannelRouteScreen";
 import { OpenBotChannelSettingsRouteScreen } from "./features/openbot/OpenBotChannelSettingsRouteScreen";
 import { OpenBotBotRouteScreen } from "./features/openbot/OpenBotBotRouteScreen";
@@ -220,6 +221,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsScheduledTaskBranch: msg("Base branch"),
   SettingsScheduledTaskThread: msg("Destination"),
   SettingsOpenBot: msg("Bots & channels"),
+  SettingsOpenBotSection: msg("Workspace"),
   SettingsOpenBotChannel: msg("Channel"),
   SettingsOpenBotChannelSettings: msg("Channel settings"),
   SettingsOpenBotBot: msg("Bot"),
@@ -440,6 +442,10 @@ const SETTINGS_SCREENS = {
   SettingsOpenBot: createNativeStackScreen({
     screen: OpenBotHubRouteScreen,
     linking: "settings/bots",
+    options: settingsPage(),
+  }),
+  SettingsOpenBotSection: createNativeStackScreen({
+    screen: OpenBotSectionRouteScreen,
     options: settingsPage(),
   }),
   SettingsOpenBotChannel: createNativeStackScreen({

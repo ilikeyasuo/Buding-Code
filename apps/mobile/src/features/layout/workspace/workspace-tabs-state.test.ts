@@ -50,6 +50,31 @@ describe("workspace root navigation", () => {
       searchMode: "active",
     });
   });
+
+  it("retains search and scroll state for bots while ignoring usage and workflows", () => {
+    let state = initialWorkspaceTabsState("bots");
+    state = workspaceTabsReducer(state, { type: "scroll", tab: "bots", offset: 320 });
+    state = workspaceTabsReducer(state, { type: "search" });
+    state = workspaceTabsReducer(state, { type: "query", query: "ops" });
+    state = workspaceTabsReducer(state, { type: "expand" });
+    expect(state.tabs.bots).toMatchObject({
+      query: "ops",
+      scrollOffset: 320,
+      searchEntryOffset: 320,
+      searchMode: "expanded",
+    });
+    state = workspaceTabsReducer(state, { type: "cancel" });
+    expect(state.tabs.bots).toMatchObject({
+      query: "",
+      scrollOffset: 320,
+      searchMode: "resting",
+    });
+
+    const usageBefore = workspaceTabsReducer(state, { type: "select", tab: "usage" });
+    expect(workspaceTabsReducer(usageBefore, { type: "search" })).toBe(usageBefore);
+    const workflowsBefore = workspaceTabsReducer(state, { type: "select", tab: "workflows" });
+    expect(workspaceTabsReducer(workflowsBefore, { type: "search" })).toBe(workflowsBefore);
+  });
 });
 
 const mocks = vi.hoisted(() => ({

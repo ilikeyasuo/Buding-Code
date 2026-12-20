@@ -129,18 +129,11 @@ function formatTotpCode(code: string): string {
 }
 
 export function BotVault({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
   const m = useMessages();
   return (
     <SettingsSection title={m(msg("Vault"))}>
       <View className="gap-3 px-4 py-3">
-        <Button
-          size="compact"
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? <VaultContent environmentId={environmentId} /> : null}
+        <VaultContent environmentId={environmentId} />
       </View>
     </SettingsSection>
   );

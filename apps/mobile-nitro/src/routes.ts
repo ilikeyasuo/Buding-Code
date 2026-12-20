@@ -351,6 +351,12 @@ export type SettingsRoutes = {
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
   OpenBot: { readonly openbot: string } | undefined;
+  OpenBotSection: {
+    readonly environmentId: EnvironmentId;
+    readonly section: import("./features/openbot/OpenBotSectionScreen.tsx").OpenBotHubSection;
+    readonly focusTaskId?: string;
+    readonly openbot?: string;
+  };
   OpenBotChannel: { readonly environmentId: EnvironmentId; readonly channelId: string };
   OpenBotChannelSettings: {
     readonly environmentId: EnvironmentId;

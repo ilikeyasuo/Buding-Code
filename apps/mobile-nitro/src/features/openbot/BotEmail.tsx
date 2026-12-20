@@ -30,18 +30,11 @@ function formatBytes(bytes: number): string {
 }
 
 export function BotEmail({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
   const m = useMessages();
   return (
     <GroupedSection title={m(msg("Email Center"))}>
       <View layout={{ gap: 10, padding: 16 }}>
-        <Button
-          compact
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? <EmailContent environmentId={environmentId} /> : null}
+        <EmailContent environmentId={environmentId} />
       </View>
     </GroupedSection>
   );

@@ -14,16 +14,18 @@ import {
   appendOpenBotMention,
   editOpenBotMentionDraft,
   emptyOpenBotMentionDraft,
+  insertOpenBotMention,
   serializeOpenBotMentionDraft,
   type OpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Pressable, ScrollView, TextInput, View } from "react-native";
 
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -54,10 +56,42 @@ import {
 } from "../voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
+import { MemberAvatar } from "./OpenBotAvatars";
 
 /** Draft key under the environment, so the composer upload worker sends its files there. */
 const channelDraftKey = (environmentId: EnvironmentId, channelId: string) =>
   `${environmentId}:openbot-channel-${encodeURIComponent(channelId)}`;
+
+interface MentionQueryMatch {
+  readonly start: number;
+  readonly end: number;
+  readonly query: string;
+}
+
+function findActiveMentionQuery(
+  draft: OpenBotMentionDraft,
+  cursor: number,
+): MentionQueryMatch | null {
+  const end = Math.max(0, Math.min(cursor, draft.text.length));
+  let start = end - 1;
+  while (start >= 0 && !/\s/u.test(draft.text[start]!) && draft.text[start] !== "@") {
+    start -= 1;
+  }
+  if (start < 0 || draft.text[start] !== "@") return null;
+  if (start > 0 && !/\s/u.test(draft.text[start - 1]!)) return null;
+  if (
+    draft.mentions.some(
+      (mention) =>
+        mention.start === start &&
+        end <= mention.start + 1 + mention.name.length &&
+        draft.text.slice(mention.start, mention.start + 1 + mention.name.length) ===
+          `@${mention.name}`,
+    )
+  ) {
+    return null;
+  }
+  return { start, end, query: draft.text.slice(start + 1, end) };
+}
 
 export function OpenBotChannelComposer(props: {
   readonly environmentId: EnvironmentId;
@@ -66,6 +100,9 @@ export function OpenBotChannelComposer(props: {
   readonly afterSequence: number;
   readonly replyTo: OpenBotChannelMessage | null;
   readonly pendingCitation?: { readonly snippet: string; readonly nonce: number } | null;
+  readonly canStop?: boolean;
+  readonly stopping?: boolean;
+  readonly onStop?: () => void;
   readonly onCancelReply: () => void;
   readonly onJumpToMessage?: (messageId: string) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
@@ -76,10 +113,11 @@ export function OpenBotChannelComposer(props: {
   const { environmentId, channel } = props;
   const key = channelDraftKey(environmentId, channel.id);
   const [body, setBody] = useState(emptyOpenBotMentionDraft);
-  const bodyRef = useRef<OpenBotMentionDraft>(body);
+  const bodyRef = useRef<OpenBotMentionDraft>(emptyOpenBotMentionDraft);
   const [dictated, setDictated] = useState(false);
   const [sending, setSending] = useState(false);
   const [selection, setSelection] = useState<ComposerEditorSelection>({ start: 0, end: 0 });
+  const [manualMentionOpen, setManualMentionOpen] = useState(false);
   const attachments = useAtomValue(composerDraftsAtom)[key]?.attachments ?? [];
   const configs = useServerConfigs();
   const capabilities = configs.get(environmentId)?.environment.capabilities;
@@ -88,7 +126,14 @@ export function OpenBotChannelComposer(props: {
     setBody(next);
     if (next.text.length === 0) setDictated(false);
   };
-  const setText = (text: string) => update(editOpenBotMentionDraft(bodyRef.current, text));
+  const setText = (text: string) => {
+    const prevLength = bodyRef.current.text.length;
+    update(editOpenBotMentionDraft(bodyRef.current, text));
+    setSelection((current) => {
+      const nextPos = Math.max(0, Math.min(text.length, current.end + (text.length - prevLength)));
+      return { start: nextPos, end: nextPos };
+    });
+  };
 
   const voice = useVoiceInputController({
     ownerKey: `openbot-channel:${environmentId}:${channel.id}`,
@@ -122,10 +167,9 @@ export function OpenBotChannelComposer(props: {
     if (recording) readAloudController.stop();
   }, [recording]);
 
+  const { replyTo, pendingCitation } = props;
   const lastAutoMentionReplyIdRef = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-inserts @Bot mention when starting a reply to a bot message
-  useEffect(() => {
-    const reply = props.replyTo;
+  const syncReplyAutoMention = useEffectEvent((reply: OpenBotChannelMessage | null) => {
     if (!reply) {
       lastAutoMentionReplyIdRef.current = null;
       return;
@@ -139,33 +183,76 @@ export function OpenBotChannelComposer(props: {
     const botName = props.bots.find((bot) => bot.id === reply.author.id)?.name ?? reply.author.name;
     const next = appendOpenBotMention(bodyRef.current, { id: reply.author.id, name: botName });
     if (next !== bodyRef.current) {
-      bodyRef.current = next;
-      setBody(next);
+      update(next);
+      setSelection({ start: next.text.length, end: next.text.length });
     }
-  }, [props.replyTo, channel.members, props.bots]);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-inserts @Bot mention when starting a reply to a bot message
+  useEffect(() => {
+    syncReplyAutoMention(replyTo);
+  }, [replyTo]);
 
   const lastCitationNonceRef = useRef<number>(0);
+  const insertPendingCitation = useEffectEvent(
+    (citation: { readonly snippet: string; readonly nonce: number } | null | undefined) => {
+      if (!citation || citation.nonce === lastCitationNonceRef.current) return;
+      lastCitationNonceRef.current = citation.nonce;
+      const current = bodyRef.current;
+      const prefix = current.text.length === 0 || /\s$/.test(current.text) ? "" : " ";
+      const next = editOpenBotMentionDraft(current, `${current.text}${prefix}${citation.snippet} `);
+      update(next);
+      setSelection({ start: next.text.length, end: next.text.length });
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts a quoted passage from the channel timeline into the composer draft
   useEffect(() => {
-    const citation = props.pendingCitation;
-    if (!citation || citation.nonce === lastCitationNonceRef.current) return;
-    lastCitationNonceRef.current = citation.nonce;
-    const current = bodyRef.current.text;
-    const prefix = current.length === 0 || /\s$/.test(current) ? "" : " ";
-    const next = editOpenBotMentionDraft(
-      bodyRef.current,
-      `${current}${prefix}${citation.snippet} `,
-    );
-    bodyRef.current = next;
-    setBody(next);
-  }, [props.pendingCitation]);
+    insertPendingCitation(pendingCitation);
+  }, [pendingCitation]);
 
-  const mention = (agentId: string | null, label: string) => {
-    const next = appendOpenBotMention(
-      bodyRef.current,
-      agentId == null ? null : { id: agentId, name: label },
+  const activeMention =
+    channel.members.length > 0 ? findActiveMentionQuery(body, selection.end) : null;
+  const showMentionPopover =
+    channel.members.length > 0 && (activeMention !== null || manualMentionOpen);
+  const mentionFilter = activeMention ? activeMention.query.trim().toLowerCase() : "";
+  const mentionMembers = channel.members
+    .map((member) => {
+      const bot = props.bots.find((candidate) => candidate.id === member.agentId);
+      const name = bot?.name ?? member.agentId;
+      return { id: member.agentId, name, title: bot?.title ?? "" };
+    })
+    .filter(
+      (member) =>
+        mentionFilter.length === 0 ||
+        member.name.toLowerCase().includes(mentionFilter) ||
+        member.title.toLowerCase().includes(mentionFilter),
     );
-    if (next !== bodyRef.current) update(next);
+  const showEveryoneOption =
+    channel.members.length > 1 &&
+    (mentionFilter.length === 0 || "everyone".includes(mentionFilter));
+  const hasMentionMatches = showEveryoneOption || mentionMembers.length > 0;
+
+  const pickMention = (agentId: string | null, label: string) => {
+    const target = agentId == null ? null : { id: agentId, name: label };
+    if (activeMention) {
+      const next = insertOpenBotMention(
+        bodyRef.current,
+        target,
+        activeMention.start,
+        activeMention.end,
+      );
+      const inserted = target ? `@${target.name} ` : "@everyone ";
+      const nextCursor = activeMention.start + inserted.length;
+      update(next);
+      setSelection({ start: nextCursor, end: nextCursor });
+      setManualMentionOpen(false);
+      return;
+    }
+    const next = appendOpenBotMention(bodyRef.current, target);
+    if (next !== bodyRef.current) {
+      update(next);
+      setSelection({ start: next.text.length, end: next.text.length });
+    }
+    setManualMentionOpen(false);
   };
 
   const pick = async (kind: ComposerMediaSource | "files") => {
@@ -200,6 +287,9 @@ export function OpenBotChannelComposer(props: {
   );
   const canSend =
     (text.length > 0 || attachments.length > 0) && !sending && !voice.blocksSubmission;
+  const showsStop = Boolean(
+    props.canStop && props.onStop && text.length === 0 && attachments.length === 0 && !sending,
+  );
 
   const send = async () => {
     if (!canSend) return;
@@ -255,37 +345,73 @@ export function OpenBotChannelComposer(props: {
           </Pressable>
         </View>
       ) : null}
-      {channel.members.length > 0 ? (
-        <View className="flex-row flex-wrap gap-1.5">
-          {channel.members.length > 1 ? (
-            <Pressable
-              onPress={() => mention(null, "everyone")}
-              className="rounded-full bg-subtle px-2.5 py-1"
-            >
-              <Text className="text-xs text-foreground-muted">@everyone</Text>
-            </Pressable>
-          ) : null}
-          {channel.members.map((member) => {
-            const name =
-              props.bots.find((bot) => bot.id === member.agentId)?.name ?? member.agentId;
-            const selected = body.mentions.some(({ id }) => id == member.agentId);
-            return (
+      {showMentionPopover && hasMentionMatches ? (
+        <View className="overflow-hidden rounded-xl border border-border-subtle bg-screen">
+          <ScrollView
+            keyboardShouldPersistTaps="always"
+            nestedScrollEnabled
+            style={{ maxHeight: 192 }}
+          >
+            {showEveryoneOption ? (
               <Pressable
-                key={member.agentId}
-                onPress={() => mention(member.agentId, name)}
-                className={cn("rounded-full px-2.5 py-1", selected ? "bg-primary/20" : "bg-subtle")}
+                accessibilityRole="button"
+                accessibilityLabel={gt`Mention everyone`}
+                onPress={() => pickMention(null, "everyone")}
+                className="flex-row items-center gap-2.5 border-b border-border-subtle px-3 py-2 active:bg-subtle"
               >
-                <Text
+                <View className="size-6 items-center justify-center rounded-full bg-subtle">
+                  <SymbolView
+                    name="person.2"
+                    size={13}
+                    tintColorClassName="accent-foreground-muted"
+                  />
+                </View>
+                <View className="min-w-0 flex-1">
+                  <Text className="font-t3-medium text-sm text-foreground">@everyone</Text>
+                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    <T>Notify all channel members</T>
+                  </Text>
+                </View>
+              </Pressable>
+            ) : null}
+            {mentionMembers.map((member, index) => {
+              const selected = body.mentions.some(({ id }) => id === member.id);
+              const isLast = index === mentionMembers.length - 1;
+              return (
+                <Pressable
+                  key={member.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`@${member.name}`}
+                  onPress={() => pickMention(member.id, member.name)}
                   className={cn(
-                    "text-xs",
-                    selected ? "font-t3-medium text-primary-text" : "text-foreground-muted",
+                    "flex-row items-center gap-2.5 px-3 py-2 active:bg-subtle",
+                    !isLast && "border-b border-border-subtle",
                   )}
                 >
-                  @{name}
-                </Text>
-              </Pressable>
-            );
-          })}
+                  <MemberAvatar
+                    environmentId={environmentId}
+                    bots={props.bots}
+                    id={member.id}
+                    name={member.name}
+                    size={24}
+                  />
+                  <View className="min-w-0 flex-1">
+                    <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
+                      @{member.name}
+                    </Text>
+                    {member.title ? (
+                      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                        {member.title}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {selected ? (
+                    <SymbolView name="checkmark" size={14} tintColorClassName="accent-primary" />
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         </View>
       ) : null}
       {attachments.length > 0 ? (
@@ -313,6 +439,28 @@ export function OpenBotChannelComposer(props: {
             onPickFiles={() => pick("files")}
           />
         ) : null}
+        {channel.members.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Mention a member`}
+            accessibilityState={{ expanded: showMentionPopover }}
+            disabled={sending}
+            onPress={() => setManualMentionOpen((open) => !open)}
+            className={cn(
+              "size-10 items-center justify-center rounded-full active:opacity-70",
+              showMentionPopover ? "bg-primary/15" : "bg-transparent",
+            )}
+          >
+            <Text
+              className={cn(
+                "font-t3-semibold text-base",
+                showMentionPopover ? "text-primary-text" : "text-foreground-muted",
+              )}
+            >
+              @
+            </Text>
+          </Pressable>
+        ) : null}
         <TextInput
           value={body.text}
           onChangeText={setText}
@@ -324,7 +472,7 @@ export function OpenBotChannelComposer(props: {
           multiline
           className="max-h-28 min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
         />
-        {conversation.available && voice.isAvailable && !canSend && !sending ? (
+        {conversation.available && voice.isAvailable && !canSend && !sending && !showsStop ? (
           <ComposerActionButton
             accessibilityLabel={gt`Voice conversation`}
             icon="headphones"
@@ -340,15 +488,27 @@ export function OpenBotChannelComposer(props: {
           onStop={voice.stop}
           onCancel={voice.cancel}
         />
-        <Button
-          size="compact"
-          tone="primary"
-          icon="arrow.up"
-          label={gt`Send`}
-          disabled={!canSend}
-          loading={sending}
-          onPress={() => void send()}
-        />
+        {showsStop ? (
+          <Button
+            size="compact"
+            tone="contrast"
+            icon="stop.fill"
+            label={gt`Stop`}
+            disabled={props.stopping}
+            loading={props.stopping}
+            onPress={() => props.onStop?.()}
+          />
+        ) : (
+          <Button
+            size="compact"
+            tone="primary"
+            icon="arrow.up"
+            label={gt`Send`}
+            disabled={!canSend}
+            loading={sending}
+            onPress={() => void send()}
+          />
+        )}
       </View>
     </View>
   );

@@ -86,6 +86,7 @@ export function ChannelTimeline(props: {
   readonly waits: ReadonlyMap<string, ReactNode[]>;
   readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
   readonly unreadFromId: string | null;
+  readonly highlightedMessageId?: string | null;
   readonly archived: boolean;
   readonly onRowLayout?: (key: string, y: number) => void;
   readonly actions: ChannelTimelineActions;
@@ -99,6 +100,9 @@ export function ChannelTimeline(props: {
       {rows.map((row) => (
         <View
           key={row.key}
+          className={cn(
+            row.key === props.highlightedMessageId && "-mx-2 rounded-2xl bg-primary/15 px-2 py-1",
+          )}
           onLayout={
             props.onRowLayout
               ? ({ nativeEvent }) => props.onRowLayout?.(row.key, nativeEvent.layout.y)
@@ -476,6 +480,16 @@ function MessageRow(props: {
       <Text className="text-xs text-foreground-muted" numberOfLines={2}>
         <Text className="font-t3-medium text-xs text-foreground-muted">{quoted.author.name}</Text>{" "}
         {openBotQuoteText(quoted.message.text)}
+      </Text>
+    </Pressable>
+  ) : message.replyToMessageId != null ? (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => props.actions.onJumpToMessage?.(message.replyToMessageId!)}
+      className="mb-1 border-l-2 border-border pl-2 active:opacity-70"
+    >
+      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+        <T>Replying to an earlier message</T>
       </Text>
     </Pressable>
   ) : null;

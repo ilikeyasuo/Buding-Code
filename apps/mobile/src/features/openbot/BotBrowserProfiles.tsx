@@ -8,7 +8,7 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -32,30 +32,11 @@ export function BotBrowserProfiles({
   readonly bots: ReadonlyArray<OpenBotBot>;
 }) {
   const m = useMessages();
-  const [open, setOpen] = useState(false);
 
   return (
     <SettingsSection title={m(msg("Browser profiles"))}>
       <View className="gap-3 px-4 py-3">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
-          onPress={() => setOpen((value) => !value)}
-          className="flex-row items-center justify-between active:opacity-70"
-        >
-          <View className="min-w-0 flex-1 pr-3">
-            <Text className="font-t3-medium text-sm text-foreground">
-              {m(msg("Host browser profiles & proxies"))}
-            </Text>
-            <Text className="text-xs text-foreground-muted">
-              {m(msg("Manage shared or dedicated browser profiles and per-profile proxies."))}
-            </Text>
-          </View>
-          <Text className="text-xs text-primary-text">
-            {open ? m(msg("Hide")) : m(msg("Open"))}
-          </Text>
-        </Pressable>
-        {open ? <BrowserProfilesBody environmentId={environmentId} bots={bots} /> : null}
+        <BrowserProfilesBody environmentId={environmentId} bots={bots} />
       </View>
     </SettingsSection>
   );
@@ -107,7 +88,7 @@ function BrowserProfilesBody({
   };
 
   return (
-    <View className="gap-4 border-t border-border-subtle pt-3">
+    <View className="gap-4">
       <View className="gap-2">
         <Text className="font-t3-medium text-xs text-foreground-muted">{m(msg("Profiles"))}</Text>
         {snapshot.profiles.length === 0 ? (

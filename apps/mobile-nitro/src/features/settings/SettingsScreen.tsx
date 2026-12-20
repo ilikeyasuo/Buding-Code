@@ -111,6 +111,7 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "ScheduledTask":
       return "scheduled-tasks";
     case "OpenBot":
+    case "OpenBotSection":
     case "OpenBotChannel":
     case "OpenBotChannelSettings":
     case "OpenBotBot":

@@ -1,0 +1,311 @@
+import { useAtomValue } from "@effect/atom-react";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
+import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { AsyncResult } from "effect/reactivity";
+import { msg, type Msg } from "gt-i18n";
+import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
+import { Text, View } from "nitro-ui-renderer";
+import { useState } from "react";
+
+import { useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
+import type { SettingsRoutes } from "../../routes.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { useTheme } from "../../ui/theme.ts";
+import { SettingsPage } from "../settings/controls.tsx";
+import { BotAdminPolicies } from "./BotAdminPolicies.tsx";
+import { BotAgentTasks } from "./BotAgentTasks.tsx";
+import { BotBrowserProfiles } from "./BotBrowserProfiles.tsx";
+import { BotComputerUse } from "./BotComputerUse.tsx";
+import { BotConversationSearch } from "./BotConversationSearch.tsx";
+import { BotCrm } from "./BotCrm.tsx";
+import { BotDashboard } from "./BotDashboard.tsx";
+import { BotEmail } from "./BotEmail.tsx";
+import { BotExtensions } from "./BotExtensions.tsx";
+import { BotImport } from "./BotImport.tsx";
+import { BotIntegrations } from "./BotIntegrations.tsx";
+import { BotLibrary } from "./BotLibrary.tsx";
+import { BotMarketplace } from "./BotMarketplace.tsx";
+import { BotRemoteDesktop } from "./BotRemoteDesktop.tsx";
+import { BotSchedule } from "./BotSchedule.tsx";
+import { BotTransfer } from "./BotTransfer.tsx";
+import { BotVault } from "./BotVault.tsx";
+import { BotWorkflows } from "./BotWorkflows.tsx";
+
+export type OpenBotHubSection =
+  | "search"
+  | "tasks"
+  | "dashboard"
+  | "workflows"
+  | "schedule"
+  | "library"
+  | "crm"
+  | "remoteDesktop"
+  | "computerUse"
+  | "browserProfiles"
+  | "vault"
+  | "email"
+  | "extensions"
+  | "integrations"
+  | "marketplace"
+  | "policies"
+  | "transfer";
+
+export interface OpenBotHubSectionItem {
+  readonly id: OpenBotHubSection;
+  readonly icon: string;
+  readonly label: string | Msg;
+}
+
+export interface OpenBotHubSectionGroup {
+  readonly id: string;
+  readonly title: string | Msg;
+  readonly items: readonly OpenBotHubSectionItem[];
+}
+
+export const OPENBOT_HUB_SECTION_GROUPS: readonly OpenBotHubSectionGroup[] = [
+  {
+    id: "workspace",
+    title: msg("Workspace"),
+    items: [
+      { id: "search", icon: "magnifyingglass", label: msg("Search conversations") },
+      { id: "tasks", icon: "checkmark.circle", label: msg("Agent tasks") },
+      { id: "dashboard", icon: "chart.bar.xaxis", label: msg("Dashboard") },
+      {
+        id: "workflows",
+        icon: "point.3.connected.trianglepath.dotted",
+        label: msg("Workflows"),
+      },
+      { id: "schedule", icon: "calendar.badge.clock", label: msg("Schedule & routines") },
+      { id: "library", icon: "folder", label: msg("Library") },
+      { id: "crm", icon: "person.2", label: msg("CRM") },
+    ],
+  },
+  {
+    id: "capabilities",
+    title: msg("Capabilities & devices"),
+    items: [
+      { id: "remoteDesktop", icon: "desktopcomputer", label: msg("Remote desktop") },
+      { id: "computerUse", icon: "laptopcomputer", label: msg("Computer use") },
+      { id: "browserProfiles", icon: "safari", label: msg("Browser profiles") },
+      { id: "vault", icon: "exclamationmark.shield", label: msg("Vault") },
+      { id: "email", icon: "envelope.badge", label: msg("Email") },
+    ],
+  },
+  {
+    id: "admin",
+    title: msg("Extensions & admin"),
+    items: [
+      { id: "extensions", icon: "cube", label: msg("Extensions & MCP") },
+      { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
+      { id: "marketplace", icon: "square.grid.2x2", label: msg("Marketplace") },
+      { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
+      { id: "transfer", icon: "arrow.left.arrow.right", label: msg("Import & transfer") },
+    ],
+  },
+];
+
+export const OPENBOT_SECTION_LABELS: Readonly<Record<OpenBotHubSection, string | Msg>> =
+  Object.fromEntries(
+    OPENBOT_HUB_SECTION_GROUPS.flatMap((group) => group.items.map((item) => [item.id, item.label])),
+  ) as Readonly<Record<OpenBotHubSection, string | Msg>>;
+
+type Navigation = StackNavigationProp<SettingsRoutes>;
+type Action = { title: string; run: () => void; destructive?: boolean };
+
+export function OpenBotSectionScreen() {
+  const params = useRoute().params as SettingsRoutes["OpenBotSection"];
+  return (
+    <SettingsPage>
+      <OpenBotSectionContent
+        environmentId={params.environmentId}
+        section={params.section}
+        focusTaskId={params.focusTaskId}
+        openbot={params.openbot}
+      />
+    </SettingsPage>
+  );
+}
+
+function OpenBotSectionContent({
+  environmentId,
+  section,
+  focusTaskId,
+  openbot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly section: OpenBotHubSection;
+  readonly focusTaskId: string | undefined;
+  readonly openbot: string | undefined;
+}) {
+  const navigation = useNavigation<Navigation>();
+  switch (section) {
+    case "vault":
+      return <BotVault environmentId={environmentId} />;
+    case "crm":
+      return <BotCrm environmentId={environmentId} />;
+    case "integrations":
+      return <BotIntegrations environmentId={environmentId} />;
+    case "email":
+      return <BotEmail environmentId={environmentId} />;
+    case "computerUse":
+      return <BotComputerUse environmentId={environmentId} />;
+    case "library":
+      return <BotLibrary environmentId={environmentId} />;
+    case "extensions":
+      return <BotExtensions environmentId={environmentId} />;
+    case "remoteDesktop":
+      return <BotRemoteDesktop environmentId={environmentId} />;
+    case "transfer":
+      return (
+        <View layout={{ gap: 20 }}>
+          <BotImport
+            key={environmentId}
+            environmentId={environmentId}
+            openBot={(botId) => navigation.push("OpenBotBot", { environmentId, botId })}
+          />
+          <BotTransfer environmentId={environmentId} />
+        </View>
+      );
+    default:
+      return (
+        <OpenBotContextSectionContent
+          environmentId={environmentId}
+          section={section}
+          focusTaskId={focusTaskId}
+          openbot={openbot}
+        />
+      );
+  }
+}
+
+function OpenBotContextSectionContent({
+  environmentId,
+  section,
+  focusTaskId,
+  openbot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly section: Exclude<
+    OpenBotHubSection,
+    | "vault"
+    | "crm"
+    | "integrations"
+    | "email"
+    | "computerUse"
+    | "library"
+    | "extensions"
+    | "remoteDesktop"
+    | "transfer"
+  >;
+  readonly focusTaskId: string | undefined;
+  readonly openbot: string | undefined;
+}) {
+  const theme = useTheme();
+  const navigation = useNavigation<Navigation>();
+  const channelsResult = useAtomValue(
+    serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
+  );
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const channelList = AsyncResult.getOrElse(channelsResult, () => null);
+  const botList = AsyncResult.getOrElse(botsResult, () => null);
+  const channels = channelList?.channels ?? [];
+  const { live: activeChannels } = sortChannels(channels);
+  const bots = botList?.bots ?? [];
+  const [focusNonce] = useState(() => (focusTaskId ? 1 : 0));
+  const preview = openBotMarketLink(openbot);
+
+  const menu = (title: string, actions: Action[]) =>
+    actions.length ? (
+      <View layout={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+        <Text fontSize={19} color={theme.secondary}>
+          •••
+        </Text>
+        <MenuOverlay
+          accessibilityTitle={title}
+          items={actions.map(({ title: actionTitle, destructive }, i) => ({
+            id: String(i),
+            title: actionTitle,
+            on: false,
+            group: "actions",
+            destructive: !!destructive,
+          }))}
+          onSelect={(id) => actions[Number(id)]?.run()}
+        />
+      </View>
+    ) : null;
+
+  switch (section) {
+    case "dashboard":
+      return <BotDashboard environmentId={environmentId} bots={bots} menu={menu} />;
+    case "workflows":
+      return (
+        <BotWorkflows
+          environmentId={environmentId}
+          bots={bots}
+          channels={activeChannels}
+          menu={menu}
+        />
+      );
+    case "schedule":
+      return (
+        <BotSchedule environmentId={environmentId} bots={bots} channels={channels} menu={menu} />
+      );
+    case "policies":
+      return <BotAdminPolicies environmentId={environmentId} bots={bots} channels={channels} />;
+    case "browserProfiles":
+      return <BotBrowserProfiles environmentId={environmentId} bots={bots} />;
+    case "tasks":
+      return (
+        <BotAgentTasks
+          environmentId={environmentId}
+          bots={bots}
+          focusTaskId={focusTaskId ?? null}
+          focusNonce={focusNonce}
+        />
+      );
+    case "search":
+      return (
+        <BotConversationSearch
+          environmentId={environmentId}
+          bots={bots}
+          openChannel={(channelId) =>
+            navigation.push("OpenBotChannel", { environmentId, channelId })
+          }
+          openDm={(hit) =>
+            openAppLink({
+              kind: "thread",
+              environmentId,
+              threadId: ThreadId.make(hit.conversationId),
+            })
+          }
+          openTask={(taskId) => {
+            navigation.push("OpenBotSection", {
+              environmentId,
+              section: "tasks",
+              focusTaskId: taskId,
+            });
+          }}
+        />
+      );
+    case "marketplace":
+      return (
+        <BotMarketplace
+          key={preview?.link ?? "marketplace"}
+          environmentId={environmentId}
+          botId={null}
+          modelSelection={null}
+          {...(preview ? { incoming: { preview, bots, autoOpen: true } } : {})}
+        />
+      );
+  }
+}
+
+export function openBotSectionTitle(
+  m: ReturnType<typeof useMessages>,
+  section: OpenBotHubSection,
+): string {
+  return m(OPENBOT_SECTION_LABELS[section] ?? msg("Bots & channels"));
+}

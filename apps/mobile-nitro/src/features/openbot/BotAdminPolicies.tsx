@@ -90,20 +90,11 @@ export function BotAdminPolicies({
   readonly bots: readonly OpenBotBot[];
   readonly channels: readonly OpenBotChannelSummary[];
 }) {
-  const [open, setOpen] = useState(false);
   const m = useMessages();
   return (
     <GroupedSection title={m(msg("Admin Policies"))}>
       <View layout={{ gap: 10, padding: 16 }}>
-        <Button
-          compact
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? (
-          <AdminPoliciesContent environmentId={environmentId} bots={bots} channels={channels} />
-        ) : null}
+        <AdminPoliciesContent environmentId={environmentId} bots={bots} channels={channels} />
       </View>
     </GroupedSection>
   );

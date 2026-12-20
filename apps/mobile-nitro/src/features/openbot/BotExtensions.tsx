@@ -79,19 +79,12 @@ function parsePositiveInt(raw: string): number | undefined {
 }
 
 export function BotExtensions({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
   const m = useMessages();
 
   return (
     <GroupedSection title={m(msg("Extensions & Platform"))}>
       <View layout={{ gap: 10, padding: 16 }}>
-        <Button
-          compact
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen((prev) => !prev)}
-        />
-        {open ? <ExtensionsContent environmentId={environmentId} /> : null}
+        <ExtensionsContent environmentId={environmentId} />
       </View>
     </GroupedSection>
   );

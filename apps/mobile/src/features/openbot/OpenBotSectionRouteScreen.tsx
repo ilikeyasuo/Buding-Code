@@ -1,0 +1,335 @@
+import { useAtomValue } from "@effect/atom-react";
+import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
+import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { AsyncResult } from "effect/reactivity";
+import { msg, useMessages, type Msg } from "gt-react-native";
+import { useState } from "react";
+import { View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { Menu } from "../../components/ui/Menu";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { serverEnvironment } from "../../state/server";
+import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { requestThreadMessageJump } from "../threads/threadMessageJump";
+import { BotAdminPolicies } from "./BotAdminPolicies";
+import { BotAgentTasks } from "./BotAgentTasks";
+import { BotBrowserProfiles } from "./BotBrowserProfiles";
+import { BotComputerUse } from "./BotComputerUse";
+import { BotConversationSearch } from "./BotConversationSearch";
+import { BotCrm } from "./BotCrm";
+import { BotDashboard } from "./BotDashboard";
+import { BotEmail } from "./BotEmail";
+import { BotExtensions } from "./BotExtensions";
+import { BotImport } from "./BotImport";
+import { BotIntegrations } from "./BotIntegrations";
+import { BotLibrary } from "./BotLibrary";
+import { BotMarketplace } from "./BotMarketplace";
+import { BotRemoteDesktop } from "./BotRemoteDesktop";
+import { BotSchedule } from "./BotSchedule";
+import { BotTransfer } from "./BotTransfer";
+import { BotVault } from "./BotVault";
+import { BotWorkflows } from "./BotWorkflows";
+
+export type OpenBotHubSection =
+  | "search"
+  | "tasks"
+  | "dashboard"
+  | "workflows"
+  | "schedule"
+  | "library"
+  | "crm"
+  | "remoteDesktop"
+  | "computerUse"
+  | "browserProfiles"
+  | "vault"
+  | "email"
+  | "extensions"
+  | "integrations"
+  | "marketplace"
+  | "policies"
+  | "transfer";
+
+export interface OpenBotHubSectionItem {
+  readonly id: OpenBotHubSection;
+  readonly icon: AppSymbolName;
+  readonly label: string | Msg;
+}
+
+export interface OpenBotHubSectionGroup {
+  readonly id: string;
+  readonly title: string | Msg;
+  readonly items: readonly OpenBotHubSectionItem[];
+}
+
+export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
+  { id: "search", icon: "magnifyingglass", label: msg("Search conversations") },
+  { id: "tasks", icon: "checkmark.circle", label: msg("Agent tasks") },
+  { id: "dashboard", icon: "chart.bar.xaxis", label: msg("Dashboard") },
+  {
+    id: "workflows",
+    icon: "point.3.connected.trianglepath.dotted",
+    label: msg("Workflows"),
+  },
+  { id: "schedule", icon: "calendar.badge.clock", label: msg("Schedule & routines") },
+  { id: "library", icon: "folder", label: msg("Library") },
+  { id: "crm", icon: "person.2", label: msg("CRM") },
+  { id: "marketplace", icon: "square.grid.2x2", label: msg("Marketplace") },
+  { id: "remoteDesktop", icon: "desktopcomputer", label: msg("Remote desktop") },
+  { id: "email", icon: "envelope.badge", label: msg("Email") },
+];
+
+export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
+  { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
+  { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
+  { id: "vault", icon: "exclamationmark.shield", label: msg("Vault") },
+  { id: "browserProfiles", icon: "safari", label: msg("Browser profiles") },
+  { id: "computerUse", icon: "laptopcomputer", label: msg("Computer use") },
+  { id: "extensions", icon: "cube", label: msg("Extensions & MCP") },
+  { id: "transfer", icon: "arrow.left.arrow.right", label: msg("Import & transfer") },
+];
+
+export const OPENBOT_HUB_SECTION_GROUPS: readonly OpenBotHubSectionGroup[] = [
+  {
+    id: "workspace",
+    title: msg("Workspace"),
+    items: OPENBOT_WORKSPACE_ITEMS,
+  },
+  {
+    id: "server",
+    title: msg("Server settings"),
+    items: OPENBOT_SERVER_SETTINGS_ITEMS,
+  },
+];
+
+const OPENBOT_SECTION_LABELS: Readonly<Record<OpenBotHubSection, string | Msg>> =
+  Object.fromEntries(
+    OPENBOT_HUB_SECTION_GROUPS.flatMap((group) => group.items.map((item) => [item.id, item.label])),
+  ) as Readonly<Record<OpenBotHubSection, string | Msg>>;
+
+export interface OpenBotSectionRouteParams {
+  readonly environmentId: EnvironmentId;
+  readonly section: OpenBotHubSection;
+  readonly focusTaskId?: string;
+  readonly openbot?: string;
+}
+
+type Action = { title: string; run: () => void; destructive?: boolean };
+
+function sectionMenu(title: string, actions: Action[]) {
+  return actions.length ? (
+    <Menu
+      accessibilityLabel={title}
+      accessibilityRole="button"
+      actions={actions.map(({ title: actionTitle, destructive }, i) => ({
+        id: String(i),
+        title: actionTitle,
+        attributes: { destructive: !!destructive },
+      }))}
+      onPressAction={({ nativeEvent }) => actions[Number(nativeEvent.event)]?.run()}
+    >
+      <View className="size-11 items-center justify-center">
+        <SymbolView name="ellipsis" size={18} tintColorClassName="accent-foreground-muted" />
+      </View>
+    </Menu>
+  ) : null;
+}
+
+export function OpenBotSectionRouteScreen() {
+  const m = useMessages();
+  const insets = useSafeAreaInsets();
+  const navigation = useNavigation();
+  const route =
+    useRoute<RouteProp<Record<string, OpenBotSectionRouteParams>, "SettingsOpenBotSection">>();
+  const { environmentId, section, focusTaskId, openbot } = route.params;
+  const title = m(OPENBOT_SECTION_LABELS[section] ?? msg("Bots & channels"));
+
+  const push = (name: string, params: Record<string, unknown>) => {
+    navigation.dispatch(StackActions.push(name, params));
+  };
+
+  return (
+    <SettingsScreen title={title}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardDismissMode="on-drag"
+        contentContainerClassName="gap-5 px-4 py-4"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+      >
+        <OpenBotSectionContent
+          environmentId={environmentId}
+          section={section}
+          focusTaskId={focusTaskId}
+          openbot={openbot}
+          push={push}
+        />
+      </ScrollView>
+    </SettingsScreen>
+  );
+}
+
+function OpenBotSectionContent({
+  environmentId,
+  section,
+  focusTaskId,
+  openbot,
+  push,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly section: OpenBotHubSection;
+  readonly focusTaskId: string | undefined;
+  readonly openbot: string | undefined;
+  readonly push: (name: string, params: Record<string, unknown>) => void;
+}) {
+  switch (section) {
+    case "vault":
+      return <BotVault environmentId={environmentId} />;
+    case "crm":
+      return <BotCrm environmentId={environmentId} />;
+    case "integrations":
+      return <BotIntegrations environmentId={environmentId} />;
+    case "email":
+      return <BotEmail environmentId={environmentId} />;
+    case "computerUse":
+      return <BotComputerUse environmentId={environmentId} />;
+    case "library":
+      return <BotLibrary environmentId={environmentId} />;
+    case "extensions":
+      return <BotExtensions environmentId={environmentId} />;
+    case "remoteDesktop":
+      return <BotRemoteDesktop environmentId={environmentId} />;
+    case "transfer":
+      return (
+        <View className="gap-5">
+          <BotImport
+            key={environmentId}
+            environmentId={environmentId}
+            openBot={(botId) => push("SettingsOpenBotBot", { environmentId, botId })}
+          />
+          <BotTransfer environmentId={environmentId} />
+        </View>
+      );
+    default:
+      return (
+        <OpenBotContextSectionContent
+          environmentId={environmentId}
+          section={section}
+          focusTaskId={focusTaskId}
+          openbot={openbot}
+          push={push}
+        />
+      );
+  }
+}
+
+function OpenBotContextSectionContent({
+  environmentId,
+  section,
+  focusTaskId,
+  openbot,
+  push,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly section: Exclude<
+    OpenBotHubSection,
+    | "vault"
+    | "crm"
+    | "integrations"
+    | "email"
+    | "computerUse"
+    | "library"
+    | "extensions"
+    | "remoteDesktop"
+    | "transfer"
+  >;
+  readonly focusTaskId: string | undefined;
+  readonly openbot: string | undefined;
+  readonly push: (name: string, params: Record<string, unknown>) => void;
+}) {
+  const channelsResult = useAtomValue(
+    serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
+  );
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const channelList = AsyncResult.getOrElse(channelsResult, () => null);
+  const botList = AsyncResult.getOrElse(botsResult, () => null);
+  const channels = channelList?.channels ?? [];
+  const { live: activeChannels } = sortChannels(channels);
+  const bots = botList?.bots ?? [];
+  const [focusNonce] = useState(() => (focusTaskId ? 1 : 0));
+  const preview = openBotMarketLink(openbot);
+
+  switch (section) {
+    case "dashboard":
+      return <BotDashboard environmentId={environmentId} bots={bots} menu={sectionMenu} />;
+    case "workflows":
+      return (
+        <BotWorkflows
+          environmentId={environmentId}
+          bots={bots}
+          channels={activeChannels}
+          menu={sectionMenu}
+        />
+      );
+    case "schedule":
+      return (
+        <BotSchedule
+          environmentId={environmentId}
+          bots={bots}
+          channels={channels}
+          menu={sectionMenu}
+        />
+      );
+    case "policies":
+      return <BotAdminPolicies environmentId={environmentId} bots={bots} channels={channels} />;
+    case "browserProfiles":
+      return <BotBrowserProfiles environmentId={environmentId} bots={bots} />;
+    case "tasks":
+      return (
+        <BotAgentTasks
+          environmentId={environmentId}
+          bots={bots}
+          focusTaskId={focusTaskId ?? null}
+          focusNonce={focusNonce}
+        />
+      );
+    case "search":
+      return (
+        <BotConversationSearch
+          environmentId={environmentId}
+          bots={bots}
+          openChannel={(channelId) => push("SettingsOpenBotChannel", { environmentId, channelId })}
+          openDm={(hit) => {
+            const threadId = ThreadId.make(hit.conversationId);
+            if (hit.messageId) {
+              requestThreadMessageJump(
+                scopedThreadKey({ environmentId, threadId }),
+                MessageId.make(hit.messageId),
+              );
+            }
+            push("Thread", { environmentId, threadId });
+          }}
+          openTask={(taskId) => {
+            push("SettingsOpenBotSection", {
+              environmentId,
+              section: "tasks",
+              focusTaskId: taskId,
+            });
+          }}
+        />
+      );
+    case "marketplace":
+      return (
+        <BotMarketplace
+          key={preview?.link ?? "marketplace"}
+          environmentId={environmentId}
+          botId={null}
+          modelSelection={null}
+          {...(preview ? { incoming: { preview, bots, autoOpen: true } } : {})}
+        />
+      );
+  }
+}

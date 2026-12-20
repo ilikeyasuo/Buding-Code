@@ -48,6 +48,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { Menu } from "../../components/ui/Menu";
+import { Toast } from "../../components/ui/Toast";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -134,43 +135,18 @@ function ChannelView(props: {
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
+  const [awaitingOpen, setAwaitingOpen] = useState(false);
+  const [stoppedOpen, setStoppedOpen] = useState(false);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
   const scrollRef = useRef<ScrollViewInstance>(null);
-  const atBottom = useRef(true);
   const rowOffsetsRef = useRef(new Map<string, number>());
-
-  const jumpToMessage = (messageId: string) => {
-    const y = rowOffsetsRef.current.get(messageId);
-    if (y === undefined) return;
-    atBottom.current = false;
-    scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
-  };
-
-  const handleCite = (entry: OpenBotChannelMessage, citation: AssistantCitation) => {
-    setReplyTo(entry);
-    const label =
-      citation.text
-        .replace(/\s+/g, " ")
-        .trim()
-        .replace(/[\\[\]]/g, "\\$&") || "Assistant quote";
-    const { comment, ...baseCitation } = citation;
-    const snippet = comment
-      ? `[${label}](${formatAssistantCitationHref(baseCitation)}) ${comment}`
-      : `[${label}](${formatAssistantCitationHref(citation)})`;
-    setPendingCitation((prev) => ({ snippet, nonce: (prev?.nonce ?? 0) + 1 }));
-  };
-
-  const [readOnView] = useState(trackOpenBotChannelRead);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message
-  useEffect(() => {
-    const input = readOnView(summary, page.throughSequence);
-    if (!input) return;
-    void markRead({
-      environmentId,
-      input,
-    });
-  }, [readOnView, summary, page.throughSequence, environmentId, markRead]);
+  const viewportHeightRef = useRef(0);
+  const contentHeightRef = useRef(0);
 
   const history = page.olderCursor == null ? null : older;
   const allMessages = history
@@ -190,6 +166,89 @@ function ChannelView(props: {
         rows.find((row) => row.kind != "day")?.key ??
         null)
       : null;
+  const hasInitialUnread = unreadAtOpen > 0 && unreadFromId !== null;
+  const scrolledToUnreadRef = useRef(!hasInitialUnread);
+  const atBottom = useRef(!hasInitialUnread);
+  const [seenLatest, setSeenLatest] = useState(() => !hasInitialUnread);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears highlight and jump-notice timers on unmount
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
+    };
+  }, []);
+
+  const showJumpNotice = (message: string) => {
+    setJumpNotice(message);
+    if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
+    jumpNoticeTimerRef.current = setTimeout(() => {
+      setJumpNotice(null);
+      jumpNoticeTimerRef.current = null;
+    }, 3200);
+  };
+
+  const tryScrollToUnread = () => {
+    if (scrolledToUnreadRef.current || !unreadFromId) return;
+    const y = rowOffsetsRef.current.get(unreadFromId);
+    if (y === undefined) return;
+    scrolledToUnreadRef.current = true;
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: false });
+    if (
+      contentHeightRef.current > 0 &&
+      viewportHeightRef.current > 0 &&
+      contentHeightRef.current <= viewportHeightRef.current + 48
+    ) {
+      atBottom.current = true;
+      setSeenLatest(true);
+    }
+  };
+
+  const jumpToMessage = (messageId: string) => {
+    const y = rowOffsetsRef.current.get(messageId);
+    if (y === undefined) {
+      showJumpNotice(
+        olderCursor !== null
+          ? gt`Quoted message isn't loaded yet.`
+          : gt`Quoted message is no longer in this channel.`,
+      );
+      return;
+    }
+    atBottom.current = false;
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedMessageId(null);
+      highlightTimerRef.current = null;
+    }, 1600);
+  };
+
+  const handleCite = (entry: OpenBotChannelMessage, citation: AssistantCitation) => {
+    setReplyTo(entry);
+    const label =
+      citation.text
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[\\[\]]/g, "\\$&") || "Assistant quote";
+    const { comment, ...baseCitation } = citation;
+    const snippet = comment
+      ? `[${label}](${formatAssistantCitationHref(baseCitation)}) ${comment}`
+      : `[${label}](${formatAssistantCitationHref(citation)})`;
+    setPendingCitation((prev) => ({ snippet, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
+
+  const [readOnView] = useState(trackOpenBotChannelRead);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message once scrolled near the bottom
+  useEffect(() => {
+    if (!seenLatest) return;
+    const input = readOnView(summary, page.throughSequence);
+    if (!input) return;
+    void markRead({
+      environmentId,
+      input,
+    });
+  }, [seenLatest, readOnView, summary, page.throughSequence, environmentId, markRead]);
   const memberIds = channel.members.map((member) => member.agentId);
   const members = memberIds.flatMap((id) => bots.filter((bot) => bot.id === id));
   const nameOf = (id: string | null) =>
@@ -233,6 +292,7 @@ function ChannelView(props: {
     if (result._tag !== "Success") return false;
     setReplyTo(null);
     atBottom.current = true;
+    setSeenLatest(true);
     return true;
   };
   const onTask = async (
@@ -366,11 +426,38 @@ function ChannelView(props: {
         contentContainerClassName="px-4 py-4"
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={64}
+        onLayout={({ nativeEvent }) => {
+          viewportHeightRef.current = nativeEvent.layout.height;
+          if (
+            !seenLatest &&
+            contentHeightRef.current > 0 &&
+            contentHeightRef.current <= nativeEvent.layout.height + 48
+          ) {
+            atBottom.current = true;
+            setSeenLatest(true);
+          }
+        }}
         onScroll={({ nativeEvent }) => {
           const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
-          atBottom.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 48;
+          const nearBottom = contentSize.height - contentOffset.y - layoutMeasurement.height < 48;
+          atBottom.current = nearBottom;
+          if (nearBottom) setSeenLatest(true);
         }}
-        onContentSizeChange={() => {
+        onContentSizeChange={(_width, height) => {
+          contentHeightRef.current = height;
+          if (!scrolledToUnreadRef.current) {
+            tryScrollToUnread();
+            return;
+          }
+          if (
+            !seenLatest &&
+            viewportHeightRef.current > 0 &&
+            height > 0 &&
+            height <= viewportHeightRef.current + 48
+          ) {
+            atBottom.current = true;
+            setSeenLatest(true);
+          }
           if (atBottom.current) scrollRef.current?.scrollToEnd({ animated: false });
         }}
       >
@@ -414,9 +501,13 @@ function ChannelView(props: {
             waits={waits}
             decisionRoutes={page.decisionRoutes}
             unreadFromId={unreadFromId}
+            highlightedMessageId={highlightedMessageId}
             archived={channel.archived}
             onRowLayout={(key, y) => {
               rowOffsetsRef.current.set(key, y);
+              if (key === unreadFromId && !scrolledToUnreadRef.current) {
+                tryScrollToUnread();
+              }
             }}
             actions={{
               onReply: setReplyTo,
@@ -429,71 +520,119 @@ function ChannelView(props: {
         )}
       </ScrollView>
 
-      <View className="gap-1.5 px-4 pt-1.5">
-        {!channel.archived && memberIds.length == 0 ? (
-          <Text className="text-xs text-foreground-muted">
-            <T>Add bots in the channel settings to start working.</T>
-          </Text>
-        ) : null}
-        {awaiting.length > 0 ? (
-          <View className="gap-1 rounded-xl border border-border-subtle px-3 py-2">
-            <Text className="font-t3-medium text-xs text-foreground">
-              <T>Waiting for replies</T> · {awaiting.filter((item) => item.finished).length}/
-              {awaiting.length}
+      {jumpNotice ? (
+        <View className="px-4 pb-1.5">
+          <Toast
+            singleLine
+            tone="warning"
+            message={jumpNotice}
+            action={
+              olderCursor !== null
+                ? {
+                    label: gt`Load older`,
+                    onPress: () => {
+                      setJumpNotice(null);
+                      atBottom.current = false;
+                      void loadOlder();
+                    },
+                  }
+                : undefined
+            }
+            onDismiss={() => setJumpNotice(null)}
+          />
+        </View>
+      ) : null}
+
+      {(!channel.archived && memberIds.length === 0) ||
+      awaiting.length > 0 ||
+      working.length > 0 ||
+      workingSteps.length > 0 ||
+      notes.size > 0 ||
+      stopped.length > 0 ? (
+        <View className="gap-1.5 px-4 pt-1.5 pb-1">
+          {!channel.archived && memberIds.length == 0 ? (
+            <Text className="text-xs text-foreground-muted">
+              <T>Add bots in the channel settings to start working.</T>
             </Text>
-            {awaiting.map(({ task, parent, finished }) => (
-              <View key={task.id} className="flex-row items-center gap-2">
+          ) : null}
+          {awaiting.length > 0 ? (
+            <View className="gap-1 rounded-xl border border-border-subtle px-3 py-1.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: awaiting.length === 1 || awaitingOpen }}
+                disabled={awaiting.length === 1}
+                onPress={() => setAwaitingOpen((open) => !open)}
+                className="flex-row items-center justify-between gap-2"
+              >
                 <Text className="font-t3-medium text-xs text-foreground">
-                  {nameOf(task.ownerAgentId)}
+                  <T>Waiting for replies</T> · {awaiting.filter((item) => item.finished).length}/
+                  {awaiting.length}
                 </Text>
-                <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-                  {channelTaskInstructionPreview(
-                    task.instruction,
-                    task.ownerAgentId,
-                    nameOf(task.ownerAgentId),
-                  ).slice(0, 160)}
-                </Text>
-                <Text className="text-xs text-foreground-muted">
-                  {task.state == "queued" ? (
-                    <T>Asked</T>
-                  ) : task.state == "completed" ? (
-                    <T>Replied</T>
-                  ) : finished ? (
-                    <T>Failed</T>
-                  ) : (
-                    <T>Working</T>
-                  )}
-                </Text>
-                {task.state == "completed" && parent.ownerAgentId ? (
-                  <Text className="text-xs text-foreground-muted">
-                    <T>
-                      <Var>{nameOf(parent.ownerAgentId)}</Var> reads it next
-                    </T>
-                  </Text>
-                ) : null}
-                {!finished ? (
-                  <Button
-                    size="compact"
-                    tone="text"
-                    label={gt`Stop`}
-                    disabled={stopping}
-                    onPress={() => void stop([task.id])}
+                {awaiting.length > 1 ? (
+                  <SymbolView
+                    name={awaitingOpen ? "chevron.up" : "chevron.down"}
+                    size={12}
+                    tintColorClassName="accent-foreground-muted"
                   />
                 ) : null}
-              </View>
-            ))}
-          </View>
-        ) : null}
-        {working.length > 0 || activeRuns.length > 0 || workingSteps.length > 0 ? (
-          <View className="gap-1.5">
-            <View className="flex-row items-center gap-2">
+              </Pressable>
+              {awaiting.length === 1 || awaitingOpen
+                ? awaiting.map(({ task, parent, finished }) => (
+                    <View key={task.id} className="flex-row items-center gap-2">
+                      <Text className="font-t3-medium text-xs text-foreground">
+                        {nameOf(task.ownerAgentId)}
+                      </Text>
+                      <Text
+                        className="min-w-0 flex-1 text-xs text-foreground-muted"
+                        numberOfLines={1}
+                      >
+                        {channelTaskInstructionPreview(
+                          task.instruction,
+                          task.ownerAgentId,
+                          nameOf(task.ownerAgentId),
+                        ).slice(0, 160)}
+                      </Text>
+                      <Text className="text-xs text-foreground-muted">
+                        {task.state == "queued" ? (
+                          <T>Asked</T>
+                        ) : task.state == "completed" ? (
+                          <T>Replied</T>
+                        ) : finished ? (
+                          <T>Failed</T>
+                        ) : (
+                          <T>Working</T>
+                        )}
+                      </Text>
+                      {task.state == "completed" && parent.ownerAgentId ? (
+                        <Text className="text-xs text-foreground-muted">
+                          <T>
+                            <Var>{nameOf(parent.ownerAgentId)}</Var> reads it next
+                          </T>
+                        </Text>
+                      ) : null}
+                      {!finished ? (
+                        <Button
+                          size="compact"
+                          tone="text"
+                          label={gt`Stop`}
+                          disabled={stopping}
+                          onPress={() => void stop([task.id])}
+                        />
+                      ) : null}
+                    </View>
+                  ))
+                : null}
+            </View>
+          ) : null}
+          {working.length > 0 || workingSteps.length > 0 ? (
+            <View className="gap-1.5">
               {workingSteps.length > 0 ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={showSteps ? gt`Hide steps` : gt`Show steps`}
                   accessibilityState={{ expanded: showSteps }}
                   onPress={() => setStepsOpen((current) => !current)}
-                  className="min-w-0 flex-1 gap-0.5 active:opacity-70"
+                  className="gap-0.5 active:opacity-70"
                 >
                   <View className="flex-row items-center gap-1.5">
                     <View className="size-1.5 rounded-full bg-success" />
@@ -532,7 +671,7 @@ function ChannelView(props: {
                   ) : null}
                 </Pressable>
               ) : (
-                <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                <View className="flex-row items-center gap-2">
                   <View className="size-1.5 rounded-full bg-success" />
                   <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
                     {working.length === 1 ? (
@@ -548,154 +687,168 @@ function ChannelView(props: {
                   </Text>
                 </View>
               )}
-              {activeRuns.length == 0 ? null : (
-                <Button
-                  size="compact"
-                  tone="secondary"
-                  icon="stop.fill"
-                  label={gt`Stop`}
-                  disabled={stopping}
-                  onPress={() => void stop(activeRuns)}
-                />
-              )}
-            </View>
-            {showSteps ? (
-              <View className="rounded-xl border border-border-subtle bg-sheet px-3 py-2">
-                <ScrollView
-                  nestedScrollEnabled
-                  style={{ maxHeight: 180 }}
-                  contentContainerStyle={{ gap: 6 }}
-                >
-                  {workingSteps.map((step) => {
-                    const isLatestRunning = step.id === latestRunningStepId;
-                    const failed = step.status === "failed";
-                    return (
-                      <View key={step.id} className="gap-0.5">
-                        <View className="flex-row items-center gap-1.5">
-                          <View className="size-3.5 items-center justify-center">
-                            {step.status === "running" ? (
-                              <View className="size-1.5 rounded-full bg-success" />
-                            ) : step.status === "completed" ? (
-                              <SymbolView
-                                name="checkmark"
-                                size={11}
-                                tintColorClassName="accent-foreground-muted"
-                              />
-                            ) : (
-                              <View className="size-1.5 rounded-full bg-danger" />
-                            )}
+              {showSteps ? (
+                <View className="rounded-xl border border-border-subtle bg-sheet px-3 py-2">
+                  <ScrollView
+                    nestedScrollEnabled
+                    style={{ maxHeight: 180 }}
+                    contentContainerStyle={{ gap: 6 }}
+                  >
+                    {workingSteps.map((step) => {
+                      const isLatestRunning = step.id === latestRunningStepId;
+                      const failed = step.status === "failed";
+                      return (
+                        <View key={step.id} className="gap-0.5">
+                          <View className="flex-row items-center gap-1.5">
+                            <View className="size-3.5 items-center justify-center">
+                              {step.status === "running" ? (
+                                <View className="size-1.5 rounded-full bg-success" />
+                              ) : step.status === "completed" ? (
+                                <SymbolView
+                                  name="checkmark"
+                                  size={11}
+                                  tintColorClassName="accent-foreground-muted"
+                                />
+                              ) : (
+                                <View className="size-1.5 rounded-full bg-danger" />
+                              )}
+                            </View>
+                            <SymbolView
+                              name={workStepIcon(step.kind)}
+                              size={12}
+                              tintColorClassName={
+                                failed
+                                  ? "accent-danger"
+                                  : isLatestRunning
+                                    ? "accent-foreground"
+                                    : "accent-foreground-muted"
+                              }
+                            />
+                            {multiWorker ? (
+                              <Text className="font-t3-medium text-xs text-foreground">
+                                {nameOf(step.agentId)}
+                              </Text>
+                            ) : null}
+                            <Text
+                              className={
+                                failed
+                                  ? "min-w-0 flex-1 text-xs text-danger"
+                                  : isLatestRunning
+                                    ? "min-w-0 flex-1 font-t3-medium text-xs text-foreground"
+                                    : "min-w-0 flex-1 text-xs text-foreground-muted"
+                              }
+                              numberOfLines={1}
+                            >
+                              {step.label}
+                            </Text>
                           </View>
-                          <SymbolView
-                            name={workStepIcon(step.kind)}
-                            size={12}
-                            tintColorClassName={
-                              failed
-                                ? "accent-danger"
-                                : isLatestRunning
-                                  ? "accent-foreground"
-                                  : "accent-foreground-muted"
-                            }
-                          />
-                          {multiWorker ? (
-                            <Text className="font-t3-medium text-xs text-foreground">
-                              {nameOf(step.agentId)}
+                          {step.error ? (
+                            <Text className="pl-5 text-xs text-danger" numberOfLines={4}>
+                              {step.error}
                             </Text>
                           ) : null}
-                          <Text
-                            className={
-                              failed
-                                ? "min-w-0 flex-1 text-xs text-danger"
-                                : isLatestRunning
-                                  ? "min-w-0 flex-1 font-t3-medium text-xs text-foreground"
-                                  : "min-w-0 flex-1 text-xs text-foreground-muted"
-                            }
-                            numberOfLines={1}
-                          >
-                            {step.label}
-                          </Text>
                         </View>
-                        {step.error ? (
-                          <Text className="pl-5 text-xs text-danger" numberOfLines={4}>
-                            {step.error}
-                          </Text>
-                        ) : null}
-                      </View>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-        {[...notes].map((note) => (
-          <Text key={note} className="text-xs text-foreground-muted">
-            {note}
-          </Text>
-        ))}
-        {stopped.map((task) => {
-          const owners = new Set(
-            page.tasks.flatMap((item) =>
-              item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
-            ),
-          );
-          const ownerName = nameOf(task.ownerAgentId);
-          const instructionText = channelTaskInlineInstruction(
-            task.instruction,
-            task.ownerAgentId,
-            ownerName,
-          );
-          return (
-            <View
-              key={task.id}
-              className="gap-1.5 rounded-xl border border-border-subtle bg-sheet px-3 py-2"
-            >
-              <Text className="text-xs text-foreground" numberOfLines={2}>
-                <Text className="font-t3-semibold text-xs text-foreground">{ownerName}</Text>
-                {instructionText ? ` ${instructionText}` : null}
-              </Text>
-              {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
-                <Text className="text-xs text-foreground-muted">
-                  {owners.size > 1 ? (
-                    <T>
-                      <Var>{new Intl.ListFormat(locale).format([...owners].map(nameOf))}</Var>{" "}
-                      handed this task to each other too many times. It stopped so it does not loop.
-                    </T>
-                  ) : (
-                    <T>
-                      Members handed this task to each other too many times. It stopped so it does
-                      not loop.
-                    </T>
-                  )}
-                </Text>
-              ) : task.error ? (
-                <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-                  {task.error}
-                </Text>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
               ) : null}
-              <View className="flex-row flex-wrap items-center justify-end gap-1.5">
-                {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
-                  <Button
-                    size="compact"
-                    tone="primary"
-                    label={gt`Continue`}
-                    onPress={() => void onTask(task.id, "resume")}
-                  />
-                ) : null}
-                <ReassignMenu
-                  members={members.filter((member) => member.id !== task.ownerAgentId)}
-                  onPick={(agentId) => void onTask(task.id, "reassign", agentId)}
-                />
-                <Button
-                  size="compact"
-                  tone="text"
-                  label={gt`Cancel task`}
-                  onPress={() => void onTask(task.id, "cancel")}
-                />
-              </View>
             </View>
-          );
-        })}
-      </View>
+          ) : null}
+          {[...notes].map((note) => (
+            <Text key={note} className="text-xs text-foreground-muted">
+              {note}
+            </Text>
+          ))}
+          {stopped.length > 1 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: stoppedOpen }}
+              onPress={() => setStoppedOpen((open) => !open)}
+              className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-sheet px-3 py-2 active:opacity-70"
+            >
+              <Text className="font-t3-medium text-xs text-foreground">
+                <T>
+                  <Var>{stopped.length}</Var> stopped tasks need attention
+                </T>
+              </Text>
+              <SymbolView
+                name={stoppedOpen ? "chevron.up" : "chevron.down"}
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </Pressable>
+          ) : null}
+          {stopped.length === 1 || stoppedOpen
+            ? stopped.map((task) => {
+                const owners = new Set(
+                  page.tasks.flatMap((item) =>
+                    item.rootTaskId == task.rootTaskId && item.ownerAgentId
+                      ? [item.ownerAgentId]
+                      : [],
+                  ),
+                );
+                const ownerName = nameOf(task.ownerAgentId);
+                const instructionText = channelTaskInlineInstruction(
+                  task.instruction,
+                  task.ownerAgentId,
+                  ownerName,
+                );
+                return (
+                  <View
+                    key={task.id}
+                    className="gap-1.5 rounded-xl border border-border-subtle bg-sheet px-3 py-2"
+                  >
+                    <Text className="text-xs text-foreground" numberOfLines={2}>
+                      <Text className="font-t3-semibold text-xs text-foreground">{ownerName}</Text>
+                      {instructionText ? ` ${instructionText}` : null}
+                    </Text>
+                    {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
+                      <Text className="text-xs text-foreground-muted">
+                        {owners.size > 1 ? (
+                          <T>
+                            <Var>{new Intl.ListFormat(locale).format([...owners].map(nameOf))}</Var>{" "}
+                            handed this task to each other too many times. It stopped so it does not
+                            loop.
+                          </T>
+                        ) : (
+                          <T>
+                            Members handed this task to each other too many times. It stopped so it
+                            does not loop.
+                          </T>
+                        )}
+                      </Text>
+                    ) : task.error ? (
+                      <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                        {task.error}
+                      </Text>
+                    ) : null}
+                    <View className="flex-row flex-wrap items-center justify-end gap-1.5">
+                      {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
+                        <Button
+                          size="compact"
+                          tone="primary"
+                          label={gt`Continue`}
+                          onPress={() => void onTask(task.id, "resume")}
+                        />
+                      ) : null}
+                      <ReassignMenu
+                        members={members.filter((member) => member.id !== task.ownerAgentId)}
+                        onPick={(agentId) => void onTask(task.id, "reassign", agentId)}
+                      />
+                      <Button
+                        size="compact"
+                        tone="text"
+                        label={gt`Cancel task`}
+                        onPress={() => void onTask(task.id, "cancel")}
+                      />
+                    </View>
+                  </View>
+                );
+              })
+            : null}
+        </View>
+      ) : null}
 
       {!channel.archived ? (
         <OpenBotChannelRequests
@@ -729,6 +882,9 @@ function ChannelView(props: {
           bots={bots}
           replyTo={replyTo}
           pendingCitation={pendingCitation}
+          canStop={working.length > 0 || activeRuns.length > 0}
+          stopping={stopping}
+          onStop={() => void stop(activeRuns)}
           onCancelReply={() => setReplyTo(null)}
           onJumpToMessage={jumpToMessage}
           onPressPreview={setPreviewFile}

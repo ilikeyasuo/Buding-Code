@@ -252,15 +252,10 @@ type NameEdit =
 
 export function BotWorkflows(props: Props) {
   const m = useMessages();
-  const [open, setOpen] = useState(false);
   return (
     <GroupedSection title={m(msg("Workflows"))}>
       <View layout={{ padding: 16, gap: 12 }}>
-        {open ? (
-          <WorkflowLibrary {...props} close={() => setOpen(false)} />
-        ) : (
-          <Button compact label={m(msg("Open"))} onPress={() => setOpen(true)} />
-        )}
+        <WorkflowLibrary {...props} />
       </View>
     </GroupedSection>
   );
@@ -293,7 +288,7 @@ function useWorkflowActions(environmentId: EnvironmentId) {
   return { act, allowed, busy };
 }
 
-function WorkflowLibrary(props: Props & { close: () => void }) {
+function WorkflowLibrary(props: Props) {
   const { environmentId, menu } = props;
   const m = useMessages();
   const locale = useLocale();
@@ -448,7 +443,6 @@ function WorkflowLibrary(props: Props & { close: () => void }) {
   return (
     <>
       <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-        <Button compact label={m(msg("Collapse"))} onPress={props.close} />
         {allowed ? (
           <>
             <Button

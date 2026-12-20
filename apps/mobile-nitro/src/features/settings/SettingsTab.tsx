@@ -41,6 +41,7 @@ import { OpenBotBotScreen } from "../openbot/OpenBotBotScreen.tsx";
 import { OpenBotChannelScreen } from "../openbot/OpenBotChannelScreen.tsx";
 import { OpenBotChannelSettingsScreen } from "../openbot/OpenBotChannelSettingsScreen.tsx";
 import { OpenBotScreen } from "../openbot/OpenBotScreen.tsx";
+import { OpenBotSectionScreen, openBotSectionTitle } from "../openbot/OpenBotSectionScreen.tsx";
 import { HomeWidgetsScreen } from "./HomeWidgetsScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
@@ -89,6 +90,7 @@ const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardHomeWidgetsScreen = standardSettings(HomeWidgetsScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardOpenBotScreen = standardSettings(OpenBotScreen);
+const StandardOpenBotSectionScreen = standardSettings(OpenBotSectionScreen);
 const StandardOpenBotChannelSettingsScreen = standardSettings(OpenBotChannelSettingsScreen);
 const StandardOpenBotBotScreen = standardSettings(OpenBotBotScreen);
 const StandardProjectsScreen = standardSettings(ProjectsScreen);
@@ -261,6 +263,13 @@ export function SettingsTab() {
         component={StandardOpenBotScreen}
         getId={() => "OpenBot"}
         options={{ title: m(msg("Bots & channels")) }}
+      />
+      <SettingsStack.Screen
+        name="OpenBotSection"
+        component={StandardOpenBotSectionScreen}
+        options={({ route }) => ({
+          title: openBotSectionTitle(m, route.params.section),
+        })}
       />
       <SettingsStack.Screen
         name="OpenBotChannel"

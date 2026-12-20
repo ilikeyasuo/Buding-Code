@@ -136,18 +136,11 @@ function folderPathLabel(folders: readonly OpenBotLibraryFolder[], folderId: str
 }
 
 export function BotLibrary({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
   const m = useMessages();
   return (
     <GroupedSection title={m(msg("Library"))}>
       <View layout={{ gap: 10, padding: 16 }}>
-        <Button
-          compact
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? <LibraryContent environmentId={environmentId} /> : null}
+        <LibraryContent environmentId={environmentId} />
       </View>
     </GroupedSection>
   );

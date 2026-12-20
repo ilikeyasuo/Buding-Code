@@ -244,15 +244,10 @@ type NameEdit =
 
 export function BotWorkflows(props: Props) {
   const m = useMessages();
-  const [open, setOpen] = useState(false);
   return (
     <SettingsSection title={m(msg("Workflows"))}>
       <View className="gap-3 px-4 py-3">
-        {open ? (
-          <WorkflowLibrary {...props} close={() => setOpen(false)} />
-        ) : (
-          <Button size="compact" label={m(msg("Open"))} onPress={() => setOpen(true)} />
-        )}
+        <WorkflowLibrary {...props} />
       </View>
     </SettingsSection>
   );
@@ -281,7 +276,7 @@ function useWorkflowActions(environmentId: EnvironmentId) {
   return { act, allowed, busy };
 }
 
-function WorkflowLibrary(props: Props & { close: () => void }) {
+function WorkflowLibrary(props: Props) {
   const { environmentId, menu } = props;
   const m = useMessages();
   const locale = useLocale();
@@ -436,32 +431,29 @@ function WorkflowLibrary(props: Props & { close: () => void }) {
       .sort((a, b) => rank(a) - rank(b)) ?? [];
   return (
     <>
-      <View className="flex-row flex-wrap items-center gap-2">
-        <Button size="compact" label={m(msg("Collapse"))} onPress={props.close} />
-        {allowed ? (
-          <>
+      {allowed ? (
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Button
+            size="compact"
+            tone="primary"
+            label={m(msg("New workflow"))}
+            onPress={() => select({ id: null })}
+          />
+          {canRead ? (
             <Button
               size="compact"
-              tone="primary"
-              label={m(msg("New workflow"))}
-              onPress={() => select({ id: null })}
+              label={m(filesCopy.open)}
+              disabled={choosing || busy}
+              onPress={() => void pick()}
             />
-            {canRead ? (
-              <Button
-                size="compact"
-                label={m(filesCopy.open)}
-                disabled={choosing || busy}
-                onPress={() => void pick()}
-              />
-            ) : null}
-            <Button
-              size="compact"
-              label={m(msg("New folder"))}
-              onPress={() => editName({ kind: "folder", name: "" })}
-            />
-          </>
-        ) : null}
-      </View>
+          ) : null}
+          <Button
+            size="compact"
+            label={m(msg("New folder"))}
+            onPress={() => editName({ kind: "folder", name: "" })}
+          />
+        </View>
+      ) : null}
       {!list ? (
         <Caption>
           {m(AsyncResult.isFailure(result) ? msg("Could not load workflows.") : msg("Loading…"))}

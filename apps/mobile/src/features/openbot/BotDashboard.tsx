@@ -74,42 +74,31 @@ function formatRefreshCadence(
 }
 
 export function BotDashboard(props: Props) {
-  const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<DashboardTab>("cards");
   const m = useMessages();
   const gt = useGT();
   return (
     <SettingsSection title={m(msg("Dashboard"))}>
       <View className="gap-3 px-4 py-3">
-        <Button
+        <SegmentedControl
           size="compact"
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
+          variant="card"
+          role="tab"
+          selected={tab}
+          onSelect={setTab}
+          options={[
+            { value: "cards", label: gt`Cards` },
+            { value: "pages", label: gt`Pages` },
+            { value: "widgets", label: gt`Widgets` },
+          ]}
         />
-        {open ? (
-          <View className="gap-3">
-            <SegmentedControl
-              size="compact"
-              variant="card"
-              role="tab"
-              selected={tab}
-              onSelect={setTab}
-              options={[
-                { value: "cards", label: gt`Cards` },
-                { value: "pages", label: gt`Pages` },
-                { value: "widgets", label: gt`Widgets` },
-              ]}
-            />
-            {tab === "cards" ? (
-              <Cards {...props} />
-            ) : tab === "pages" ? (
-              <Pages environmentId={props.environmentId} bots={props.bots} />
-            ) : (
-              <Widgets environmentId={props.environmentId} bots={props.bots} />
-            )}
-          </View>
-        ) : null}
+        {tab === "cards" ? (
+          <Cards {...props} />
+        ) : tab === "pages" ? (
+          <Pages environmentId={props.environmentId} bots={props.bots} />
+        ) : (
+          <Widgets environmentId={props.environmentId} bots={props.bots} />
+        )}
       </View>
     </SettingsSection>
   );

@@ -30,23 +30,7 @@ type Props = {
 };
 
 export function BotSchedule(props: Props) {
-  const m = useMessages();
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <GroupedSection title={m(labels.title)}>
-        <View layout={{ gap: 9, padding: 16 }}>
-          <Button
-            compact
-            tone="secondary"
-            label={open ? m(msg("Collapse")) : m(msg("Open"))}
-            onPress={() => setOpen(!open)}
-          />
-        </View>
-      </GroupedSection>
-      {open ? <ScheduleDays {...props} /> : null}
-    </>
-  );
+  return <ScheduleDays {...props} />;
 }
 
 function ScheduleDays({ environmentId, bots, channels, menu }: Props) {

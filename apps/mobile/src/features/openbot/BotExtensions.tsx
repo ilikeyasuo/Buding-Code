@@ -20,16 +20,18 @@ import {
   type OpenBotNearNetwork,
   type OpenBotOrgEdition,
   type OpenBotOrgRole,
-  type OpenBotRemoteDesktopProvider,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Pressable, Switch, TextInput, View } from "react-native";
 
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { ListRow } from "../../components/ui/ListRow";
+import { useHardwareBack } from "../../lib/backHandler";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { serverEnvironment } from "../../state/server";
@@ -40,23 +42,17 @@ import { reportOpenBotFailure } from "./openbotHelpers";
 type ExtensionsTab =
   | "plugins"
   | "sites"
-  | "near"
-  | "remoteDesktop"
-  | "processes"
-  | "orgs"
   | "mcpAccess"
-  | "agentExtras"
-  | "clientComputers";
+  | "orgs"
+  | "processes"
+  | "clientComputers"
+  | "near"
+  | "agentExtras";
 
 const DEFAULT_MCP_ACTIONS: readonly OpenBotMcpAccessPermissionAction[] = ["tasks"];
 
 const SITE_VISIBILITIES: readonly OpenBotHostedSiteVisibility[] = ["public", "org", "private"];
 const NEAR_NETWORKS: readonly OpenBotNearNetwork[] = ["testnet", "mainnet"];
-const REMOTE_DESKTOP_PROVIDERS: readonly OpenBotRemoteDesktopProvider[] = [
-  "sunshine",
-  "vnc",
-  "screen-gateway",
-];
 const ORG_EDITIONS: readonly OpenBotOrgEdition[] = ["personal", "team", "enterprise"];
 const ORG_ROLES: readonly OpenBotOrgRole[] = ["owner", "admin", "member", "viewer"];
 
@@ -77,22 +73,7 @@ function parsePositiveInt(raw: string): number | undefined {
 }
 
 export function BotExtensions({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
-  const m = useMessages();
-
-  return (
-    <SettingsSection title={m(msg("Extensions & Platform"))}>
-      <View className="gap-3 px-4 py-3">
-        <Button
-          size="compact"
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen((prev) => !prev)}
-        />
-        {open ? <ExtensionsContent environmentId={environmentId} /> : null}
-      </View>
-    </SettingsSection>
-  );
+  return <ExtensionsContent environmentId={environmentId} />;
 }
 
 function ExtensionsContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
@@ -105,18 +86,32 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
   const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction, {
     reportFailure: false,
   });
-  const [tab, setTab] = useState<ExtensionsTab>("plugins");
+  const [activeTab, setActiveTab] = useState<ExtensionsTab | null>(null);
+  useHardwareBack(activeTab !== null, () => {
+    setActiveTab(null);
+    return true;
+  });
 
   if (AsyncResult.isFailure(state)) {
     return (
-      <Text className="text-xs text-danger">
-        {m(msg("Could not load Extensions & Platform state."))}
-      </Text>
+      <SettingsSection title={m(msg("Extensions & MCP"))}>
+        <View className="px-4 py-3">
+          <Text className="text-xs text-danger">
+            {m(msg("Could not load Extensions & Platform state."))}
+          </Text>
+        </View>
+      </SettingsSection>
     );
   }
   const snapshot = AsyncResult.getOrElse(state, () => null);
   if (!snapshot) {
-    return <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>;
+    return (
+      <SettingsSection title={m(msg("Extensions & MCP"))}>
+        <View className="px-4 py-3">
+          <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>
+        </View>
+      </SettingsSection>
+    );
   }
 
   const dispatch: DispatchAction = async (input) => {
@@ -131,59 +126,124 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
     (req) => req.status === "pending",
   ).length;
 
-  const tabs: ReadonlyArray<{ readonly id: ExtensionsTab; readonly label: string }> = [
-    { id: "plugins", label: `${m(msg("Plugins"))} (${snapshot.plugins.length})` },
-    { id: "sites", label: `${m(msg("Hosted Sites"))} (${snapshot.sites.length})` },
+  const items: ReadonlyArray<{
+    readonly id: ExtensionsTab;
+    readonly icon: AppSymbolName;
+    readonly label: string;
+    readonly detail?: string;
+  }> = [
+    {
+      id: "plugins",
+      icon: "cube",
+      label: m(msg("Plugins")),
+      detail: String(snapshot.plugins.length),
+    },
+    {
+      id: "sites",
+      icon: "globe",
+      label: m(msg("Hosted Sites")),
+      detail: String(snapshot.sites.length),
+    },
+    {
+      id: "mcpAccess",
+      icon: "cable.connector",
+      label: gt`MCP Access`,
+    },
+    {
+      id: "orgs",
+      icon: "person.2",
+      label: m(msg("Organizations")),
+      detail: String(snapshot.orgs.length),
+    },
+    {
+      id: "processes",
+      icon: "terminal",
+      label: m(msg("Processes")),
+      detail: String(snapshot.processes.length),
+    },
+    {
+      id: "clientComputers",
+      icon: "laptopcomputer",
+      label: gt`Client Computers`,
+    },
     {
       id: "near",
-      label:
-        pendingSignCount > 0
-          ? `${m(msg("NEAR Wallet"))} (${pendingSignCount})`
-          : m(msg("NEAR Wallet")),
+      icon: "exclamationmark.shield",
+      label: m(msg("NEAR Wallet")),
+      ...(pendingSignCount > 0 ? { detail: String(pendingSignCount) } : {}),
     },
-    { id: "remoteDesktop", label: m(msg("Remote Desktop")) },
-    { id: "processes", label: `${m(msg("Processes"))} (${snapshot.processes.length})` },
-    { id: "orgs", label: `${m(msg("Organizations"))} (${snapshot.orgs.length})` },
-    { id: "mcpAccess", label: gt`MCP Access` },
-    { id: "agentExtras", label: gt`Agent Extras & Voice` },
-    { id: "clientComputers", label: gt`Client Computers` },
+    {
+      id: "agentExtras",
+      icon: "waveform",
+      label: gt`Agent Extras & Voice`,
+    },
   ];
+
+  if (activeTab === null) {
+    return (
+      <SettingsSection title={m(msg("Extensions & MCP"))}>
+        {items.map((item, index) => (
+          <Fragment key={item.id}>
+            {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+            <ListRow
+              icon={item.icon}
+              label={item.label}
+              detail={item.detail}
+              onPress={() => setActiveTab(item.id)}
+            />
+          </Fragment>
+        ))}
+      </SettingsSection>
+    );
+  }
+
+  const activeItem = items.find((item) => item.id === activeTab);
 
   return (
     <View className="gap-3">
-      <View className="flex-row flex-wrap gap-1.5">
-        {tabs.map((item) => (
-          <Button
-            key={item.id}
-            size="compact"
-            tone={tab === item.id ? "primary" : "secondary"}
-            label={item.label}
-            onPress={() => setTab(item.id)}
-          />
-        ))}
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={m(msg("Extensions & MCP"))}
+        onPress={() => setActiveTab(null)}
+        className="flex-row items-center gap-1.5 self-start py-1 active:opacity-70"
+      >
+        <SymbolView
+          name="chevron.left"
+          size={15}
+          tintColorClassName="accent-primary-text"
+          weight="semibold"
+        />
+        <Text className="font-t3-medium text-sm text-primary-text">
+          {m(msg("Extensions & MCP"))}
+        </Text>
+      </Pressable>
 
-      {tab === "plugins" ? (
-        <PluginsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
-      ) : null}
-      {tab === "sites" ? (
-        <HostedSitesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
-      ) : null}
-      {tab === "near" ? (
-        <NearWalletSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
-      ) : null}
-      {tab === "remoteDesktop" ? (
-        <RemoteDesktopSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
-      ) : null}
-      {tab === "processes" ? (
-        <ProcessesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
-      ) : null}
-      {tab === "orgs" ? (
-        <OrganizationsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
-      ) : null}
-      {tab === "mcpAccess" ? <McpAccessSection environmentId={environmentId} /> : null}
-      {tab === "agentExtras" ? <AgentExtrasSection environmentId={environmentId} /> : null}
-      {tab === "clientComputers" ? <ClientComputersSection environmentId={environmentId} /> : null}
+      <SettingsSection title={activeItem?.label ?? m(msg("Extensions & MCP"))}>
+        <View className="gap-3 px-4 py-3">
+          {activeTab === "plugins" ? (
+            <PluginsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+          ) : null}
+          {activeTab === "sites" ? (
+            <HostedSitesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+          ) : null}
+          {activeTab === "near" ? (
+            <NearWalletSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+          ) : null}
+          {activeTab === "processes" ? (
+            <ProcessesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+          ) : null}
+          {activeTab === "orgs" ? (
+            <OrganizationsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+          ) : null}
+          {activeTab === "mcpAccess" ? <McpAccessSection environmentId={environmentId} /> : null}
+          {activeTab === "agentExtras" ? (
+            <AgentExtrasSection environmentId={environmentId} />
+          ) : null}
+          {activeTab === "clientComputers" ? (
+            <ClientComputersSection environmentId={environmentId} />
+          ) : null}
+        </View>
+      </SettingsSection>
     </View>
   );
 }
@@ -957,223 +1017,6 @@ function NearWalletSection({
         {quoteSummary ? (
           <Text className="text-xs text-foreground-muted">{quoteSummary}</Text>
         ) : null}
-      </View>
-    </View>
-  );
-}
-
-function RemoteDesktopSection({
-  snapshot,
-  canManage,
-  dispatch,
-}: {
-  readonly snapshot: OpenBotExtensionsSnapshot;
-  readonly canManage: boolean;
-  readonly dispatch: DispatchAction;
-}) {
-  const m = useMessages();
-  const rd = snapshot.remoteDesktop;
-  const [busy, setBusy] = useState(false);
-  const [providerDraft, setProviderDraft] = useState<OpenBotRemoteDesktopProvider | null>(null);
-  const [portDraft, setPortDraft] = useState<string | null>(null);
-  const [fpsDraft, setFpsDraft] = useState<string | null>(null);
-  const [bitrateDraft, setBitrateDraft] = useState<string | null>(null);
-  const [pin, setPin] = useState("");
-  const [clientName, setClientName] = useState("");
-
-  const provider = providerDraft ?? rd.provider;
-  const port = portDraft ?? String(rd.port);
-  const fps = fpsDraft ?? String(rd.fps);
-  const bitrateKbps = bitrateDraft ?? String(rd.bitrateKbps);
-
-  const saveSettings = async () => {
-    const parsedPort = parsePositiveInt(port);
-    const parsedFps = parsePositiveInt(fps);
-    const parsedBitrate = parsePositiveInt(bitrateKbps);
-    setBusy(true);
-    const res = await dispatch({
-      _tag: "configureRemoteDesktop",
-      provider,
-      ...(parsedPort !== undefined ? { port: parsedPort } : {}),
-      ...(parsedFps !== undefined ? { fps: parsedFps } : {}),
-      ...(parsedBitrate !== undefined ? { bitrateKbps: parsedBitrate } : {}),
-    });
-    setBusy(false);
-    if (res._tag === "Success") {
-      setProviderDraft(null);
-      setPortDraft(null);
-      setFpsDraft(null);
-      setBitrateDraft(null);
-    }
-  };
-
-  return (
-    <View className="gap-3">
-      <View className="gap-2 rounded-lg border border-border/60 p-3">
-        <Text className="text-sm font-medium text-foreground">
-          {`${rd.running ? m(msg("Streaming")) : m(msg("Stopped"))} · ${rd.hostAddress}:${rd.port}`}
-        </Text>
-        <Text className="text-xs text-foreground-muted">
-          {rd.sunshineInstalled ? m(msg("Sunshine installed")) : m(msg("Sunshine not installed"))}
-        </Text>
-        {rd.remoteDesktopCapabilities?.runtimePath ? (
-          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            {`${m(msg("Runtime"))}: ${rd.remoteDesktopCapabilities.runtimePath}`}
-          </Text>
-        ) : null}
-        {rd.remoteDesktopCapabilities ? (
-          <Text className="text-xs text-foreground-muted">
-            {`${m(msg("Active sessions"))}: ${rd.remoteDesktopCapabilities.activeSessions}`}
-          </Text>
-        ) : null}
-        {rd.lastError ? <Text className="text-xs text-danger">{rd.lastError}</Text> : null}
-        <View className="flex-row flex-wrap gap-2">
-          <Button
-            size="compact"
-            tone={rd.running ? "danger" : "primary"}
-            disabled={busy || !canManage}
-            label={rd.running ? m(msg("Stop Streaming")) : m(msg("Start Streaming"))}
-            onPress={async () => {
-              setBusy(true);
-              await dispatch({
-                _tag: rd.running ? "stopRemoteDesktop" : "startRemoteDesktop",
-              });
-              setBusy(false);
-            }}
-          />
-          <Button
-            size="compact"
-            tone="secondary"
-            disabled={busy || !canManage || (!rd.enabled && !rd.running)}
-            label={m(msg("New Session"))}
-            onPress={async () => {
-              setBusy(true);
-              await dispatch({ _tag: "createRemoteSession" });
-              setBusy(false);
-            }}
-          />
-        </View>
-        {rd.displays && rd.displays.length > 0 ? (
-          <View className="flex-row flex-wrap gap-1.5">
-            {rd.displays.map((display) => (
-              <Button
-                key={display.id}
-                size="compact"
-                tone={rd.selectedDisplayId === display.id ? "primary" : "secondary"}
-                disabled={busy || !canManage}
-                label={display.label}
-                onPress={async () => {
-                  setBusy(true);
-                  await dispatch({ _tag: "selectRemoteDisplay", displayId: display.id });
-                  setBusy(false);
-                }}
-              />
-            ))}
-          </View>
-        ) : null}
-        {rd.sessions && rd.sessions.length > 0
-          ? rd.sessions.map((session) => (
-              <View
-                key={session.id}
-                className="flex-row items-center justify-between gap-2 rounded-md border border-border/50 p-2"
-              >
-                <Text className="flex-1 text-xs text-foreground" numberOfLines={1}>
-                  {`${session.id} · ${session.phase}`}
-                </Text>
-                <Button
-                  size="compact"
-                  tone="danger"
-                  disabled={busy || !canManage}
-                  label={m(msg("Close"))}
-                  onPress={async () => {
-                    setBusy(true);
-                    await dispatch({ _tag: "closeRemoteSession", sessionId: session.id });
-                    setBusy(false);
-                  }}
-                />
-              </View>
-            ))
-          : null}
-      </View>
-
-      <View className="gap-2 rounded-lg border border-border p-3">
-        <View className="flex-row flex-wrap gap-1.5">
-          {REMOTE_DESKTOP_PROVIDERS.map((item) => (
-            <Button
-              key={item}
-              size="compact"
-              tone={provider === item ? "primary" : "secondary"}
-              label={item}
-              onPress={() => setProviderDraft(item)}
-            />
-          ))}
-        </View>
-        <TextInput
-          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          placeholder={m(msg("Port"))}
-          value={port}
-          onChangeText={setPortDraft}
-          keyboardType="number-pad"
-        />
-        <TextInput
-          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          placeholder={m(msg("FPS"))}
-          value={fps}
-          onChangeText={setFpsDraft}
-          keyboardType="number-pad"
-        />
-        <TextInput
-          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          placeholder={m(msg("Bitrate (kbps)"))}
-          value={bitrateKbps}
-          onChangeText={setBitrateDraft}
-          keyboardType="number-pad"
-        />
-        <Button
-          size="compact"
-          tone="secondary"
-          disabled={busy || !canManage}
-          label={m(msg("Save Settings"))}
-          onPress={() => void saveSettings()}
-        />
-      </View>
-
-      <View className="gap-2 rounded-lg border border-border p-3">
-        <Text className="text-xs font-medium text-foreground">
-          {m(msg("Pair Moonlight / Remote Client"))}
-        </Text>
-        <TextInput
-          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          placeholder={m(msg("4-digit pairing PIN"))}
-          value={pin}
-          onChangeText={setPin}
-          keyboardType="number-pad"
-        />
-        <TextInput
-          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-          placeholder={m(msg("Client name (optional)"))}
-          value={clientName}
-          onChangeText={setClientName}
-        />
-        <Button
-          size="compact"
-          tone="secondary"
-          disabled={busy || !canManage || !pin.trim()}
-          label={m(msg("Pair Client"))}
-          onPress={async () => {
-            setBusy(true);
-            const res = await dispatch({
-              _tag: "pairRemoteDesktop",
-              pin: pin.trim(),
-              ...(clientName.trim() ? { clientName: clientName.trim() } : {}),
-            });
-            setBusy(false);
-            if (res._tag === "Success") {
-              setPin("");
-              setClientName("");
-            }
-          }}
-        />
       </View>
     </View>
   );

@@ -11,17 +11,29 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
-import { useState } from "react";
-import { Switch, TextInput, View } from "react-native";
+import { Fragment, useState } from "react";
+import { Pressable, TextInput, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListRow } from "../../components/ui/ListRow";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { useHardwareBack } from "../../lib/backHandler";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { reportOpenBotFailure } from "./openbotHelpers";
+
+type IntegrationsView =
+  | null
+  | { readonly kind: "github" }
+  | { readonly kind: "connect" }
+  | { readonly kind: "connection"; readonly id: string };
 
 const PLATFORMS = [
   { value: "telegram", label: msg("Telegram") },
@@ -41,20 +53,31 @@ const LIVE_STATUS_LABELS = {
 } as const satisfies Record<OpenBotMessagingLiveStatus, string>;
 
 export function BotIntegrations({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const [open, setOpen] = useState(false);
-  const m = useMessages();
+  return <IntegrationsContent environmentId={environmentId} />;
+}
+
+function IntegrationsBackBar({
+  label,
+  onPress,
+}: {
+  readonly label: string;
+  readonly onPress: () => void;
+}) {
   return (
-    <SettingsSection title={m(msg("Connectors & External Channels"))}>
-      <View className="gap-3 px-4 py-3">
-        <Button
-          size="compact"
-          tone="secondary"
-          label={open ? m(msg("Collapse")) : m(msg("Open"))}
-          onPress={() => setOpen(!open)}
-        />
-        {open ? <IntegrationsContent environmentId={environmentId} /> : null}
-      </View>
-    </SettingsSection>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      className="flex-row items-center gap-1.5 self-start py-1 active:opacity-70"
+    >
+      <SymbolView
+        name="chevron.left"
+        size={15}
+        tintColorClassName="accent-primary-text"
+        weight="semibold"
+      />
+      <Text className="font-t3-medium text-sm text-primary-text">{label}</Text>
+    </Pressable>
   );
 }
 
@@ -77,11 +100,12 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     reportFailure: false,
   });
 
+  const [activeView, setActiveView] = useState<IntegrationsView>(null);
   const [ghToken, setGhToken] = useState("");
   const [ghWebhookSecret, setGhWebhookSecret] = useState("");
+  const [selectedRepoBotId, setSelectedRepoBotId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const [adding, setAdding] = useState(false);
   const [platform, setPlatform] = useState<OpenBotMessagingPlatform>("telegram");
   const [connName, setConnName] = useState("");
   const [connToken, setConnToken] = useState("");
@@ -127,11 +151,27 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
   const [discordRoles, setDiscordRoles] = useState<Record<string, readonly OpenBotDiscordRole[]>>(
     {},
   );
-  const [expandedManageId, setExpandedManageId] = useState<string | null>(null);
 
   const [testTarget, setTestTarget] = useState<OpenBotMessagingConnection | null>(null);
   const [testPlaceId, setTestPlaceId] = useState("");
   const [testText, setTestText] = useState("");
+
+  useHardwareBack(activeView !== null, () => {
+    if (selectedRepoBotId !== null) {
+      setSelectedRepoBotId(null);
+      return true;
+    }
+    if (editing !== null) {
+      setEditing(null);
+      return true;
+    }
+    if (testTarget !== null) {
+      setTestTarget(null);
+      return true;
+    }
+    setActiveView(null);
+    return true;
+  });
 
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const channels = (AsyncResult.getOrElse(channelsResult, () => null)?.channels ?? []).filter(
@@ -247,13 +287,12 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     });
     setBusy(false);
     if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
-    setAdding(false);
+    setActiveView(null);
     resetCreateForm();
   };
 
   const startEdit = (conn: OpenBotMessagingConnection) => {
     setEditing(conn);
-    setAdding(false);
     setTestTarget(null);
     setEditName(conn.name);
     setEditToken("");
@@ -353,7 +392,11 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
           input: { _tag: "disconnect", id: conn.id },
         }).then((res) => {
           if (res._tag !== "Success") reportOpenBotFailure(m(msg("External messaging")), res);
-          else if (editing?.id === conn.id) setEditing(null);
+          else {
+            if (editing?.id === conn.id) setEditing(null);
+            if (testTarget?.id === conn.id) setTestTarget(null);
+            setActiveView(null);
+          }
         });
       },
     });
@@ -505,122 +548,248 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     if (res._tag !== "Success") reportOpenBotFailure(m(msg("Discord roles")), res);
   };
 
-  return (
-    <View className="gap-3">
-      <View className="gap-2">
-        <Text className="text-xs font-t3-semibold text-foreground-muted">{m(msg("GitHub"))}</Text>
-        {AsyncResult.isSuccess(github) ? (
-          github.value.connected ? (
-            <View className="gap-2">
-              {github.value.state === "expired" ? (
-                <View className="gap-1.5 rounded-lg border border-danger/40 bg-danger/10 p-2.5">
-                  <Text className="text-xs font-medium text-foreground">
-                    {m(msg("GitHub authorization expired. Reconnect to resume triggers and MCP."))}
-                  </Text>
-                  <Button
-                    size="compact"
-                    tone="primary"
-                    disabled={!canGitHub || busy}
-                    label={m(msg("Reconnect with GitHub"))}
-                    onPress={() =>
-                      void runGitHub({ environmentId, input: { _tag: "startDeviceFlow" } })
-                    }
+  const connections = AsyncResult.isSuccess(messaging) ? messaging.value.connections : [];
+  const githubDetail = !AsyncResult.isSuccess(github)
+    ? m(msg("Loading…"))
+    : github.value.connected
+      ? github.value.state === "expired"
+        ? m(msg("Expired"))
+        : `@${github.value.login}`
+      : github.value.state === "pending"
+        ? m(msg("Pending"))
+        : m(msg("Not connected"));
+
+  const githubDescription =
+    AsyncResult.isSuccess(github) && github.value.connected
+      ? `${github.value.repositories.length} ${m(msg("repositories"))} · ${
+          github.value.webhookSecretSet ? m(msg("Webhook secret set")) : m(msg("No webhook secret"))
+        }`
+      : m(msg("Repositories, webhooks & MCP"));
+
+  if (activeView === null) {
+    return (
+      <View className="gap-5">
+        <SettingsSection title={m(msg("Connectors"))}>
+          <ListRow
+            icon="chevron.left.forwardslash.chevron.right"
+            label={m(msg("GitHub"))}
+            description={githubDescription}
+            detail={githubDetail}
+            onPress={() => {
+              setSelectedRepoBotId(null);
+              setActiveView({ kind: "github" });
+            }}
+          />
+        </SettingsSection>
+
+        <SettingsSection title={m(msg("External messaging"))}>
+          {!AsyncResult.isSuccess(messaging) ? (
+            <View className="px-4 py-3">
+              <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>
+            </View>
+          ) : connections.length === 0 ? (
+            <View className="px-4 py-3">
+              <Text className="text-xs text-foreground-muted">
+                {m(msg("No external messaging bots connected yet."))}
+              </Text>
+            </View>
+          ) : (
+            connections.map((conn, index) => {
+              const live = liveStatusText(conn);
+              return (
+                <Fragment key={conn.id}>
+                  {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+                  <ListRow
+                    icon="bubble.left.and.bubble.right"
+                    label={conn.name}
+                    description={[conn.platform, conn.accountLabel ?? conn.state, live]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    detail={conn.enabled ? m(msg("On")) : m(msg("Off"))}
+                    onPress={() => {
+                      setEditing(null);
+                      setTestTarget(null);
+                      setActiveView({ kind: "connection", id: conn.id });
+                    }}
                   />
-                </View>
-              ) : null}
-              <View className="flex-row items-center justify-between gap-2">
-                <View className="min-w-0 flex-1">
-                  <Text className="text-sm text-foreground">
-                    @{github.value.login} ({github.value.repositories.length})
-                  </Text>
-                  <Text className="text-xs text-foreground-muted">
-                    {github.value.webhookSecretSet
-                      ? `${m(msg("Webhook secret set"))} · ${github.value.webhookPath}`
-                      : `${m(msg("No webhook secret"))} · ${github.value.webhookPath}`}
-                  </Text>
-                </View>
-                <Button
-                  size="compact"
-                  tone="secondary"
-                  disabled={!canGitHub}
-                  label={m(msg("Disconnect"))}
-                  onPress={() => void runGitHub({ environmentId, input: { _tag: "disconnect" } })}
-                />
-              </View>
-              {canGitHub ? (
-                <View className="flex-row items-center gap-2">
-                  <TextInput
-                    className="flex-1 rounded-lg border border-border px-3 py-2 text-xs text-foreground"
-                    value={ghWebhookSecret}
-                    onChangeText={setGhWebhookSecret}
-                    secureTextEntry
-                    placeholder={m(msg("GitHub webhook secret (leave blank to clear)"))}
+                </Fragment>
+              );
+            })
+          )}
+          {canMessaging ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <ListActionRow
+                icon="plus"
+                label={m(msg("Connect channel"))}
+                onPress={() => {
+                  setEditing(null);
+                  setTestTarget(null);
+                  setActiveView({ kind: "connect" });
+                }}
+              />
+            </>
+          ) : null}
+        </SettingsSection>
+      </View>
+    );
+  }
+
+  if (activeView.kind === "github") {
+    const selectedRepoBot =
+      selectedRepoBotId !== null ? (bots.find((b) => b.id === selectedRepoBotId) ?? null) : null;
+
+    if (
+      selectedRepoBot !== null &&
+      AsyncResult.isSuccess(github) &&
+      github.value.connected &&
+      canGitHub
+    ) {
+      const allowed = github.value.botRepos?.[selectedRepoBot.id] ?? [];
+      return (
+        <View className="gap-4">
+          <IntegrationsBackBar
+            label={m(msg("GitHub"))}
+            onPress={() => setSelectedRepoBotId(null)}
+          />
+          <SettingsSection
+            title={selectedRepoBot.name}
+            footer={m(msg("Leave all unselected to allow access to all connected repositories."))}
+          >
+            {github.value.repositories.map((repo, index) => {
+              const selected = allowed.includes(repo.fullName);
+              return (
+                <Fragment key={repo.fullName}>
+                  {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+                  <SettingsSwitchRow
+                    label={repo.fullName}
+                    value={selected}
+                    disabled={busy}
+                    onValueChange={() => {
+                      const next = selected
+                        ? allowed.filter((r) => r !== repo.fullName)
+                        : [...allowed, repo.fullName];
+                      void runGitHub({
+                        environmentId,
+                        input: {
+                          _tag: "setAgentRepos",
+                          agentId: selectedRepoBot.id,
+                          repositories: next,
+                        },
+                      });
+                    }}
                   />
+                </Fragment>
+              );
+            })}
+          </SettingsSection>
+        </View>
+      );
+    }
+
+    return (
+      <View className="gap-4">
+        <IntegrationsBackBar label={m(msg("Integrations"))} onPress={() => setActiveView(null)} />
+
+        {!AsyncResult.isSuccess(github) ? (
+          <SettingsSection title={m(msg("GitHub"))}>
+            <View className="px-4 py-3">
+              <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>
+            </View>
+          </SettingsSection>
+        ) : github.value.connected ? (
+          <>
+            <SettingsSection title={m(msg("GitHub"))}>
+              <View className="gap-3 px-4 py-3">
+                {github.value.state === "expired" ? (
+                  <View className="gap-1.5 rounded-xl border border-danger/40 bg-danger/10 p-3">
+                    <Text className="text-xs font-t3-medium text-foreground">
+                      {m(
+                        msg("GitHub authorization expired. Reconnect to resume triggers and MCP."),
+                      )}
+                    </Text>
+                    <Button
+                      size="compact"
+                      tone="primary"
+                      disabled={!canGitHub || busy}
+                      label={m(msg("Reconnect with GitHub"))}
+                      onPress={() =>
+                        void runGitHub({ environmentId, input: { _tag: "startDeviceFlow" } })
+                      }
+                    />
+                  </View>
+                ) : null}
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="min-w-0 flex-1">
+                    <Text className="text-sm font-t3-medium text-foreground">
+                      @{github.value.login} ({github.value.repositories.length})
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {github.value.webhookSecretSet
+                        ? `${m(msg("Webhook secret set"))} · ${github.value.webhookPath}`
+                        : `${m(msg("No webhook secret"))} · ${github.value.webhookPath}`}
+                    </Text>
+                  </View>
                   <Button
                     size="compact"
                     tone="secondary"
-                    disabled={busy}
-                    label={m(msg("Save secret"))}
-                    onPress={() => void saveGitHubWebhookSecret()}
+                    disabled={!canGitHub}
+                    label={m(msg("Disconnect"))}
+                    onPress={() => void runGitHub({ environmentId, input: { _tag: "disconnect" } })}
                   />
                 </View>
-              ) : null}
-              {canGitHub && bots.length > 0 && github.value.repositories.length > 0 ? (
-                <View className="gap-2 border-t border-border/60 pt-2">
-                  <Text className="text-xs font-t3-semibold text-foreground-muted">
-                    {m(msg("Per-bot repository access"))}
-                  </Text>
-                  {bots.map((bot) => {
-                    const allowed = github.value.botRepos?.[bot.id] ?? [];
-                    return (
-                      <View key={bot.id} className="gap-1.5 rounded-lg border border-border/50 p-2">
-                        <Text className="text-xs font-medium text-foreground">
-                          {`${bot.name} (${allowed.length === 0 ? m(msg("All repos")) : `${allowed.length}`})`}
-                        </Text>
-                        <View className="flex-row flex-wrap gap-1">
-                          {github.value.repositories.slice(0, 12).map((repo) => {
-                            const selected = allowed.includes(repo.fullName);
-                            return (
-                              <Button
-                                key={repo.fullName}
-                                size="compact"
-                                tone={selected ? "primary" : "secondary"}
-                                disabled={busy}
-                                label={repo.fullName}
-                                onPress={() => {
-                                  const next = selected
-                                    ? allowed.filter((r) => r !== repo.fullName)
-                                    : [...allowed, repo.fullName];
-                                  void runGitHub({
-                                    environmentId,
-                                    input: {
-                                      _tag: "setAgentRepos",
-                                      agentId: bot.id,
-                                      repositories: next,
-                                    },
-                                  });
-                                }}
-                              />
-                            );
-                          })}
-                        </View>
-                      </View>
-                    );
-                  })}
-                </View>
-              ) : null}
-            </View>
-          ) : (
-            <View className="gap-2">
+                {canGitHub ? (
+                  <View className="flex-row items-center gap-2">
+                    <TextInput
+                      className="min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-xs text-foreground"
+                      value={ghWebhookSecret}
+                      onChangeText={setGhWebhookSecret}
+                      secureTextEntry
+                      placeholder={m(msg("GitHub webhook secret (leave blank to clear)"))}
+                    />
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      disabled={busy}
+                      label={m(msg("Save secret"))}
+                      onPress={() => void saveGitHubWebhookSecret()}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            </SettingsSection>
+
+            {canGitHub && bots.length > 0 && github.value.repositories.length > 0 ? (
+              <SettingsSection title={m(msg("Per-bot repository access"))}>
+                {bots.map((bot, index) => {
+                  const allowed = github.value.botRepos?.[bot.id] ?? [];
+                  return (
+                    <Fragment key={bot.id}>
+                      {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+                      <ListRow
+                        icon="robot"
+                        label={bot.name}
+                        detail={allowed.length === 0 ? m(msg("All repos")) : String(allowed.length)}
+                        onPress={() => setSelectedRepoBotId(bot.id)}
+                      />
+                    </Fragment>
+                  );
+                })}
+              </SettingsSection>
+            ) : null}
+          </>
+        ) : (
+          <SettingsSection title={m(msg("Connect GitHub"))}>
+            <View className="gap-3 px-4 py-3">
               {github.value.state === "pending" &&
               (github.value.userCode || github.value.verificationUri) ? (
-                <View className="gap-2 rounded-lg border border-border p-2.5">
-                  <Text className="text-xs font-semibold text-foreground">
+                <View className="gap-2 rounded-xl border border-border-subtle p-3">
+                  <Text className="text-xs font-t3-semibold text-foreground">
                     {m(msg("Complete GitHub device authorization"))}
                   </Text>
                   {github.value.userCode ? (
                     <View className="flex-row items-center gap-2">
-                      <Text selectable className="text-sm font-semibold text-foreground">
+                      <Text selectable className="text-sm font-t3-semibold text-foreground">
                         {github.value.userCode}
                       </Text>
                       <Button
@@ -663,14 +832,14 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 />
               )}
               <TextInput
-                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 value={ghToken}
                 onChangeText={setGhToken}
                 secureTextEntry
                 placeholder={m(msg("GitHub token"))}
               />
               <TextInput
-                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 value={ghWebhookSecret}
                 onChangeText={setGhWebhookSecret}
                 secureTextEntry
@@ -684,69 +853,55 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 onPress={() => void connectGitHub()}
               />
             </View>
-          )
-        ) : (
-          <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>
+          </SettingsSection>
         )}
       </View>
+    );
+  }
 
-      <View className="gap-2 border-t border-border pt-2">
-        <View className="flex-row items-center justify-between gap-2">
-          <Text className="text-xs font-t3-semibold text-foreground-muted">
-            {m(msg("External messaging"))}
-          </Text>
-          {canMessaging ? (
-            <Button
-              size="compact"
-              tone={adding ? "secondary" : "primary"}
-              label={adding ? m(msg("Cancel")) : m(msg("Connect channel"))}
-              onPress={() => {
-                setAdding(!adding);
-                setEditing(null);
-                setTestTarget(null);
-              }}
-            />
-          ) : null}
-        </View>
+  if (activeView.kind === "connect") {
+    const currentPlatformLabel =
+      PLATFORMS.find((entry) => entry.value === platform)?.label ?? msg("Telegram");
 
-        {adding ? (
-          <View className="gap-2 rounded-lg border border-border p-3">
-            <View className="flex-row flex-wrap gap-1.5">
-              {PLATFORMS.map((entry) => (
-                <Button
-                  key={entry.value}
-                  size="compact"
-                  tone={platform === entry.value ? "primary" : "secondary"}
-                  label={m(entry.label)}
-                  onPress={() => setPlatform(entry.value)}
-                />
-              ))}
-            </View>
+    return (
+      <View className="gap-4">
+        <IntegrationsBackBar label={m(msg("Integrations"))} onPress={() => setActiveView(null)} />
+
+        <SettingsSection title={m(msg("Connect channel"))}>
+          <ListRow
+            icon="bubble.left.and.bubble.right"
+            label={m(msg("Platform"))}
+            detail={m(currentPlatformLabel)}
+            onPress={() =>
+              void Dialog.choose(
+                m(msg("Platform")),
+                PLATFORMS.map((entry) => ({
+                  text: m(entry.label),
+                  onPress: () => setPlatform(entry.value),
+                })),
+              )
+            }
+          />
+          <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
             <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
               value={connName}
               onChangeText={setConnName}
               placeholder={m(msg("Connection name"))}
             />
             {platform === "whatsapp" ? (
-              <View className="flex-row flex-wrap gap-1.5">
-                <Button
-                  size="compact"
-                  tone={connWhatsAppMode === "personal" ? "primary" : "secondary"}
-                  label={m(msg("Personal (QR Pairing)"))}
-                  onPress={() => setConnWhatsAppMode("personal")}
-                />
-                <Button
-                  size="compact"
-                  tone={connWhatsAppMode === "cloud" ? "primary" : "secondary"}
-                  label={m(msg("Cloud API"))}
-                  onPress={() => setConnWhatsAppMode("cloud")}
-                />
-              </View>
+              <SegmentedControl
+                selected={connWhatsAppMode}
+                onSelect={setConnWhatsAppMode}
+                options={[
+                  { value: "personal" as const, label: m(msg("Personal (QR Pairing)")) },
+                  { value: "cloud" as const, label: m(msg("Cloud API")) },
+                ]}
+              />
             ) : null}
             {!isAddingTokenlessWhatsApp ? (
               <TextInput
-                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 value={connToken}
                 onChangeText={setConnToken}
                 secureTextEntry
@@ -767,17 +922,9 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                     )}
               </Text>
             )}
-            {platform === "discord" ? (
-              <View className="flex-row items-center justify-between gap-2">
-                <Text className="flex-1 text-xs text-foreground">
-                  {m(msg("Discord Gateway (WebSocket)"))}
-                </Text>
-                <Switch value={connGatewayEnabled} onValueChange={setConnGatewayEnabled} />
-              </View>
-            ) : null}
             {platform === "slack" ? (
               <TextInput
-                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 value={connAppToken}
                 onChangeText={setConnAppToken}
                 secureTextEntry
@@ -787,46 +934,22 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
             {platform === "whatsapp" && connWhatsAppMode === "cloud" ? (
               <>
                 <TextInput
-                  className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                   value={connPhoneId}
                   onChangeText={setConnPhoneId}
                   placeholder={m(msg("WhatsApp Phone Number ID"))}
                 />
                 <TextInput
-                  className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                   value={connVerifyToken}
                   onChangeText={setConnVerifyToken}
                   placeholder={m(msg("Webhook verify token"))}
                 />
               </>
             ) : null}
-            {platform === "whatsapp" ? (
-              <View className="gap-1.5 rounded-lg border border-border/60 p-2.5">
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">{m(msg("Every Message"))}</Text>
-                  <Switch value={connEveryMessage} onValueChange={setConnEveryMessage} />
-                </View>
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">{m(msg("Read-Only"))}</Text>
-                  <Switch value={connReadOnly} onValueChange={setConnReadOnly} />
-                </View>
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">
-                    {m(msg("Status Reactions"))}
-                  </Text>
-                  <Switch value={connStatusReactions} onValueChange={setConnStatusReactions} />
-                </View>
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">
-                    {m(msg("Working Message"))}
-                  </Text>
-                  <Switch value={connWorkingMessage} onValueChange={setConnWorkingMessage} />
-                </View>
-              </View>
-            ) : null}
             {platform !== "discord" && !isAddingTokenlessWhatsApp ? (
               <TextInput
-                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 value={connSecret}
                 onChangeText={setConnSecret}
                 secureTextEntry
@@ -834,29 +957,79 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               />
             ) : null}
             <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
               value={connDefaultChat}
               onChangeText={setConnDefaultChat}
               placeholder={m(msg("Default chat / channel ID (optional)"))}
             />
-            {channels.length > 0 ? (
-              <Button
-                size="compact"
-                tone="secondary"
-                label={`${m(msg("Channel"))}: ${channelLabel(connChannelId)}`}
+          </View>
+
+          {platform === "discord" ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Discord Gateway (WebSocket)"))}
+                value={connGatewayEnabled}
+                onValueChange={setConnGatewayEnabled}
+              />
+            </>
+          ) : null}
+
+          {platform === "whatsapp" ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Every Message"))}
+                value={connEveryMessage}
+                onValueChange={setConnEveryMessage}
+              />
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Read-Only"))}
+                value={connReadOnly}
+                onValueChange={setConnReadOnly}
+              />
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Status Reactions"))}
+                value={connStatusReactions}
+                onValueChange={setConnStatusReactions}
+              />
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Working Message"))}
+                value={connWorkingMessage}
+                onValueChange={setConnWorkingMessage}
+              />
+            </>
+          ) : null}
+
+          {channels.length > 0 ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <ListRow
+                icon="bubble.left"
+                label={m(msg("Channel"))}
+                detail={channelLabel(connChannelId)}
                 onPress={() => pickChannel(setConnChannelId)}
               />
-            ) : null}
-            {bots.length > 0 ? (
-              <Button
-                size="compact"
-                tone="secondary"
-                label={`${m(msg("Bot"))}: ${botLabel(connBotId)}`}
+            </>
+          ) : null}
+          {bots.length > 0 ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <ListRow
+                icon="robot"
+                label={m(msg("Bot"))}
+                detail={botLabel(connBotId)}
                 onPress={() => pickBot(setConnBotId)}
               />
-            ) : null}
+            </>
+          ) : null}
+          <View className="border-t border-border-subtle px-4 py-3">
             <Button
-              size="compact"
+              fullWidth
+              tone="primary"
               disabled={
                 busy || !connName.trim() || (!isAddingTokenlessWhatsApp && !connToken.trim())
               }
@@ -864,122 +1037,150 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               onPress={() => void handleConnectMessaging()}
             />
           </View>
-        ) : null}
+        </SettingsSection>
+      </View>
+    );
+  }
 
-        {editing ? (
-          <View className="gap-2 rounded-lg border border-border p-3">
-            <Text className="text-xs font-t3-semibold text-foreground">
-              {m(msg("Edit channel"))} ({editing.platform})
-            </Text>
+  const conn = connections.find((entry) => entry.id === activeView.id) ?? null;
+  if (!conn) {
+    return (
+      <View className="gap-4">
+        <IntegrationsBackBar label={m(msg("Integrations"))} onPress={() => setActiveView(null)} />
+        <SettingsSection title={m(msg("External messaging"))}>
+          <View className="px-4 py-3">
+            <Text className="text-xs text-foreground-muted">{m(msg("Connection not found."))}</Text>
+          </View>
+        </SettingsSection>
+      </View>
+    );
+  }
+
+  const live = liveStatusText(conn);
+
+  return (
+    <View className="gap-4">
+      <IntegrationsBackBar
+        label={m(msg("Integrations"))}
+        onPress={() => {
+          setEditing(null);
+          setTestTarget(null);
+          setActiveView(null);
+        }}
+      />
+
+      <SettingsSection title={conn.name}>
+        <SettingsSwitchRow
+          label={m(msg("Enabled"))}
+          subtitle={[conn.platform, conn.accountLabel ?? conn.state, live]
+            .filter(Boolean)
+            .join(" · ")}
+          value={conn.enabled}
+          disabled={!canMessaging}
+          onValueChange={(enabled) =>
+            void runMessaging({
+              environmentId,
+              input: { _tag: "update", id: conn.id, enabled },
+            })
+          }
+        />
+        {canMessaging ? (
+          <>
+            <View className="ml-4 h-px bg-border-subtle" />
+            <ListActionRow
+              icon="pencil"
+              label={editing?.id === conn.id ? m(msg("Close editor")) : m(msg("Edit settings"))}
+              onPress={() => {
+                if (editing?.id === conn.id) setEditing(null);
+                else startEdit(conn);
+              }}
+            />
+            <View className="ml-4 h-px bg-border-subtle" />
+            <ListActionRow
+              icon="text.bubble"
+              label={m(msg("Send test message"))}
+              onPress={() => {
+                setTestTarget(testTarget?.id === conn.id ? null : conn);
+                setTestPlaceId(conn.defaultChatId ?? "");
+                setTestText("");
+                setEditing(null);
+              }}
+            />
+            <View className="ml-4 h-px bg-border-subtle" />
+            <ListActionRow
+              icon="robot"
+              label={m(msg("Create Orchestrator Bot"))}
+              disabled={busy}
+              onPress={() => void handleCreateOrchestrator(conn)}
+            />
+          </>
+        ) : null}
+      </SettingsSection>
+
+      {editing?.id === conn.id ? (
+        <SettingsSection title={`${m(msg("Edit channel"))} (${editing.platform})`}>
+          <View className="gap-2.5 px-4 py-3">
             <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
               value={editName}
               onChangeText={setEditName}
               placeholder={m(msg("Connection name"))}
             />
             {editing.platform === "whatsapp" ? (
-              <View className="flex-row flex-wrap gap-1.5">
-                <Button
-                  size="compact"
-                  tone={editWhatsAppMode === "personal" ? "primary" : "secondary"}
-                  label={m(msg("Personal (QR Pairing)"))}
-                  onPress={() => setEditWhatsAppMode("personal")}
-                />
-                <Button
-                  size="compact"
-                  tone={editWhatsAppMode === "cloud" ? "primary" : "secondary"}
-                  label={m(msg("Cloud API"))}
-                  onPress={() => setEditWhatsAppMode("cloud")}
-                />
-              </View>
+              <SegmentedControl
+                selected={editWhatsAppMode}
+                onSelect={setEditWhatsAppMode}
+                options={[
+                  { value: "personal" as const, label: m(msg("Personal (QR Pairing)")) },
+                  { value: "cloud" as const, label: m(msg("Cloud API")) },
+                ]}
+              />
             ) : null}
             {!(
               editing.platform === "whatsapp-agent" ||
               (editing.platform === "whatsapp" && editWhatsAppMode === "personal")
             ) ? (
               <TextInput
-                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 value={editToken}
                 onChangeText={setEditToken}
                 secureTextEntry
                 placeholder={m(msg("New token (optional)"))}
               />
             ) : null}
-            {editing.platform === "discord" ? (
-              <View className="flex-row items-center justify-between gap-2">
-                <Text className="flex-1 text-xs text-foreground">
-                  {m(msg("Discord Gateway (WebSocket)"))}
-                </Text>
-                <Switch value={editGatewayEnabled} onValueChange={setEditGatewayEnabled} />
-              </View>
-            ) : null}
             {editing.platform === "slack" ? (
-              <>
-                <TextInput
-                  className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-                  value={editAppToken}
-                  onChangeText={(value) => {
-                    setEditAppToken(value);
-                    if (value) setEditClearAppToken(false);
-                  }}
-                  secureTextEntry
-                  placeholder={m(msg("Socket Mode App-Level Token (xapp-…, optional)"))}
-                />
-                {editing.socketModeEnabled ? (
-                  <View className="flex-row items-center justify-between gap-2">
-                    <Text className="flex-1 text-xs text-foreground-muted">
-                      {m(msg("Disable Socket Mode"))}
-                    </Text>
-                    <Switch value={editClearAppToken} onValueChange={setEditClearAppToken} />
-                  </View>
-                ) : null}
-              </>
+              <TextInput
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                value={editAppToken}
+                onChangeText={(value) => {
+                  setEditAppToken(value);
+                  if (value) setEditClearAppToken(false);
+                }}
+                secureTextEntry
+                placeholder={m(msg("Socket Mode App-Level Token (xapp-…, optional)"))}
+              />
             ) : null}
             {editing.platform === "whatsapp" && editWhatsAppMode === "cloud" ? (
               <>
                 <TextInput
-                  className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                   value={editPhoneId}
                   onChangeText={setEditPhoneId}
                   placeholder={m(msg("New Phone Number ID (optional)"))}
                 />
                 <TextInput
-                  className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                   value={editVerifyToken}
                   onChangeText={setEditVerifyToken}
                   placeholder={m(msg("New verify token (optional)"))}
                 />
               </>
             ) : null}
-            {editing.platform === "whatsapp" ? (
-              <View className="gap-1.5 rounded-lg border border-border/60 p-2.5">
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">{m(msg("Every Message"))}</Text>
-                  <Switch value={editEveryMessage} onValueChange={setEditEveryMessage} />
-                </View>
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">{m(msg("Read-Only"))}</Text>
-                  <Switch value={editReadOnly} onValueChange={setEditReadOnly} />
-                </View>
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">
-                    {m(msg("Status Reactions"))}
-                  </Text>
-                  <Switch value={editStatusReactions} onValueChange={setEditStatusReactions} />
-                </View>
-                <View className="flex-row items-center justify-between gap-2">
-                  <Text className="flex-1 text-xs text-foreground">
-                    {m(msg("Working Message"))}
-                  </Text>
-                  <Switch value={editWorkingMessage} onValueChange={setEditWorkingMessage} />
-                </View>
-              </View>
-            ) : null}
             {editing.platform !== "discord" &&
             editing.platform !== "whatsapp-agent" &&
             !(editing.platform === "whatsapp" && editWhatsAppMode === "personal") ? (
               <TextInput
-                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
                 value={editSecret}
                 onChangeText={setEditSecret}
                 secureTextEntry
@@ -987,57 +1188,115 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               />
             ) : null}
             <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
               value={editDefaultChat}
               onChangeText={setEditDefaultChat}
               placeholder={m(msg("Default chat / channel ID (optional)"))}
             />
-            {channels.length > 0 ? (
-              <Button
-                size="compact"
-                tone="secondary"
-                label={`${m(msg("Channel"))}: ${channelLabel(editChannelId)}`}
+          </View>
+
+          {editing.platform === "discord" ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Discord Gateway (WebSocket)"))}
+                value={editGatewayEnabled}
+                onValueChange={setEditGatewayEnabled}
+              />
+            </>
+          ) : null}
+
+          {editing.platform === "slack" && editing.socketModeEnabled ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Disable Socket Mode"))}
+                value={editClearAppToken}
+                onValueChange={setEditClearAppToken}
+              />
+            </>
+          ) : null}
+
+          {editing.platform === "whatsapp" ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Every Message"))}
+                value={editEveryMessage}
+                onValueChange={setEditEveryMessage}
+              />
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Read-Only"))}
+                value={editReadOnly}
+                onValueChange={setEditReadOnly}
+              />
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Status Reactions"))}
+                value={editStatusReactions}
+                onValueChange={setEditStatusReactions}
+              />
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Working Message"))}
+                value={editWorkingMessage}
+                onValueChange={setEditWorkingMessage}
+              />
+            </>
+          ) : null}
+
+          {channels.length > 0 ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <ListRow
+                icon="bubble.left"
+                label={m(msg("Channel"))}
+                detail={channelLabel(editChannelId)}
                 onPress={() => pickChannel(setEditChannelId)}
               />
-            ) : null}
-            {bots.length > 0 ? (
-              <Button
-                size="compact"
-                tone="secondary"
-                label={`${m(msg("Bot"))}: ${botLabel(editBotId)}`}
+            </>
+          ) : null}
+          {bots.length > 0 ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <ListRow
+                icon="robot"
+                label={m(msg("Bot"))}
+                detail={botLabel(editBotId)}
                 onPress={() => pickBot(setEditBotId)}
               />
-            ) : null}
-            <View className="flex-row gap-2">
-              <Button
-                size="compact"
-                disabled={busy || !editName.trim()}
-                label={m(msg("Save"))}
-                onPress={() => void handleSaveEdit()}
-              />
-              <Button
-                size="compact"
-                tone="secondary"
-                label={m(msg("Cancel"))}
-                onPress={() => setEditing(null)}
-              />
-            </View>
+            </>
+          ) : null}
+          <View className="flex-row gap-2 border-t border-border-subtle px-4 py-3">
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy || !editName.trim()}
+              label={m(msg("Save"))}
+              onPress={() => void handleSaveEdit()}
+            />
+            <Button
+              size="compact"
+              tone="secondary"
+              label={m(msg("Cancel"))}
+              onPress={() => setEditing(null)}
+            />
           </View>
-        ) : null}
+        </SettingsSection>
+      ) : null}
 
-        {testTarget ? (
-          <View className="gap-2 rounded-lg border border-border p-3">
-            <Text className="text-xs font-t3-semibold text-foreground">
-              {m(msg("Send test message"))}: {testTarget.name}
-            </Text>
+      {testTarget?.id === conn.id ? (
+        <SettingsSection title={m(msg("Send test message"))}>
+          <View className="gap-2.5 px-4 py-3">
             <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
               value={testPlaceId}
               onChangeText={setTestPlaceId}
               placeholder={m(msg("Chat / channel / recipient ID"))}
             />
             <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
               value={testText}
               onChangeText={setTestText}
               placeholder={m(msg("Message text"))}
@@ -1045,6 +1304,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
             <View className="flex-row gap-2">
               <Button
                 size="compact"
+                tone="primary"
                 disabled={busy || !testText.trim()}
                 label={m(msg("Send"))}
                 onPress={() => void handleSendTest()}
@@ -1057,513 +1317,410 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               />
             </View>
           </View>
-        ) : null}
+        </SettingsSection>
+      ) : null}
 
-        {AsyncResult.isSuccess(messaging) ? (
-          messaging.value.connections.length === 0 ? (
-            <Text className="text-xs text-foreground-muted">
-              {m(msg("No external messaging bots connected yet."))}
-            </Text>
-          ) : (
-            messaging.value.connections.map((conn) => {
-              const live = liveStatusText(conn);
-              return (
-                <View key={conn.id} className="gap-2 rounded-lg border border-border/60 p-2.5">
-                  <View className="flex-row items-center justify-between gap-2">
-                    <View className="flex-1">
-                      <Text className="text-sm text-foreground">{conn.name}</Text>
-                      <Text className="text-xs text-foreground-muted">
-                        {[conn.platform, conn.accountLabel ?? conn.state, live]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </Text>
-                    </View>
-                    <Switch
-                      value={conn.enabled}
-                      disabled={!canMessaging}
-                      onValueChange={(enabled) =>
-                        void runMessaging({
-                          environmentId,
-                          input: { _tag: "update", id: conn.id, enabled },
-                        })
-                      }
-                    />
+      {(conn.platform === "whatsapp" && conn.whatsappMode === "personal") ||
+      conn.platform === "whatsapp-agent" ? (
+        <SettingsSection title={m(msg("WhatsApp pairing"))}>
+          <View className="gap-2.5 px-4 py-3">
+            {conn.whatsappStatus === "connected" ||
+            conn.whatsappStatus === "connecting" ||
+            conn.whatsappStatus === "reconnecting" ||
+            conn.whatsappAgentStatus === "connected" ? (
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={!canMessaging || busy}
+                label={m(msg("Disconnect session"))}
+                onPress={() => void handleStopWhatsAppPairing(conn)}
+              />
+            ) : (
+              <View className="gap-2">
+                <TextInput
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                  value={pairingPhones[conn.id] ?? ""}
+                  onChangeText={(value) =>
+                    setPairingPhones((prev) => ({ ...prev, [conn.id]: value }))
+                  }
+                  placeholder={m(msg("Phone number for pairing code (optional)"))}
+                />
+                <Button
+                  size="compact"
+                  tone="primary"
+                  disabled={!canMessaging || busy}
+                  label={m(msg("Start Pairing"))}
+                  onPress={() => void handleStartWhatsAppPairing(conn)}
+                />
+              </View>
+            )}
+            {conn.whatsappPairingCode ? (
+              <Text selectable className="font-mono text-base text-foreground">
+                {`${m(msg("Pairing code"))}: ${conn.whatsappPairingCode}`}
+              </Text>
+            ) : null}
+            {conn.whatsappQr ? (
+              <Text selectable className="font-mono text-xs text-foreground-muted">
+                {`${m(msg("QR data"))}: ${conn.whatsappQr}`}
+              </Text>
+            ) : null}
+          </View>
+          {canMessaging ? (
+            <>
+              <View className="ml-4 h-px bg-border-subtle" />
+              <SettingsSwitchRow
+                label={m(msg("Use personal number (own number)"))}
+                value={Boolean(conn.whatsappOwnNumber)}
+                disabled={busy}
+                onValueChange={(ownNumber) =>
+                  void runMessaging({
+                    environmentId,
+                    input: {
+                      _tag: "whatsappSetOwnNumber",
+                      connectionId: conn.id,
+                      ownNumber,
+                    },
+                  })
+                }
+              />
+            </>
+          ) : null}
+          {(conn.whatsappPendingRequests ?? []).length > 0 ? (
+            <View className="gap-2 border-t border-border-subtle px-4 py-3">
+              <Text className="text-xs font-t3-semibold text-foreground">
+                {m(msg("Pending pairing requests"))}
+              </Text>
+              {(conn.whatsappPendingRequests ?? []).map((req) => (
+                <View key={req.code} className="flex-row items-center justify-between gap-2">
+                  <View className="min-w-0 flex-1">
+                    <Text className="text-xs text-foreground" numberOfLines={1}>
+                      {`${req.name || req.senderId} (${req.code})`}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                      {req.senderId}
+                    </Text>
                   </View>
-                  {(conn.platform === "whatsapp" && conn.whatsappMode === "personal") ||
-                  conn.platform === "whatsapp-agent" ? (
-                    <View className="gap-2 rounded-lg border border-border/60 p-2">
-                      {conn.whatsappStatus === "connected" ||
-                      conn.whatsappStatus === "connecting" ||
-                      conn.whatsappStatus === "reconnecting" ||
-                      conn.whatsappAgentStatus === "connected" ? (
-                        <Button
-                          size="compact"
-                          tone="secondary"
-                          disabled={!canMessaging || busy}
-                          label={m(msg("Disconnect session"))}
-                          onPress={() => void handleStopWhatsAppPairing(conn)}
-                        />
-                      ) : (
-                        <View className="gap-1.5">
-                          <TextInput
-                            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-                            value={pairingPhones[conn.id] ?? ""}
-                            onChangeText={(value) =>
-                              setPairingPhones((prev) => ({ ...prev, [conn.id]: value }))
-                            }
-                            placeholder={m(msg("Phone number for pairing code (optional)"))}
-                          />
-                          <Button
-                            size="compact"
-                            disabled={!canMessaging || busy}
-                            label={m(msg("Start Pairing"))}
-                            onPress={() => void handleStartWhatsAppPairing(conn)}
-                          />
-                        </View>
-                      )}
-                      {conn.whatsappPairingCode ? (
-                        <Text selectable className="font-mono text-base text-foreground">
-                          {`${m(msg("Pairing code"))}: ${conn.whatsappPairingCode}`}
-                        </Text>
-                      ) : null}
-                      {conn.whatsappQr ? (
-                        <Text selectable className="font-mono text-xs text-foreground-muted">
-                          {`${m(msg("QR data"))}: ${conn.whatsappQr}`}
-                        </Text>
-                      ) : null}
-                      {canMessaging ? (
-                        <View className="flex-row items-center justify-between gap-2 pt-1">
-                          <Text className="flex-1 text-xs text-foreground">
-                            {m(msg("Use personal number (own number)"))}
-                          </Text>
-                          <Switch
-                            value={Boolean(conn.whatsappOwnNumber)}
-                            disabled={busy}
-                            onValueChange={(ownNumber) =>
-                              void runMessaging({
-                                environmentId,
-                                input: {
-                                  _tag: "whatsappSetOwnNumber",
-                                  connectionId: conn.id,
-                                  ownNumber,
-                                },
-                              })
-                            }
-                          />
-                        </View>
-                      ) : null}
-                      {(conn.whatsappPendingRequests ?? []).length > 0 ? (
-                        <View className="gap-1.5 border-t border-border/50 pt-2">
-                          <Text className="text-xs font-t3-semibold text-foreground">
-                            {m(msg("Pending pairing requests"))}
-                          </Text>
-                          {(conn.whatsappPendingRequests ?? []).map((req) => (
-                            <View
-                              key={req.code}
-                              className="flex-row items-center justify-between gap-2"
-                            >
-                              <View className="min-w-0 flex-1">
-                                <Text className="text-xs text-foreground" numberOfLines={1}>
-                                  {`${req.name || req.senderId} (${req.code})`}
-                                </Text>
-                                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                                  {req.senderId}
-                                </Text>
-                              </View>
-                              {canMessaging ? (
-                                <View className="flex-row gap-1">
-                                  <Button
-                                    size="compact"
-                                    tone="primary"
-                                    disabled={busy}
-                                    label={m(msg("Approve"))}
-                                    onPress={() =>
-                                      void handleAnswerWhatsAppRequest(conn.id, req.code, true)
-                                    }
-                                  />
-                                  <Button
-                                    size="compact"
-                                    tone="danger"
-                                    disabled={busy}
-                                    label={m(msg("Deny"))}
-                                    onPress={() =>
-                                      void handleAnswerWhatsAppRequest(conn.id, req.code, false)
-                                    }
-                                  />
-                                </View>
-                              ) : null}
-                            </View>
-                          ))}
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
-                  {expandedManageId === conn.id &&
-                  (conn.platform === "whatsapp" || conn.platform === "whatsapp-agent") ? (
-                    <View className="gap-2 rounded-lg border border-border/60 p-2.5">
-                      <View className="flex-row items-center justify-between gap-2">
-                        <Text className="text-xs font-t3-semibold text-foreground">
-                          {m(msg("WhatsApp History"))}
-                        </Text>
-                        <Button
-                          size="compact"
-                          tone="secondary"
-                          disabled={busy}
-                          label={m(msg("Load history"))}
-                          onPress={() => {
-                            setBusy(true);
-                            void runMessaging({
-                              environmentId,
-                              input: {
-                                _tag: "whatsappListHistory",
-                                connectionId: conn.id,
-                                limit: 20,
-                              },
-                            }).then((res) => {
-                              setBusy(false);
-                              if (res._tag === "Success" && res.value._tag === "whatsappHistory") {
-                                const historyMessages = res.value.messages;
-                                setWaHistory((prev) => ({
-                                  ...prev,
-                                  [conn.id]: historyMessages,
-                                }));
-                              } else if (res._tag !== "Success") {
-                                reportOpenBotFailure(m(msg("WhatsApp History")), res);
-                              }
-                            });
-                          }}
-                        />
-                      </View>
-                      {(waHistory[conn.id] ?? []).length > 0 ? (
-                        <View className="gap-1.5">
-                          {(waHistory[conn.id] ?? []).slice(0, 15).map((entry) => (
-                            <View
-                              key={entry.id}
-                              className="gap-0.5 rounded-md border border-border/50 p-2"
-                            >
-                              <Text className="text-xs font-medium text-foreground">
-                                {`${entry.authorName || entry.authorId} (${entry.direction})`}
-                              </Text>
-                              <Text className="text-xs text-foreground-muted" numberOfLines={3}>
-                                {entry.text}
-                              </Text>
-                            </View>
-                          ))}
-                        </View>
-                      ) : null}
-                      <Text className="text-xs font-t3-semibold text-foreground">
-                        {m(msg("Allowed senders & groups"))}
-                      </Text>
-                      {(conn.whatsappAllowedSenders ?? []).length === 0 ? (
-                        <Text className="text-xs text-foreground-muted">
-                          {m(msg("No allowed senders added yet."))}
-                        </Text>
-                      ) : (
-                        (conn.whatsappAllowedSenders ?? []).map((sender) => (
-                          <View
-                            key={sender.id}
-                            className="gap-1.5 rounded-md border border-border/50 p-2"
-                          >
-                            <View className="flex-row items-center justify-between gap-2">
-                              <View className="min-w-0 flex-1">
-                                <Text
-                                  className="text-xs font-medium text-foreground"
-                                  numberOfLines={1}
-                                >
-                                  {`${sender.name || sender.id} (${sender.kind})`}
-                                </Text>
-                                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                                  {sender.id}
-                                </Text>
-                              </View>
-                              {canMessaging ? (
-                                <Button
-                                  size="compact"
-                                  tone="danger"
-                                  disabled={busy}
-                                  label={m(msg("Remove"))}
-                                  onPress={() =>
-                                    void runMessaging({
-                                      environmentId,
-                                      input: {
-                                        _tag: "whatsappRemoveSender",
-                                        connectionId: conn.id,
-                                        senderId: sender.id,
-                                      },
-                                    })
-                                  }
-                                />
-                              ) : null}
-                            </View>
-                            {canMessaging ? (
-                              <View className="flex-row flex-wrap gap-1.5">
-                                <Button
-                                  size="compact"
-                                  tone={sender.readOnly ? "primary" : "secondary"}
-                                  disabled={busy}
-                                  label={
-                                    sender.readOnly
-                                      ? m(msg("Read-only: On"))
-                                      : m(msg("Read-only: Off"))
-                                  }
-                                  onPress={() =>
-                                    void runMessaging({
-                                      environmentId,
-                                      input: {
-                                        _tag: "whatsappSetSenderReadOnly",
-                                        connectionId: conn.id,
-                                        senderId: sender.id,
-                                        readOnly: !sender.readOnly,
-                                      },
-                                    })
-                                  }
-                                />
-                                {sender.kind === "group" ? (
-                                  <Button
-                                    size="compact"
-                                    tone={sender.everyMessage ? "primary" : "secondary"}
-                                    disabled={busy}
-                                    label={
-                                      sender.everyMessage
-                                        ? m(msg("Every message: On"))
-                                        : m(msg("Every message: Off"))
-                                    }
-                                    onPress={() =>
-                                      void runMessaging({
-                                        environmentId,
-                                        input: {
-                                          _tag: "whatsappSetGroupEveryMessage",
-                                          connectionId: conn.id,
-                                          groupId: sender.id,
-                                          everyMessage: !sender.everyMessage,
-                                        },
-                                      })
-                                    }
-                                  />
-                                ) : null}
-                              </View>
-                            ) : null}
-                          </View>
-                        ))
-                      )}
-                      {canMessaging ? (
-                        <View className="gap-1.5 border-t border-border/50 pt-2">
-                          <View className="flex-row gap-1.5">
-                            {(["contact", "group"] as const).map((kind) => {
-                              const currentDraft = senderDrafts[conn.id] ?? {
-                                id: "",
-                                name: "",
-                                kind: "contact" as const,
-                              };
-                              return (
-                                <Button
-                                  key={kind}
-                                  size="compact"
-                                  tone={currentDraft.kind === kind ? "primary" : "secondary"}
-                                  label={kind === "contact" ? m(msg("Contact")) : m(msg("Group"))}
-                                  onPress={() =>
-                                    setSenderDrafts((prev) => ({
-                                      ...prev,
-                                      [conn.id]: { ...currentDraft, kind },
-                                    }))
-                                  }
-                                />
-                              );
-                            })}
-                          </View>
-                          <TextInput
-                            className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
-                            value={senderDrafts[conn.id]?.id ?? ""}
-                            onChangeText={(id) =>
-                              setSenderDrafts((prev) => ({
-                                ...prev,
-                                [conn.id]: {
-                                  ...(prev[conn.id] ?? { id: "", name: "", kind: "contact" }),
-                                  id,
-                                },
-                              }))
-                            }
-                            placeholder={m(msg("Sender phone / JID or group ID"))}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                          />
-                          <TextInput
-                            className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
-                            value={senderDrafts[conn.id]?.name ?? ""}
-                            onChangeText={(name) =>
-                              setSenderDrafts((prev) => ({
-                                ...prev,
-                                [conn.id]: {
-                                  ...(prev[conn.id] ?? { id: "", name: "", kind: "contact" }),
-                                  name,
-                                },
-                              }))
-                            }
-                            placeholder={m(msg("Display name (optional)"))}
-                          />
-                          <View className="flex-row flex-wrap gap-1.5">
-                            <Button
-                              size="compact"
-                              tone="primary"
-                              disabled={busy || !senderDrafts[conn.id]?.id.trim()}
-                              label={m(msg("Add sender"))}
-                              onPress={() => {
-                                const draft = senderDrafts[conn.id];
-                                if (draft) void handleAddWhatsAppSender(conn.id, draft);
-                              }}
-                            />
-                            <Button
-                              size="compact"
-                              tone="secondary"
-                              disabled={busy}
-                              label={m(msg("Load groups"))}
-                              onPress={() => void handleListWhatsAppGroups(conn.id)}
-                            />
-                          </View>
-                          {(waGroups[conn.id] ?? []).length > 0 ? (
-                            <View className="gap-1 pt-1">
-                              {(waGroups[conn.id] ?? []).map((group) => (
-                                <View
-                                  key={group.id}
-                                  className="flex-row items-center justify-between gap-2"
-                                >
-                                  <Text
-                                    className="min-w-0 flex-1 text-xs text-foreground"
-                                    numberOfLines={1}
-                                  >
-                                    {group.name || group.id}
-                                  </Text>
-                                  <Button
-                                    size="compact"
-                                    tone="secondary"
-                                    disabled={busy}
-                                    label={m(msg("Allow"))}
-                                    onPress={() =>
-                                      void handleAddWhatsAppSender(conn.id, {
-                                        id: group.id,
-                                        name: group.name,
-                                        kind: "group",
-                                      })
-                                    }
-                                  />
-                                </View>
-                              ))}
-                            </View>
-                          ) : null}
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
-                  {expandedManageId === conn.id && conn.platform === "discord" ? (
-                    <View className="gap-2 rounded-lg border border-border/60 p-2.5">
-                      <View className="flex-row items-center justify-between gap-2">
-                        <Text className="text-xs font-t3-semibold text-foreground">
-                          {m(msg("Discord role allowlist"))}
-                        </Text>
-                        <Button
-                          size="compact"
-                          tone="secondary"
-                          disabled={busy}
-                          label={m(msg("Load roles"))}
-                          onPress={() => void handleListDiscordRoles(conn.id)}
-                        />
-                      </View>
-                      {(conn.discordAllowedRoles ?? []).length === 0 ? (
-                        <Text className="text-xs text-foreground-muted">
-                          {m(msg("All server members allowed (no role filter)."))}
-                        </Text>
-                      ) : (
-                        <View className="flex-row flex-wrap gap-1.5">
-                          {(conn.discordAllowedRoles ?? []).map((role) => (
-                            <Button
-                              key={role.id}
-                              size="compact"
-                              tone="primary"
-                              disabled={!canMessaging || busy}
-                              label={`@${role.name} ×`}
-                              onPress={() => void handleToggleDiscordRole(conn, role)}
-                            />
-                          ))}
-                        </View>
-                      )}
-                      {(discordRoles[conn.id] ?? []).length > 0 ? (
-                        <View className="flex-row flex-wrap gap-1.5 border-t border-border/50 pt-2">
-                          {(discordRoles[conn.id] ?? []).map((role) => {
-                            const allowed = (conn.discordAllowedRoles ?? []).some(
-                              (entry) => entry.id === role.id,
-                            );
-                            return (
-                              <Button
-                                key={role.id}
-                                size="compact"
-                                tone={allowed ? "primary" : "secondary"}
-                                disabled={!canMessaging || busy}
-                                label={`@${role.name}`}
-                                onPress={() => void handleToggleDiscordRole(conn, role)}
-                              />
-                            );
-                          })}
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
                   {canMessaging ? (
-                    <View className="flex-row flex-wrap gap-1.5">
+                    <View className="flex-row gap-1">
                       <Button
                         size="compact"
-                        tone="secondary"
-                        label={m(msg("Edit"))}
-                        onPress={() => startEdit(conn)}
-                      />
-                      {conn.platform === "whatsapp" ||
-                      conn.platform === "whatsapp-agent" ||
-                      conn.platform === "discord" ? (
-                        <Button
-                          size="compact"
-                          tone="secondary"
-                          label={
-                            expandedManageId === conn.id ? m(msg("Hide access")) : m(msg("Access"))
-                          }
-                          onPress={() =>
-                            setExpandedManageId((prev) => (prev === conn.id ? null : conn.id))
-                          }
-                        />
-                      ) : null}
-                      <Button
-                        size="compact"
-                        tone="secondary"
+                        tone="primary"
                         disabled={busy}
-                        label={m(msg("Create Orchestrator Bot"))}
-                        onPress={() => void handleCreateOrchestrator(conn)}
-                      />
-                      <Button
-                        size="compact"
-                        tone="secondary"
-                        label={m(msg("Test"))}
-                        onPress={() => {
-                          setTestTarget(conn);
-                          setTestPlaceId(conn.defaultChatId ?? "");
-                          setTestText("");
-                          setAdding(false);
-                          setEditing(null);
-                        }}
+                        label={m(msg("Approve"))}
+                        onPress={() => void handleAnswerWhatsAppRequest(conn.id, req.code, true)}
                       />
                       <Button
                         size="compact"
                         tone="danger"
-                        label={m(msg("Delete"))}
-                        onPress={() => handleDelete(conn)}
+                        disabled={busy}
+                        label={m(msg("Deny"))}
+                        onPress={() => void handleAnswerWhatsAppRequest(conn.id, req.code, false)}
                       />
                     </View>
                   ) : null}
                 </View>
-              );
-            })
-          )
-        ) : (
-          <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>
-        )}
-      </View>
+              ))}
+            </View>
+          ) : null}
+        </SettingsSection>
+      ) : null}
+
+      {conn.platform === "whatsapp" || conn.platform === "whatsapp-agent" ? (
+        <>
+          <SettingsSection title={m(msg("WhatsApp History"))}>
+            <View className="gap-2.5 px-4 py-3">
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy}
+                label={m(msg("Load history"))}
+                onPress={() => {
+                  setBusy(true);
+                  void runMessaging({
+                    environmentId,
+                    input: {
+                      _tag: "whatsappListHistory",
+                      connectionId: conn.id,
+                      limit: 20,
+                    },
+                  }).then((res) => {
+                    setBusy(false);
+                    if (res._tag === "Success" && res.value._tag === "whatsappHistory") {
+                      const historyMessages = res.value.messages;
+                      setWaHistory((prev) => ({
+                        ...prev,
+                        [conn.id]: historyMessages,
+                      }));
+                    } else if (res._tag !== "Success") {
+                      reportOpenBotFailure(m(msg("WhatsApp History")), res);
+                    }
+                  });
+                }}
+              />
+              {(waHistory[conn.id] ?? []).slice(0, 15).map((entry) => (
+                <View key={entry.id} className="gap-0.5 border-t border-border-subtle pt-2">
+                  <Text className="text-xs font-t3-medium text-foreground">
+                    {`${entry.authorName || entry.authorId} (${entry.direction})`}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted" numberOfLines={3}>
+                    {entry.text}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </SettingsSection>
+
+          <SettingsSection title={m(msg("Allowed senders & groups"))}>
+            {(conn.whatsappAllowedSenders ?? []).length === 0 ? (
+              <View className="px-4 py-3">
+                <Text className="text-xs text-foreground-muted">
+                  {m(msg("No allowed senders added yet."))}
+                </Text>
+              </View>
+            ) : (
+              (conn.whatsappAllowedSenders ?? []).map((sender, index) => (
+                <Fragment key={sender.id}>
+                  {index > 0 ? <View className="ml-4 h-px bg-border-subtle" /> : null}
+                  <View className="gap-2 px-4 py-3">
+                    <View className="flex-row items-center justify-between gap-2">
+                      <View className="min-w-0 flex-1">
+                        <Text className="text-sm font-t3-medium text-foreground" numberOfLines={1}>
+                          {`${sender.name || sender.id} (${sender.kind})`}
+                        </Text>
+                        <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                          {sender.id}
+                        </Text>
+                      </View>
+                      {canMessaging ? (
+                        <Button
+                          size="compact"
+                          tone="danger"
+                          disabled={busy}
+                          label={m(msg("Remove"))}
+                          onPress={() =>
+                            void runMessaging({
+                              environmentId,
+                              input: {
+                                _tag: "whatsappRemoveSender",
+                                connectionId: conn.id,
+                                senderId: sender.id,
+                              },
+                            })
+                          }
+                        />
+                      ) : null}
+                    </View>
+                    {canMessaging ? (
+                      <View className="flex-row flex-wrap gap-1.5">
+                        <Button
+                          size="compact"
+                          tone={sender.readOnly ? "primary" : "secondary"}
+                          disabled={busy}
+                          label={
+                            sender.readOnly ? m(msg("Read-only: On")) : m(msg("Read-only: Off"))
+                          }
+                          onPress={() =>
+                            void runMessaging({
+                              environmentId,
+                              input: {
+                                _tag: "whatsappSetSenderReadOnly",
+                                connectionId: conn.id,
+                                senderId: sender.id,
+                                readOnly: !sender.readOnly,
+                              },
+                            })
+                          }
+                        />
+                        {sender.kind === "group" ? (
+                          <Button
+                            size="compact"
+                            tone={sender.everyMessage ? "primary" : "secondary"}
+                            disabled={busy}
+                            label={
+                              sender.everyMessage
+                                ? m(msg("Every message: On"))
+                                : m(msg("Every message: Off"))
+                            }
+                            onPress={() =>
+                              void runMessaging({
+                                environmentId,
+                                input: {
+                                  _tag: "whatsappSetGroupEveryMessage",
+                                  connectionId: conn.id,
+                                  groupId: sender.id,
+                                  everyMessage: !sender.everyMessage,
+                                },
+                              })
+                            }
+                          />
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                </Fragment>
+              ))
+            )}
+
+            {canMessaging ? (
+              <View className="gap-2 border-t border-border-subtle px-4 py-3">
+                <SegmentedControl
+                  selected={(senderDrafts[conn.id]?.kind ?? "contact") as "contact" | "group"}
+                  onSelect={(kind) => {
+                    const currentDraft = senderDrafts[conn.id] ?? {
+                      id: "",
+                      name: "",
+                      kind: "contact" as const,
+                    };
+                    setSenderDrafts((prev) => ({
+                      ...prev,
+                      [conn.id]: { ...currentDraft, kind },
+                    }));
+                  }}
+                  options={[
+                    { value: "contact" as const, label: m(msg("Contact")) },
+                    { value: "group" as const, label: m(msg("Group")) },
+                  ]}
+                />
+                <TextInput
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                  value={senderDrafts[conn.id]?.id ?? ""}
+                  onChangeText={(id) =>
+                    setSenderDrafts((prev) => ({
+                      ...prev,
+                      [conn.id]: {
+                        ...(prev[conn.id] ?? { id: "", name: "", kind: "contact" }),
+                        id,
+                      },
+                    }))
+                  }
+                  placeholder={m(msg("Sender phone / JID or group ID"))}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <TextInput
+                  className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                  value={senderDrafts[conn.id]?.name ?? ""}
+                  onChangeText={(name) =>
+                    setSenderDrafts((prev) => ({
+                      ...prev,
+                      [conn.id]: {
+                        ...(prev[conn.id] ?? { id: "", name: "", kind: "contact" }),
+                        name,
+                      },
+                    }))
+                  }
+                  placeholder={m(msg("Display name (optional)"))}
+                />
+                <View className="flex-row flex-wrap gap-2">
+                  <Button
+                    size="compact"
+                    tone="primary"
+                    disabled={busy || !senderDrafts[conn.id]?.id.trim()}
+                    label={m(msg("Add sender"))}
+                    onPress={() => {
+                      const draft = senderDrafts[conn.id];
+                      if (draft) void handleAddWhatsAppSender(conn.id, draft);
+                    }}
+                  />
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    disabled={busy}
+                    label={m(msg("Load groups"))}
+                    onPress={() => void handleListWhatsAppGroups(conn.id)}
+                  />
+                </View>
+                {(waGroups[conn.id] ?? []).length > 0 ? (
+                  <View className="gap-1.5 pt-1">
+                    {(waGroups[conn.id] ?? []).map((group) => (
+                      <View key={group.id} className="flex-row items-center justify-between gap-2">
+                        <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={1}>
+                          {group.name || group.id}
+                        </Text>
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={busy}
+                          label={m(msg("Allow"))}
+                          onPress={() =>
+                            void handleAddWhatsAppSender(conn.id, {
+                              id: group.id,
+                              name: group.name,
+                              kind: "group",
+                            })
+                          }
+                        />
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </SettingsSection>
+        </>
+      ) : null}
+
+      {conn.platform === "discord" ? (
+        <SettingsSection title={m(msg("Discord role allowlist"))}>
+          <View className="gap-2.5 px-4 py-3">
+            <Button
+              size="compact"
+              tone="secondary"
+              disabled={busy}
+              label={m(msg("Load roles"))}
+              onPress={() => void handleListDiscordRoles(conn.id)}
+            />
+            {(conn.discordAllowedRoles ?? []).length === 0 ? (
+              <Text className="text-xs text-foreground-muted">
+                {m(msg("All server members allowed (no role filter)."))}
+              </Text>
+            ) : (
+              <View className="flex-row flex-wrap gap-1.5">
+                {(conn.discordAllowedRoles ?? []).map((role) => (
+                  <Button
+                    key={role.id}
+                    size="compact"
+                    tone="primary"
+                    disabled={!canMessaging || busy}
+                    label={`@${role.name} ×`}
+                    onPress={() => void handleToggleDiscordRole(conn, role)}
+                  />
+                ))}
+              </View>
+            )}
+            {(discordRoles[conn.id] ?? []).length > 0 ? (
+              <View className="flex-row flex-wrap gap-1.5 border-t border-border-subtle pt-2">
+                {(discordRoles[conn.id] ?? []).map((role) => {
+                  const allowed = (conn.discordAllowedRoles ?? []).some(
+                    (entry) => entry.id === role.id,
+                  );
+                  return (
+                    <Button
+                      key={role.id}
+                      size="compact"
+                      tone={allowed ? "primary" : "secondary"}
+                      disabled={!canMessaging || busy}
+                      label={`@${role.name}`}
+                      onPress={() => void handleToggleDiscordRole(conn, role)}
+                    />
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
+        </SettingsSection>
+      ) : null}
+
+      {canMessaging ? (
+        <SettingsSection title={m(msg("Danger zone"))}>
+          <ListActionRow
+            icon="trash"
+            tone="danger"
+            label={m(msg("Disconnect channel"))}
+            onPress={() => handleDelete(conn)}
+          />
+        </SettingsSection>
+      ) : null}
     </View>
   );
 }
