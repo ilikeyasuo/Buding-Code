@@ -4,6 +4,8 @@ import { type AppLink, parseAppLink } from "./appLinks.ts";
 const OPENBOT_SECTIONS = new Set<OpenBotHubSection>([
   "search",
   "tasks",
+  "followUps",
+  "archivedThreads",
   "dashboard",
   "workflows",
   "schedule",

@@ -38,6 +38,8 @@ import {
   openBotAccountGroups,
   type ServerSettingsPatch,
   AuthSettingsWriteScope,
+  OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL,
+  type OpenBotAgentMemoryMode,
   type OpenBotRunSettings,
   type OpenBotBotMemoryInclusion,
   type RuntimeMode,
@@ -786,8 +788,56 @@ function BotMemoriesSection({
   const [text, setText] = useState("");
   const [resetKey, setResetKey] = useState(0);
   const [inclusion, setInclusion] = useState<OpenBotBotMemoryInclusion>("essential");
+  const [showArchived, setShowArchived] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsMode, setSettingsMode] = useState<OpenBotAgentMemoryMode | null>(null);
+  const [localHindsightUrl, setLocalHindsightUrl] = useState<string | null>(null);
+  const [bankId, setBankId] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState("");
+  const [settingsRev, setSettingsRev] = useState(0);
+  const [savingSettings, setSavingSettings] = useState(false);
   const snapshot = AsyncResult.getOrElse(result, () => null);
   const memories = snapshot?.memories ?? [];
+  const archivedMemories = snapshot?.archivedMemories ?? [];
+  const archivedCount = snapshot?.archivedCount ?? archivedMemories.length;
+  const committedSettings = snapshot?.memorySettings ?? {
+    mode: "openbot" as const,
+    mcpServerId: null,
+    localHindsightUrl: null,
+    bankId: null,
+    hasApiKey: false,
+  };
+  const currentMode = settingsMode ?? committedSettings.mode;
+  const currentHindsightUrl = localHindsightUrl ?? committedSettings.localHindsightUrl ?? "";
+  const currentBankId = bankId ?? committedSettings.bankId ?? "";
+
+  const handleSaveMemorySettings = async () => {
+    setSavingSettings(true);
+    const outcome = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.changeOpenBotBotMemory,
+      {
+        environmentId,
+        input: {
+          botId: bot.id,
+          change: {
+            _tag: "update-settings",
+            mode: currentMode,
+            localHindsightUrl: currentHindsightUrl.trim() || null,
+            bankId: currentBankId.trim() || null,
+            ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+          },
+        },
+      },
+    ).finally(() => setSavingSettings(false));
+    if (!reportOpenBotFailure(m(msg("Could not save memory settings")), outcome, m)) {
+      setSettingsMode(null);
+      setLocalHindsightUrl(null);
+      setBankId(null);
+      setApiKey("");
+      setSettingsRev((r) => r + 1);
+    }
+  };
 
   const changeInclusion = async (
     memoryId: string,
@@ -852,6 +902,109 @@ function BotMemoriesSection({
           </Text>
         </View>
       ) : null}
+      <View layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 6, paddingBottom: 8 }}>
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
+            {`${m(msg("Memory backend"))}: ${committedSettings.mode}`}
+          </Text>
+          <Button
+            compact
+            tone="secondary"
+            label={showSettings ? m(msg("Hide settings")) : m(msg("Memory settings"))}
+            onPress={() => setShowSettings((prev) => !prev)}
+          />
+        </View>
+        {showSettings ? (
+          <View
+            key={`mem-settings-${settingsRev}`}
+            layout={{ gap: 8, padding: 10 }}
+            style={{ background: theme.subtle, cornerRadius: 10 }}
+          >
+            <SegmentedControl
+              selected={currentMode}
+              onSelect={(value) => setSettingsMode(value)}
+              options={[
+                { value: "openbot" as const, label: m(msg("OpenBot")) },
+                { value: "off" as const, label: m(msg("Off")) },
+                { value: "hindsight" as const, label: m(msg("Hindsight")) },
+                { value: "mem0" as const, label: m(msg("Mem0")) },
+              ]}
+            />
+            {currentMode === "hindsight" ? (
+              <View layout={{ gap: 4 }}>
+                <Text fontSize={12} color={theme.secondary}>
+                  {m(msg("Local Hindsight URL"))}
+                </Text>
+                <TextInput
+                  defaultValue={currentHindsightUrl}
+                  placeholder={OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL}
+                  onTextChanged={(change) => setLocalHindsightUrl(change.text)}
+                  layout={{ minHeight: 34 }}
+                />
+              </View>
+            ) : null}
+            {currentMode === "hindsight" || currentMode === "mem0" ? (
+              <>
+                <View layout={{ gap: 4 }}>
+                  <Text fontSize={12} color={theme.secondary}>
+                    {m(msg("Bank ID (optional)"))}
+                  </Text>
+                  <TextInput
+                    defaultValue={currentBankId}
+                    placeholder={m(msg("Default bank ID"))}
+                    onTextChanged={(change) => setBankId(change.text)}
+                    layout={{ minHeight: 34 }}
+                  />
+                </View>
+                <View layout={{ gap: 4 }}>
+                  <Text fontSize={12} color={theme.secondary}>
+                    {m(msg("API key"))}
+                  </Text>
+                  <TextInput
+                    defaultValue={apiKey}
+                    placeholder={
+                      committedSettings.hasApiKey
+                        ? m(msg("API key saved (enter to replace)"))
+                        : m(msg("API key (optional)"))
+                    }
+                    onTextChanged={(change) => setApiKey(change.text)}
+                    layout={{ minHeight: 34 }}
+                  />
+                </View>
+              </>
+            ) : null}
+            <View layout={{ flexDirection: "row", gap: 8 }}>
+              <Button
+                compact
+                tone="primary"
+                disabled={savingSettings}
+                label={m(msg("Save settings"))}
+                onPress={() => void handleSaveMemorySettings()}
+              />
+              <Button
+                compact
+                tone="secondary"
+                disabled={savingSettings}
+                label={m(msg("Reset"))}
+                onPress={() => {
+                  setSettingsMode(null);
+                  setLocalHindsightUrl(null);
+                  setBankId(null);
+                  setApiKey("");
+                  setSettingsRev((r) => r + 1);
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
+      </View>
       <View
         layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}
       >
@@ -933,6 +1086,19 @@ function BotMemoriesSection({
                 <Button
                   compact
                   tone="text"
+                  label={m(msg("Archive"))}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotBotMemory, {
+                      environmentId,
+                      input: { botId: bot.id, change: { _tag: "archive", memoryId: memory.id } },
+                    }).then((outcome) => {
+                      reportOpenBotFailure(m(msg("Could not archive memory")), outcome, m);
+                    })
+                  }
+                />
+                <Button
+                  compact
+                  tone="text"
                   label={m(msg("Delete"))}
                   onPress={() =>
                     void runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotBotMemory, {
@@ -954,6 +1120,78 @@ function BotMemoriesSection({
           </View>
         );
       })}
+      {archivedCount > 0 ? (
+        <View
+          layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 8, paddingBottom: 8 }}
+        >
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
+            <Text fontSize={13} fontWeight="medium" color={theme.secondary}>
+              {m(msg`Archived memories (${{ count: archivedCount }})`)}
+            </Text>
+            <Button
+              compact
+              tone="secondary"
+              label={showArchived ? m(msg("Hide")) : m(msg("Show"))}
+              onPress={() => setShowArchived((prev) => !prev)}
+            />
+          </View>
+          {showArchived
+            ? archivedMemories.map((mem) => (
+                <View
+                  key={mem.id}
+                  layout={{ gap: 6, padding: 10 }}
+                  style={{ background: theme.subtle, cornerRadius: 8 }}
+                >
+                  <Text fontSize={13} color={theme.secondary} numberOfLines={0}>
+                    {mem.text}
+                  </Text>
+                  <View layout={{ flexDirection: "row", gap: 8 }}>
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Restore"))}
+                      onPress={() =>
+                        void runAtomCommand(
+                          appAtomRegistry,
+                          serverEnvironment.changeOpenBotBotMemory,
+                          {
+                            environmentId,
+                            input: { botId: bot.id, change: { _tag: "restore", memoryId: mem.id } },
+                          },
+                        ).then((outcome) => {
+                          reportOpenBotFailure(m(msg("Could not restore memory")), outcome, m);
+                        })
+                      }
+                    />
+                    <Button
+                      compact
+                      tone="danger"
+                      label={m(msg("Delete"))}
+                      onPress={() =>
+                        void runAtomCommand(
+                          appAtomRegistry,
+                          serverEnvironment.changeOpenBotBotMemory,
+                          {
+                            environmentId,
+                            input: { botId: bot.id, change: { _tag: "delete", memoryId: mem.id } },
+                          },
+                        ).then((outcome) => {
+                          reportOpenBotFailure(m(msg("Could not delete memory")), outcome, m);
+                        })
+                      }
+                    />
+                  </View>
+                </View>
+              ))
+            : null}
+        </View>
+      ) : null}
       {memories.length > 0 ? (
         <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
           <Button

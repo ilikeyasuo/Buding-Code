@@ -133,6 +133,8 @@ export type SettingsLinkScreen =
 const OPENBOT_SECTION_SET = new Set<OpenBotHubSection>([
   "search",
   "tasks",
+  "followUps",
+  "archivedThreads",
   "dashboard",
   "workflows",
   "schedule",

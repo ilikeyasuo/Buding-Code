@@ -12,7 +12,9 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
+import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { T3UIKit } from "app-t3uikit";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -36,8 +38,10 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { renderRoot, Text, TextInput, View, ViewController } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { readComposerDraft } from "../../state/composerDrafts.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
-import { environmentThreadDetails } from "../../state/threads.ts";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
+import { queueComposerDraft } from "../thread/Composer.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -55,6 +59,8 @@ const BotActions = createContext<{
   botName: string;
   thread: ScopedThreadRef;
   markUnread: (messageId: MessageId) => void;
+  replyToMessage: (messageId: MessageId) => void;
+  threadOpen: boolean;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
   deleteMessage: (messageId: MessageId) => Promise<void>;
   canOperate: boolean;
@@ -168,6 +174,22 @@ function BotSession({
     });
     reportOpenBotFailure(m(msg("Could not delete the message.")), result, m);
   };
+  const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(thread));
+  const threadOpen =
+    shell !== null && shell.archivedAt === null && !threadHandoffClosesComposer(shell.handoff);
+  const replyToMessage = (messageId: MessageId) => {
+    if (!threadOpen) return;
+    const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(thread));
+    const target = detail?.projection.messages.find((entry) => entry.id === messageId);
+    if (!target) return;
+    const snippet = openBotQuoteText(target.text).trim().slice(0, 240);
+    const quoteLine = snippet.length > 0 ? `> ${snippet}\n\n` : "";
+    if (!quoteLine) return;
+    const draftKey = `${thread.environmentId}:${thread.threadId}`;
+    const existing = readComposerDraft(draftKey).text;
+    const nextText = existing.trim().length > 0 ? `${quoteLine}${existing}` : quoteLine;
+    queueComposerDraft(thread, nextText, "append");
+  };
   const deletedMessageIds = new Set<MessageId>(state?.deletedMessageIds ?? []);
   return (
     <BotActions
@@ -183,6 +205,8 @@ function BotSession({
               deleteMessage,
               canOperate,
               markUnread,
+              replyToMessage,
+              threadOpen,
             }
           : null
       }
@@ -809,6 +833,17 @@ export function BotMessageActions({
   if (!chat.canOperate && !current && !pinned && !botReaction) return null;
   const title = m(msg("Message actions"));
   const items = [
+    ...(chat.threadOpen
+      ? [
+          {
+            id: "reply",
+            title: m(msg("Reply")),
+            systemImage: "arrowshape.turn.up.left",
+            group: "pin",
+            on: false,
+          },
+        ]
+      : []),
     ...(canMarkUnread
       ? [
           {
@@ -847,6 +882,10 @@ export function BotMessageActions({
       : []),
   ];
   const select = (key: string) => {
+    if (key == "reply") {
+      chat.replyToMessage(messageId);
+      return;
+    }
     if (key == "unread") {
       if (canMarkUnread) void chat.markUnread(messageId);
       return;

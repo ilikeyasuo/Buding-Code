@@ -37,6 +37,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert, copyText } from "../../ui/uikit.ts";
 import { Switch } from "../settings/controls.tsx";
+import { BotMeet } from "./BotMeet.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type ExtensionsTab =
@@ -46,6 +47,7 @@ type ExtensionsTab =
   | "processes"
   | "orgs"
   | "mcpAccess"
+  | "meet"
   | "agentExtras"
   | "clientComputers";
 
@@ -158,6 +160,7 @@ function ExtensionsContent({
     { id: "processes", label: `${m(msg("Processes"))} (${snapshot.processes.length})` },
     { id: "orgs", label: `${m(msg("Organizations"))} (${snapshot.orgs.length})` },
     { id: "mcpAccess", label: m(msg("MCP Access")) },
+    { id: "meet", label: m(msg("Google Meet")) },
     { id: "agentExtras", label: m(msg("Agent Extras & Voice")) },
     { id: "clientComputers", label: m(msg("Client Computers")) },
   ];
@@ -197,6 +200,7 @@ function ExtensionsContent({
         <OrganizationsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
       ) : null}
       {tab === "mcpAccess" ? <McpAccessSection environmentId={environmentId} /> : null}
+      {tab === "meet" ? <BotMeet environmentId={environmentId} /> : null}
       {tab === "agentExtras" ? <AgentExtrasSection environmentId={environmentId} /> : null}
       {tab === "clientComputers" ? <ClientComputersSection environmentId={environmentId} /> : null}
     </View>
@@ -1629,6 +1633,7 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
 
   const [busy, setBusy] = useState(false);
   const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
+  const [expandedStdioGrant, setExpandedStdioGrant] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [formKey, setFormKey] = useState(0);
   const [keyName, setKeyName] = useState("");
@@ -1672,6 +1677,26 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
     copyText(value);
     setCopiedTarget(target);
   };
+
+  const stdioConfigJsonFor = (grantName: string, keyPreview: string) =>
+    JSON.stringify(
+      {
+        mcpServers: {
+          [grantName]: {
+            command: "npx",
+            args: [
+              "-y",
+              "mcp-remote",
+              state.endpointUrl ?? "http://localhost:3773/mcp",
+              "--header",
+              `Authorization: Bearer ${keyPreview}`,
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    );
 
   const toggleAction = (action: OpenBotMcpAccessPermissionAction) => {
     setSelectedActions((prev) =>
@@ -1921,30 +1946,128 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
             {m(msg("No API keys created yet."))}
           </Text>
         ) : (
-          state.grants.map((grant) => (
-            <View
-              key={grant.name}
-              layout={{ gap: 6, padding: 12 }}
-              style={{ background: theme.subtle, cornerRadius: 10 }}
-            >
-              <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
-                {grant.name}
-              </Text>
-              <Text color={theme.secondary} fontSize={12}>
-                {`${grant.keyPreview} · ${grant.actions.join(", ")}`}
-              </Text>
-              <Text color={theme.secondary} fontSize={12}>
-                {m(msg`${{ used: grant.used }} / ${{ limit: grant.runsPerHour }} runs per hour`)}
-              </Text>
-              <View layout={{ flexDirection: "row" }}>
-                <Button
-                  compact
-                  tone="danger"
-                  disabled={busy || !canManage}
-                  label={m(msg("Revoke"))}
-                  onPress={() => void handleRevokeKey(grant.name)}
-                />
+          state.grants.map((grant) => {
+            const stdioJson = stdioConfigJsonFor(grant.name, grant.keyPreview);
+            const showStdio = expandedStdioGrant === grant.name;
+            return (
+              <View
+                key={grant.name}
+                layout={{ gap: 6, padding: 12 }}
+                style={{ background: theme.subtle, cornerRadius: 10 }}
+              >
+                <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                  {grant.name}
+                </Text>
+                <Text color={theme.secondary} fontSize={12}>
+                  {`${grant.keyPreview} · ${grant.actions.join(", ")}`}
+                </Text>
+                <Text color={theme.secondary} fontSize={12}>
+                  {m(msg`${{ used: grant.used }} / ${{ limit: grant.runsPerHour }} runs per hour`)}
+                </Text>
+                {state.endpointUrl ? (
+                  <View
+                    layout={{ gap: 2, padding: 8 }}
+                    style={{ background: theme.groupedCard, cornerRadius: 8 }}
+                  >
+                    <Text color={theme.secondary} fontSize={11} fontWeight="medium">
+                      {m(msg("Endpoint URL"))}
+                    </Text>
+                    <Text color={theme.foreground} fontSize={11} numberOfLines={2}>
+                      {state.endpointUrl}
+                    </Text>
+                  </View>
+                ) : null}
+                {showStdio ? (
+                  <View
+                    layout={{ padding: 8 }}
+                    style={{ background: theme.codeBackground, cornerRadius: 8 }}
+                  >
+                    <Text color={theme.foreground} fontSize={11}>
+                      {stdioJson}
+                    </Text>
+                  </View>
+                ) : null}
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {state.endpointUrl ? (
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={
+                        copiedTarget === `url:${grant.name}` ? m(msg("Copied")) : m(msg("Copy URL"))
+                      }
+                      onPress={() => copyValue(`url:${grant.name}`, state.endpointUrl!)}
+                    />
+                  ) : null}
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={
+                      copiedTarget === `stdio:${grant.name}`
+                        ? m(msg("Copied"))
+                        : m(msg("Copy stdio JSON"))
+                    }
+                    onPress={() => copyValue(`stdio:${grant.name}`, stdioJson)}
+                  />
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={showStdio ? m(msg("Hide JSON")) : m(msg("View JSON"))}
+                    onPress={() => setExpandedStdioGrant(showStdio ? null : grant.name)}
+                  />
+                  <Button
+                    compact
+                    tone="danger"
+                    disabled={busy || !canManage}
+                    label={m(msg("Revoke"))}
+                    onPress={() => void handleRevokeKey(grant.name)}
+                  />
+                </View>
               </View>
+            );
+          })
+        )}
+      </View>
+
+      <View layout={{ gap: 8 }}>
+        <Text color={theme.secondary} fontSize={12} fontWeight="semibold">
+          {`${m(msg("Recent Activity"))} (${state.activity.length})`}
+        </Text>
+        {state.activity.length === 0 ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("No recent MCP activity."))}
+          </Text>
+        ) : (
+          state.activity.slice(0, 20).map((entry) => (
+            <View
+              key={`${entry.at}:${entry.name}:${entry.action}:${entry.outcome}`}
+              layout={{ gap: 2, padding: 10 }}
+              style={{ background: theme.subtle, cornerRadius: 8 }}
+            >
+              <View
+                layout={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <Text color={theme.foreground} fontSize={12} fontWeight="medium" numberOfLines={1}>
+                  {`${entry.name} · ${entry.action}`}
+                </Text>
+                <Text
+                  color={
+                    entry.outcome === "denied" || entry.outcome === "failed"
+                      ? theme.danger
+                      : theme.secondary
+                  }
+                  fontSize={11}
+                >
+                  {entry.outcome}
+                </Text>
+              </View>
+              <Text color={theme.tertiary} fontSize={11}>
+                {new Date(entry.at).toLocaleString()}
+              </Text>
             </View>
           ))
         )}
