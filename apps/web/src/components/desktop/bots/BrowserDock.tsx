@@ -1569,32 +1569,38 @@ export function BrowserDock({
     }
   });
   const desktopBrowserWindow = useOpenBotBrowserWindowState(handleBrowserWindowEvent);
+  const browserWindowSupported = desktopBrowserWindow.supported;
+  const updateBrowserWindowSession = desktopBrowserWindow.updateSession;
   const pipActive = desktopBrowserWindow.state?.pipOpen === true;
   const detachedWindowActive = desktopBrowserWindow.state?.windowOpen === true;
+  const targetBotId = targetBot?.id ?? null;
+  const targetBotName = targetBot?.name ?? null;
+  const hasTakeover = context.takeover != null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep Electron OpenBot PiP and detached browser windows synchronized with active browser session state.
   useEffect(() => {
-    if (!desktopBrowserWindow.supported || (!pipActive && !detachedWindowActive)) return;
-    void desktopBrowserWindow.updateSession({
+    if (!browserWindowSupported || (!pipActive && !detachedWindowActive)) return;
+    void updateBrowserWindowSession({
       tabId: context.tabId,
-      botId: targetBot?.id ?? null,
-      botName: targetBot?.name ?? null,
+      botId: targetBotId,
+      botName: targetBotName,
       url: context.url,
       title: context.title,
       controller: context.controller,
-      takeoverActive: context.takeover != null,
+      takeoverActive: hasTakeover,
     });
   }, [
-    desktopBrowserWindow,
+    browserWindowSupported,
+    updateBrowserWindowSession,
     pipActive,
     detachedWindowActive,
     context.tabId,
     context.url,
     context.title,
     context.controller,
-    context.takeover,
-    targetBot?.id,
-    targetBot?.name,
+    hasTakeover,
+    targetBotId,
+    targetBotName,
   ]);
 
   const handleUrlJump = async () => {

@@ -23,17 +23,26 @@ const CACHE_DELAY_OPTIONS = [
   { ms: 3_600_000, label: "60m" },
 ] as const;
 
-export function OpenBotContextControls({
-  environmentId,
-  bots,
-  defaultAgentId,
-  channelId = null,
-}: {
+interface OpenBotContextControlsProps {
   readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<Pick<OpenBotBot, "id" | "name">>;
   readonly defaultAgentId?: string | null | undefined;
   readonly channelId?: string | null | undefined;
-}) {
+}
+
+export function OpenBotContextControls(props: OpenBotContextControlsProps) {
+  const targetKey = `${props.environmentId}:${props.channelId ?? ""}:${
+    props.channelId ? "" : (props.defaultAgentId ?? "")
+  }`;
+  return <OpenBotContextControlsInner key={targetKey} {...props} />;
+}
+
+function OpenBotContextControlsInner({
+  environmentId,
+  bots,
+  defaultAgentId,
+  channelId = null,
+}: OpenBotContextControlsProps) {
   const gt = useGT();
   const canOperate = useAtomValue(
     serverEnvironment.openbotContextAction.permissionAtom(environmentId),
@@ -173,6 +182,7 @@ export function OpenBotContextControls({
           onValueChange={(value) => {
             if (value) {
               setSelectedAgentId(value);
+              setContextResult(null);
               void fetchStatus(value);
             }
           }}

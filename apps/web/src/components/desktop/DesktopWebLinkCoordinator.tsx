@@ -326,6 +326,29 @@ export function DesktopWebLinkCoordinator() {
     });
   });
 
+  const startupEmailHandledRef = useRef(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consume startup ?email=...&emailAccount=...&emailMessage=... query params on pure Web startup.
+  useEffect(() => {
+    if (startupEmailHandledRef.current || typeof window === "undefined") return;
+    startupEmailHandledRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get("email") || !params.get("emailAccount") || !params.get("emailMessage")) {
+      return;
+    }
+    const parsed = parseOpenBotWebDeepLink(window.location.href);
+    if (parsed?.kind !== "email") return;
+    enqueueOpenBotDeepLink(parsed);
+    openOpenBotWorkspaceModal("email");
+    params.delete("email");
+    params.delete("emailAccount");
+    params.delete("emailMessage");
+    const nextSearch = params.toString();
+    const nextPath = window.location.pathname === "/app" ? "/" : window.location.pathname;
+    const nextUrl = `${nextPath}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  }, []);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to desktop web link opens over the bridge and marks the renderer ready
   useEffect(() => {
     if (!ready || webLinks === undefined) return;

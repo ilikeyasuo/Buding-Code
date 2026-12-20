@@ -49,6 +49,12 @@ const REASON_LABELS: Readonly<Record<OpenBotArchivedThreadReason, string>> = {
 
 const ALL_BOTS = "__all__";
 
+function clampInt(raw: string, fallback: number, min: number, max: number): number {
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
 export function BotArchivedThreadsPanel({
   environmentId,
   label = null,
@@ -70,6 +76,11 @@ export function BotArchivedThreadsPanel({
 
   const [busy, setBusy] = useState(false);
   const [policyDraft, setPolicyDraft] = useState<OpenBotIdleArchivePolicy | null>(null);
+  const [policyInputDrafts, setPolicyInputDrafts] = useState<{
+    readonly idleAfterDays?: string;
+    readonly maxOpenThreadsPerAgent?: string;
+    readonly checkIntervalMinutes?: string;
+  }>({});
   const [agentFilter, setAgentFilter] = useState<string>(ALL_BOTS);
   const [search, setSearch] = useState("");
   const [extraThreads, setExtraThreads] = useState<readonly OpenBotArchivedThread[]>([]);
@@ -102,8 +113,11 @@ export function BotArchivedThreadsPanel({
   }
 
   const needle = search.trim().toLowerCase();
-  const filteredThreads = combinedThreads.filter((thread) => {
-    if (agentFilter !== ALL_BOTS && thread.agentId !== agentFilter) return false;
+  const agentFilteredThreads =
+    agentFilter === ALL_BOTS
+      ? combinedThreads
+      : combinedThreads.filter((thread) => thread.agentId === agentFilter);
+  const filteredThreads = agentFilteredThreads.filter((thread) => {
     if (!needle) return true;
     const botName = (botNameById.get(thread.agentId) ?? thread.agentId).toLowerCase();
     return (
@@ -114,22 +128,51 @@ export function BotArchivedThreadsPanel({
   });
 
   const canLoadMore = hasMore !== null ? hasMore : combinedThreads.length < snapshot.totalCount;
+  const hasPolicyEdits = policyDraft !== null || Object.keys(policyInputDrafts).length > 0;
+
+  const resolvePolicy = (): OpenBotIdleArchivePolicy => ({
+    enabled: effectivePolicy.enabled,
+    idleAfterDays:
+      policyInputDrafts.idleAfterDays !== undefined
+        ? clampInt(policyInputDrafts.idleAfterDays, effectivePolicy.idleAfterDays, 1, 365)
+        : effectivePolicy.idleAfterDays,
+    maxOpenThreadsPerAgent:
+      policyInputDrafts.maxOpenThreadsPerAgent !== undefined
+        ? clampInt(
+            policyInputDrafts.maxOpenThreadsPerAgent,
+            effectivePolicy.maxOpenThreadsPerAgent,
+            5,
+            500,
+          )
+        : effectivePolicy.maxOpenThreadsPerAgent,
+    checkIntervalMinutes:
+      policyInputDrafts.checkIntervalMinutes !== undefined
+        ? clampInt(
+            policyInputDrafts.checkIntervalMinutes,
+            effectivePolicy.checkIntervalMinutes,
+            5,
+            1440,
+          )
+        : effectivePolicy.checkIntervalMinutes,
+  });
 
   const handleSavePolicy = async () => {
+    const resolved = resolvePolicy();
     setBusy(true);
     const result = await runAction({
       environmentId,
       input: {
         _tag: "updatePolicy",
-        enabled: effectivePolicy.enabled,
-        idleAfterDays: effectivePolicy.idleAfterDays,
-        maxOpenThreadsPerAgent: effectivePolicy.maxOpenThreadsPerAgent,
-        checkIntervalMinutes: effectivePolicy.checkIntervalMinutes,
+        enabled: resolved.enabled,
+        idleAfterDays: resolved.idleAfterDays,
+        maxOpenThreadsPerAgent: resolved.maxOpenThreadsPerAgent,
+        checkIntervalMinutes: resolved.checkIntervalMinutes,
       },
     });
     setBusy(false);
     if (result._tag === "Success") {
       setPolicyDraft(null);
+      setPolicyInputDrafts({});
       toastManager.add({ type: "success", title: gt`Auto-archive policy saved` });
     }
   };
@@ -186,15 +229,15 @@ export function BotArchivedThreadsPanel({
   };
 
   const handleLoadMore = async () => {
-    const tail = combinedThreads.at(-1);
-    if (!tail) return;
+    const tail = agentFilteredThreads.at(-1);
+    if (agentFilter === ALL_BOTS && !tail) return;
     setBusy(true);
     const result = await runAction({
       environmentId,
       input: {
         _tag: "list",
         ...(agentFilter !== ALL_BOTS ? { agentId: agentFilter } : {}),
-        before: { updatedAt: tail.updatedAt, threadId: tail.threadId },
+        ...(tail ? { before: { updatedAt: tail.updatedAt, threadId: tail.threadId } } : {}),
         limit: 50,
       },
     });
@@ -242,7 +285,7 @@ export function BotArchivedThreadsPanel({
               </Button>
               <Button
                 size="xs"
-                disabled={busy || policyDraft === null}
+                disabled={busy || !hasPolicyEdits}
                 onClick={() => void handleSavePolicy()}
               >
                 <SaveIcon className="size-3" aria-hidden />
@@ -281,13 +324,22 @@ export function BotArchivedThreadsPanel({
               min={1}
               max={365}
               disabled={!canManage || busy}
-              value={String(effectivePolicy.idleAfterDays)}
+              value={policyInputDrafts.idleAfterDays ?? String(effectivePolicy.idleAfterDays)}
               onChange={(event) => {
-                const parsed = Number.parseInt(event.target.value, 10);
-                if (!Number.isFinite(parsed)) return;
-                setPolicyDraft({
-                  ...effectivePolicy,
-                  idleAfterDays: Math.min(365, Math.max(1, parsed)),
+                const raw = event.target.value;
+                setPolicyInputDrafts((prev) => ({ ...prev, idleAfterDays: raw }));
+              }}
+              onBlur={() => {
+                const raw = policyInputDrafts.idleAfterDays;
+                if (raw === undefined) return;
+                const next = clampInt(raw, effectivePolicy.idleAfterDays, 1, 365);
+                if (next !== effectivePolicy.idleAfterDays) {
+                  setPolicyDraft({ ...effectivePolicy, idleAfterDays: next });
+                }
+                setPolicyInputDrafts((prev) => {
+                  const rest = { ...prev };
+                  delete rest.idleAfterDays;
+                  return rest;
                 });
               }}
             />
@@ -302,13 +354,25 @@ export function BotArchivedThreadsPanel({
               min={5}
               max={500}
               disabled={!canManage || busy}
-              value={String(effectivePolicy.maxOpenThreadsPerAgent)}
+              value={
+                policyInputDrafts.maxOpenThreadsPerAgent ??
+                String(effectivePolicy.maxOpenThreadsPerAgent)
+              }
               onChange={(event) => {
-                const parsed = Number.parseInt(event.target.value, 10);
-                if (!Number.isFinite(parsed)) return;
-                setPolicyDraft({
-                  ...effectivePolicy,
-                  maxOpenThreadsPerAgent: Math.min(500, Math.max(5, parsed)),
+                const raw = event.target.value;
+                setPolicyInputDrafts((prev) => ({ ...prev, maxOpenThreadsPerAgent: raw }));
+              }}
+              onBlur={() => {
+                const raw = policyInputDrafts.maxOpenThreadsPerAgent;
+                if (raw === undefined) return;
+                const next = clampInt(raw, effectivePolicy.maxOpenThreadsPerAgent, 5, 500);
+                if (next !== effectivePolicy.maxOpenThreadsPerAgent) {
+                  setPolicyDraft({ ...effectivePolicy, maxOpenThreadsPerAgent: next });
+                }
+                setPolicyInputDrafts((prev) => {
+                  const rest = { ...prev };
+                  delete rest.maxOpenThreadsPerAgent;
+                  return rest;
                 });
               }}
             />
@@ -323,13 +387,25 @@ export function BotArchivedThreadsPanel({
               min={5}
               max={1440}
               disabled={!canManage || busy}
-              value={String(effectivePolicy.checkIntervalMinutes)}
+              value={
+                policyInputDrafts.checkIntervalMinutes ??
+                String(effectivePolicy.checkIntervalMinutes)
+              }
               onChange={(event) => {
-                const parsed = Number.parseInt(event.target.value, 10);
-                if (!Number.isFinite(parsed)) return;
-                setPolicyDraft({
-                  ...effectivePolicy,
-                  checkIntervalMinutes: Math.min(1440, Math.max(5, parsed)),
+                const raw = event.target.value;
+                setPolicyInputDrafts((prev) => ({ ...prev, checkIntervalMinutes: raw }));
+              }}
+              onBlur={() => {
+                const raw = policyInputDrafts.checkIntervalMinutes;
+                if (raw === undefined) return;
+                const next = clampInt(raw, effectivePolicy.checkIntervalMinutes, 5, 1440);
+                if (next !== effectivePolicy.checkIntervalMinutes) {
+                  setPolicyDraft({ ...effectivePolicy, checkIntervalMinutes: next });
+                }
+                setPolicyInputDrafts((prev) => {
+                  const rest = { ...prev };
+                  delete rest.checkIntervalMinutes;
+                  return rest;
                 });
               }}
             />
@@ -350,7 +426,10 @@ export function BotArchivedThreadsPanel({
               <Select
                 value={agentFilter}
                 onValueChange={(value) => {
-                  if (typeof value === "string") setAgentFilter(value);
+                  if (typeof value === "string") {
+                    setAgentFilter(value);
+                    setHasMore(null);
+                  }
                 }}
               >
                 <SelectTrigger size="xs" aria-label={gt`Filter by bot`}>

@@ -208,6 +208,18 @@ export function BotMeetPanel({
       const updated = result.value.call;
       setCalls((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       toastManager.add({ type: "info", title: gt`Left Google Meet call` });
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not leave Google Meet`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
     }
   };
 
@@ -224,6 +236,18 @@ export function BotMeetPanel({
       if (callId !== null) {
         await refreshCalls();
       }
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update Meet model`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
     }
   };
 
@@ -245,6 +269,18 @@ export function BotMeetPanel({
       const updated = result.value.call;
       setCalls((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       setNoteText("");
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add transcript note`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
     }
   };
 
@@ -418,7 +454,7 @@ export function BotMeetPanel({
                   key={call.id}
                   type="button"
                   onClick={() => setSelectedCallId(call.id)}
-                  className={`w-full rounded-md border p-2 text-left transition ${
+                  className={`w-full rounded-md border p-2 text-start transition ${
                     selected
                       ? "border-primary bg-accent/60"
                       : "border-transparent hover:bg-accent/30"
@@ -510,7 +546,7 @@ export function BotMeetPanel({
                 </div>
               </div>
 
-              <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+              <div className="max-h-80 space-y-2 overflow-y-auto pe-1">
                 {selectedCall.transcript.length === 0 ? (
                   <p className="py-4 text-center text-muted-foreground">
                     <T>No transcript entries yet.</T>

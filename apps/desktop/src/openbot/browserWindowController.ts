@@ -1,5 +1,7 @@
 import * as Electron from "electron";
+import { msg } from "gt-i18n";
 
+import { m } from "../i18n/messages.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
 
 export interface OpenBotBrowserBounds {
@@ -83,10 +85,7 @@ const PIP_CHROME_HEIGHT = 40;
 const WINDOW_CHROME_HEIGHT = 48;
 const DARK_WINDOW_BG = "#111415";
 
-export function rectanglesIntersect(
-  left: OpenBotBrowserBounds,
-  right: OpenBotBrowserBounds,
-): boolean {
+function rectanglesIntersect(left: OpenBotBrowserBounds, right: OpenBotBrowserBounds): boolean {
   return (
     left.x < right.x + right.width &&
     left.x + left.width > right.x &&
@@ -220,6 +219,23 @@ function escapeHtml(text: string): string {
 
 function buildChromeHtml(mode: "pip" | "window"): string {
   const isPip = mode === "pip";
+  const labels = {
+    browser: m(msg("Browser")),
+    openbotBrowser: m(msg("OpenBot Browser")),
+    takeOver: m(msg("Take over")),
+    handBack: m(msg("Hand back")),
+    openWindowTitle: m(msg("Open independent window")),
+    window: m(msg("Window")),
+    returnToDockTitle: m(msg("Return to dock")),
+    dock: m(msg("Dock")),
+    close: m(msg("Close")),
+    back: m(msg("Back")),
+    forward: m(msg("Forward")),
+    reload: m(msg("Reload")),
+    enterUrlPlaceholder: m(msg("Enter URL…")),
+    pipTitle: m(msg("Picture-in-Picture")),
+    pip: m(msg("PiP")),
+  };
   const html = `<!doctype html>
 <html>
 <head>
@@ -324,25 +340,25 @@ function buildChromeHtml(mode: "pip" | "window"): string {
       isPip
         ? `
       <span class="pill"><span id="dot" class="dot"></span><span id="bot">OpenBot</span></span>
-      <span id="title" class="title">Browser</span>
-      <button id="takeover" class="nodrag" type="button">Take over</button>
-      <button id="handback" class="nodrag primary" type="button" style="display:none">Hand back</button>
-      <button id="popout" class="nodrag" type="button" title="Open independent window">Window</button>
-      <button id="dock" class="nodrag" type="button" title="Return to dock">Dock</button>
-      <button id="close" class="nodrag" type="button" title="Close">✕</button>
+      <span id="title" class="title">${escapeHtml(labels.browser)}</span>
+      <button id="takeover" class="nodrag" type="button">${escapeHtml(labels.takeOver)}</button>
+      <button id="handback" class="nodrag primary" type="button" style="display:none">${escapeHtml(labels.handBack)}</button>
+      <button id="popout" class="nodrag" type="button" title="${escapeHtml(labels.openWindowTitle)}">${escapeHtml(labels.window)}</button>
+      <button id="dock" class="nodrag" type="button" title="${escapeHtml(labels.returnToDockTitle)}">${escapeHtml(labels.dock)}</button>
+      <button id="close" class="nodrag" type="button" title="${escapeHtml(labels.close)}">✕</button>
     `
         : `
-      <button id="back" type="button" title="Back">←</button>
-      <button id="forward" type="button" title="Forward">→</button>
-      <button id="reload" type="button" title="Reload">↻</button>
+      <button id="back" type="button" title="${escapeHtml(labels.back)}">←</button>
+      <button id="forward" type="button" title="${escapeHtml(labels.forward)}">→</button>
+      <button id="reload" type="button" title="${escapeHtml(labels.reload)}">↻</button>
       <form id="nav">
-        <input id="url" type="text" placeholder="Enter URL…" autocomplete="off" spellcheck="false" />
+        <input id="url" type="text" placeholder="${escapeHtml(labels.enterUrlPlaceholder)}" autocomplete="off" spellcheck="false" />
       </form>
       <span class="pill"><span id="dot" class="dot"></span><span id="bot">OpenBot</span></span>
-      <button id="takeover" type="button">Take over</button>
-      <button id="handback" class="primary" type="button" style="display:none">Hand back</button>
-      <button id="pip" type="button" title="Picture-in-Picture">PiP</button>
-      <button id="dock" type="button" title="Return to dock">Dock</button>
+      <button id="takeover" type="button">${escapeHtml(labels.takeOver)}</button>
+      <button id="handback" class="primary" type="button" style="display:none">${escapeHtml(labels.handBack)}</button>
+      <button id="pip" type="button" title="${escapeHtml(labels.pipTitle)}">${escapeHtml(labels.pip)}</button>
+      <button id="dock" type="button" title="${escapeHtml(labels.returnToDockTitle)}">${escapeHtml(labels.dock)}</button>
     `
     }
   </div>
@@ -368,13 +384,13 @@ function buildChromeHtml(mode: "pip" | "window"): string {
     });
     window.__applyOpenBotBrowserChrome = function(state) {
       const bot = $("bot");
-      if (bot) bot.textContent = state.botName || state.profileName || "OpenBot Browser";
+      if (bot) bot.textContent = state.botName || state.profileName || ${JSON.stringify(labels.openbotBrowser)};
       const dot = $("dot");
       if (dot) {
         dot.className = "dot" + (state.takeoverActive ? " takeover" : state.controller === "agent" ? " agent" : "");
       }
       const title = $("title");
-      if (title) title.textContent = state.title || state.url || "Browser";
+      if (title) title.textContent = state.title || state.url || ${JSON.stringify(labels.browser)};
       const urlInput = $("url");
       if (urlInput && document.activeElement !== urlInput && typeof state.url === "string") {
         urlInput.value = state.url;
@@ -725,7 +741,10 @@ class OpenBotBrowserWindowController {
 
   updateSessionState(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
     const previousUrl = this.#state.url;
-    this.#applyDescriptor(descriptor);
+    const changed = this.#applyDescriptor(descriptor);
+    if (!changed) {
+      return this.#state;
+    }
     if (this.#pip && !this.#pip.window.isDestroyed()) {
       if (this.#state.url && this.#state.url !== previousUrl) {
         this.#syncSurfaceUrl(this.#pip, this.#state.url);
@@ -747,23 +766,53 @@ class OpenBotBrowserWindowController {
     this.closeDetachedWindow(false);
   }
 
-  #applyDescriptor(descriptor: OpenBotBrowserSessionDescriptor): void {
+  #applyDescriptor(descriptor: OpenBotBrowserSessionDescriptor): boolean {
     const normalizedUrl =
       descriptor.url !== undefined ? normalizeBrowserNavigationUrl(descriptor.url) : undefined;
+    const nextTabId = descriptor.tabId !== undefined ? descriptor.tabId : this.#state.tabId;
+    const nextBotId = descriptor.botId !== undefined ? descriptor.botId : this.#state.botId;
+    const nextBotName = descriptor.botName !== undefined ? descriptor.botName : this.#state.botName;
+    const nextProfileId =
+      descriptor.profileId !== undefined ? descriptor.profileId : this.#state.profileId;
+    const nextProfileName =
+      descriptor.profileName !== undefined ? descriptor.profileName : this.#state.profileName;
+    const nextUrl = normalizedUrl !== undefined ? normalizedUrl : this.#state.url;
+    const nextTitle = descriptor.title !== undefined ? descriptor.title : this.#state.title;
+    const nextController =
+      descriptor.controller !== undefined ? descriptor.controller : this.#state.controller;
+    const nextTakeoverActive =
+      descriptor.takeoverActive !== undefined
+        ? descriptor.takeoverActive
+        : this.#state.takeoverActive;
+
+    const changed =
+      nextTabId !== this.#state.tabId ||
+      nextBotId !== this.#state.botId ||
+      nextBotName !== this.#state.botName ||
+      nextProfileId !== this.#state.profileId ||
+      nextProfileName !== this.#state.profileName ||
+      nextUrl !== this.#state.url ||
+      nextTitle !== this.#state.title ||
+      nextController !== this.#state.controller ||
+      nextTakeoverActive !== this.#state.takeoverActive;
+
+    if (!changed) {
+      return false;
+    }
+
     this.#state = {
       ...this.#state,
-      ...(descriptor.tabId !== undefined ? { tabId: descriptor.tabId } : {}),
-      ...(descriptor.botId !== undefined ? { botId: descriptor.botId } : {}),
-      ...(descriptor.botName !== undefined ? { botName: descriptor.botName } : {}),
-      ...(descriptor.profileId !== undefined ? { profileId: descriptor.profileId } : {}),
-      ...(descriptor.profileName !== undefined ? { profileName: descriptor.profileName } : {}),
-      ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
-      ...(descriptor.title !== undefined ? { title: descriptor.title } : {}),
-      ...(descriptor.controller !== undefined ? { controller: descriptor.controller } : {}),
-      ...(descriptor.takeoverActive !== undefined
-        ? { takeoverActive: descriptor.takeoverActive }
-        : {}),
+      tabId: nextTabId,
+      botId: nextBotId,
+      botName: nextBotName,
+      profileId: nextProfileId,
+      profileName: nextProfileName,
+      url: nextUrl,
+      title: nextTitle,
+      controller: nextController,
+      takeoverActive: nextTakeoverActive,
     };
+    return true;
   }
 
   #mountSurface(
@@ -858,9 +907,10 @@ class OpenBotBrowserWindowController {
         void wc.loadURL(url).catch(() => undefined);
       }
     } else if (!wc.getURL()) {
-      const label = this.#state.botName
-        ? `Ready for ${this.#state.botName}`
-        : "Enter a URL above or start a browser task";
+      const botName = this.#state.botName;
+      const label = botName
+        ? m(msg`Ready for ${{ botName }}`)
+        : m(msg("Enter a URL above or start a browser task"));
       void wc.loadURL(buildEmptyPageDataUrl(label)).catch(() => undefined);
     }
   }

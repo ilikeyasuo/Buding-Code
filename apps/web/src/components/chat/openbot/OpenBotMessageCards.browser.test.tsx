@@ -111,12 +111,14 @@ describe("OpenBotMessageCards", () => {
       .toBeVisible();
     await expect.element(page.getByText("Monthly Gmail allowance reached.")).toBeVisible();
 
-    // Sandboxed visual preview defaults to static mode and switches to interactive on click.
+    // Sandboxed visual preview defaults to static mode, switches to interactive, and can return to static preview.
     const iframe = document.querySelector<HTMLIFrameElement>('iframe[title="Revenue Chart"]');
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute("sandbox")).toBe("");
     await userEvent.click(page.getByRole("button", { name: "Run scripts" }));
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+    await userEvent.click(page.getByRole("button", { name: "Return to static preview" }));
+    expect(iframe?.getAttribute("sandbox")).toBe("");
 
     // Media approval card submits decision via onReply.
     await userEvent.click(page.getByRole("button", { name: "Allow" }));

@@ -7,6 +7,7 @@ import {
   DETACHED_BROWSER_MIN_WIDTH,
   constrainBrowserPictureInPictureBounds,
   detachedBrowserWindowBounds,
+  getOpenBotBrowserWindowController,
   normalizeBrowserNavigationUrl,
   partitionForBrowserProfile,
 } from "./browserWindowController.ts";
@@ -70,5 +71,29 @@ describe("browserWindowController helpers", () => {
     expect(normalizeBrowserNavigationUrl("example.com/path")).toBe("https://example.com/path");
     expect(normalizeBrowserNavigationUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeBrowserNavigationUrl("file:///etc/passwd")).toBeNull();
+  });
+
+  it("skips emitting duplicate state updates when updateSessionState receives identical fields", () => {
+    const controller = getOpenBotBrowserWindowController();
+    let emitCount = 0;
+    controller.attachMainWindow(null, "darwin", (event) => {
+      if (event.type === "state") emitCount += 1;
+    });
+    const descriptor = {
+      tabId: "tab-1",
+      botId: "bot-1",
+      botName: "Researcher",
+      url: "https://example.com/page",
+      title: "Example Page",
+      controller: "agent" as const,
+      takeoverActive: false,
+    };
+    const first = controller.updateSessionState(descriptor);
+    const second = controller.updateSessionState({ ...descriptor });
+    expect(emitCount).toBe(1);
+    expect(second).toBe(first);
+
+    controller.updateSessionState({ ...descriptor, title: "Updated Title" });
+    expect(emitCount).toBe(2);
   });
 });

@@ -1479,6 +1479,7 @@ function ChannelView(props: {
                   <MessageCircleQuestionIcon aria-hidden />
                 </Button>
                 <OpenBotContextMenuButton
+                  key={`${environmentId}:${channel.id}`}
                   environmentId={environmentId}
                   bots={members}
                   defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
@@ -1823,6 +1824,7 @@ function ChannelView(props: {
         />
         {!channel.archived && members.length > 0 ? (
           <OpenBotSideQuestionSheet
+            key={`${environmentId}:${channel.id}`}
             open={sideQuestionOpen}
             onOpenChange={setSideQuestionOpen}
             environmentId={environmentId}

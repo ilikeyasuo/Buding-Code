@@ -275,6 +275,18 @@ export function BotSpreadsheetEditorPanel({
     if (result._tag === "Success") {
       toastManager.add({ type: "success", title: gt`Row added` });
       await loadSheet(loaded.file, loaded.sheet);
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add row`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
     }
   };
 
@@ -303,6 +315,18 @@ export function BotSpreadsheetEditorPanel({
     if (result._tag === "Success") {
       toastManager.add({ type: "info", title: gt`Row deleted` });
       await loadSheet(loaded.file, loaded.sheet);
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete row`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
     }
   };
 
@@ -504,13 +528,13 @@ export function BotSpreadsheetEditorPanel({
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 z-10 bg-muted/80">
                 <tr>
-                  <th className="w-10 border-b border-r border-border px-2 py-1 text-center font-mono text-2xs text-muted-foreground">
+                  <th className="w-10 border-e border-b border-border px-2 py-1 text-center font-mono text-2xs text-muted-foreground">
                     #
                   </th>
                   {columnDescriptors.map((col) => (
                     <th
                       key={col.letter}
-                      className="min-w-28 border-b border-r border-border px-2 py-1 text-left font-mono text-2xs text-muted-foreground"
+                      className="min-w-28 border-e border-b border-border px-2 py-1 text-start font-mono text-2xs text-muted-foreground"
                     >
                       {col.letter}
                     </th>
@@ -533,7 +557,7 @@ export function BotSpreadsheetEditorPanel({
                 ) : (
                   rowDescriptors.map(({ index: rowIndex, rowKey }) => (
                     <tr key={rowKey} className="hover:bg-muted/20">
-                      <td className="border-b border-r border-border bg-muted/30 px-2 py-1 text-center font-mono text-2xs text-muted-foreground">
+                      <td className="border-e border-b border-border bg-muted/30 px-2 py-1 text-center font-mono text-2xs text-muted-foreground">
                         {rowIndex + 1}
                       </td>
                       {columnDescriptors.map(({ index: colIndex, letter }) => {
@@ -543,7 +567,7 @@ export function BotSpreadsheetEditorPanel({
                         return (
                           <td
                             key={`${rowKey}:${letter}`}
-                            className={`border-b border-r border-border p-0 ${
+                            className={`border-e border-b border-border p-0 ${
                               isSelected ? "ring-2 ring-inset ring-primary" : ""
                             } ${isDirty ? "bg-warning/10" : ""}`}
                           >
@@ -594,10 +618,12 @@ export default function BotSpreadsheetEditor({
   environments,
   close,
   initialFile = null,
+  initialEnvironmentId = null,
 }: {
   readonly environments: readonly OpenBotEnvironment[];
   readonly close: () => void;
   readonly initialFile?: OpenBotSpreadsheetFile | null;
+  readonly initialEnvironmentId?: EnvironmentId | null;
 }) {
   return (
     <Dialog
@@ -624,7 +650,12 @@ export default function BotSpreadsheetEditor({
               <BotSpreadsheetEditorPanel
                 key={environment.environmentId}
                 environmentId={environment.environmentId}
-                initialFile={initialFile}
+                initialFile={
+                  initialEnvironmentId === null ||
+                  environment.environmentId === initialEnvironmentId
+                    ? initialFile
+                    : null
+                }
                 label={environments.length > 1 ? environment.label : null}
               />
             ))}

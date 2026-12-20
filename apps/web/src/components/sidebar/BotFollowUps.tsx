@@ -631,8 +631,35 @@ export function BotFollowUpsPanel({
 
   // Settings drafts (null = inherit committed snapshot)
   const [settingsDraft, setSettingsDraft] = useState<OpenBotFollowUpSettings | null>(null);
+  const [settingsInputDrafts, setSettingsInputDrafts] = useState<{
+    readonly startHour?: string;
+    readonly endHour?: string;
+  }>({});
   const [prefsDraft, setPrefsDraft] = useState<OpenBotFollowUpPreferences | null>(null);
   const [assistDraft, setAssistDraft] = useState<OpenBotAssistanceSettings | null>(null);
+  const [assistInputDrafts, setAssistInputDrafts] = useState<{
+    readonly dailyLimitCents?: string;
+    readonly reservePercent?: string;
+  }>({});
+
+  const clampInt = (raw: string, fallback: number, min: number, max: number): number => {
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, parsed));
+  };
+
+  const clampNullableInt = (
+    raw: string,
+    fallback: number | null,
+    min: number,
+    max: number,
+  ): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, parsed));
+  };
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return <WorkspaceQueryFailure cause={snapshotResult.cause} />;
@@ -827,18 +854,35 @@ export function BotFollowUpsPanel({
   };
 
   const handleSaveAssistanceSettings = async () => {
+    const resolvedAssist: OpenBotAssistanceSettings = {
+      ...effectiveAssist,
+      dailyLimitCents:
+        assistInputDrafts.dailyLimitCents !== undefined
+          ? clampNullableInt(
+              assistInputDrafts.dailyLimitCents,
+              effectiveAssist.dailyLimitCents,
+              1,
+              1_000_000,
+            )
+          : effectiveAssist.dailyLimitCents,
+      reservePercent:
+        assistInputDrafts.reservePercent !== undefined
+          ? clampInt(assistInputDrafts.reservePercent, effectiveAssist.reservePercent, 0, 100)
+          : effectiveAssist.reservePercent,
+    };
     setBusy(true);
     const result = await runAction({
       environmentId,
       input: {
         _tag: "updateAssistanceSettings",
-        settings: effectiveAssist,
+        settings: resolvedAssist,
         revision: snapshot.assistance.revision,
       },
     });
     setBusy(false);
     if (result._tag === "Success") {
       setAssistDraft(null);
+      setAssistInputDrafts({});
       toastManager.add({ type: "success", title: gt`Proactive assistance settings saved` });
     }
   };
@@ -865,18 +909,30 @@ export function BotFollowUpsPanel({
   };
 
   const handleSaveSettings = async () => {
+    const resolvedSettings: OpenBotFollowUpSettings = {
+      ...effectiveSettings,
+      startHour:
+        settingsInputDrafts.startHour !== undefined
+          ? clampInt(settingsInputDrafts.startHour, effectiveSettings.startHour, 0, 23)
+          : effectiveSettings.startHour,
+      endHour:
+        settingsInputDrafts.endHour !== undefined
+          ? clampInt(settingsInputDrafts.endHour, effectiveSettings.endHour, 1, 24)
+          : effectiveSettings.endHour,
+    };
     setBusy(true);
     const result = await runAction({
       environmentId,
       input: {
         _tag: "updateSettings",
-        settings: effectiveSettings,
+        settings: resolvedSettings,
         revision: snapshot.revision,
       },
     });
     setBusy(false);
     if (result._tag === "Success") {
       setSettingsDraft(null);
+      setSettingsInputDrafts({});
       toastManager.add({ type: "success", title: gt`Follow-up settings saved` });
     }
   };
@@ -1557,7 +1613,9 @@ export function BotFollowUpsPanel({
               {canManage ? (
                 <Button
                   size="xs"
-                  disabled={busy || assistDraft === null}
+                  disabled={
+                    busy || (assistDraft === null && Object.keys(assistInputDrafts).length === 0)
+                  }
                   onClick={() => void handleSaveAssistanceSettings()}
                 >
                   <SaveIcon className="size-3" aria-hidden />
@@ -1650,19 +1708,31 @@ export function BotFollowUpsPanel({
                   disabled={!canManage || busy}
                   placeholder={gt`No daily cap`}
                   value={
-                    effectiveAssist.dailyLimitCents === null
+                    assistInputDrafts.dailyLimitCents ??
+                    (effectiveAssist.dailyLimitCents === null
                       ? ""
-                      : String(effectiveAssist.dailyLimitCents)
+                      : String(effectiveAssist.dailyLimitCents))
                   }
                   onChange={(event) => {
-                    const raw = event.target.value.trim();
-                    const parsed = raw ? Number.parseInt(raw, 10) : null;
-                    setAssistDraft({
-                      ...effectiveAssist,
-                      dailyLimitCents:
-                        parsed !== null && Number.isFinite(parsed)
-                          ? Math.min(1_000_000, Math.max(1, parsed))
-                          : null,
+                    const raw = event.target.value;
+                    setAssistInputDrafts((prev) => ({ ...prev, dailyLimitCents: raw }));
+                  }}
+                  onBlur={() => {
+                    const raw = assistInputDrafts.dailyLimitCents;
+                    if (raw === undefined) return;
+                    const next = clampNullableInt(
+                      raw,
+                      effectiveAssist.dailyLimitCents,
+                      1,
+                      1_000_000,
+                    );
+                    if (next !== effectiveAssist.dailyLimitCents) {
+                      setAssistDraft({ ...effectiveAssist, dailyLimitCents: next });
+                    }
+                    setAssistInputDrafts((prev) => {
+                      const rest = { ...prev };
+                      delete rest.dailyLimitCents;
+                      return rest;
                     });
                   }}
                 />
@@ -1678,13 +1748,22 @@ export function BotFollowUpsPanel({
                   min={0}
                   max={100}
                   disabled={!canManage || busy}
-                  value={String(effectiveAssist.reservePercent)}
+                  value={assistInputDrafts.reservePercent ?? String(effectiveAssist.reservePercent)}
                   onChange={(event) => {
-                    const parsed = Number.parseInt(event.target.value, 10);
-                    if (!Number.isFinite(parsed)) return;
-                    setAssistDraft({
-                      ...effectiveAssist,
-                      reservePercent: Math.min(100, Math.max(0, parsed)),
+                    const raw = event.target.value;
+                    setAssistInputDrafts((prev) => ({ ...prev, reservePercent: raw }));
+                  }}
+                  onBlur={() => {
+                    const raw = assistInputDrafts.reservePercent;
+                    if (raw === undefined) return;
+                    const next = clampInt(raw, effectiveAssist.reservePercent, 0, 100);
+                    if (next !== effectiveAssist.reservePercent) {
+                      setAssistDraft({ ...effectiveAssist, reservePercent: next });
+                    }
+                    setAssistInputDrafts((prev) => {
+                      const rest = { ...prev };
+                      delete rest.reservePercent;
+                      return rest;
                     });
                   }}
                 />
@@ -1748,7 +1827,10 @@ export function BotFollowUpsPanel({
               {canManage ? (
                 <Button
                   size="xs"
-                  disabled={busy || settingsDraft === null}
+                  disabled={
+                    busy ||
+                    (settingsDraft === null && Object.keys(settingsInputDrafts).length === 0)
+                  }
                   onClick={() => void handleSaveSettings()}
                 >
                   <SaveIcon className="size-3" aria-hidden />
@@ -1843,13 +1925,22 @@ export function BotFollowUpsPanel({
                   min={0}
                   max={23}
                   disabled={!canManage || busy}
-                  value={String(effectiveSettings.startHour)}
+                  value={settingsInputDrafts.startHour ?? String(effectiveSettings.startHour)}
                   onChange={(event) => {
-                    const parsed = Number.parseInt(event.target.value, 10);
-                    if (!Number.isFinite(parsed)) return;
-                    setSettingsDraft({
-                      ...effectiveSettings,
-                      startHour: Math.min(23, Math.max(0, parsed)),
+                    const raw = event.target.value;
+                    setSettingsInputDrafts((prev) => ({ ...prev, startHour: raw }));
+                  }}
+                  onBlur={() => {
+                    const raw = settingsInputDrafts.startHour;
+                    if (raw === undefined) return;
+                    const next = clampInt(raw, effectiveSettings.startHour, 0, 23);
+                    if (next !== effectiveSettings.startHour) {
+                      setSettingsDraft({ ...effectiveSettings, startHour: next });
+                    }
+                    setSettingsInputDrafts((prev) => {
+                      const rest = { ...prev };
+                      delete rest.startHour;
+                      return rest;
                     });
                   }}
                 />
@@ -1864,13 +1955,22 @@ export function BotFollowUpsPanel({
                   min={1}
                   max={24}
                   disabled={!canManage || busy}
-                  value={String(effectiveSettings.endHour)}
+                  value={settingsInputDrafts.endHour ?? String(effectiveSettings.endHour)}
                   onChange={(event) => {
-                    const parsed = Number.parseInt(event.target.value, 10);
-                    if (!Number.isFinite(parsed)) return;
-                    setSettingsDraft({
-                      ...effectiveSettings,
-                      endHour: Math.min(24, Math.max(1, parsed)),
+                    const raw = event.target.value;
+                    setSettingsInputDrafts((prev) => ({ ...prev, endHour: raw }));
+                  }}
+                  onBlur={() => {
+                    const raw = settingsInputDrafts.endHour;
+                    if (raw === undefined) return;
+                    const next = clampInt(raw, effectiveSettings.endHour, 1, 24);
+                    if (next !== effectiveSettings.endHour) {
+                      setSettingsDraft({ ...effectiveSettings, endHour: next });
+                    }
+                    setSettingsInputDrafts((prev) => {
+                      const rest = { ...prev };
+                      delete rest.endHour;
+                      return rest;
                     });
                   }}
                 />
