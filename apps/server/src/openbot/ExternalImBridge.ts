@@ -75,6 +75,7 @@ interface PendingExternalApproval {
   readonly requesterId: string | null;
   readonly promptMessageId: string | null;
   readonly promptText: string;
+  readonly messaging: ExternalImMessagingPort;
   readonly resolve: (decision: "accept" | "decline") => Effect.Effect<void>;
   resolved: boolean;
 }
@@ -149,6 +150,7 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
       .postStatusMessage(input.bindingKey, {
         text: initialText,
         buttons: stopButtons(stopToken),
+        kind: "working",
       })
       .pipe(Effect.orElseSucceed(() => ({ ok: false, messageId: null })));
     const now = yield* Clock.currentTimeMillis;
@@ -293,8 +295,8 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
         style: "danger",
       },
     ];
-    const posted = yield* messaging
-      .postStatusMessage(run.bindingKey, { text: promptText, buttons })
+    const posted = yield* run.messaging
+      .postStatusMessage(run.bindingKey, { text: promptText, buttons, kind: "approval" })
       .pipe(Effect.orElseSucceed(() => ({ ok: false, messageId: null })));
     if (!posted.ok) return { posted: false, token: null };
     const record: PendingExternalApproval = {
@@ -305,6 +307,7 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
       requesterId: run.requesterId,
       promptMessageId: posted.messageId,
       promptText,
+      messaging: run.messaging,
       resolve: input.resolve,
       resolved: false,
     };
@@ -323,7 +326,7 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
     approvalsByToken.delete(record.token);
     approvalsByRequestKey.delete(key);
     if (record.promptMessageId) {
-      yield* messaging
+      yield* record.messaging
         .editStatusMessage(record.bindingKey, record.promptMessageId, {
           text: `${record.promptText}\n\n${label}`,
           buttons: [],
@@ -340,15 +343,17 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
       if (!run || run.stopped) {
         return;
       }
-      if (run.requesterId && action.actorId && action.actorId !== run.requesterId) {
-        yield* messaging
-          .postPrivateReply(
-            run.bindingKey,
-            action.actorId,
-            "Only the person who started this request can stop it.",
-            action.replyHandle,
-          )
-          .pipe(Effect.ignore);
+      if (run.requesterId && (!action.actorId || action.actorId !== run.requesterId)) {
+        if (action.actorId || action.replyHandle) {
+          yield* run.messaging
+            .postPrivateReply(
+              run.bindingKey,
+              action.actorId,
+              "Only the person who started this request can stop it.",
+              action.replyHandle,
+            )
+            .pipe(Effect.ignore);
+        }
         return;
       }
       run.stopped = true;
@@ -361,10 +366,13 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
 
     const approval = approvalsByToken.get(action.token);
     if (!approval || approval.resolved) {
-      if (action.actorId) {
+      if (action.actorId || action.replyHandle) {
+        const target = action.threadTs
+          ? `${action.connectionId}:${action.chatId}:${action.threadTs}`
+          : `${action.connectionId}:${action.chatId}`;
         yield* messaging
           .postPrivateReply(
-            `${action.connectionId}:${action.chatId}`,
+            target,
             action.actorId,
             "This approval request is no longer active.",
             action.replyHandle,
@@ -373,15 +381,17 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
       }
       return;
     }
-    if (approval.requesterId && action.actorId && action.actorId !== approval.requesterId) {
-      yield* messaging
-        .postPrivateReply(
-          approval.bindingKey,
-          action.actorId,
-          "Only the person who sent the original request can approve or deny this.",
-          action.replyHandle,
-        )
-        .pipe(Effect.ignore);
+    if (approval.requesterId && (!action.actorId || action.actorId !== approval.requesterId)) {
+      if (action.actorId || action.replyHandle) {
+        yield* approval.messaging
+          .postPrivateReply(
+            approval.bindingKey,
+            action.actorId,
+            "Only the person who sent the original request can approve or deny this.",
+            action.replyHandle,
+          )
+          .pipe(Effect.ignore);
+      }
       return;
     }
     approval.resolved = true;
@@ -390,7 +400,7 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
     yield* approval.resolve(action.decision).pipe(Effect.ignore);
     if (approval.promptMessageId) {
       const suffix = action.decision === "accept" ? "✅ Approved" : "❌ Denied";
-      yield* messaging
+      yield* approval.messaging
         .editStatusMessage(approval.bindingKey, approval.promptMessageId, {
           text: `${approval.promptText}\n\n${suffix}`,
           buttons: [],

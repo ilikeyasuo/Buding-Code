@@ -1395,6 +1395,280 @@ describe("BotMessaging upstream OpenBot parity", () => {
       ]) {
         expect(manifest.files[file]?.status).toBe("patched");
       }
+      expect(manifest.files["src/backend/browser-profiles/browser-profile-store.ts"]?.status).toBe(
+        "verbatim",
+      );
+      expect(
+        manifest.files["resources/managed-skills/openbot-skill-creator/SKILL.md"]?.status,
+      ).toBe("verbatim");
+      expect(manifest.files["resources/plugin-catalog/catalog.json"]?.status).toBe("verbatim");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "hardens Telegram forum General topic gating, private callback alerts, Discord webhook followups, Slack unified dedup, and ExternalImBridge requester checks",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-msg-harden-" });
+          const { makeExternalImBridge } = yield* Effect.promise(
+            () => import("./ExternalImBridge.ts"),
+          );
+          const calls: Array<{ url: string; body: string }> = [];
+          const inbound: InboundExternalMessage[] = [];
+          const importedFiles: Array<{ name: string; size: number }> = [];
+
+          const mockFetch: typeof fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const body = typeof init?.body === "string" ? init.body : "";
+            calls.push({ url, body });
+            if (url.endsWith("/getMe")) {
+              return makeJsonResponse({ ok: true, result: { id: 999, username: "hard_bot" } });
+            }
+            if (url.includes("/getFile")) {
+              return makeJsonResponse({ ok: true, result: { file_path: "photos/secret.jpg" } });
+            }
+            if (url.includes("/file/bottg-secret-token/photos/secret.jpg")) {
+              return new Response(null, {
+                status: 302,
+                headers: { location: "https://api.telegram.org/file/redirected/ok.jpg" },
+              });
+            }
+            if (url === "https://api.telegram.org/file/redirected/ok.jpg") {
+              return new Response(new Uint8Array([1, 2, 3, 4]), {
+                status: 200,
+                headers: { "content-type": "image/jpeg", "content-length": "4" },
+              });
+            }
+            if (url.includes("slack.com/api/auth.test")) {
+              return makeJsonResponse({
+                ok: true,
+                team: "Acme",
+                team_id: "T1",
+                user: "bot",
+                user_id: "U_BOT",
+                bot_id: "B_BOT",
+              });
+            }
+            if (url === "https://discord.com/api/v10/users/@me") {
+              return makeJsonResponse({ id: "APP_99", username: "disc_bot" });
+            }
+            return makeJsonResponse({ ok: true, result: { message_id: 1 } });
+          };
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              onInboundMessage: (msg) =>
+                Effect.sync(() => {
+                  inbound.push(msg);
+                }),
+              prepareImportedAttachments: (_paths, inline) =>
+                Effect.sync(() => {
+                  const items = inline ?? [];
+                  for (const item of items) {
+                    importedFiles.push({ name: item.name, size: item.bytes.byteLength });
+                  }
+                  return items.map((item, i) => ({
+                    id: `draft-${i}`,
+                    name: item.name,
+                    mimeType: item.mimeType ?? "application/octet-stream",
+                  }));
+                }),
+            });
+            const bridge = yield* makeExternalImBridge(messaging);
+            messaging.onInteractiveAction((act) => bridge.handleInteractiveAction(act));
+
+            // 1. Telegram: no bot token leak in attachments/text/history; General topic unmentioned messages dropped; private callback alert
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "telegram",
+              name: "Hard TG",
+              token: "tg-secret-token",
+              signingSecret: "tg-wh-sec",
+              channelId: "chan-tg-hard",
+            });
+            const tg = messaging.snapshot().connections.find((c) => c.platform === "telegram")!;
+            const deliverTg = (payload: Record<string, unknown>) =>
+              messaging.receiveTelegramWebhook(
+                tg.id,
+                new TextEncoder().encode(encodeJson(payload)),
+                "tg-wh-sec",
+              );
+
+            // Bind General topic t0 via @mention with photo
+            yield* deliverTg({
+              update_id: 101,
+              message: {
+                message_id: 10,
+                chat: { id: -10077, type: "supergroup", is_forum: true },
+                from: { id: 11, first_name: "Alice" },
+                caption: "@hard_bot inspect photo",
+                photo: [{ file_id: "fid-123", file_unique_id: "fu-1", file_size: 4 }],
+              },
+            });
+            expect(inbound).toHaveLength(1);
+            expect(inbound[0]?.attachments?.[0]?.url).toBe("fid-123");
+            expect(inbound[0]?.text).not.toContain("tg-secret-token");
+            expect(importedFiles).toEqual([{ name: "photo-fu-1.jpg", size: 4 }]);
+            const historyRaw = yield* fs.readFileString(
+              `${baseDir}/openbot-messaging-history.json`,
+            );
+            expect(historyRaw).not.toContain("tg-secret-token");
+
+            // Unmentioned non-reply message in General topic t0 must NOT trigger bot
+            yield* deliverTg({
+              update_id: 102,
+              message: {
+                message_id: 11,
+                chat: { id: -10077, type: "supergroup", is_forum: true },
+                from: { id: 12, first_name: "Bob" },
+                text: "casual chat in general topic",
+              },
+            });
+            expect(inbound).toHaveLength(1);
+
+            // Reply inside General topic t0 IS inChain and triggers bot
+            yield* deliverTg({
+              update_id: 103,
+              message: {
+                message_id: 12,
+                chat: { id: -10077, type: "supergroup", is_forum: true },
+                from: { id: 12, first_name: "Bob" },
+                reply_to_message: {
+                  message_id: 10,
+                  from: { id: 11, first_name: "Alice" },
+                  text: "hi",
+                },
+                text: "following up in chain",
+              },
+            });
+            expect(inbound).toHaveLength(2);
+
+            // Expired approval callback_query sends ONE private answerCallbackQuery(show_alert:true) and NO public sendMessage
+            const sendCountBefore = calls.filter((c) => c.url.endsWith("/sendMessage")).length;
+            yield* deliverTg({
+              update_id: 104,
+              callback_query: {
+                id: "cbq-expired",
+                from: { id: 11, first_name: "Alice" },
+                message: { message_id: 50, chat: { id: -10077, type: "supergroup" } },
+                data: "a:expired-tok",
+              },
+            });
+            const cbqCalls = calls.filter(
+              (c) => c.url.endsWith("/answerCallbackQuery") && c.body.includes("cbq-expired"),
+            );
+            expect(cbqCalls).toHaveLength(1);
+            expect(cbqCalls[0]?.body).toContain('"show_alert":true');
+            expect(cbqCalls[0]?.body).toContain("no longer active");
+            expect(calls.filter((c) => c.url.endsWith("/sendMessage")).length).toBe(
+              sendCountBefore,
+            );
+
+            // 2. Discord ephemeral private reply uses followup webhook POST /webhooks/{appId}/{token}, NOT /callback
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "discord",
+              name: "Hard DC",
+              token: "dc-tok",
+              gatewayEnabled: false,
+            });
+            const dc = messaging.snapshot().connections.find((c) => c.platform === "discord")!;
+            const dcPrivate = yield* messaging.postPrivateReply(
+              `${dc.id}:chan-99`,
+              "u-other",
+              "Only requester allowed",
+              "APP_99:inter-tok-xyz",
+            );
+            expect(dcPrivate.ok).toBe(true);
+            const webhookCall = calls.find(
+              (c) => c.url === "https://discord.com/api/v10/webhooks/APP_99/inter-tok-xyz",
+            );
+            expect(webhookCall).toBeDefined();
+            expect(webhookCall?.body).toContain('"flags":64');
+            expect(
+              calls.some((c) => c.url.includes("/interactions/APP_99/inter-tok-xyz/callback")),
+            ).toBe(false);
+
+            // 3. ExternalImBridge rejects empty actorId when requesterId is set
+            let stopped = false;
+            const run = yield* bridge.startRun({
+              bindingKey: `${dc.id}:chan-99`,
+              agentId: "agent-1",
+              agentName: "Bot",
+              deliveryId: "del-1",
+              requesterId: "owner-1",
+              onStop: () =>
+                Effect.sync(() => {
+                  stopped = true;
+                }),
+            });
+            yield* bridge.handleInteractiveAction({
+              type: "stop",
+              connectionId: dc.id,
+              platform: "discord",
+              token: run.stopToken,
+              actorId: "",
+              chatId: "chan-99",
+              threadTs: null,
+              messageId: "m-1",
+            });
+            expect(stopped).toBe(false);
+
+            // 4. Slack unified ${channel}:${ts} dedup prevents app_mention + message double-fire
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "slack",
+              name: "Hard SL",
+              token: "xoxb-hard",
+              signingSecret: "sl-sec",
+              channelId: "chan-sl-hard",
+            });
+            const sl = messaging.snapshot().connections.find((c) => c.platform === "slack")!;
+            const nowSec = String(Math.floor((yield* Clock.currentTimeMillis) / 1_000));
+            const sendSlack = (payload: Record<string, unknown>) => {
+              const raw = new TextEncoder().encode(encodeJson(payload));
+              const sig = `v0=${NodeCrypto.createHmac("sha256", "sl-sec")
+                .update(`v0:${nowSec}:${Buffer.from(raw).toString("utf8")}`)
+                .digest("hex")}`;
+              return messaging.receiveSlackWebhook(sl.id, raw, {
+                "x-slack-request-timestamp": nowSec,
+                "x-slack-signature": sig,
+              });
+            };
+            const inboundBeforeSlack = inbound.length;
+            // message referencing botId + app_mention with different event_id but same channel:ts
+            expect(
+              (yield* sendSlack({
+                event_id: "Ev-1",
+                event: {
+                  type: "message",
+                  channel: "C10",
+                  user: "U1",
+                  text: "<@B_BOT> deploy",
+                  ts: "1700000100.0001",
+                },
+              })).status,
+            ).toBe(200);
+            expect(
+              (yield* sendSlack({
+                event_id: "Ev-2",
+                event: {
+                  type: "app_mention",
+                  channel: "C10",
+                  user: "U1",
+                  text: "<@B_BOT> deploy",
+                  ts: "1700000100.0001",
+                },
+              })).status,
+            ).toBe(200);
+            expect(inbound.length - inboundBeforeSlack).toBe(1);
+          }).pipe(Effect.provide(testLayer("t3-msg-harden-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

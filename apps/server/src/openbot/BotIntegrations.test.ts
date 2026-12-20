@@ -359,6 +359,9 @@ describe("OpenBot GitHub and External Messaging", () => {
               messaging.verifyWhatsAppChallenge(wa.id, "subscribe", "bad", "ok-chal"),
             ).toBeNull();
 
+            // WhatsApp Cloud is default-deny until sender is approved (or matches own number).
+            expect(wa.whatsappAllowedSenders).toEqual([]);
+            expect(wa.whatsappPhoneNumber).toBe("+1 555-0100");
             const waBody = new TextEncoder().encode(
               encodeJson({
                 entry: [
@@ -366,7 +369,9 @@ describe("OpenBot GitHub and External Messaging", () => {
                     changes: [
                       {
                         value: {
-                          messages: [{ from: "+15550199", text: { body: "need help" } }],
+                          messages: [
+                            { id: "wa-deny-1", from: "+15550199", text: { body: "need help" } },
+                          ],
                         },
                       },
                     ],
@@ -381,6 +386,35 @@ describe("OpenBot GitHub and External Messaging", () => {
             expect((yield* messaging.receiveWhatsAppWebhook(wa.id, waBody, waSig)).status).toBe(
               200,
             );
+            expect(inboundMessages.some((m) => m.platform === "whatsapp")).toBe(false);
+
+            yield* messaging.action({
+              _tag: "whatsappAddSender",
+              connectionId: wa.id,
+              sender: { id: "+15550199", kind: "contact", name: "Support User", readOnly: false },
+            });
+            const waApprovedBody = new TextEncoder().encode(
+              encodeJson({
+                entry: [
+                  {
+                    changes: [
+                      {
+                        value: {
+                          messages: [
+                            { id: "wa-allow-1", from: "+15550199", text: { body: "need help" } },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              }),
+            );
+            const waApprovedSig = `sha256=${NodeCrypto.createHmac("sha256", "wa-secret").update(waApprovedBody).digest("hex")}`;
+            expect(
+              (yield* messaging.receiveWhatsAppWebhook(wa.id, waApprovedBody, waApprovedSig))
+                .status,
+            ).toBe(200);
             yield* messaging.action({
               _tag: "connect",
               platform: "telegram",
@@ -938,7 +972,12 @@ describe("OpenBot GitHub and External Messaging", () => {
               (yield* messaging.receiveTelegramWebhook(tg.id, tgPhotoBody, "tg-att-secret")).status,
             ).toBe(200);
 
-            // Inbound WhatsApp image
+            // Inbound WhatsApp image (approve sender first; default-deny on connect)
+            yield* messaging.action({
+              _tag: "whatsappAddSender",
+              connectionId: wa.id,
+              sender: { id: "+15550299", kind: "contact", name: "Media User", readOnly: false },
+            });
             const waImgBody = new TextEncoder().encode(
               encodeJson({
                 entry: [
@@ -1001,19 +1040,20 @@ describe("OpenBot GitHub and External Messaging", () => {
           expect(waSendReq?.bodyText).toContain("wa-media-77");
           expect(waSendReq?.bodyText).toContain('"type":"image"');
 
-          // Verify inbound attachments
+          // Verify inbound attachments (Telegram stores only file_id, never leaks bot token URL)
           expect(inboundMessages).toHaveLength(2);
           expect(inboundMessages[0]?.platform).toBe("telegram");
           expect(inboundMessages[0]?.attachments).toEqual([
             {
               name: "photo-l1.jpg",
               mimeType: "image/jpeg",
-              url: "https://api.telegram.org/file/bottg-att/photos/file_42.jpg",
+              url: "large-id",
               sizeBytes: 2048,
             },
           ]);
           expect(inboundMessages[0]?.text).toContain("photo caption");
-          expect(inboundMessages[0]?.text).toContain("photos/file_42.jpg");
+          expect(inboundMessages[0]?.text).not.toContain("tg-att");
+          expect(inboundMessages[0]?.text).not.toContain("api.telegram.org/file/bot");
 
           expect(inboundMessages[1]?.platform).toBe("whatsapp");
           expect(inboundMessages[1]?.attachments).toEqual([
@@ -1278,28 +1318,29 @@ describe("OpenBot GitHub and External Messaging", () => {
             expect(firstInbound.botId).toBe("bot-wa");
             expect(firstInbound.channelId).toBe("chan-wa");
 
-            // Drain 👀 reaction and "Working on it…" on receipt (no premature ✅ on enqueue)
-            const firstTwo = [yield* Queue.take(sentQueue), yield* Queue.take(sentQueue)];
-            const receiptReactions = firstTwo
-              .map((entry) =>
-                typeof entry.content === "object" &&
-                entry.content !== null &&
-                "react" in entry.content
-                  ? (entry.content as { react: { text: string } }).react.text
-                  : null,
-              )
-              .filter((r): r is string => r !== null);
-            const texts = firstTwo
-              .map((entry) =>
-                typeof entry.content === "object" &&
-                entry.content !== null &&
-                "text" in entry.content
-                  ? (entry.content as { text: string }).text
-                  : null,
-              )
-              .filter((t): t is string => t !== null);
-            expect(receiptReactions).toEqual(["👀"]);
-            expect(texts).toEqual(["Working on it…"]);
+            // Drain 👀 reaction on receipt (ExternalImBridge owns the single tracked working message)
+            const receiptEntry = yield* Queue.take(sentQueue);
+            expect(
+              typeof receiptEntry.content === "object" &&
+                receiptEntry.content !== null &&
+                "react" in receiptEntry.content
+                ? (receiptEntry.content as { react: { text: string } }).react.text
+                : null,
+            ).toBe("👀");
+            // Working status message posts once when workingMessage=true
+            const workingPost = yield* messaging.postStatusMessage("bot:bot-wa", {
+              text: "Working on it…",
+              kind: "working",
+            });
+            expect(workingPost.ok).toBe(true);
+            const workingEntry = yield* Queue.take(sentQueue);
+            expect(
+              typeof workingEntry.content === "object" &&
+                workingEntry.content !== null &&
+                "text" in workingEntry.content
+                ? (workingEntry.content as { text: string }).text
+                : null,
+            ).toBe("Working on it…");
 
             // Completing the turn removes 👀 ("") and applies terminal ✅ reaction
             expect(yield* messaging.sendStatusUpdate("bot:bot-wa", { type: "completed" })).toEqual({
@@ -2361,6 +2402,11 @@ describe("OpenBot GitHub and External Messaging", () => {
               channelId: null,
             });
             const conn = messaging.snapshot().connections[0]!;
+            yield* messaging.action({
+              _tag: "whatsappAddSender",
+              connectionId: conn.id,
+              sender: { id: "15559990001", kind: "contact", name: "Ops User", readOnly: false },
+            });
 
             // Save two platform notes (oldest first; prompt should list newest first and escape closing tags).
             yield* messaging.rememberPlatformNote({
@@ -2855,7 +2901,7 @@ describe("OpenBot GitHub and External Messaging", () => {
             ).toBe(200);
             expect(inbound).toHaveLength(2);
             const downloadCall = fetchCalls.find((c) => c.url.includes("api.telegram.org/file/"));
-            expect(downloadCall?.redirect).toBe("error");
+            expect(downloadCall?.redirect).toBe("manual");
 
             // 4. Workflow Telegram output targets triggering chatId + forum topic threadKey.
             const sendRes = yield* messaging.telegramSend(tgConn.id, {

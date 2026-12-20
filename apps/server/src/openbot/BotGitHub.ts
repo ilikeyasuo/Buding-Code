@@ -80,6 +80,7 @@ interface StoredGitHubRecord {
 
 const DEFAULT_GITHUB_DEVICE_CLIENT_ID = "Iv23liOpenBotConnector";
 const MAX_REPO_PAGES = 5;
+const ATTACHMENT_REDIRECT_LIMIT = 3;
 const SAFE_MIRROR_HOSTS = new Set([
   "cdn.discordapp.com",
   "media.discordapp.net",
@@ -88,7 +89,67 @@ const SAFE_MIRROR_HOSTS = new Set([
   "github.com",
   "raw.githubusercontent.com",
   "objects.githubusercontent.com",
+  "private-user-images.githubusercontent.com",
+  "user-images.githubusercontent.com",
+  "release-assets.githubusercontent.com",
 ]);
+
+const resolveGitHubApiUrl = (apiPath: string): string | null => {
+  const trimmed = apiPath.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//iu.test(trimmed)) {
+    const parsed = URL.parse(trimmed);
+    if (!parsed || parsed.origin !== "https://api.github.com") return null;
+    return parsed.href;
+  }
+  const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const parsed = URL.parse(normalizedPath, "https://api.github.com");
+  if (!parsed || parsed.origin !== "https://api.github.com") return null;
+  return parsed.href;
+};
+
+const readResponseBytesCapped = async (
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array | null> => {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+  if (!response.body) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    return buf.byteLength > 0 && buf.byteLength <= maxBytes ? buf : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (total === 0) return null;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+};
 
 const SAFE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
 
@@ -591,9 +652,10 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
     const inferredRepo = input.repo ?? extractRepoFromApiPath(input.apiPath);
     const account = accountForRepo(inferredRepo, input.login);
     if (!account) return yield* refused("GitHub is not connected.");
-    const url = input.apiPath.startsWith("https://")
-      ? input.apiPath
-      : `https://api.github.com${input.apiPath.startsWith("/") ? input.apiPath : `/${input.apiPath}`}`;
+    const url = resolveGitHubApiUrl(input.apiPath);
+    if (!url) {
+      return yield* refused("GitHub API path must target https://api.github.com.");
+    }
     const headers: Record<string, string> = {
       ...githubHeaders(account.token),
       ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -603,6 +665,7 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
         httpFetch(url, {
           method: input.method,
           headers,
+          redirect: "error",
           ...(input.body !== undefined ? { body: encodeJsonUnknown(input.body) } : {}),
         }),
       catch: () => refused("Could not reach GitHub API."),
@@ -626,14 +689,24 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
   const downloadMirrorAttachment = (url: string, maxBytes: number): Promise<Uint8Array | null> =>
     (async () => {
       try {
-        const parsed = new URL(url);
-        if (parsed.protocol !== "https:") return null;
-        if (!SAFE_MIRROR_HOSTS.has(parsed.hostname.toLowerCase())) return null;
-        const res = await httpFetch(parsed.href, { redirect: "error" });
-        if (!res.ok) return null;
-        const buf = new Uint8Array(await res.arrayBuffer());
-        if (buf.byteLength === 0 || buf.byteLength > maxBytes) return null;
-        return buf;
+        let current = url;
+        for (let redirects = 0; ; redirects += 1) {
+          const parsed = URL.parse(current);
+          if (!parsed || parsed.protocol !== "https:") return null;
+          if (!SAFE_MIRROR_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+          const res = await httpFetch(parsed.href, { redirect: "manual" });
+          if (res.status >= 300 && res.status < 400) {
+            await res.body?.cancel().catch(() => {});
+            const location = res.headers.get("location");
+            if (!location || redirects >= ATTACHMENT_REDIRECT_LIMIT) return null;
+            const next = URL.parse(location, parsed.href);
+            if (!next) return null;
+            current = next.href;
+            continue;
+          }
+          if (!res.ok) return null;
+          return await readResponseBytesCapped(res, maxBytes);
+        }
       } catch {
         return null;
       }

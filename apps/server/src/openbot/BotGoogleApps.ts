@@ -27,11 +27,11 @@ import { routineCipher } from "./routineCipher.ts";
 
 export const OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH = "/api/openbot/google-apps/oauth/callback";
 export const GOOGLE_APPS_FREE_CALLS = 5_000;
-export const GOOGLE_APPS_CALLS_PER_CREDIT = 50;
+const GOOGLE_APPS_CALLS_PER_CREDIT = 50;
 export const GOOGLE_APPS_SEARCH_CALLS = 10;
-export const GOOGLE_APPS_DEFAULT_LIMIT = 5_000;
-export const GOOGLE_APPS_LIMIT_MAX = 100_000;
-export const GOOGLE_APPS_DEFAULT_DAILY_LIMIT = 1_000;
+const GOOGLE_APPS_DEFAULT_LIMIT = 5_000;
+const GOOGLE_APPS_LIMIT_MAX = 100_000;
+const GOOGLE_APPS_DEFAULT_DAILY_LIMIT = 1_000;
 
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
@@ -40,7 +40,14 @@ const OAUTH_STATE_TTL_MS = 10 * 60_000;
 
 const GOOGLE_SCOPE_PREFIX = "https://www.googleapis.com/auth/";
 
-export const GOOGLE_APP_SCOPES: Readonly<Record<OpenBotGoogleApp, readonly string[]>> = {
+const isAllowedGoogleApiUrl = (rawUrl: string): boolean => {
+  const parsed = URL.parse(rawUrl);
+  if (!parsed || parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === "googleapis.com" || host.endsWith(".googleapis.com");
+};
+
+const GOOGLE_APP_SCOPES: Readonly<Record<OpenBotGoogleApp, readonly string[]>> = {
   gmail: [
     `${GOOGLE_SCOPE_PREFIX}gmail.readonly`,
     `${GOOGLE_SCOPE_PREFIX}gmail.compose`,
@@ -129,7 +136,7 @@ const monthKey = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(
 const dayKey = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 10);
 const isoFromMs = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
-export function googleAppsMonthEndMs(month: string): number {
+function googleAppsMonthEndMs(month: string): number {
   const [year, monthNumber] = month.split("-").map(Number);
   return Date.UTC(year ?? 1970, monthNumber ?? 1, 1);
 }
@@ -635,70 +642,97 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
 
   const decryptAccountAccessToken = Effect.fn("BotGoogleApps.getAccessToken")(function* (
     account: StoredGoogleAccount,
+    refreshOptions?: { readonly forceRefresh?: boolean; readonly failedToken?: string },
   ): Effect.fn.Return<string, OpenBotChannelError> {
-    const currentMs = yield* nowMs;
-    const expiresMs = account.expiresAt ? Date.parse(account.expiresAt) : Number.NaN;
-    const isExpired = Number.isFinite(expiresMs) && expiresMs <= currentMs + 60_000;
-    if (!isExpired) {
-      const decrypted = cipher.decrypt(account.encryptedAccessToken);
-      if (decrypted) return decrypted;
+    if (!refreshOptions?.forceRefresh) {
+      const currentMs = yield* nowMs;
+      const expiresMs = account.expiresAt ? Date.parse(account.expiresAt) : Number.NaN;
+      const isExpired = Number.isFinite(expiresMs) && expiresMs <= currentMs + 60_000;
+      if (!isExpired && account.status === "connected") {
+        const decrypted = cipher.decrypt(account.encryptedAccessToken);
+        if (decrypted) return decrypted;
+      }
     }
-    if (!account.encryptedRefreshToken || !state.oauth.clientId) {
-      account.status = "expired";
-      account.lastError = "Access token expired and cannot be refreshed.";
-      yield* persist().pipe(Effect.ignore);
-      changed();
-      return yield* refused(account.lastError);
-    }
-    const refreshToken = cipher.decrypt(account.encryptedRefreshToken);
-    if (!refreshToken) {
-      account.status = "error";
-      account.lastError = "Could not decrypt Google OAuth refresh token.";
-      yield* persist().pipe(Effect.ignore);
-      changed();
-      return yield* failed(account.lastError);
-    }
-    const clientSecret = state.oauth.encryptedClientSecret
-      ? cipher.decrypt(state.oauth.encryptedClientSecret)
-      : null;
-    const form = new URLSearchParams({
-      grant_type: "refresh_token",
-      client_id: state.oauth.clientId,
-      refresh_token: refreshToken,
-      ...(clientSecret ? { client_secret: clientSecret } : {}),
-    });
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(GOOGLE_TOKEN_ENDPOINT, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: form.toString(),
-        }),
-      catch: (cause) => failed(`Google token refresh failed: ${String(cause)}`),
-    });
-    if (!response.ok) {
-      account.status = "expired";
-      account.lastError = `Google token refresh returned HTTP ${response.status}.`;
-      yield* persist().pipe(Effect.ignore);
-      changed();
-      return yield* refused(account.lastError);
-    }
-    const payload = (yield* Effect.tryPromise({
-      try: () => response.json(),
-      catch: (cause) => failed(`Invalid Google token response: ${String(cause)}`),
-    })) as Record<string, unknown>;
-    const accessToken = typeof payload.access_token === "string" ? payload.access_token : null;
-    if (!accessToken) {
-      return yield* failed("Google token refresh did not return an access_token.");
-    }
-    const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : 3_600;
-    account.encryptedAccessToken = cipher.encrypt(accessToken);
-    account.expiresAt = isoFromMs(currentMs + expiresIn * 1_000);
-    account.status = "connected";
-    account.lastError = null;
-    yield* persist();
-    changed();
-    return accessToken;
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const latest = state.accounts.find((entry) => entry.id === account.id) ?? account;
+        const currentMs = yield* nowMs;
+        const expiresMs = latest.expiresAt ? Date.parse(latest.expiresAt) : Number.NaN;
+        const isExpired = Number.isFinite(expiresMs) && expiresMs <= currentMs + 60_000;
+        const currentDecrypted = cipher.decrypt(latest.encryptedAccessToken);
+        if (currentDecrypted && latest.status === "connected") {
+          if (refreshOptions?.forceRefresh) {
+            if (refreshOptions.failedToken && currentDecrypted !== refreshOptions.failedToken) {
+              return currentDecrypted;
+            }
+          } else if (!isExpired) {
+            return currentDecrypted;
+          }
+        }
+        if (!latest.encryptedRefreshToken || !state.oauth.clientId) {
+          latest.status = "expired";
+          latest.lastError = "Access token expired and cannot be refreshed.";
+          yield* persist().pipe(Effect.ignore);
+          changed();
+          return yield* refused(latest.lastError);
+        }
+        const refreshToken = cipher.decrypt(latest.encryptedRefreshToken);
+        if (!refreshToken) {
+          latest.status = "error";
+          latest.lastError = "Could not decrypt Google OAuth refresh token.";
+          yield* persist().pipe(Effect.ignore);
+          changed();
+          return yield* failed(latest.lastError);
+        }
+        const clientSecret = state.oauth.encryptedClientSecret
+          ? cipher.decrypt(state.oauth.encryptedClientSecret)
+          : null;
+        if (state.oauth.encryptedClientSecret && !clientSecret) {
+          return yield* failed("Could not decrypt Google OAuth client secret.");
+        }
+        const form = new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: state.oauth.clientId,
+          refresh_token: refreshToken,
+          ...(clientSecret ? { client_secret: clientSecret } : {}),
+        });
+        const response = yield* Effect.tryPromise({
+          try: () =>
+            httpFetch(GOOGLE_TOKEN_ENDPOINT, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: form.toString(),
+            }),
+          catch: (cause) => failed(`Google token refresh failed: ${String(cause)}`),
+        });
+        if (!response.ok) {
+          latest.status = "expired";
+          latest.lastError = `Google token refresh returned HTTP ${response.status}.`;
+          yield* persist().pipe(Effect.ignore);
+          changed();
+          return yield* refused(latest.lastError);
+        }
+        const payload = (yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: (cause) => failed(`Invalid Google token response: ${String(cause)}`),
+        })) as Record<string, unknown>;
+        const accessToken = typeof payload.access_token === "string" ? payload.access_token : null;
+        if (!accessToken) {
+          return yield* failed("Google token refresh did not return an access_token.");
+        }
+        const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : 3_600;
+        latest.encryptedAccessToken = cipher.encrypt(accessToken);
+        if (typeof payload.refresh_token === "string" && payload.refresh_token) {
+          latest.encryptedRefreshToken = cipher.encrypt(payload.refresh_token);
+        }
+        latest.expiresAt = isoFromMs(currentMs + expiresIn * 1_000);
+        latest.status = "connected";
+        latest.lastError = null;
+        yield* persist();
+        changed();
+        return accessToken;
+      }),
+    );
   });
 
   const resolveAccount = (
@@ -749,6 +783,9 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       },
     OpenBotChannelError
   > {
+    if (!isAllowedGoogleApiUrl(input.url)) {
+      return yield* refused("Google Apps API URL must target https://*.googleapis.com.");
+    }
     const account = yield* resolveAccount(input.app, input.accountId, input.agentId);
     const units = input.calls ?? 1;
     const metered = yield* take({
@@ -765,35 +802,35 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         stopCard: metered.stopCard,
       };
     }
-    const token = yield* decryptAccountAccessToken(account).pipe(
-      Effect.tapError(() =>
-        give({
-          app: input.app,
-          calls: units,
-          ...(input.agentId ? { agentId: input.agentId } : {}),
-        }),
-      ),
-    );
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(input.url, {
-          method: input.method ?? "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
-          },
-          ...(input.body !== undefined ? { body: encodeUnknownJson(input.body) } : {}),
-        }),
-      catch: (cause) => failed(`Google API request failed: ${String(cause)}`),
-    }).pipe(
-      Effect.tapError(() =>
-        give({
-          app: input.app,
-          calls: units,
-          ...(input.agentId ? { agentId: input.agentId } : {}),
-        }),
-      ),
-    );
+    const refundQuota = () =>
+      give({
+        app: input.app,
+        calls: units,
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+      });
+    const token = yield* decryptAccountAccessToken(account).pipe(Effect.tapError(refundQuota));
+    const runWithToken = (accessToken: string) =>
+      Effect.tryPromise({
+        try: () =>
+          httpFetch(input.url, {
+            method: input.method ?? "GET",
+            redirect: "error",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
+            },
+            ...(input.body !== undefined ? { body: encodeUnknownJson(input.body) } : {}),
+          }),
+        catch: (cause) => failed(`Google API request failed: ${String(cause)}`),
+      }).pipe(Effect.tapError(refundQuota));
+    let response = yield* runWithToken(token);
+    if (response.status === 401 && account.encryptedRefreshToken) {
+      const refreshedToken = yield* decryptAccountAccessToken(account, {
+        forceRefresh: true,
+        failedToken: token,
+      }).pipe(Effect.tapError(refundQuota));
+      response = yield* runWithToken(refreshedToken);
+    }
     const rawText = yield* Effect.tryPromise({
       try: () => response.text(),
       catch: () => "",
@@ -877,7 +914,8 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         ? tokenJson.scope.split(/\s+/u).filter((s) => s.length > 0)
         : [...pending.scopes];
 
-    let email = "google-account@unknown";
+    let resolvedEmail: string | null = null;
+    let userSub: string | null = null;
     let displayName: string | null = null;
     const userRes = yield* Effect.tryPromise({
       try: () =>
@@ -892,21 +930,36 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         catch: () => null,
       }).pipe(Effect.orElseSucceed(() => null))) as Record<string, unknown> | null;
       if (typeof userJson?.email === "string" && userJson.email.trim().length > 0) {
-        email = userJson.email.trim();
+        resolvedEmail = userJson.email.trim();
+      }
+      if (typeof userJson?.sub === "string" && userJson.sub.trim().length > 0) {
+        userSub = userJson.sub.trim();
+      } else if (typeof userJson?.id === "string" && userJson.id.trim().length > 0) {
+        userSub = userJson.id.trim();
       }
       if (typeof userJson?.name === "string" && userJson.name.trim().length > 0) {
         displayName = userJson.name.trim();
       }
     }
 
-    const existing = state.accounts.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    const email =
+      resolvedEmail ??
+      (userSub
+        ? `google-${userSub}@unknown.invalid`
+        : `google-${(yield* random.uuidV4()).slice(0, 8)}@unknown.invalid`);
+    const existing =
+      resolvedEmail !== null || userSub !== null
+        ? state.accounts.find((a) => a.email.toLowerCase() === email.toLowerCase())
+        : undefined;
     const id = existing?.id ?? `gapp-${yield* random.uuidV4()}`;
+    const mergedApps = [...new Set<OpenBotGoogleApp>([...(existing?.apps ?? []), ...pending.apps])];
+    const mergedScopes = [...new Set([...(existing?.scopes ?? []), ...grantedScopes])];
     const nextAccount: StoredGoogleAccount = {
       id,
       email,
-      displayName,
-      apps: [...pending.apps],
-      scopes: grantedScopes,
+      displayName: displayName ?? existing?.displayName ?? null,
+      apps: mergedApps,
+      scopes: mergedScopes,
       connectedAt: existing?.connectedAt ?? DateTime.formatIso(yield* DateTime.now),
       expiresAt: isoFromMs(currentMs + expiresIn * 1_000),
       encryptedAccessToken: cipher.encrypt(accessToken),

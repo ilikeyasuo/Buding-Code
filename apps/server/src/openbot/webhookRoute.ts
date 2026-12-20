@@ -199,16 +199,22 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         const parsed = new URL(request.url, "http://localhost");
         const targetPath = `${targetPathname}${parsed.search}`;
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
-        const body = hasBody
-          ? yield* request.arrayBuffer.pipe(
-              Effect.provideService(
-                HttpIncomingMessage.MaxBodySize,
-                ByteSize.bytes(MCP_LINK_MAX_BYTES),
-              ),
-              Effect.map((buf) => new Uint8Array(buf)),
-              Effect.orElseSucceed(() => new Uint8Array()),
-            )
-          : null;
+        let body: Uint8Array | null = null;
+        if (hasBody) {
+          const length = Number(request.headers["content-length"] ?? "0");
+          if (!Number.isFinite(length) || length > MCP_LINK_MAX_BYTES) return answer(413);
+          const rawBody = yield* request.arrayBuffer.pipe(
+            Effect.provideService(
+              HttpIncomingMessage.MaxBodySize,
+              ByteSize.bytes(MCP_LINK_MAX_BYTES),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(rawBody) || rawBody.value.byteLength > MCP_LINK_MAX_BYTES) {
+            return answer(413);
+          }
+          body = new Uint8Array(rawBody.value);
+        }
         const proxied = yield* mcpAccess.proxyHttpRequestStream({
           method: request.method,
           targetPath,
@@ -468,6 +474,10 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           if (++ghWin.count > 600) return answer(429);
         } else {
           windows.delete(ghKey);
+          if (windows.size >= 100_000) {
+            const oldest = windows.keys().next();
+            if (!oldest.done) windows.delete(oldest.value);
+          }
           windows.set(ghKey, { since: now, count: 1 });
         }
         const length = Number(request.headers["content-length"] ?? "0");

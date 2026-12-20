@@ -260,7 +260,7 @@ describe("OpenBot Email Center", () => {
               const ref = { folderPath: "INBOX", uid: 42 };
               const threadKey = JSON.stringify([accountId, false, [["INBOX", 42]]]);
               const cachedThreadPayload = JSON.stringify({
-                format: 1,
+                format: 3,
                 threads: [
                   {
                     key: threadKey,
@@ -473,7 +473,7 @@ describe("OpenBot Email Center", () => {
               const sentRef = { folderPath: "Sent", uid: 11 };
               const threadKey = JSON.stringify([accountId, true, [["Sent", 11]]]);
               const cachedThreadPayload = JSON.stringify({
-                format: 1,
+                format: 3,
                 threads: [
                   {
                     key: threadKey,
