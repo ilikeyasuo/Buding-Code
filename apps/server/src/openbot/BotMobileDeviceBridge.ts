@@ -16,9 +16,8 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 
-const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
+const shellQuoteSingle = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 const sha256Hex = (value: string): Effect.Effect<string> =>
   Effect.promise(async () => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -233,9 +232,10 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
         "",
       );
       const hostFlag = input.hostName?.trim()
-        ? ` --name ${encodeJsonString(input.hostName.trim())}`
+        ? ` --name ${shellQuoteSingle(input.hostName.trim())}`
         : "";
-      const command = `curl -fsSL ${baseUrl}/install.sh | sh -s -- --token ${rawToken}${hostFlag}`;
+      const installScriptUrl = shellQuoteSingle(`${baseUrl}/install.sh`);
+      const command = `curl -fsSL ${installScriptUrl} | sh -s -- --token ${rawToken}${hostFlag}`;
       return {
         id,
         command,

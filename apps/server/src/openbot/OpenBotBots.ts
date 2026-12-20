@@ -244,7 +244,7 @@ const slug = (name: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-|-$/gu, "") || "bot";
 
-export function updateBotDutiesMarkdown(input: {
+function updateBotDutiesMarkdown(input: {
   readonly existingText: string | null;
   readonly previous: { readonly name: string; readonly title: string };
   readonly name: string;

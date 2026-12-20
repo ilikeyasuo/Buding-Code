@@ -1347,7 +1347,7 @@ describe("OpenBotChannels", () => {
         yield* Effect.gen(function* () {
           const channels = yield* OpenBotChannels;
           const applied = listAppliedOpenBotMigrations(channels.database.connection);
-          expect(applied.map((m) => m.version)).toEqual([1, 2, 3]);
+          expect(applied.map((m) => m.version)).toEqual([1, 2, 3, 4]);
           expect(runOpenBotMigrations(channels.database.connection)).toEqual([]);
 
           channels.setAgentMemorySetting("bot-design", { mode: "off" });
@@ -1370,7 +1370,13 @@ describe("OpenBotChannels", () => {
           });
           expect(channels.isAgentMemoryEnabled("bot-design")).toBe(true);
           const externalSource = channels.agentExternalMemory("bot-design");
-          expect(externalSource).toEqual({ app: "hindsight", mcpServerId: "hindsight-mcp" });
+          expect(externalSource).toEqual({
+            app: "hindsight",
+            mcpServerId: "hindsight-mcp",
+            localHindsightUrl: null,
+            bankId: null,
+            apiKey: null,
+          });
           const savedExternal = yield* channels.callExternalMemoryTool({
             tool: "remember",
             arguments: { text: "Always use 8px spacing" },

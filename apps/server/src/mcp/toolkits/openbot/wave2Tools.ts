@@ -20,6 +20,8 @@ import {
 } from "../../../openbot/BotMobileDeviceBridge.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 
+const EmptyToolInput = Schema.Record(Schema.String, Schema.Never);
+
 const wave2Dependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
@@ -65,7 +67,7 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
 const GoogleAppsUsageTool = Tool.make("google_apps_usage", {
   description:
     "Check connected Google Apps accounts (Gmail, Google Calendar, Google Drive), agent permissions, and monthly/daily call allowance.",
-  parameters: Schema.Struct({}),
+  parameters: EmptyToolInput,
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -217,7 +219,7 @@ const GoogleDriveReadTool = Tool.make("google_drive_read", {
 
 const ClientBrowserListTabsTool = Tool.make("client_browser_list_tabs", {
   description: "List shared Chrome tabs from the user's connected OpenBot browser extension.",
-  parameters: Schema.Struct({}),
+  parameters: EmptyToolInput,
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -489,6 +491,23 @@ const runBrowserTabCommand = Effect.fn("OpenBotWave2Tools.runBrowserTabCommand")
     .pipe(Effect.mapError((error) => failed(error.message)));
 });
 
+const sanitizeHeaderValue = (value: string): string => value.replace(/[\r\n\0]+/gu, " ").trim();
+
+const hasHeaderControlChars = (value: string | undefined): boolean =>
+  value !== undefined && /[\r\n\0]/u.test(value);
+
+const validateClientBrowserUrl = (raw: string): string | null => {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "Only http:// and https:// URLs are allowed in shared Chrome.";
+    }
+    return null;
+  } catch {
+    return "Invalid URL. Provide a valid http:// or https:// URL.";
+  }
+};
+
 const buildRawRfc2822Email = (input: {
   readonly to: string;
   readonly subject: string;
@@ -497,10 +516,10 @@ const buildRawRfc2822Email = (input: {
   readonly bcc?: string;
 }): string => {
   const headers = [
-    `To: ${input.to}`,
-    ...(input.cc ? [`Cc: ${input.cc}`] : []),
-    ...(input.bcc ? [`Bcc: ${input.bcc}`] : []),
-    `Subject: ${input.subject}`,
+    `To: ${sanitizeHeaderValue(input.to)}`,
+    ...(input.cc ? [`Cc: ${sanitizeHeaderValue(input.cc)}`] : []),
+    ...(input.bcc ? [`Bcc: ${sanitizeHeaderValue(input.bcc)}`] : []),
+    `Subject: ${sanitizeHeaderValue(input.subject)}`,
     "Content-Type: text/plain; charset=utf-8",
     "",
     input.body,
@@ -572,6 +591,14 @@ export const openBotWave2Handlers = {
   ),
   google_gmail_draft: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
+      if (
+        hasHeaderControlChars(input.to) ||
+        hasHeaderControlChars(input.subject) ||
+        hasHeaderControlChars(input.cc) ||
+        hasHeaderControlChars(input.bcc)
+      ) {
+        return yield* invalid("Email headers must not contain CR/LF line breaks.");
+      }
       const { channels, callerId } = yield* resolveCallerContext();
       const raw = buildRawRfc2822Email({
         to: input.to,
@@ -758,6 +785,10 @@ export const openBotWave2Handlers = {
   ),
   client_browser_open: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
+      const urlError = validateClientBrowserUrl(input.url);
+      if (urlError !== null) {
+        return yield* invalid(urlError);
+      }
       const { channels, callerId, callerName } = yield* resolveCallerContext();
       return yield* channels.clientBrowser
         .requestCommand({
@@ -778,6 +809,12 @@ export const openBotWave2Handlers = {
   client_browser_navigate: McpToolAccess.actsAsCaller((input) => {
     if (!input.url && !input.direction) {
       return Effect.fail(invalid("client_browser_navigate needs url or direction."));
+    }
+    if (input.url !== undefined) {
+      const urlError = validateClientBrowserUrl(input.url);
+      if (urlError !== null) {
+        return Effect.fail(invalid(urlError));
+      }
     }
     return runBrowserTabCommand(input.tabId, (rawTabId) => ({
       kind: "navigate",
@@ -835,7 +872,13 @@ export const openBotWave2Handlers = {
   // Server Install Command & Mobile Device Bridge handlers
   create_server_install_command: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
+      const { channels, inChannel, inExternalChat } = yield* resolveCallerContext();
+      if (inExternalChat) {
+        return yield* refused("create_server_install_command is not allowed in external chats.");
+      }
+      if (inChannel) {
+        return yield* refused("create_server_install_command is not allowed in channels.");
+      }
       if (!channels.safeMode.isOperationAllowed("manage")) {
         return yield* refused("Server is in safe mode; cannot mint install commands.");
       }

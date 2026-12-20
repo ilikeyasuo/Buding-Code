@@ -402,14 +402,6 @@ const handlers = {
           const sqliteProfile = openbotOpt.value.browserProfiles.resolveForAgent(agentId);
           if (sqliteProfile.kind === "profile" && sqliteProfile.profileId) {
             policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
-            if (
-              sqliteProfile.proxy?.kind === "address" &&
-              sqliteProfile.proxy.scheme === "socks5"
-            ) {
-              yield* openbotOpt.value.browserProfiles
-                .openRelayForProfile(sqliteProfile.profileId)
-                .pipe(Effect.ignore);
-            }
           } else if (sqliteProfile.kind === "agent" && sqliteProfile.profileId) {
             policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
           } else {
@@ -419,14 +411,6 @@ const handlers = {
             if (override) {
               const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(override);
               policyProfileId = resolveConfiguredBrowserProfileId(matched?.id ?? override);
-              if (matched) {
-                const conn = openbotOpt.value.browserProfiles.connectionForProfile(matched.id);
-                if (conn?.kind === "address" && conn.scheme === "socks5") {
-                  yield* openbotOpt.value.browserProfiles
-                    .openRelayForProfile(matched.id)
-                    .pipe(Effect.ignore);
-                }
-              }
             } else {
               const configured = yield* readOpenBotActiveBrowserProfile(agentId);
               if (configured && configured !== DEFAULT_BROWSER_PROFILE_ID) {

@@ -1,4 +1,3 @@
-import { OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL } from "@t3tools/contracts";
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -19,8 +18,6 @@ export const EXTERNAL_MEMORY_APP_NAMES: Readonly<Record<ExternalMemoryApp, strin
   hindsight: "Hindsight",
   mem0: "Mem0",
 };
-
-export const HINDSIGHT_LOCAL_DEFAULT_URL = OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL;
 
 export function isValidLocalHindsightUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -47,7 +44,7 @@ const EXTERNAL_MEMORY_SUPPORTED_TOOLS: ReadonlySet<string> = new Set([
   "search_memories",
 ]);
 
-export function agentMemoryAppAccountId(agentId: string): string {
+function agentMemoryAppAccountId(agentId: string): string {
   return `openbot-agent-${agentId}`;
 }
 

@@ -4320,13 +4320,13 @@ const layerWsRpc = (
             withChannels((api) => api.contextAction(input)),
           [WS_METHODS.openbotAccess]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.access
+              ? openbotChannels.value.access.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAccessAction]: (input) =>
             withChannels((api) => api.accessAction(input)),
           [WS_METHODS.openbotClientBrowser]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.clientBrowser
+              ? openbotChannels.value.clientBrowser.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotClientBrowserAction]: (input) =>
             withChannels((api) => api.clientBrowserAction(input)),
@@ -4338,7 +4338,7 @@ const layerWsRpc = (
             withChannels((api) => api.mobileBridgeAction(input)),
           [WS_METHODS.openbotFollowUps]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.followUps
+              ? openbotChannels.value.followUps.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotFollowUpsAction]: (input) =>
             withChannels((api) => api.followUpsAction(input)),

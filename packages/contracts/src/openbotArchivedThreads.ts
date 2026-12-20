@@ -4,7 +4,7 @@ import { OpenBotAgentTask } from "./openbotAgentTasks.ts";
 
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 
-export const OPENBOT_ARCHIVED_THREAD_REASONS = ["manual", "idle", "capacity"] as const;
+const OPENBOT_ARCHIVED_THREAD_REASONS = ["manual", "idle", "capacity"] as const;
 export const OpenBotArchivedThreadReason = Schema.Literals(OPENBOT_ARCHIVED_THREAD_REASONS);
 export type OpenBotArchivedThreadReason = typeof OpenBotArchivedThreadReason.Type;
 

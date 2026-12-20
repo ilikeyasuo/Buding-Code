@@ -11,15 +11,15 @@ import {
 import type { OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
-export const DEFAULT_IDLE_ARCHIVE_DAYS = 14;
-export const DEFAULT_MAX_OPEN_THREADS_PER_AGENT = 50;
-export const DEFAULT_IDLE_CHECK_INTERVAL_MINUTES = 60;
+const DEFAULT_IDLE_ARCHIVE_DAYS = 14;
+const DEFAULT_MAX_OPEN_THREADS_PER_AGENT = 50;
+const DEFAULT_IDLE_CHECK_INTERVAL_MINUTES = 60;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
@@ -322,11 +322,32 @@ export const makeBotArchivedThreads = Effect.fn("OpenBot.archivedThreads")(funct
     );
   });
 
+  let policyChangedSignal = Deferred.makeUnsafe<void>();
+  const wakeSweepLoop = () => {
+    const current = policyChangedSignal;
+    policyChangedSignal = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(current, Effect.void);
+  };
+
   if (!hooks.disableBackgroundSweep) {
-    const { policy } = readPolicyRow();
-    const interval = Duration.minutes(Math.max(5, policy.checkIntervalMinutes));
     const sweepFiber = yield* Effect.forkIn(
-      runSweep().pipe(Effect.ignore, Effect.repeat(Schedule.spaced(interval))),
+      Effect.forever(
+        Effect.gen(function* () {
+          const { policy } = readPolicyRow();
+          const interval = Duration.minutes(Math.max(5, policy.checkIntervalMinutes));
+          const signal = policyChangedSignal;
+          const slept = yield* Deferred.await(signal).pipe(
+            Effect.as(false as const),
+            Effect.timeoutOrElse({
+              duration: interval,
+              orElse: () => Effect.succeed(true as const),
+            }),
+          );
+          if (slept) {
+            yield* runSweep().pipe(Effect.ignore);
+          }
+        }),
+      ),
       scope,
     );
     yield* Effect.addFinalizer(() => Fiber.interrupt(sweepFiber).pipe(Effect.ignore));
@@ -374,6 +395,13 @@ export const makeBotArchivedThreads = Effect.fn("OpenBot.archivedThreads")(funct
             }
             const row = findTaskRow(input.taskId, input.threadId);
             if (!row) return yield* notFound("Archived thread not found.");
+            if (row.state !== "closed") {
+              return {
+                _tag: "thread" as const,
+                thread: null,
+                snapshot: snapshot(),
+              };
+            }
             const id = String(row.id);
             const agentId = String(row.agent_id);
             const { policy } = readPolicyRow();
@@ -434,6 +462,9 @@ export const makeBotArchivedThreads = Effect.fn("OpenBot.archivedThreads")(funct
                 input.checkIntervalMinutes ?? current.policy.checkIntervalMinutes,
             };
             writePolicy(nextPolicy, current.lastSweepAt);
+            if (nextPolicy.checkIntervalMinutes !== current.policy.checkIntervalMinutes) {
+              wakeSweepLoop();
+            }
             hooks.changed();
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }

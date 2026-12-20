@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { makeBotAgentTasks } from "./BotAgentTasks.ts";
@@ -378,12 +379,15 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
         enqueueTurn: () => Effect.succeed({}),
         stopTurn: () => Effect.void,
       });
+      const drained: string[] = [];
       const controls = yield* makeBotQueueControls({
         database: db,
         mailbox,
         agentTasks: tasks,
         isChannelDelivery: () => false,
-        scheduleDrain: () => {},
+        scheduleDrain: (agentId) => {
+          drained.push(agentId);
+        },
         steerRunningTurn: () => Effect.succeed("accepted"),
         changed: () => {},
       });
@@ -440,6 +444,19 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
       });
       expect(promoted._tag).toBe("promoted");
       expect(mailbox.queuedDeliveryIds("bot-1")).toEqual([d1]);
+
+      // Edit hold expires automatically after 60s and triggers drain
+      const drainsBeforeHold = drained.length;
+      yield* controls.action({
+        _tag: "beginEdit",
+        agentId: "bot-1",
+        deliveryId: d1,
+        editId: "e-timeout",
+      });
+      expect(controls.isEditing(d1)).toBe(true);
+      yield* TestClock.adjust("61 seconds");
+      expect(controls.isEditing(d1)).toBe(false);
+      expect(drained.length).toBeGreaterThan(drainsBeforeHold);
 
       // Cancel d1
       yield* controls.action({ _tag: "cancel", agentId: "bot-1", deliveryId: d1 });
@@ -541,12 +558,14 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
         location: { latitude: 37.7749, longitude: -122.4194 },
       });
 
-      // One-time server install command token can only be consumed once
+      // One-time server install command token can only be consumed once & uses POSIX single quotes
       const install = yield* bridge.createServerInstallCommand({
         label: "prod-vps",
+        hostName: "$(whoami)'s-box",
         expiresInMinutes: 15,
       });
       expect(install.oneTime).toBe(true);
+      expect(install.command).toContain("--name '$(whoami)'\\''s-box'");
       const tokenMatch = /--token\s+(\S+)/u.exec(install.command);
       expect(tokenMatch?.[1]).toBeTruthy();
       expect((yield* bridge.consumeInstallToken(tokenMatch![1]!)).valid).toBe(true);

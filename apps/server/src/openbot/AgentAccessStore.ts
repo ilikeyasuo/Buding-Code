@@ -133,7 +133,7 @@ const parseRoles = (raw: unknown): AgentAccessRole[] => {
   return roles;
 };
 
-export function parseAgentAccessChange(raw: unknown): AgentAccessChange {
+function parseAgentAccessChange(raw: unknown): AgentAccessChange {
   const record = isRecord(raw) ? raw : {};
   const revision =
     typeof record.revision === "number" && Number.isInteger(record.revision) && record.revision >= 0

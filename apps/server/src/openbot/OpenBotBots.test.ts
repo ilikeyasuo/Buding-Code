@@ -1275,8 +1275,17 @@ describe("OpenBotBots", () => {
 
         expect(result.initial).toEqual({
           memories: [],
+          archivedMemories: [],
+          archivedCount: 0,
           essentialBytes: Buffer.byteLength(serializeEssentialMemories([])),
           essentialBudgetBytes: 8192,
+          memorySettings: {
+            mode: "openbot",
+            mcpServerId: null,
+            localHindsightUrl: null,
+            bankId: null,
+            hasApiKey: false,
+          },
         });
         expect(result.afterCreate.memories).toHaveLength(2);
         expect(result.afterCreate.essentialBytes).toBeGreaterThan(0);
@@ -1291,8 +1300,17 @@ describe("OpenBotBots", () => {
         expect(result.afterDelete.memories).toHaveLength(result.beforeOverflowCount - 1);
         expect(result.afterClear).toEqual({
           memories: [],
+          archivedMemories: [],
+          archivedCount: 0,
           essentialBytes: Buffer.byteLength(serializeEssentialMemories([])),
           essentialBudgetBytes: 8192,
+          memorySettings: {
+            mode: "openbot",
+            mcpServerId: null,
+            localHindsightUrl: null,
+            bankId: null,
+            hasApiKey: false,
+          },
         });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

@@ -15,17 +15,11 @@ export const OPENBOT_FOLLOW_UP_STATES = ["open", "done", "dismissed"] as const;
 export const OpenBotFollowUpState = Schema.Literals(OPENBOT_FOLLOW_UP_STATES);
 export type OpenBotFollowUpState = typeof OpenBotFollowUpState.Type;
 
-export const OPENBOT_FOLLOW_UP_ISSUES = [
-  "provider",
-  "budget",
-  "mail",
-  "github",
-  "capacity",
-] as const;
+const OPENBOT_FOLLOW_UP_ISSUES = ["provider", "budget", "mail", "github", "capacity"] as const;
 export const OpenBotFollowUpIssue = Schema.Literals(OPENBOT_FOLLOW_UP_ISSUES);
 export type OpenBotFollowUpIssue = typeof OpenBotFollowUpIssue.Type;
 
-export const OPENBOT_FOLLOW_UP_ITEM_ACTIONS = [
+const OPENBOT_FOLLOW_UP_ITEM_ACTIONS = [
   "done",
   "dismiss",
   "reopen",
@@ -45,7 +39,7 @@ export const OPENBOT_ASSISTANCE_OFFER_KINDS = ["conflict", "unblocked", "nextSte
 export const OpenBotAssistanceOfferKind = Schema.Literals(OPENBOT_ASSISTANCE_OFFER_KINDS);
 export type OpenBotAssistanceOfferKind = typeof OpenBotAssistanceOfferKind.Type;
 
-export const OPENBOT_ASSISTANCE_ISSUES = [
+const OPENBOT_ASSISTANCE_ISSUES = [
   "paused",
   "access",
   "provider",
@@ -60,13 +54,7 @@ export const OPENBOT_ASSISTANCE_ISSUES = [
 export const OpenBotAssistanceIssue = Schema.Literals(OPENBOT_ASSISTANCE_ISSUES);
 export type OpenBotAssistanceIssue = typeof OpenBotAssistanceIssue.Type;
 
-export const OPENBOT_ASSISTANCE_OFFER_ACTIONS = [
-  "accept",
-  "later",
-  "resume",
-  "dismiss",
-  "stop",
-] as const;
+const OPENBOT_ASSISTANCE_OFFER_ACTIONS = ["accept", "later", "resume", "dismiss", "stop"] as const;
 export const OpenBotAssistanceOfferAction = Schema.Literals(OPENBOT_ASSISTANCE_OFFER_ACTIONS);
 export type OpenBotAssistanceOfferAction = typeof OpenBotAssistanceOfferAction.Type;
 

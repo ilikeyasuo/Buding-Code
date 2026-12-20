@@ -2280,6 +2280,13 @@ describe("OpenBotChannelsApi", () => {
           projectId: "project-sandbox",
           access: "workspace" as const,
         };
+        const hiddenBot = {
+          ...designBot,
+          id: "bot-hidden",
+          name: "Hidden",
+          projectId: "project-hidden",
+          hiddenAt: "2026-12-12T00:00:00.000Z",
+        };
         const source = {
           ...threads,
           service: {
@@ -2314,6 +2321,7 @@ describe("OpenBotChannelsApi", () => {
           const channels = yield* OpenBotChannels;
           channels.bots.upsert(designBot);
           channels.bots.upsert(sandboxBot);
+          channels.bots.upsert(hiddenBot);
 
           // 1. BotRegistry.list() includes computerUse: false so sandboxed workspace bots are MCP-eligible.
           expect(channels.bots.list()).toEqual(
@@ -2367,9 +2375,12 @@ describe("OpenBotChannelsApi", () => {
             ]),
           );
           expect(mcpState.agents).toEqual(
-            expect.arrayContaining([expect.objectContaining({ id: sandboxBot.id })]),
+            expect.arrayContaining([
+              expect.objectContaining({ id: sandboxBot.id }),
+              expect.objectContaining({ id: designBot.id }),
+            ]),
           );
-          expect(mcpState.agents.some((agent) => agent.id === designBot.id)).toBe(false);
+          expect(mcpState.agents.some((agent) => agent.id === hiddenBot.id)).toBe(false);
 
           // 4. Channel command forwards beforeApply guard so unauthorized writes are blocked.
           const blockedByGuard = yield* channels.service

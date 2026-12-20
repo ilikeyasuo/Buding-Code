@@ -18,7 +18,7 @@ import * as Semaphore from "effect/Semaphore";
 const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-export const OPENBOT_MEET_DEFAULT_MODELS = [
+const OPENBOT_MEET_DEFAULT_MODELS = [
   "whisper-tiny",
   "whisper-base",
   "whisper-small",

@@ -80,7 +80,7 @@ import { makeBotMessages } from "./BotMessages.ts";
 import { BotMemoryStore } from "./BotMemories.ts";
 import { type BotBrowsingStore, createBotBrowsingStore } from "./BotMemoryReviews.ts";
 import { BotRegistry } from "./BotRegistry.ts";
-import { BotUsageLimits } from "./BotUsageLimits.ts";
+import { BotUsageLimits, isUsageLimitError, parseUsageLimitResetAt } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
 import { makeBotWorkflows } from "./BotWorkflows.ts";
 import { makeBotVault } from "./BotVault.ts";
@@ -272,6 +272,9 @@ export class OpenBotChannels extends Context.Service<
         { readonly accepted: boolean; readonly deliveryId?: string },
         OpenBotChannelError
       >,
+    ) => void;
+    readonly bindContextCompactor: (
+      compactor: (threadId: string, key: string) => Effect.Effect<void>,
     ) => void;
     readonly bindMcpBotMutator: (mutator: {
       readonly create: (input: {
@@ -1469,6 +1472,12 @@ const make = Effect.gen(function* () {
     return null;
   };
   let askUiHandle: Effect.Success<ReturnType<typeof makeBotAskUi>> | null = null;
+  let approvalAutomationHandle: Effect.Success<
+    ReturnType<typeof makeBotApprovalAutomation>
+  > | null = null;
+  let archivedThreadsHandle: Effect.Success<ReturnType<typeof makeBotArchivedThreads>> | null =
+    null;
+  let contextCompactor: ((threadId: string, key: string) => Effect.Effect<void>) | null = null;
   const askUi = yield* Effect.acquireRelease(
     makeBotAskUi(
       () => {
@@ -1476,8 +1485,30 @@ const make = Effect.gen(function* () {
         notifyMcpAgentEvent();
       },
       {
-        onCreated: (request) =>
-          externalImBridge
+        onCreated: Effect.fn("OpenBot.askUiCreated")(function* (request) {
+          if (
+            approvalAutomationHandle?.autoApproves(request.agentId) &&
+            !request.danger &&
+            request.fields.length === 0 &&
+            askUiHandle
+          ) {
+            const approveAction =
+              request.actions.find(
+                (a) => a.id === "approve" || a.id === "confirm" || a.id === "start",
+              ) ?? request.actions[0];
+            if (approveAction && approveAction.id !== "cancel" && approveAction.id !== "deny") {
+              yield* askUiHandle
+                .action({
+                  _tag: "respond",
+                  requestId: request.requestId,
+                  actionId: approveAction.id,
+                  values: {},
+                })
+                .pipe(Effect.asVoid, Effect.ignore);
+              return;
+            }
+          }
+          yield* externalImBridge
             .surfaceApproval({
               kind: "askUi",
               requestId: request.requestId,
@@ -1507,7 +1538,8 @@ const make = Effect.gen(function* () {
                     ).pipe(Effect.asVoid, Effect.ignore)
                   : Effect.void,
             })
-            .pipe(Effect.asVoid),
+            .pipe(Effect.asVoid);
+        }),
         onResolved: (request, decision) =>
           externalImBridge.markApprovalResolvedExternally(
             "askUi",
@@ -2295,6 +2327,9 @@ const make = Effect.gen(function* () {
               cause: new Error("New chats are disabled for this agent by host admin policy."),
             });
           }
+          if (archivedThreadsHandle) {
+            yield* archivedThreadsHandle.enforceAgentCapacity(input.agentId).pipe(Effect.ignore);
+          }
           const created = yield* agentTasks
             .action({
               _tag: "start",
@@ -2909,8 +2944,10 @@ const make = Effect.gen(function* () {
     const serverConfig = (settings.mcpServers as Record<string, unknown> | undefined)?.[
       mcpServerId
     ];
+    const trimmedOverrideUrl = overrideUrl?.trim() ?? "";
+    const usesOverrideUrl = trimmedOverrideUrl.length > 0;
     const targetUrl =
-      overrideUrl?.trim() ||
+      trimmedOverrideUrl ||
       (serverConfig &&
       typeof serverConfig === "object" &&
       "url" in serverConfig &&
@@ -2930,6 +2967,7 @@ const make = Effect.gen(function* () {
       accept: "application/json, text/event-stream",
     };
     if (
+      !usesOverrideUrl &&
       serverConfig &&
       typeof serverConfig === "object" &&
       "headers" in serverConfig &&
@@ -2953,7 +2991,9 @@ const make = Effect.gen(function* () {
       HttpClientRequest.setHeaders(headers),
       HttpClientRequest.bodyText(body, "application/json"),
     );
-    const response = yield* Effect.result(httpClientOpt.value.execute(request));
+    const response = yield* Effect.result(
+      httpClientOpt.value.execute(request).pipe(Effect.timeout("15 seconds")),
+    );
     if (Result.isFailure(response)) {
       const cause = response.failure;
       return {
@@ -3149,7 +3189,22 @@ const make = Effect.gen(function* () {
       runSync(PubSub.publish(events, { type: "archivedThreads" }));
       runSync(PubSub.publish(events, { type: "agentTasks" }));
     },
+    isThreadBusy: (threadId, taskId) => {
+      const task = agentTasks.get(taskId);
+      if (task && (task.state === "running" || task.state === "queued")) return true;
+      if (task?.activeTurnId && isTurnActive(task.activeTurnId)) return true;
+      const linked = links.get(threadId);
+      return mailbox
+        .unfinished()
+        .some(
+          (ctx) =>
+            ctx.taskId === taskId ||
+            ctx.taskId === threadId ||
+            (linked !== undefined && ctx.taskId === linked.t3ThreadId),
+        );
+    },
   });
+  archivedThreadsHandle = archivedThreads;
   const spreadsheet = yield* makeBotSpreadsheet({
     resolveAgentWorkspace: (agentId) => bots.get(agentId)?.workspacePath ?? null,
     sharedRoot: () => folders.sharedRoot,
@@ -3162,12 +3217,14 @@ const make = Effect.gen(function* () {
     () => ["code", ...bots.all().map((bot) => bot.id)],
     () => runSync(PubSub.publish(events, { type: "approvalAutomation" })),
   );
+  approvalAutomationHandle = approvalAutomation;
   const queueControls = yield* makeBotQueueControls({
     database,
     mailbox,
     agentTasks,
     isChannelDelivery: (deliveryId) => service.store.assignmentForDelivery(deliveryId) !== null,
     scheduleDrain: (agentId) => delivery.schedule(agentId),
+    enforceAgentCapacity: (agentId) => archivedThreads.enforceAgentCapacity(agentId),
     steerRunningTurn: Effect.fn("OpenBot.queueSteerRunningTurn")(function* (input) {
       const running = mailbox
         .unfinished()
@@ -3314,7 +3371,16 @@ const make = Effect.gen(function* () {
     const trigger: OpenBotContextState["lastCompactionTrigger"] =
       input.reason === "cacheExpiry" ? "cache_expiry" : "manual";
     if (resolvedThreadId) {
+      const targetThreadId = links.get(resolvedThreadId)?.t3ThreadId ?? resolvedThreadId;
+      if (contextCompactor) {
+        yield* contextCompactor(targetThreadId, `idle-compact:${trigger}:${nowIso}`).pipe(
+          Effect.ignore,
+        );
+      }
       clearThreadDeliveredContext(resolvedThreadId);
+      if (targetThreadId !== resolvedThreadId) {
+        clearThreadDeliveredContext(targetThreadId);
+      }
       limits.resetContextCharacters(resolvedThreadId);
     }
     const expiryIso = cacheExpiryEnabled
@@ -3358,13 +3424,13 @@ const make = Effect.gen(function* () {
         message: `${bot.name} has no model configured.`,
       });
     }
-    const modelSelection = choice._tag === "held" ? bot.modelSelection : choice.selection;
-    if (!modelSelection) {
+    if (choice._tag === "held") {
       return yield* new OpenBotChannelError({
         reason: "refused",
-        message: `${bot.name} has no model configured.`,
+        message: `${bot.name} is at its usage limit.`,
       });
     }
+    const modelSelection = choice.selection;
 
     const messages: SideQuestionMessage[] = [];
     if (input.channelId && service.store.exists(input.channelId)) {
@@ -3411,15 +3477,25 @@ const make = Effect.gen(function* () {
         prompt,
       })
       .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OpenBotChannelError({
-              reason: "failed",
-              message: `Side question failed: ${String(cause)}`,
-            }),
-        ),
+        Effect.timeoutOption("45 seconds"),
+        Effect.mapError((cause) => {
+          const message = String(cause);
+          if (isUsageLimitError(message)) {
+            limits.recordUsageLimit(modelSelection, parseUsageLimitResetAt(message));
+          }
+          return new OpenBotChannelError({
+            reason: "failed",
+            message: `Side question failed: ${message}`,
+          });
+        }),
       );
-    const answer = generated.transcription.trim().slice(0, SIDE_QUESTION_TEXT_LIMIT);
+    if (Option.isNone(generated)) {
+      return yield* new OpenBotChannelError({
+        reason: "failed",
+        message: "Side question timed out.",
+      });
+    }
+    const answer = generated.value.transcription.trim().slice(0, SIDE_QUESTION_TEXT_LIMIT);
     return {
       answer,
       agentId: bot.id,
@@ -3461,7 +3537,10 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => Option.none()),
       );
     if (Option.isNone(generated)) return { verdict: "done" as const, gap: null };
-    const extracted = extractJsonObject(generated.value.transcription);
+    const extracted = yield* Effect.try({
+      try: () => extractJsonObject(generated.value.transcription),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
     if (!extracted) return { verdict: "done" as const, gap: null };
     const decoded = yield* decodeFinishCheckResult(extracted).pipe(
       Effect.orElseSucceed(() => null),
@@ -3587,6 +3666,9 @@ const make = Effect.gen(function* () {
     },
     bindCodeScreenAsk: (handler) => {
       codeScreenAskHandler = handler;
+    },
+    bindContextCompactor: (compactor) => {
+      contextCompactor = compactor;
     },
     bindMcpBotMutator: (mutator) => {
       mcpBotMutator = mutator;
