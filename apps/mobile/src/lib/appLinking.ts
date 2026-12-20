@@ -1,6 +1,107 @@
 import { openBotMarketLink, openBotMarketPath } from "@t3tools/shared/openbotLinks";
 import type { NavigationState, PartialState } from "@react-navigation/native";
 
+const OPENBOT_SECTIONS = new Set([
+  "search",
+  "tasks",
+  "dashboard",
+  "workflows",
+  "schedule",
+  "library",
+  "crm",
+  "remoteDesktop",
+  "computerUse",
+  "browserProfiles",
+  "vault",
+  "email",
+  "extensions",
+  "integrations",
+  "marketplace",
+  "policies",
+  "transfer",
+]);
+
+function splitPathAndQuery(raw: string): {
+  readonly segments: readonly string[];
+  readonly query: URLSearchParams;
+} {
+  const withoutHash = raw.split("#")[0] ?? "";
+  const queryStart = withoutHash.indexOf("?");
+  const pathname = (queryStart === -1 ? withoutHash : withoutHash.slice(0, queryStart)).replace(
+    /^\/+|\/+$/g,
+    "",
+  );
+  const query = new URLSearchParams(queryStart === -1 ? "" : withoutHash.slice(queryStart + 1));
+  return {
+    segments: pathname === "" ? [] : pathname.split("/"),
+    query,
+  };
+}
+
+function resolveOpenBotDeepLinkPath(rawPath: string): string | null {
+  const { segments, query } = splitPathAndQuery(rawPath);
+  const head = segments[0];
+  if (!head) return null;
+
+  if (head === "channels" && segments.length === 3 && segments[1] && segments[2]) {
+    return `settings/bots/channel/${segments[1]}/${segments[2]}`;
+  }
+  if (
+    (head === "bots" || head === "agents") &&
+    segments.length === 3 &&
+    segments[1] &&
+    segments[2]
+  ) {
+    return `settings/bots/bot/${segments[1]}/${segments[2]}`;
+  }
+  if (head === "sections") {
+    const focusTaskId = query.get("focusTaskId")?.trim();
+    const suffix = focusTaskId ? `?focusTaskId=${encodeURIComponent(focusTaskId)}` : "";
+    if (segments.length === 3 && segments[1] && segments[2] && OPENBOT_SECTIONS.has(segments[2])) {
+      return `settings/bots/section/${segments[1]}/${segments[2]}${suffix}`;
+    }
+    if (segments.length === 2 && segments[1] && OPENBOT_SECTIONS.has(segments[1])) {
+      const envId = query.get("environmentId")?.trim() || "default";
+      return `settings/bots/section/${encodeURIComponent(envId)}/${segments[1]}${suffix}`;
+    }
+  }
+  if (head === "settings" && segments[1] === "bots" && segments[2] === "section") {
+    if (segments.length === 4 && segments[3] && OPENBOT_SECTIONS.has(segments[3])) {
+      const envId = query.get("environmentId")?.trim() || "default";
+      const focusTaskId = query.get("focusTaskId")?.trim();
+      const suffix = focusTaskId ? `?focusTaskId=${encodeURIComponent(focusTaskId)}` : "";
+      return `settings/bots/section/${encodeURIComponent(envId)}/${segments[3]}${suffix}`;
+    }
+  }
+  if (head === "connect") {
+    const pairingUrl =
+      query.get("pairingUrl")?.trim() ||
+      query.get("url")?.trim() ||
+      `openbot://${rawPath.replace(/^\/+/, "")}`;
+    return `connections/new?pairingUrl=${encodeURIComponent(pairingUrl)}`;
+  }
+  if (head === "join") {
+    const pairingUrl = query.get("pairingUrl")?.trim() || query.get("url")?.trim();
+    if (pairingUrl) {
+      return `connections/new?pairingUrl=${encodeURIComponent(pairingUrl)}`;
+    }
+    return `settings/bots?openbot=${encodeURIComponent(`openbot://${rawPath.replace(/^\/+/, "")}`)}`;
+  }
+  if (head === "plugins" && segments.length >= 2) {
+    const envId = query.get("environmentId")?.trim() || "default";
+    const pluginPath = segments.slice(1).join("/");
+    const shareUrl = `https://openbot.run/plugins/${pluginPath}`;
+    return `settings/bots/section/${encodeURIComponent(envId)}/extensions?openbot=${encodeURIComponent(shareUrl)}`;
+  }
+  if (head === "templates" && segments.length >= 2) {
+    const envId = query.get("environmentId")?.trim() || "default";
+    const templatePath = segments.slice(1).join("/");
+    const shareUrl = `https://openbot.run/templates/${templatePath}`;
+    return `settings/bots/section/${encodeURIComponent(envId)}/marketplace?openbot=${encodeURIComponent(shareUrl)}`;
+  }
+  return null;
+}
+
 /**
  * The Expo dev client launches the app via
  * <scheme>://expo-development-client/?url=<packager> — that URL addresses
@@ -9,7 +110,11 @@ import type { NavigationState, PartialState } from "@react-navigation/native";
  */
 export function shouldHandleAppLink(url: string, cloudConfigured: boolean): boolean {
   // Only the route: a thread link's ?prompt= may mention either lifecycle URL.
-  if (url.startsWith("openbot:")) return openBotMarketLink(url) != null;
+  if (url.startsWith("openbot:")) {
+    if (openBotMarketLink(url) != null) return true;
+    const stripped = url.replace(/^openbot:\/*/i, "");
+    return resolveOpenBotDeepLinkPath(stripped) !== null;
+  }
   const route = url.split(/[?#]/)[0] ?? "";
   return (
     !route.includes("://expo-development-client") &&
@@ -23,7 +128,9 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
 
 export function openBotSettingsPath(path: string): string {
   const preview = openBotMarketPath(path);
-  return preview ? "settings/bots?openbot=" + encodeURIComponent(preview.link) : path;
+  if (preview) return "settings/bots?openbot=" + encodeURIComponent(preview.link);
+  const resolved = resolveOpenBotDeepLinkPath(path);
+  return resolved ?? path;
 }
 
 /**
@@ -70,7 +177,10 @@ export function takeCachedAndroidNotificationPath(
 ): string | undefined {
   const url = linking.getLinkingURL();
   if (!url || (receivedURL !== undefined && receivedURL !== url)) return undefined;
-  const path = /^t3code(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+)$/.exec(url)?.[1];
+  const path =
+    /^t3code(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+|settings\/bots\/(?:channel|bot|section)\/[^/?#]+\/[^/?#]+)$/.exec(
+      url,
+    )?.[1];
   if (!path) return undefined;
   linking.clearInitialURL();
   try {

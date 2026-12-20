@@ -21,7 +21,7 @@ export type RootRoutes = {
     | {
         readonly screen: keyof TabRoutes;
         readonly params?: {
-          readonly screen: keyof TabStackRoutes | keyof SettingsRoutes;
+          readonly screen: keyof TabStackRoutes | keyof BotsStackRoutes | keyof SettingsRoutes;
           readonly params?: object;
           /** `false` keeps the tab's root screen under `screen` when the tab first mounts. */
           readonly initial?: boolean;
@@ -377,10 +377,18 @@ export type SettingsRoutes = {
   ConnectOnboarding: undefined;
   /** Overflow navigation tabs opened from the top of Settings when not pinned to the tab bar. */
   OverflowChats: undefined;
+  OverflowBots: undefined;
   OverflowPullRequests: undefined;
   OverflowIssues: undefined;
   OverflowUsage: undefined;
 };
+
+export type OpenBotRoutes = Pick<
+  SettingsRoutes,
+  "OpenBot" | "OpenBotSection" | "OpenBotChannel" | "OpenBotChannelSettings" | "OpenBotBot"
+>;
+
+export type BotsStackRoutes = OpenBotRoutes & DetailRoutes;
 
 export type UsageRoutes = {
   Usage: undefined;
@@ -401,6 +409,7 @@ export type TabStackRoutes = {
 
 export type TabRoutes = {
   Chats: undefined;
+  BotsTab: undefined;
   PullRequests: undefined;
   IssuesTab: undefined;
   UsageTab: undefined;

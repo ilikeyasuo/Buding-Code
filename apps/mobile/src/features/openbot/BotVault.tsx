@@ -5,10 +5,12 @@ import type {
   OpenBotVaultSecretRequest,
   OpenBotVaultTwoStepCode,
 } from "@t3tools/contracts";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import * as Haptics from "expo-haptics";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
-import { TextInput, View } from "react-native";
+import { Modal, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -17,6 +19,12 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import {
+  formatGroupedTotpCode,
+  generateTotpCode,
+  parseOtpAuthUri,
+  type ParsedOtpAuth,
+} from "./openbotTwoStep";
 
 const titleOf = (item: OpenBotVaultItemSummary): string => {
   switch (item.kind) {
@@ -174,6 +182,9 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
   const [twoStepDrafts, setTwoStepDrafts] = useState<
     Record<string, { key: string; remove: boolean }>
   >({});
+  const [scanTarget, setScanTarget] = useState<
+    null | { readonly kind: "new-login" } | { readonly kind: "item"; readonly itemId: string }
+  >(null);
 
   const [bwServerUrl, setBwServerUrl] = useState("");
   const [bwSessionKey, setBwSessionKey] = useState("");
@@ -704,14 +715,23 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
             secureTextEntry
             placeholder={m(msg("Password"))}
           />
-          <TextInput
-            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-            value={loginTwoStep}
-            onChangeText={setLoginTwoStep}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder={m(msg("2FA TOTP secret key (optional)"))}
-          />
+          <View className="flex-row items-center gap-2">
+            <TextInput
+              className="min-w-0 flex-1 rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+              value={loginTwoStep}
+              onChangeText={setLoginTwoStep}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder={m(msg("2FA TOTP secret key (optional)"))}
+            />
+            <Button
+              size="compact"
+              tone="secondary"
+              disabled={busy}
+              label={m(msg("Scan QR"))}
+              onPress={() => setScanTarget({ kind: "new-login" })}
+            />
+          </View>
           <Button
             size="compact"
             disabled={busy || !loginWebsite.trim() || !loginPassword.trim()}
@@ -807,23 +827,32 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
                     <Text className="text-xs font-semibold text-foreground">
                       {m(msg("Two-step verification (2FA)"))}
                     </Text>
-                    <TextInput
-                      className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
-                      value={twoStepDraft.key}
-                      onChangeText={(key) =>
-                        setTwoStepDrafts((prev) => ({
-                          ...prev,
-                          [item.id]: { key, remove: false },
-                        }))
-                      }
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      placeholder={
-                        item.hasTwoStep
-                          ? m(msg("Replace 2FA TOTP key (optional)"))
-                          : m(msg("Add 2FA TOTP key"))
-                      }
-                    />
+                    <View className="flex-row items-center gap-1.5">
+                      <TextInput
+                        className="min-w-0 flex-1 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
+                        value={twoStepDraft.key}
+                        onChangeText={(key) =>
+                          setTwoStepDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: { key, remove: false },
+                          }))
+                        }
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        placeholder={
+                          item.hasTwoStep
+                            ? m(msg("Replace 2FA TOTP key (optional)"))
+                            : m(msg("Add 2FA TOTP key"))
+                        }
+                      />
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        disabled={busy}
+                        label={m(msg("Scan QR"))}
+                        onPress={() => setScanTarget({ kind: "item", itemId: item.id })}
+                      />
+                    </View>
                     <View className="flex-row flex-wrap gap-1.5">
                       {item.hasTwoStep ? (
                         <Button
@@ -1261,6 +1290,176 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
           </View>
         ) : null}
       </View>
+
+      {scanTarget ? (
+        <TwoStepQrScannerModal
+          onClose={() => setScanTarget(null)}
+          onAccept={(parsed) => {
+            if (scanTarget.kind === "new-login") {
+              setLoginTwoStep(parsed.raw);
+              if (!loginWebsite.trim() && parsed.issuer) setLoginWebsite(parsed.issuer);
+              if (!loginUsername.trim() && parsed.account) setLoginUsername(parsed.account);
+            } else {
+              setTwoStepDrafts((prev) => ({
+                ...prev,
+                [scanTarget.itemId]: { key: parsed.raw, remove: false },
+              }));
+            }
+            setScanTarget(null);
+          }}
+        />
+      ) : null}
     </View>
+  );
+}
+
+function TwoStepQrScannerModal({
+  onClose,
+  onAccept,
+}: {
+  readonly onClose: () => void;
+  readonly onAccept: (parsed: ParsedOtpAuth) => void;
+}) {
+  const m = useMessages();
+  const [permission, requestPermission] = useCameraPermissions();
+  const [scanned, setScanned] = useState<ParsedOtpAuth | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [verifyInput, setVerifyInput] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tick live TOTP verification countdown every second while checking a scanned key.
+  useEffect(() => {
+    if (!scanned) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [scanned]);
+
+  const live = scanned ? generateTotpCode(scanned, nowMs) : null;
+  const cleanedVerify = verifyInput.replace(/\s+/g, "");
+  const verified = live !== null && cleanedVerify.length > 0 && cleanedVerify === live.code;
+  const verifyMismatch =
+    live !== null && cleanedVerify.length >= live.code.length && cleanedVerify !== live.code;
+
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View className="flex-1 justify-end bg-black/75">
+        <View className="gap-3 rounded-t-3xl border-t border-border bg-surface px-4 pb-8 pt-4">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="font-t3-semibold text-base text-foreground">
+              {scanned ? m(msg("Verify 2FA code")) : m(msg("Scan 2FA QR code"))}
+            </Text>
+            <Button size="compact" tone="secondary" label={m(msg("Cancel"))} onPress={onClose} />
+          </View>
+
+          {scanned && live ? (
+            <View className="gap-3">
+              {scanned.issuer || scanned.account ? (
+                <Text className="text-xs text-foreground-muted">
+                  {[scanned.issuer, scanned.account].filter(Boolean).join(" · ")}
+                </Text>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={m(msg("Copy verification code"))}
+                onPress={() => void copyTextWithHaptic(live.code)}
+                className="items-center gap-1 rounded-2xl border border-border bg-screen px-4 py-5"
+              >
+                <Text className="font-mono text-3xl font-t3-semibold tracking-widest text-foreground">
+                  {formatGroupedTotpCode(live.code)}
+                </Text>
+                <Text className="text-xs tabular-nums text-foreground-muted">
+                  {m(
+                    msg`Refreshes in ${{ seconds: live.remainingSeconds }}s · ${{ digits: scanned.digits }} digits · Tap to copy`,
+                  )}
+                </Text>
+              </Pressable>
+              <Text className="text-xs text-foreground-muted">
+                {m(
+                  msg(
+                    "Check that this code matches the site or enter the 6-digit code below to verify before saving.",
+                  ),
+                )}
+              </Text>
+              <TextInput
+                value={verifyInput}
+                onChangeText={setVerifyInput}
+                keyboardType="number-pad"
+                maxLength={scanned.digits + 2}
+                placeholder={m(msg("Optional: type code to verify"))}
+                className="rounded-xl border border-border bg-screen px-3 py-2.5 font-mono text-sm text-foreground"
+              />
+              {verified ? (
+                <Text className="text-xs font-t3-medium text-accent">{m(msg("Code matches"))}</Text>
+              ) : verifyMismatch ? (
+                <Text className="text-xs text-destructive">
+                  {m(msg("Code does not match the current 2FA code."))}
+                </Text>
+              ) : null}
+              <View className="flex-row justify-end gap-2">
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={m(msg("Scan again"))}
+                  onPress={() => {
+                    setScanned(null);
+                    setVerifyInput("");
+                    setScanError(null);
+                  }}
+                />
+                <Button
+                  size="compact"
+                  tone="primary"
+                  disabled={verifyMismatch}
+                  label={m(msg("Use 2FA key"))}
+                  onPress={() => onAccept(scanned)}
+                />
+              </View>
+            </View>
+          ) : !permission?.granted ? (
+            <View className="items-center gap-3 py-6">
+              <Text className="text-center text-sm text-foreground-muted">
+                {m(msg("Allow camera access to scan a two-step verification QR code."))}
+              </Text>
+              <Button
+                size="compact"
+                tone="primary"
+                label={m(msg("Enable camera"))}
+                onPress={() => void requestPermission()}
+              />
+            </View>
+          ) : (
+            <View className="gap-2.5">
+              <View className="h-72 overflow-hidden rounded-2xl bg-black">
+                <CameraView
+                  active
+                  barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+                  onBarcodeScanned={({ data }) => {
+                    const parsed = parseOtpAuthUri(data);
+                    if (!parsed) {
+                      setScanError(
+                        m(msg("That QR code does not contain a valid otpauth:// 2FA key.")),
+                      );
+                      return;
+                    }
+                    setScanError(null);
+                    setVerifyInput("");
+                    setNowMs(Date.now());
+                    setScanned(parsed);
+                    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                  }}
+                  style={StyleSheet.absoluteFill}
+                />
+              </View>
+              <Text className="text-center text-xs text-foreground-muted">
+                {m(msg("Point the camera at the authenticator QR code (otpauth://totp/…)."))}
+              </Text>
+              {scanError ? (
+                <Text className="text-center text-xs text-destructive">{scanError}</Text>
+              ) : null}
+            </View>
+          )}
+        </View>
+      </View>
+    </Modal>
   );
 }

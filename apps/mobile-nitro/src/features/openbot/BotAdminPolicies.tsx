@@ -1,7 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
+  AuthSettingsWriteScope,
   OPENBOT_ADMIN_POLICY_LIMITS,
+  OPENBOT_MEMORY_REVIEW_INTERVALS,
+  OPENBOT_SKILL_LEARNING_MODES,
   type EnvironmentId,
   type OpenBotAdminPoliciesAction,
   type OpenBotAgentPolicyOverrides,
@@ -16,9 +19,10 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
@@ -132,6 +136,19 @@ function AdminPoliciesContent({
     )?.profiles ?? [];
   const canManage = useAtomValue(
     serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
+  );
+  const canConfigureSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const learning = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotSkillLearning,
+  );
+  const memoryReviewInterval = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotMemoryReviewInterval,
+  );
+  const commitCoAuthor = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotCommitCoAuthor,
   );
 
   const [busy, setBusy] = useState(false);
@@ -420,6 +437,98 @@ function AdminPoliciesContent({
           </View>
         ) : null}
       </View>
+
+      {canConfigureSettings &&
+      (learning != null || memoryReviewInterval != null || commitCoAuthor != null) ? (
+        <View
+          layout={{ gap: 10, padding: 10 }}
+          style={{ background: theme.subtle, cornerRadius: 10 }}
+        >
+          <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+            {m(msg("Memory & learning defaults"))}
+          </Text>
+          {learning != null ? (
+            <View layout={{ gap: 6 }}>
+              <Text fontSize={13} color={theme.foreground} numberOfLines={0}>
+                {m(msg("Skill learning"))}
+              </Text>
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {m(
+                  msg("During memory reviews, bots can learn reusable skills from private chats."),
+                )}
+              </Text>
+              <SegmentedControl
+                selected={learning}
+                onSelect={(value) =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
+                    environmentId,
+                    input: { patch: { openbotSkillLearning: value } },
+                  })
+                }
+                options={OPENBOT_SKILL_LEARNING_MODES.map((value) => ({
+                  value,
+                  label:
+                    value == "automatic"
+                      ? m(msg("Automatic"))
+                      : value == "ask"
+                        ? m(msg("Ask first"))
+                        : m(msg("Off")),
+                }))}
+              />
+            </View>
+          ) : null}
+          {memoryReviewInterval != null ? (
+            <View layout={{ gap: 6 }}>
+              <Text fontSize={13} color={theme.foreground}>
+                {m(msg("Memory review interval (turns)"))}
+              </Text>
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {m(
+                  msg(
+                    "Applies to all bots on this server. After three turns, an idle chat is also reviewed after 15 minutes.",
+                  ),
+                )}
+              </Text>
+              <SegmentedControl
+                selected={memoryReviewInterval}
+                onSelect={(value) =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
+                    environmentId,
+                    input: { patch: { openbotMemoryReviewInterval: value } },
+                  })
+                }
+                options={OPENBOT_MEMORY_REVIEW_INTERVALS.map((value) => ({
+                  value,
+                  label: value == 0 ? m(msg("Off")) : String(value),
+                }))}
+              />
+            </View>
+          ) : null}
+          {commitCoAuthor != null ? (
+            <View layout={{ gap: 6 }}>
+              <Text fontSize={13} color={theme.foreground}>
+                {m(msg("Git commit co-author"))}
+              </Text>
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {m(msg("Add a Co-Authored-By trailer when bots commit changes on this server."))}
+              </Text>
+              <SegmentedControl
+                selected={commitCoAuthor ? "on" : "off"}
+                onSelect={(value) =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
+                    environmentId,
+                    input: { patch: { openbotCommitCoAuthor: value === "on" } },
+                  })
+                }
+                options={[
+                  { value: "on", label: m(msg("On")) },
+                  { value: "off", label: m(msg("Off")) },
+                ]}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
 
       <View layout={{ gap: 8, padding: 10 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
         <Text color={theme.foreground} fontSize={13} fontWeight="semibold">

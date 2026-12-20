@@ -587,6 +587,74 @@ export function openAppLink(link: AppLink): void {
       );
       return;
     }
+    case "openbot-channel": {
+      const targetTab: keyof TabRoutes = hasTab("BotsTab") ? "BotsTab" : "SettingsTab";
+      const params = {
+        environmentId: EnvironmentId.make(link.environmentId),
+        channelId: link.channelId,
+      };
+      showDetailInTab(
+        targetTab,
+        { name: "OpenBotChannel", params },
+        [],
+        (route) =>
+          route.name === "OpenBotChannel" &&
+          routeParams(route).environmentId === link.environmentId &&
+          routeParams(route).channelId === link.channelId,
+      );
+      return;
+    }
+    case "openbot-bot": {
+      const targetTab: keyof TabRoutes = hasTab("BotsTab") ? "BotsTab" : "SettingsTab";
+      const params = {
+        environmentId: EnvironmentId.make(link.environmentId),
+        botId: link.botId,
+      };
+      showDetailInTab(
+        targetTab,
+        { name: "OpenBotBot", params },
+        [],
+        (route) =>
+          route.name === "OpenBotBot" &&
+          routeParams(route).environmentId === link.environmentId &&
+          routeParams(route).botId === link.botId,
+      );
+      return;
+    }
+    case "openbot-section": {
+      const targetTab: keyof TabRoutes = hasTab("BotsTab") ? "BotsTab" : "SettingsTab";
+      const resolvedEnv = resolveScheduledTaskEnvironmentId(link.environmentId);
+      if (resolvedEnv === null) {
+        if (hasTab("BotsTab")) {
+          container.navigate("Tabs", { screen: "BotsTab" });
+        } else {
+          showDetailInTab(
+            "SettingsTab",
+            { name: "OpenBot" },
+            [],
+            (route) => route.name === "OpenBot",
+          );
+        }
+        return;
+      }
+      const params = {
+        environmentId: resolvedEnv,
+        section: link.section,
+        ...(link.focusTaskId ? { focusTaskId: link.focusTaskId } : undefined),
+        ...(link.openbot ? { openbot: link.openbot } : undefined),
+      };
+      showDetailInTab(
+        targetTab,
+        { name: "OpenBotSection", params },
+        [],
+        (route) =>
+          route.name === "OpenBotSection" &&
+          routeParams(route).environmentId === resolvedEnv &&
+          routeParams(route).section === link.section &&
+          routeParams(route).focusTaskId === link.focusTaskId,
+      );
+      return;
+    }
     case "settings": {
       if (link.screen.name === "ScheduledTaskNew") {
         const environmentId = resolveScheduledTaskEnvironmentId(link.screen.environmentId);
@@ -614,6 +682,10 @@ export function openAppLink(link: AppLink): void {
       const { name, ...params } = link.screen;
       if (name === "Settings") {
         container.navigate("Tabs", { screen: "SettingsTab" });
+        return;
+      }
+      if (name === "OpenBot" && hasTab("BotsTab") && !("openbot" in params && params.openbot)) {
+        container.navigate("Tabs", { screen: "BotsTab" });
         return;
       }
       const stack = stackOf("SettingsTab");
@@ -695,7 +767,11 @@ export function recordRootNavigationState(): void {
   const onScreen =
     route?.name === "Thread" && threadRef !== null
       ? `/threads/${encodeURIComponent(threadRef.environmentId)}/${encodeURIComponent(threadRef.threadId)}`
-      : undefined;
+      : route?.name === "OpenBotChannel" &&
+          typeof params.environmentId === "string" &&
+          typeof params.channelId === "string"
+        ? `/settings/bots/channel/${encodeURIComponent(params.environmentId)}/${encodeURIComponent(params.channelId)}`
+        : undefined;
   t3Platform().setForegroundSuppressedDeepLink(onScreen);
 
   resolvePendingNewTaskPromptLink(promptLinkNav);

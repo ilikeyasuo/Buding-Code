@@ -18,11 +18,32 @@ describe("shouldHandleAppLink", () => {
   it("keeps unrelated OpenBot callbacks out of navigation and routes previews into Settings", () => {
     expect(shouldHandleAppLink("openbot://mcp-auth?code=test", true)).toBe(false);
     expect(shouldHandleAppLink("openbot://marketplace/skills/translate", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://channels/env-1/ch-9", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://bots/env-1/bot-4", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://sections/tasks", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://join/invite-123", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://connect/pair-123", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://plugins/acme/weather", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://templates/research-bot", false)).toBe(true);
     const target =
       "settings/bots?openbot=" +
       encodeURIComponent("https://openbot.run/marketplace/skills/translate");
     expect(openBotSettingsPath("marketplace/skills/translate")).toEqual(target);
     expect(openBotSettingsPath("/app?marketplaceSkill=translate")).toEqual(target);
+    expect(openBotSettingsPath("channels/env-1/ch-9")).toEqual("settings/bots/channel/env-1/ch-9");
+    expect(openBotSettingsPath("bots/env-1/bot-4")).toEqual("settings/bots/bot/env-1/bot-4");
+    expect(openBotSettingsPath("sections/tasks?focusTaskId=t-1")).toEqual(
+      "settings/bots/section/default/tasks?focusTaskId=t-1",
+    );
+    expect(openBotSettingsPath("sections/env-1/vault")).toEqual(
+      "settings/bots/section/env-1/vault",
+    );
+    expect(openBotSettingsPath("plugins/acme/weather")).toEqual(
+      `settings/bots/section/default/extensions?openbot=${encodeURIComponent("https://openbot.run/plugins/acme/weather")}`,
+    );
+    expect(openBotSettingsPath("templates/research-bot")).toEqual(
+      `settings/bots/section/default/marketplace?openbot=${encodeURIComponent("https://openbot.run/templates/research-bot")}`,
+    );
     expect(openBotSettingsPath("threads/env/task")).toEqual("threads/env/task");
   });
   it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {

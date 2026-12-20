@@ -1,0 +1,78 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  openBotDirectThreads,
+  openBotReadState,
+} from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentId, OpenBotUnreadMarker } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+
+import { environmentPresentations } from "../../state/environments.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
+
+const emptyMarkers: readonly OpenBotUnreadMarker[] = [];
+
+export function formatOpenBotUnreadBadge(
+  unreadCount: number,
+  hasManualUnread: boolean,
+): string | undefined {
+  if (unreadCount > 99) return "99+";
+  if (unreadCount > 0) return String(unreadCount);
+  return hasManualUnread ? "" : undefined;
+}
+
+export const openBotUnreadBadgeAtom = Atom.make((get): string | undefined => {
+  const connectedIds: EnvironmentId[] = [];
+  for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+    if (
+      presentation.connection.phase === "connected" &&
+      presentation.serverConfig?.environment.capabilities.openbotBots === true
+    ) {
+      connectedIds.push(environmentId);
+    }
+  }
+  if (connectedIds.length === 0) return undefined;
+
+  const directThreads = openBotDirectThreads(get(environmentThreadShells.quietThreadShellsAtom));
+  let unreadCount = 0;
+  let hasManualUnread = false;
+
+  for (const environmentId of connectedIds) {
+    const channelList = AsyncResult.getOrElse(
+      get(serverEnvironment.openbotChannelsLive({ environmentId, input: {} })),
+      () => null,
+    );
+    for (const channel of channelList?.channels ?? []) {
+      if (channel.archived) continue;
+      if (channel.unreadCount > 0) {
+        unreadCount += channel.unreadCount;
+      } else if (channel.manualUnreadToken !== undefined) {
+        hasManualUnread = true;
+      }
+    }
+
+    const botList = AsyncResult.getOrElse(
+      get(serverEnvironment.openbotBotsLive({ environmentId, input: {} })),
+      () => null,
+    );
+    const markers = AsyncResult.getOrElse(
+      get(serverEnvironment.openbotUnread({ environmentId, input: {} })),
+      () => emptyMarkers,
+    );
+    for (const bot of botList?.bots ?? []) {
+      if (bot.hiddenAt != null || bot.notificationLevel === "nothing") continue;
+      const readState = openBotReadState(directThreads(environmentId, bot), bot.id, markers);
+      if (readState.unseen.length > 0) {
+        unreadCount += readState.unseen.length;
+      } else if (readState.marked.length > 0) {
+        hasManualUnread = true;
+      }
+    }
+  }
+
+  return formatOpenBotUnreadBadge(unreadCount, hasManualUnread);
+}).pipe(Atom.keepAlive, Atom.withLabel("nitro-openbot-unread-badge"));
+
+export function useOpenBotUnreadBadge(): string | undefined {
+  return useAtomValue(openBotUnreadBadgeAtom);
+}

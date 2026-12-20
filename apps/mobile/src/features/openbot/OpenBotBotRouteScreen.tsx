@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
 import {
   StackActions,
   useNavigation,
@@ -56,6 +57,7 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
+import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -414,6 +416,10 @@ function BotEditorForm({
     }
   })();
 
+  const directThreads = openBotDirectThreads(
+    useAtomValue(environmentThreadShells.quietThreadShellsAtom),
+  );
+  const activeBotThread = bot ? (directThreads(environmentId, bot)[0] ?? null) : null;
   const showSkillsRow = Boolean(bot?.workspacePath && canReadFilesystem && canEditSkills);
   const showAutomationSection = Boolean(bot && (canManageRoutines || canManageRoutineFeed));
 
@@ -595,6 +601,22 @@ function BotEditorForm({
 
             {bot ? (
               <SettingsSection title={gt`Knowledge`}>
+                <ListRow
+                  icon="safari"
+                  label={gt`Live Browser`}
+                  detail={activeBotThread ? gt`Open` : gt`No active session`}
+                  disabled={!activeBotThread}
+                  onPress={() => {
+                    if (!activeBotThread) return;
+                    navigation.dispatch(
+                      StackActions.push("ThreadBrowserPreview", {
+                        environmentId,
+                        threadId: activeBotThread.id,
+                      }),
+                    );
+                  }}
+                />
+                <View className="ml-4 h-px bg-border-subtle" />
                 <ListRow
                   icon="brain"
                   label={gt`Memories`}

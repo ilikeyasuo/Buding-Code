@@ -65,45 +65,43 @@ export interface OpenBotHubSectionGroup {
   readonly items: readonly OpenBotHubSectionItem[];
 }
 
+export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
+  { id: "search", icon: "magnifyingglass", label: msg("Search conversations") },
+  { id: "tasks", icon: "checkmark.circle", label: msg("Agent tasks") },
+  { id: "dashboard", icon: "chart.bar.xaxis", label: msg("Dashboard") },
+  {
+    id: "workflows",
+    icon: "point.3.connected.trianglepath.dotted",
+    label: msg("Workflows"),
+  },
+  { id: "schedule", icon: "calendar.badge.clock", label: msg("Schedule & routines") },
+  { id: "library", icon: "folder", label: msg("Library") },
+  { id: "crm", icon: "person.2", label: msg("CRM") },
+  { id: "marketplace", icon: "square.grid.2x2", label: msg("Marketplace") },
+  { id: "remoteDesktop", icon: "desktopcomputer", label: msg("Remote desktop") },
+  { id: "email", icon: "envelope.badge", label: msg("Email") },
+];
+
+export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
+  { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
+  { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
+  { id: "vault", icon: "exclamationmark.shield", label: msg("Vault") },
+  { id: "browserProfiles", icon: "safari", label: msg("Browser profiles") },
+  { id: "computerUse", icon: "laptopcomputer", label: msg("Computer use") },
+  { id: "extensions", icon: "cube", label: msg("Extensions & MCP") },
+  { id: "transfer", icon: "arrow.left.arrow.right", label: msg("Import & transfer") },
+];
+
 export const OPENBOT_HUB_SECTION_GROUPS: readonly OpenBotHubSectionGroup[] = [
   {
     id: "workspace",
     title: msg("Workspace"),
-    items: [
-      { id: "search", icon: "magnifyingglass", label: msg("Search conversations") },
-      { id: "tasks", icon: "checkmark.circle", label: msg("Agent tasks") },
-      { id: "dashboard", icon: "chart.bar.xaxis", label: msg("Dashboard") },
-      {
-        id: "workflows",
-        icon: "point.3.connected.trianglepath.dotted",
-        label: msg("Workflows"),
-      },
-      { id: "schedule", icon: "calendar.badge.clock", label: msg("Schedule & routines") },
-      { id: "library", icon: "folder", label: msg("Library") },
-      { id: "crm", icon: "person.2", label: msg("CRM") },
-    ],
+    items: OPENBOT_WORKSPACE_ITEMS,
   },
   {
-    id: "capabilities",
-    title: msg("Capabilities & devices"),
-    items: [
-      { id: "remoteDesktop", icon: "desktopcomputer", label: msg("Remote desktop") },
-      { id: "computerUse", icon: "laptopcomputer", label: msg("Computer use") },
-      { id: "browserProfiles", icon: "safari", label: msg("Browser profiles") },
-      { id: "vault", icon: "exclamationmark.shield", label: msg("Vault") },
-      { id: "email", icon: "envelope.badge", label: msg("Email") },
-    ],
-  },
-  {
-    id: "admin",
-    title: msg("Extensions & admin"),
-    items: [
-      { id: "extensions", icon: "cube", label: msg("Extensions & MCP") },
-      { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
-      { id: "marketplace", icon: "square.grid.2x2", label: msg("Marketplace") },
-      { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
-      { id: "transfer", icon: "arrow.left.arrow.right", label: msg("Import & transfer") },
-    ],
+    id: "server",
+    title: msg("Server settings"),
+    items: OPENBOT_SERVER_SETTINGS_ITEMS,
   },
 ];
 

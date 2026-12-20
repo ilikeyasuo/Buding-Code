@@ -27,6 +27,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
+import { OpenBotQrCode } from "./OpenBotQrCode";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 type IntegrationsView =
@@ -1355,14 +1356,50 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               </View>
             )}
             {conn.whatsappPairingCode ? (
-              <Text selectable className="font-mono text-base text-foreground">
-                {`${m(msg("Pairing code"))}: ${conn.whatsappPairingCode}`}
-              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={m(msg("Copy pairing code"))}
+                onPress={() => {
+                  if (!conn.whatsappPairingCode) return;
+                  void copyTextWithHaptic(conn.whatsappPairingCode);
+                  Dialog.alert(m(msg("Pairing code copied")), conn.whatsappPairingCode);
+                }}
+                className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle/40 px-3 py-2.5"
+              >
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text className="text-xs text-foreground-muted">{m(msg("Pairing code"))}</Text>
+                  <Text selectable className="font-mono text-base font-t3-semibold text-foreground">
+                    {conn.whatsappPairingCode}
+                  </Text>
+                </View>
+                <Text className="text-xs font-t3-medium text-accent">{m(msg("Copy"))}</Text>
+              </Pressable>
             ) : null}
             {conn.whatsappQr ? (
-              <Text selectable className="font-mono text-xs text-foreground-muted">
-                {`${m(msg("QR data"))}: ${conn.whatsappQr}`}
-              </Text>
+              <View className="items-center gap-2.5 rounded-xl border border-border-subtle bg-subtle/30 p-3">
+                <OpenBotQrCode
+                  value={conn.whatsappQr}
+                  size={200}
+                  accessibilityLabel={m(msg("WhatsApp pairing QR code"))}
+                />
+                <Text className="text-center text-xs text-foreground-muted">
+                  {m(
+                    msg(
+                      "Open WhatsApp on your phone → Linked Devices → Link a Device, then scan this QR code.",
+                    ),
+                  )}
+                </Text>
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={m(msg("Copy QR payload"))}
+                  onPress={() => {
+                    if (!conn.whatsappQr) return;
+                    void copyTextWithHaptic(conn.whatsappQr);
+                    Dialog.alert(m(msg("QR payload copied")));
+                  }}
+                />
+              </View>
             ) : null}
           </View>
           {canMessaging ? (

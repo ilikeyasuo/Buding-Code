@@ -15,9 +15,16 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { cameraPermission, QrScanner, requestCameraPermission } from "../../ui/QrScanner.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, confirmAlert, copyText } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+import {
+  formatGroupedTotpCode,
+  generateTotpCode,
+  parseOtpAuthUri,
+  type ParsedOtpAuth,
+} from "./openbotTwoStep.ts";
 
 const titleOf = (item: OpenBotVaultItemSummary): string => {
   switch (item.kind) {
@@ -176,6 +183,9 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
   const [twoStepDrafts, setTwoStepDrafts] = useState<
     Record<string, { key: string; remove: boolean }>
   >({});
+  const [scanTarget, setScanTarget] = useState<
+    null | { readonly kind: "new-login" } | { readonly kind: "item"; readonly itemId: string }
+  >(null);
 
   const [bwServerUrl, setBwServerUrl] = useState("");
   const [bwSessionKey, setBwSessionKey] = useState("");
@@ -730,6 +740,18 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
 
       {addKind === "login" ? (
         <View key={`login-${formKey}`} layout={{ gap: 8 }}>
+          {scanTarget?.kind === "new-login" ? (
+            <TwoStepQrScannerPanel
+              onClose={() => setScanTarget(null)}
+              onAccept={(parsed) => {
+                setLoginTwoStep(parsed.raw);
+                if (!loginWebsite.trim() && parsed.issuer) setLoginWebsite(parsed.issuer);
+                if (!loginUsername.trim() && parsed.account) setLoginUsername(parsed.account);
+                setFormKey((k) => k + 1);
+                setScanTarget(null);
+              }}
+            />
+          ) : null}
           <TextInput
             defaultValue={loginWebsite}
             onTextChanged={(event) => setLoginWebsite(event.text)}
@@ -748,12 +770,23 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
             placeholder={m(msg("Password"))}
             layout={{ minHeight: 34 }}
           />
-          <TextInput
-            defaultValue={loginTwoStep}
-            onTextChanged={(event) => setLoginTwoStep(event.text)}
-            placeholder={m(msg("2FA TOTP secret key (optional)"))}
-            layout={{ minHeight: 34 }}
-          />
+          <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View layout={{ flex: 1 }}>
+              <TextInput
+                defaultValue={loginTwoStep}
+                onTextChanged={(event) => setLoginTwoStep(event.text)}
+                placeholder={m(msg("2FA TOTP secret key (optional)"))}
+                layout={{ minHeight: 34 }}
+              />
+            </View>
+            <Button
+              compact
+              tone="secondary"
+              disabled={busy}
+              label={m(msg("Scan QR"))}
+              onPress={() => setScanTarget({ kind: "new-login" })}
+            />
+          </View>
           <Button
             compact
             tone="primary"
@@ -853,21 +886,45 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
                     <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
                       {m(msg("Two-step verification (2FA)"))}
                     </Text>
-                    <TextInput
-                      defaultValue={twoStepDraft.key}
-                      onTextChanged={(event) =>
-                        setTwoStepDrafts((prev) => ({
-                          ...prev,
-                          [item.id]: { key: event.text, remove: false },
-                        }))
-                      }
-                      placeholder={
-                        item.hasTwoStep
-                          ? m(msg("Replace 2FA TOTP key (optional)"))
-                          : m(msg("Add 2FA TOTP key"))
-                      }
-                      layout={{ minHeight: 34 }}
-                    />
+                    {scanTarget?.kind === "item" && scanTarget.itemId === item.id ? (
+                      <TwoStepQrScannerPanel
+                        onClose={() => setScanTarget(null)}
+                        onAccept={(parsed) => {
+                          setTwoStepDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: { key: parsed.raw, remove: false },
+                          }));
+                          setFormKey((k) => k + 1);
+                          setScanTarget(null);
+                        }}
+                      />
+                    ) : null}
+                    <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <View layout={{ flex: 1 }}>
+                        <TextInput
+                          defaultValue={twoStepDraft.key}
+                          onTextChanged={(event) =>
+                            setTwoStepDrafts((prev) => ({
+                              ...prev,
+                              [item.id]: { key: event.text, remove: false },
+                            }))
+                          }
+                          placeholder={
+                            item.hasTwoStep
+                              ? m(msg("Replace 2FA TOTP key (optional)"))
+                              : m(msg("Add 2FA TOTP key"))
+                          }
+                          layout={{ minHeight: 34 }}
+                        />
+                      </View>
+                      <Button
+                        compact
+                        tone="secondary"
+                        disabled={busy}
+                        label={m(msg("Scan QR"))}
+                        onPress={() => setScanTarget({ kind: "item", itemId: item.id })}
+                      />
+                    </View>
                     <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                       {item.hasTwoStep ? (
                         <Button
@@ -1339,6 +1396,170 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
           </View>
         ) : null}
       </View>
+    </View>
+  );
+}
+
+function TwoStepQrScannerPanel({
+  onClose,
+  onAccept,
+}: {
+  readonly onClose: () => void;
+  readonly onAccept: (parsed: ParsedOtpAuth) => void;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [granted, setGranted] = useState(() => cameraPermission() === "granted");
+  const [scanned, setScanned] = useState<ParsedOtpAuth | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [verifyInput, setVerifyInput] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!scanned) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [scanned]);
+
+  const live = scanned ? generateTotpCode(scanned, nowMs) : null;
+  const cleanedVerify = verifyInput.replace(/\s+/g, "");
+  const verified = live !== null && cleanedVerify.length > 0 && cleanedVerify === live.code;
+  const verifyMismatch =
+    live !== null && cleanedVerify.length >= live.code.length && cleanedVerify !== live.code;
+
+  const enableCamera = async () => {
+    const ok = await requestCameraPermission();
+    setGranted(ok);
+  };
+
+  return (
+    <View layout={{ gap: 10, padding: 12 }} style={{ background: theme.subtle, cornerRadius: 12 }}>
+      <View
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Text color={theme.foreground} fontSize={14} fontWeight="semibold">
+          {scanned ? m(msg("Verify 2FA code")) : m(msg("Scan 2FA QR code"))}
+        </Text>
+        <Button compact tone="secondary" label={m(msg("Cancel"))} onPress={onClose} />
+      </View>
+
+      {scanned && live ? (
+        <View layout={{ gap: 8 }}>
+          {scanned.issuer || scanned.account ? (
+            <Text color={theme.secondary} fontSize={12}>
+              {[scanned.issuer, scanned.account].filter(Boolean).join(" · ")}
+            </Text>
+          ) : null}
+          <View
+            layout={{ alignItems: "center", gap: 4, padding: 14 }}
+            style={{ background: theme.screen, cornerRadius: 12 }}
+          >
+            <Text color={theme.foreground} fontSize={28} fontWeight="semibold">
+              {formatGroupedTotpCode(live.code)}
+            </Text>
+            <Text color={theme.secondary} fontSize={12}>
+              {m(
+                msg`Refreshes in ${{ seconds: live.remainingSeconds }}s · ${{ digits: scanned.digits }} digits`,
+              )}
+            </Text>
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg("Copy"))}
+              onPress={() => void copyText(live.code)}
+            />
+          </View>
+          <Text color={theme.secondary} fontSize={12} numberOfLines={0}>
+            {m(
+              msg(
+                "Check that this code matches the site or enter the 6-digit code below to verify before saving.",
+              ),
+            )}
+          </Text>
+          <TextInput
+            defaultValue={verifyInput}
+            onTextChanged={(event) => setVerifyInput(event.text)}
+            placeholder={m(msg("Optional: type code to verify"))}
+            layout={{ minHeight: 34 }}
+          />
+          {verified ? (
+            <Text color={theme.primary} fontSize={12} fontWeight="semibold">
+              {m(msg("Code matches"))}
+            </Text>
+          ) : verifyMismatch ? (
+            <Text color={theme.danger} fontSize={12}>
+              {m(msg("Code does not match the current 2FA code."))}
+            </Text>
+          ) : null}
+          <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg("Scan again"))}
+              onPress={() => {
+                setScanned(null);
+                setVerifyInput("");
+                setScanError(null);
+              }}
+            />
+            <Button
+              compact
+              tone="primary"
+              disabled={verifyMismatch}
+              label={m(msg("Use 2FA key"))}
+              onPress={() => onAccept(scanned)}
+            />
+          </View>
+        </View>
+      ) : !granted ? (
+        <View layout={{ alignItems: "center", gap: 8, paddingTop: 12, paddingBottom: 12 }}>
+          <Text color={theme.secondary} fontSize={13} textAlign="center" numberOfLines={0}>
+            {m(msg("Allow camera access to scan a two-step verification QR code."))}
+          </Text>
+          <Button
+            compact
+            tone="primary"
+            label={m(msg("Enable camera"))}
+            onPress={() => void enableCamera()}
+          />
+        </View>
+      ) : (
+        <View layout={{ gap: 8 }}>
+          <View
+            layout={{ height: 260, overflow: "hidden" }}
+            style={{ background: "#000000", cornerRadius: 12 }}
+          >
+            <QrScanner
+              active
+              onScan={(data) => {
+                const parsed = parseOtpAuthUri(data);
+                if (!parsed) {
+                  setScanError(m(msg("That QR code does not contain a valid otpauth:// 2FA key.")));
+                  return;
+                }
+                setScanError(null);
+                setVerifyInput("");
+                setNowMs(Date.now());
+                setScanned(parsed);
+              }}
+              layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+            />
+          </View>
+          <Text color={theme.secondary} fontSize={12} textAlign="center" numberOfLines={0}>
+            {m(msg("Point the camera at the authenticator QR code (otpauth://totp/…)."))}
+          </Text>
+          {scanError ? (
+            <Text color={theme.danger} fontSize={12} textAlign="center" numberOfLines={0}>
+              {scanError}
+            </Text>
+          ) : null}
+        </View>
+      )}
     </View>
   );
 }

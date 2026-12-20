@@ -5,24 +5,27 @@ import type {
   RemoteDesktopAction,
   RemoteDesktopActiveSession,
   RemoteDesktopAuthMode,
+  RemoteDesktopControlEvent,
   RemoteDesktopFrame,
   RemoteDesktopTempCodeRotation,
   RemoteDeviceSummary,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { Image, Text, TextInput, View } from "nitro-ui-renderer";
-import { ImageLoader } from "nitro-ui-renderer/hybrids";
-import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import { Text, TextInput, View } from "nitro-ui-renderer";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
-import { decodeDataImageUri } from "../../ui/dataImageUri.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
+import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { confirmAlert } from "../../ui/uikit.ts";
+import { type PostToPage, WebView } from "../../ui/WebView.tsx";
+import { Switch } from "../settings/controls.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 const AUTH_MODES: readonly RemoteDesktopAuthMode[] = [
@@ -37,6 +40,86 @@ const ROTATION_POLICIES: readonly RemoteDesktopTempCodeRotation[] = [
   "daily",
   "manual",
 ];
+
+type TouchMode = "trackpad" | "direct";
+type ViewMode = "stream" | "frame";
+type ModifierKey = "Control" | "Alt" | "Meta" | "Shift";
+
+const MODIFIER_KEYS: readonly ModifierKey[] = ["Control", "Alt", "Meta", "Shift"];
+const SPECIAL_KEYS = [
+  { key: "Enter", label: "Enter" },
+  { key: "Tab", label: "Tab" },
+  { key: "Escape", label: "Esc" },
+  { key: "Backspace", label: "⌫" },
+  { key: "Space", label: "Space" },
+  { key: "ArrowLeft", label: "←" },
+  { key: "ArrowUp", label: "↑" },
+  { key: "ArrowDown", label: "↓" },
+  { key: "ArrowRight", label: "→" },
+] as const;
+
+function buildInteractiveStageHtml(emptyLabel: string): string {
+  const safeEmpty = emptyLabel.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>
+html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;}
+#stage{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;}
+#img{max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center;display:none;pointer-events:none;}
+#empty{color:#999;font:12px -apple-system,system-ui,sans-serif;text-align:center;padding:12px;}
+#cursor{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:7px;border:2px solid #fff;background:#0a84ff;pointer-events:none;left:50%;top:50%;}
+</style></head><body><div id="stage"><img id="img" /><div id="empty">${safeEmpty}</div><div id="cursor"></div></div><script>
+(function(){
+var stage=document.getElementById('stage'),img=document.getElementById('img'),empty=document.getElementById('empty'),cursor=document.getElementById('cursor');
+var mode='trackpad',zoom=1,panX=0,panY=0,cx=0.5,cy=0.5,fw=1280,fh=720,moved=false,startX=0,startY=0,ox=0.5,oy=0.5,opx=0,opy=0,lastTap=0,lastMove=0;
+function emit(obj){try{window.webkit.messageHandlers.nitro.postMessage(JSON.stringify(obj));}catch(e){try{window.ReactNativeWebView&&window.ReactNativeWebView.postMessage(JSON.stringify(obj));}catch(_){}}}
+function applyTransform(){img.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+')';cursor.style.display=mode==='trackpad'?'block':'none';cursor.style.left=(cx*100)+'%';cursor.style.top=(cy*100)+'%';}
+window.addEventListener('message',function(e){
+  var d=typeof e.data==='string'?JSON.parse(e.data):e.data;
+  if(!d)return;
+  if(d.type==='frame'){img.src=d.uri;img.style.display='block';empty.style.display='none';if(d.width)fw=d.width;if(d.height)fh=d.height;}
+  if(d.type==='config'){if(d.mode)mode=d.mode;if(typeof d.zoom==='number'){zoom=d.zoom;if(zoom<=1){panX=0;panY=0;}}applyTransform();}
+});
+stage.addEventListener('touchstart',function(e){
+  if(e.touches.length!==1)return;
+  var t=e.touches[0];moved=false;startX=t.clientX;startY=t.clientY;ox=cx;oy=cy;opx=panX;opy=panY;
+},{passive:false});
+stage.addEventListener('touchmove',function(e){
+  e.preventDefault();
+  if(e.touches.length===2){
+    emit({type:'wheel',x:Math.round(cx*fw),y:Math.round(cy*fh),deltaY:(e.touches[0].clientY-startY)>0?-60:60});
+    return;
+  }
+  if(e.touches.length!==1)return;
+  var t=e.touches[0],dx=t.clientX-startX,dy=t.clientY-startY;
+  if(Math.abs(dx)>4||Math.abs(dy)>4)moved=true;
+  if(!moved)return;
+  var r=stage.getBoundingClientRect();
+  if(mode==='trackpad'){
+    cx=Math.max(0,Math.min(1,ox+dx/Math.max(1,r.width)));
+    cy=Math.max(0,Math.min(1,oy+dy/Math.max(1,r.height)));
+    applyTransform();
+    var now=Date.now();
+    if(now-lastMove>=60){lastMove=now;emit({type:'move',x:Math.round(cx*fw),y:Math.round(cy*fh)});}
+  }else if(zoom>1){
+    var mx=(zoom-1)*r.width/2,my=(zoom-1)*r.height/2;
+    panX=Math.max(-mx,Math.min(mx,opx+dx));panY=Math.max(-my,Math.min(my,opy+dy));
+    applyTransform();
+  }
+},{passive:false});
+stage.addEventListener('touchend',function(e){
+  if(moved)return;
+  var r=stage.getBoundingClientRect();
+  if(mode==='direct'&&e.changedTouches.length>0){
+    var t=e.changedTouches[0];
+    cx=Math.max(0,Math.min(1,(t.clientX-r.left)/Math.max(1,r.width)));
+    cy=Math.max(0,Math.min(1,(t.clientY-r.top)/Math.max(1,r.height)));
+  }
+  var now=Date.now(),clicks=(now-lastTap)<300?2:1;lastTap=now;
+  emit({type:'click',x:Math.round(cx*fw),y:Math.round(cy*fh),clicks:clicks});
+});
+applyTransform();
+})();
+</script></body></html>`;
+}
 
 export function BotRemoteDesktop({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
@@ -60,8 +143,16 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
   const [connectPassword, setConnectPassword] = useState("");
   const [viewingSessionId, setViewingSessionId] = useState<string | null>(null);
   const [frame, setFrame] = useState<RemoteDesktopFrame | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [pollIntervalMs, setPollIntervalMs] = useState<0 | 1000 | 2500>(2500);
   const [pasteDraft, setPasteDraft] = useState("");
+  const [touchMode, setTouchMode] = useState<TouchMode>("trackpad");
+  const [viewMode, setViewMode] = useState<ViewMode>("stream");
+  const [streamFallbackReason, setStreamFallbackReason] = useState<string | null>(null);
+  const [activeModifiers, setActiveModifiers] = useState<readonly ModifierKey[]>([]);
+  const [zoom, setZoom] = useState<number>(1);
+  const [requireUnlock, setRequireUnlock] = useState(false);
+  const [cursorPx, setCursorPx] = useState<{ x: number; y: number }>({ x: 640, y: 360 });
+  const stagePostRef = useRef<PostToPage | null>(null);
 
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
   const host = snapshot?.host ?? null;
@@ -71,23 +162,27 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
     ? extensionsResult.value.remoteDesktop
     : null;
 
-  const frameDataUri = frame ? `data:${frame.mimeType};base64,${frame.dataBase64}` : null;
-  const frameLoader = useMemo(
-    () =>
-      frameDataUri
-        ? new ImageLoader(
-            async () => {
-              const bytes = decodeDataImageUri(frameDataUri);
-              if (!bytes) {
-                throw new Error("Could not decode remote desktop frame");
-              }
-              return bytes;
-            },
-            { allowCaching: false },
-          )
-        : null,
-    [frameDataUri],
+  const activeStreamSession = sunshine?.sessions?.find((s) => Boolean(s.viewerUrl?.trim())) ?? null;
+  const activeViewerUrl = activeStreamSession?.viewerUrl?.trim() || null;
+
+  const stageHtml = useMemo(
+    () => buildInteractiveStageHtml(m(msg("Capturing remote screen…"))),
+    [m],
   );
+
+  useEffect(() => {
+    if (!frame || !stagePostRef.current) return;
+    stagePostRef.current({
+      type: "frame",
+      uri: `data:${frame.mimeType};base64,${frame.dataBase64}`,
+      width: frame.width,
+      height: frame.height,
+    });
+  }, [frame]);
+
+  useEffect(() => {
+    stagePostRef.current?.({ type: "config", mode: touchMode, zoom });
+  }, [touchMode, zoom]);
 
   const authModeLabel = (mode: RemoteDesktopAuthMode) => {
     if (mode === "temp_only") return m(msg("Temp code"));
@@ -117,6 +212,18 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
     return outcome.value;
   };
 
+  const sendControlEvent = async (sessionId: string, event: RemoteDesktopControlEvent) => {
+    if (!canManageDesktop) return;
+    await runAtomCommand(appAtomRegistry, serverEnvironment.remoteDesktopAction, {
+      environmentId,
+      input: {
+        _tag: "sendSignal",
+        sessionId,
+        signal: { _tag: "control", event },
+      },
+    });
+  };
+
   const captureSessionFrame = async (sessionId: string) => {
     if (!canManageDesktop) return;
     const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.remoteDesktopAction, {
@@ -135,14 +242,25 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
   });
 
   useEffect(() => {
-    if (!viewingSessionId || !autoRefresh) return;
+    if (!viewingSessionId || pollIntervalMs === 0) return;
+    if (viewMode === "stream" && activeViewerUrl) return;
     const timer = setInterval(() => {
       captureOnInterval(viewingSessionId);
-    }, 2_500);
+    }, pollIntervalMs);
     return () => clearInterval(timer);
-  }, [autoRefresh, viewingSessionId]);
+  }, [pollIntervalMs, viewingSessionId, viewMode, activeViewerUrl]);
 
-  const openSessionViewer = (sessionId: string) => {
+  const openSessionViewer = async (sessionId: string) => {
+    if (requireUnlock) {
+      const ok = await confirmAlert({
+        title: m(msg("Unlock remote desktop")),
+        message: m(msg("Confirm to view and control this remote desktop session.")),
+        confirmTitle: m(msg("Unlock")),
+      });
+      if (!ok) return;
+    }
+    setStreamFallbackReason(null);
+    setViewMode(activeViewerUrl ? "stream" : "frame");
     setViewingSessionId(sessionId);
     void captureSessionFrame(sessionId);
   };
@@ -159,7 +277,7 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
     if (result && result._tag === "session") {
       setConnectCode("");
       setConnectPassword("");
-      openSessionViewer(result.session.sessionId);
+      void openSessionViewer(result.session.sessionId);
     }
   };
 
@@ -174,7 +292,7 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
       m(msg("Could not connect to device")),
     );
     if (result && result._tag === "session") {
-      openSessionViewer(result.session.sessionId);
+      void openSessionViewer(result.session.sessionId);
     }
   };
 
@@ -187,7 +305,6 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
     if (result !== null && viewingSessionId === session.sessionId) {
       setViewingSessionId(null);
       setFrame(null);
-      setAutoRefresh(false);
     }
   };
 
@@ -199,11 +316,17 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
         sessionId,
         signal: {
           _tag: "control",
-          event: { _tag: "KeyEvent", action: "press", key },
+          event: {
+            _tag: "KeyEvent",
+            action: "press",
+            key,
+            ...(activeModifiers.length > 0 ? { modifiers: [...activeModifiers] } : undefined),
+          },
         },
       },
       m(msg("Could not send key")),
     );
+    void captureSessionFrame(sessionId);
   };
 
   const handleSendPaste = async (sessionId: string) => {
@@ -227,9 +350,37 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
     }
   };
 
+  const handleTypeText = async (sessionId: string) => {
+    const text = pasteDraft;
+    if (!text) return;
+    const result = await invokeDesktop(
+      "type",
+      {
+        _tag: "sendSignal",
+        sessionId,
+        signal: {
+          _tag: "control",
+          event: { _tag: "KeyEvent", action: "press", key: "Unidentified", text },
+        },
+      },
+      m(msg("Could not send text")),
+    );
+    if (result !== null) {
+      setPasteDraft("");
+      void captureSessionFrame(sessionId);
+    }
+  };
+
   const invokeSunshine = async (
     key: string,
-    tag: "installSunshine" | "startRemoteDesktop" | "stopRemoteDesktop" | "refreshRemoteDesktop",
+    input:
+      | { readonly _tag: "installSunshine" }
+      | { readonly _tag: "startRemoteDesktop" }
+      | { readonly _tag: "stopRemoteDesktop" }
+      | { readonly _tag: "refreshRemoteDesktop" }
+      | { readonly _tag: "createRemoteSession" }
+      | { readonly _tag: "selectRemoteDisplay"; readonly displayId: string }
+      | { readonly _tag: "closeRemoteSession"; readonly sessionId: string },
     failureTitle: string,
   ) => {
     if (!canManageExtensions || busyKey !== null) return;
@@ -237,10 +388,7 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
     const outcome = await runAtomCommand(
       appAtomRegistry,
       serverEnvironment.openbotExtensionsAction,
-      {
-        environmentId,
-        input: { _tag: tag },
-      },
+      { environmentId, input },
     );
     setBusyKey(null);
     if (outcome._tag !== "Success") {
@@ -249,6 +397,45 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
   };
 
   const viewingSession = activeSessions.find((session) => session.sessionId === viewingSessionId);
+
+  const handleStageMessage = (raw: string) => {
+    if (!viewingSession) return;
+    let payload: { type?: string; x?: number; y?: number; clicks?: number; deltaY?: number };
+    try {
+      payload = JSON.parse(raw) as typeof payload;
+    } catch {
+      return;
+    }
+    const x = typeof payload.x === "number" ? payload.x : cursorPx.x;
+    const y = typeof payload.y === "number" ? payload.y : cursorPx.y;
+    setCursorPx({ x, y });
+    if (payload.type === "move") {
+      void sendControlEvent(viewingSession.sessionId, { _tag: "MouseMove", x, y });
+    } else if (payload.type === "click") {
+      void sendControlEvent(viewingSession.sessionId, {
+        _tag: "MouseClick",
+        x,
+        y,
+        button: "left",
+        clicks: payload.clicks === 2 ? 2 : 1,
+      });
+      setTimeout(() => void captureSessionFrame(viewingSession.sessionId), 250);
+    } else if (payload.type === "wheel") {
+      void sendControlEvent(viewingSession.sessionId, {
+        _tag: "MouseWheel",
+        x,
+        y,
+        deltaX: 0,
+        deltaY: typeof payload.deltaY === "number" ? payload.deltaY : 60,
+      });
+    }
+  };
+
+  const toggleModifier = (mod: ModifierKey) => {
+    setActiveModifiers((prev) =>
+      prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod],
+    );
+  };
 
   return (
     <GroupedSection title={m(msg("Remote Desktop"))}>
@@ -316,6 +503,20 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
             ) : null}
           </View>
 
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <Text fontSize={13} color={theme.foreground} layout={{ flex: 1 }}>
+              {m(msg("Require device unlock before viewing"))}
+            </Text>
+            <Switch value={requireUnlock} onChange={setRequireUnlock} />
+          </View>
+
           {canManageDesktop ? (
             <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               <Button
@@ -357,6 +558,7 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                 return (
                   <Pressable
                     key={mode}
+                    disabled={!canManageDesktop || busyKey !== null}
                     onPress={() =>
                       void invokeDesktop(
                         `auth:${mode}`,
@@ -364,25 +566,18 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                         m(msg("Could not update auth mode")),
                       )
                     }
+                    layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}
+                    style={{
+                      background: selected ? theme.primary : theme.subtle,
+                      cornerRadius: 8,
+                    }}
                   >
-                    <View
-                      layout={{
-                        paddingLeft: 10,
-                        paddingRight: 10,
-                        paddingTop: 4,
-                        paddingBottom: 4,
-                        borderWidth: 1,
-                      }}
-                      style={{
-                        cornerRadius: 999,
-                        borderColor: selected ? theme.primary : theme.border,
-                        background: selected ? theme.subtle : theme.card,
-                      }}
+                    <Text
+                      fontSize={12}
+                      color={selected ? theme.primaryForeground : theme.foreground}
                     >
-                      <Text fontSize={12} color={theme.foreground}>
-                        {authModeLabel(mode)}
-                      </Text>
-                    </View>
+                      {authModeLabel(mode)}
+                    </Text>
                   </Pressable>
                 );
               })}
@@ -399,6 +594,7 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                 return (
                   <Pressable
                     key={policy}
+                    disabled={!canManageDesktop || busyKey !== null}
                     onPress={() =>
                       void invokeDesktop(
                         `rot:${policy}`,
@@ -406,25 +602,18 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                         m(msg("Could not update rotation policy")),
                       )
                     }
+                    layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}
+                    style={{
+                      background: selected ? theme.primary : theme.subtle,
+                      cornerRadius: 8,
+                    }}
                   >
-                    <View
-                      layout={{
-                        paddingLeft: 10,
-                        paddingRight: 10,
-                        paddingTop: 4,
-                        paddingBottom: 4,
-                        borderWidth: 1,
-                      }}
-                      style={{
-                        cornerRadius: 999,
-                        borderColor: selected ? theme.primary : theme.border,
-                        background: selected ? theme.subtle : theme.card,
-                      }}
+                    <Text
+                      fontSize={12}
+                      color={selected ? theme.primaryForeground : theme.foreground}
                     >
-                      <Text fontSize={12} color={theme.foreground}>
-                        {rotationLabel(policy)}
-                      </Text>
-                    </View>
+                      {rotationLabel(policy)}
+                    </Text>
                   </Pressable>
                 );
               })}
@@ -432,90 +621,62 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
           </View>
 
           {canManageDesktop ? (
-            <View
-              layout={{ gap: 6, padding: 10, borderWidth: 1 }}
-              style={{
-                cornerRadius: 10,
-                borderColor: theme.border,
-                background: theme.card,
-              }}
-            >
-              <Text fontSize={12} color={theme.secondary}>
-                {host.hasPermanentPassword
-                  ? m(msg("Permanent password is set"))
-                  : m(msg("Set permanent password"))}
-              </Text>
-              <TextInput
-                defaultValue={permanentPasswordDraft}
-                placeholder={m(msg("New permanent password"))}
-                onTextChanged={(event) => setPermanentPasswordDraft(event.text)}
-                layout={{ minHeight: 34, paddingLeft: 10, paddingRight: 10, borderWidth: 1 }}
-                style={{
-                  cornerRadius: 8,
-                  borderColor: theme.inputBorder,
-                  background: theme.inputBackground,
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View layout={{ flex: 1 }}>
+                <TextInput
+                  defaultValue={permanentPasswordDraft}
+                  onTextChanged={(event) => setPermanentPasswordDraft(event.text)}
+                  placeholder={m(msg("Set permanent password"))}
+                  layout={{ minHeight: 34 }}
+                />
+              </View>
+              <Button
+                compact
+                tone="secondary"
+                label={m(msg("Save"))}
+                disabled={busyKey !== null || !permanentPasswordDraft.trim()}
+                onPress={() => {
+                  const password = permanentPasswordDraft.trim();
+                  if (!password) return;
+                  void invokeDesktop(
+                    "perm-pwd",
+                    { _tag: "setPermanentPassword", password },
+                    m(msg("Could not set permanent password")),
+                  ).then((res) => {
+                    if (res !== null) setPermanentPasswordDraft("");
+                  });
                 }}
               />
-              <View layout={{ flexDirection: "row", gap: 8 }}>
-                <Button
-                  compact
-                  tone="primary"
-                  label={m(msg("Save password"))}
-                  disabled={busyKey !== null || permanentPasswordDraft.trim().length < 4}
-                  onPress={() =>
-                    void invokeDesktop(
-                      "set-pwd",
-                      {
-                        _tag: "setPermanentPassword",
-                        password: permanentPasswordDraft.trim(),
-                      },
-                      m(msg("Could not save permanent password")),
-                    ).then((res) => {
-                      if (res !== null) setPermanentPasswordDraft("");
-                    })
-                  }
-                />
-                {host.hasPermanentPassword ? (
-                  <Button
-                    compact
-                    tone="secondary"
-                    label={m(msg("Clear"))}
-                    disabled={busyKey !== null}
-                    onPress={() =>
-                      void invokeDesktop(
-                        "clear-pwd",
-                        { _tag: "clearPermanentPassword" },
-                        m(msg("Could not clear permanent password")),
-                      )
-                    }
-                  />
-                ) : null}
-              </View>
             </View>
           ) : null}
 
           {sunshine ? (
             <View
-              layout={{ gap: 6, padding: 10, borderWidth: 1 }}
-              style={{
-                cornerRadius: 10,
-                borderColor: theme.border,
-                background: theme.card,
-              }}
+              layout={{ gap: 8, padding: 10 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
             >
-              <Text fontSize={13} fontWeight="semibold" color={theme.foreground}>
-                {m(msg("Sunshine host runtime"))}
-              </Text>
-              <Text fontSize={12} color={theme.secondary}>
-                {`${sunshine.sunshineInstalled ? m(msg("Installed")) : m(msg("Not installed"))} · ${sunshine.running ? m(msg("Running")) : m(msg("Stopped"))} · ${sunshine.hostAddress}:${sunshine.port}`}
-              </Text>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
+                  {m(msg("Sunshine / Stream Host"))}
+                </Text>
+                <Text fontSize={12} color={theme.secondary}>
+                  {`${sunshine.running ? m(msg("Running")) : m(msg("Stopped"))} · ${sunshine.provider}`}
+                </Text>
+              </View>
               {sunshine.lastError ? (
                 <Text fontSize={12} color={theme.danger}>
                   {sunshine.lastError}
                 </Text>
               ) : null}
               {canManageExtensions ? (
-                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                   {!sunshine.sunshineInstalled ? (
                     <Button
                       compact
@@ -525,25 +686,40 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                       onPress={() =>
                         void invokeSunshine(
                           "install-sunshine",
-                          "installSunshine",
+                          { _tag: "installSunshine" },
                           m(msg("Could not install Sunshine")),
                         )
                       }
                     />
                   ) : (
-                    <Button
-                      compact
-                      tone={sunshine.running ? "secondary" : "primary"}
-                      label={sunshine.running ? m(msg("Stop host")) : m(msg("Start host"))}
-                      disabled={busyKey !== null}
-                      onPress={() =>
-                        void invokeSunshine(
-                          sunshine.running ? "stop-sunshine" : "start-sunshine",
-                          sunshine.running ? "stopRemoteDesktop" : "startRemoteDesktop",
-                          m(msg("Could not update Sunshine host")),
-                        )
-                      }
-                    />
+                    <>
+                      <Button
+                        compact
+                        tone={sunshine.running ? "secondary" : "primary"}
+                        label={sunshine.running ? m(msg("Stop host")) : m(msg("Start host"))}
+                        disabled={busyKey !== null}
+                        onPress={() =>
+                          void invokeSunshine(
+                            sunshine.running ? "stop-sunshine" : "start-sunshine",
+                            { _tag: sunshine.running ? "stopRemoteDesktop" : "startRemoteDesktop" },
+                            m(msg("Could not update Sunshine host")),
+                          )
+                        }
+                      />
+                      <Button
+                        compact
+                        tone="secondary"
+                        label={m(msg("New stream session"))}
+                        disabled={busyKey !== null || (!sunshine.enabled && !sunshine.running)}
+                        onPress={() =>
+                          void invokeSunshine(
+                            "create-stream",
+                            { _tag: "createRemoteSession" },
+                            m(msg("Could not create stream session")),
+                          )
+                        }
+                      />
+                    </>
                   )}
                   <Button
                     compact
@@ -553,11 +729,31 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                     onPress={() =>
                       void invokeSunshine(
                         "refresh-sunshine",
-                        "refreshRemoteDesktop",
+                        { _tag: "refreshRemoteDesktop" },
                         m(msg("Could not refresh Sunshine status")),
                       )
                     }
                   />
+                </View>
+              ) : null}
+              {sunshine.displays && sunshine.displays.length > 0 ? (
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {sunshine.displays.map((display) => (
+                    <Button
+                      key={display.id}
+                      compact
+                      tone={sunshine.selectedDisplayId === display.id ? "primary" : "secondary"}
+                      label={display.label}
+                      disabled={busyKey !== null || !canManageExtensions}
+                      onPress={() =>
+                        void invokeSunshine(
+                          `display:${display.id}`,
+                          { _tag: "selectRemoteDisplay", displayId: display.id },
+                          m(msg("Could not select display")),
+                        )
+                      }
+                    />
+                  ))}
                 </View>
               ) : null}
             </View>
@@ -565,37 +761,23 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
 
           {canManageDesktop ? (
             <View
-              layout={{ gap: 6, padding: 10, borderWidth: 1 }}
-              style={{
-                cornerRadius: 10,
-                borderColor: theme.border,
-                background: theme.card,
-              }}
+              layout={{ gap: 8, padding: 10 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
             >
-              <Text fontSize={13} fontWeight="semibold" color={theme.foreground}>
+              <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
                 {m(msg("Connect by remote code"))}
               </Text>
               <TextInput
                 defaultValue={connectCode}
-                placeholder={m(msg("Remote code (e.g. 123-456-789)"))}
                 onTextChanged={(event) => setConnectCode(event.text)}
-                layout={{ minHeight: 34, paddingLeft: 10, paddingRight: 10, borderWidth: 1 }}
-                style={{
-                  cornerRadius: 8,
-                  borderColor: theme.inputBorder,
-                  background: theme.inputBackground,
-                }}
+                placeholder={m(msg("Remote code (e.g. 123-456-789)"))}
+                layout={{ minHeight: 34 }}
               />
               <TextInput
                 defaultValue={connectPassword}
-                placeholder={m(msg("Temporary or permanent password"))}
                 onTextChanged={(event) => setConnectPassword(event.text)}
-                layout={{ minHeight: 34, paddingLeft: 10, paddingRight: 10, borderWidth: 1 }}
-                style={{
-                  cornerRadius: 8,
-                  borderColor: theme.inputBorder,
-                  background: theme.inputBackground,
-                }}
+                placeholder={m(msg("Temporary or permanent password"))}
+                layout={{ minHeight: 34 }}
               />
               <Button
                 compact
@@ -621,21 +803,11 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                     justifyContent: "space-between",
                     gap: 8,
                     padding: 10,
-                    borderWidth: 1,
                   }}
-                  style={{
-                    cornerRadius: 10,
-                    borderColor: theme.border,
-                    background: theme.card,
-                  }}
+                  style={{ background: theme.subtle, cornerRadius: 10 }}
                 >
                   <View layout={{ flex: 1 }}>
-                    <Text
-                      fontSize={14}
-                      fontWeight="medium"
-                      color={theme.foreground}
-                      numberOfLines={1}
-                    >
+                    <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
                       {device.name}
                     </Text>
                     <Text fontSize={12} color={theme.secondary}>
@@ -674,13 +846,8 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                       justifyContent: "space-between",
                       gap: 8,
                       padding: 10,
-                      borderWidth: 1,
                     }}
-                    style={{
-                      cornerRadius: 10,
-                      borderColor: theme.border,
-                      background: theme.card,
-                    }}
+                    style={{ background: theme.subtle, cornerRadius: 10 }}
                   >
                     <View layout={{ flex: 1 }}>
                       <Text
@@ -703,9 +870,8 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                         onPress={() => {
                           if (isViewing) {
                             setViewingSessionId(null);
-                            setAutoRefresh(false);
                           } else {
-                            openSessionViewer(session.sessionId);
+                            void openSessionViewer(session.sessionId);
                           }
                         }}
                       />
@@ -725,14 +891,10 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
             </View>
           ) : null}
 
-          {viewingSession ? (
+          {viewingSession || activeViewerUrl ? (
             <View
-              layout={{ gap: 8, padding: 10, borderWidth: 1 }}
-              style={{
-                cornerRadius: 10,
-                borderColor: theme.primary,
-                background: theme.card,
-              }}
+              layout={{ gap: 10, padding: 10 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
             >
               <View
                 layout={{
@@ -742,73 +904,239 @@ export function BotRemoteDesktop({ environmentId }: { readonly environmentId: En
                   gap: 8,
                 }}
               >
-                <Text fontSize={13} fontWeight="semibold" color={theme.foreground}>
-                  {m(msg("Remote screen viewer"))}
+                <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
+                  {m(msg("Interactive remote viewer"))}
                 </Text>
-                <View layout={{ flexDirection: "row", gap: 6 }}>
-                  <Button
-                    compact
-                    tone={autoRefresh ? "primary" : "secondary"}
-                    label={autoRefresh ? m(msg("Auto on")) : m(msg("Auto off"))}
-                    onPress={() => setAutoRefresh((current) => !current)}
-                  />
-                  <Button
-                    compact
-                    tone="secondary"
-                    label={m(msg("Refresh frame"))}
-                    onPress={() => void captureSessionFrame(viewingSession.sessionId)}
-                  />
-                </View>
-              </View>
-              {frameLoader ? (
-                <Image
-                  image={frameLoader}
-                  resizeMode="contain"
-                  layout={{ height: 196, width: "100%" }}
-                  style={{ cornerRadius: 8, background: "#000000" }}
-                />
-              ) : (
-                <Text fontSize={12} color={theme.secondary}>
-                  {m(msg("Capturing remote screen…"))}
-                </Text>
-              )}
-              {canManageDesktop ? (
-                <View layout={{ gap: 6 }}>
-                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <TextInput
-                      defaultValue={pasteDraft}
-                      placeholder={m(msg("Send text to remote clipboard"))}
-                      onTextChanged={(event) => setPasteDraft(event.text)}
-                      layout={{
-                        flex: 1,
-                        minHeight: 34,
-                        paddingLeft: 10,
-                        paddingRight: 10,
-                        borderWidth: 1,
-                      }}
-                      style={{
-                        cornerRadius: 8,
-                        borderColor: theme.inputBorder,
-                        background: theme.inputBackground,
+                {activeViewerUrl && viewingSession ? (
+                  <View layout={{ flexDirection: "row", gap: 6 }}>
+                    <Button
+                      compact
+                      tone={viewMode === "stream" ? "primary" : "secondary"}
+                      label={m(msg("Live stream"))}
+                      onPress={() => {
+                        setStreamFallbackReason(null);
+                        setViewMode("stream");
                       }}
                     />
                     <Button
                       compact
+                      tone={viewMode === "frame" ? "primary" : "secondary"}
+                      label={m(msg("Frames"))}
+                      onPress={() => setViewMode("frame")}
+                    />
+                  </View>
+                ) : null}
+              </View>
+
+              {streamFallbackReason ? (
+                <Text fontSize={12} color={theme.secondary}>
+                  {streamFallbackReason}
+                </Text>
+              ) : null}
+
+              {viewMode === "stream" && activeViewerUrl ? (
+                <View
+                  layout={{ height: 260, overflow: "hidden" }}
+                  style={{ background: "#000000", cornerRadius: 10 }}
+                >
+                  <WebView
+                    source={{ url: activeViewerUrl }}
+                    allowedURLs={[activeViewerUrl]}
+                    mediaPlaybackRequiresUserAction={false}
+                    onLoadError={() => {
+                      setStreamFallbackReason(
+                        m(msg("Stream unavailable; switched to frame mode.")),
+                      );
+                      setViewMode("frame");
+                    }}
+                    layout={{ flex: 1 }}
+                  />
+                </View>
+              ) : viewingSession ? (
+                <>
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <View layout={{ flex: 1 }}>
+                      <SegmentedControl<TouchMode>
+                        selected={touchMode}
+                        onSelect={setTouchMode}
+                        options={[
+                          { value: "trackpad", label: m(msg("Trackpad")) },
+                          { value: "direct", label: m(msg("Touch")) },
+                        ]}
+                      />
+                    </View>
+                    <View layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <Button
+                        compact
+                        tone="secondary"
+                        label="−"
+                        disabled={zoom <= 1}
+                        onPress={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                      />
+                      <Text fontSize={12} color={theme.secondary}>
+                        {`${Math.round(zoom * 100)}%`}
+                      </Text>
+                      <Button
+                        compact
+                        tone="secondary"
+                        label="+"
+                        disabled={zoom >= 3}
+                        onPress={() => setZoom((z) => Math.min(3, Number((z + 0.5).toFixed(1))))}
+                      />
+                    </View>
+                  </View>
+
+                  <View
+                    layout={{ height: 240, overflow: "hidden" }}
+                    style={{ background: "#000000", cornerRadius: 10 }}
+                  >
+                    <WebView
+                      source={{ html: stageHtml }}
+                      allowedURLs={["about:blank"]}
+                      scrollEnabled={false}
+                      nested
+                      onMessage={handleStageMessage}
+                      onAttach={(post) => {
+                        stagePostRef.current = post;
+                        post({ type: "config", mode: touchMode, zoom });
+                        if (frame) {
+                          post({
+                            type: "frame",
+                            uri: `data:${frame.mimeType};base64,${frame.dataBase64}`,
+                            width: frame.width,
+                            height: frame.height,
+                          });
+                        }
+                        return () => {
+                          stagePostRef.current = null;
+                        };
+                      }}
+                      layout={{ flex: 1 }}
+                    />
+                  </View>
+
+                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Right click"))}
+                      disabled={!canManageDesktop}
+                      onPress={() => {
+                        void sendControlEvent(viewingSession.sessionId, {
+                          _tag: "MouseClick",
+                          x: cursorPx.x,
+                          y: cursorPx.y,
+                          button: "right",
+                          clicks: 1,
+                        });
+                        setTimeout(() => void captureSessionFrame(viewingSession.sessionId), 250);
+                      }}
+                    />
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Scroll up"))}
+                      disabled={!canManageDesktop}
+                      onPress={() =>
+                        void sendControlEvent(viewingSession.sessionId, {
+                          _tag: "MouseWheel",
+                          x: cursorPx.x,
+                          y: cursorPx.y,
+                          deltaX: 0,
+                          deltaY: -120,
+                        })
+                      }
+                    />
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Scroll down"))}
+                      disabled={!canManageDesktop}
+                      onPress={() =>
+                        void sendControlEvent(viewingSession.sessionId, {
+                          _tag: "MouseWheel",
+                          x: cursorPx.x,
+                          y: cursorPx.y,
+                          deltaX: 0,
+                          deltaY: 120,
+                        })
+                      }
+                    />
+                    <Button
+                      compact
+                      tone={pollIntervalMs === 1000 ? "primary" : "secondary"}
+                      label={m(msg("1s"))}
+                      onPress={() => setPollIntervalMs(pollIntervalMs === 1000 ? 0 : 1000)}
+                    />
+                    <Button
+                      compact
+                      tone={pollIntervalMs === 2500 ? "primary" : "secondary"}
+                      label={m(msg("2.5s"))}
+                      onPress={() => setPollIntervalMs(pollIntervalMs === 2500 ? 0 : 2500)}
+                    />
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Refresh"))}
+                      onPress={() => void captureSessionFrame(viewingSession.sessionId)}
+                    />
+                  </View>
+                </>
+              ) : null}
+
+              {viewingSession && canManageDesktop ? (
+                <View layout={{ gap: 8 }}>
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <View layout={{ flex: 1 }}>
+                      <TextInput
+                        defaultValue={pasteDraft}
+                        onTextChanged={(event) => setPasteDraft(event.text)}
+                        placeholder={m(msg("Type or paste text to remote desktop"))}
+                        layout={{ minHeight: 34 }}
+                      />
+                    </View>
+                    <Button
+                      compact
                       tone="primary"
-                      label={m(msg("Send"))}
+                      label={m(msg("Type"))}
+                      disabled={busyKey !== null || !pasteDraft}
+                      onPress={() => void handleTypeText(viewingSession.sessionId)}
+                    />
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Paste"))}
                       disabled={busyKey !== null || !pasteDraft.trim()}
                       onPress={() => void handleSendPaste(viewingSession.sessionId)}
                     />
                   </View>
                   <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                    {(["Enter", "Escape", "Space"] as const).map((keyName) => (
+                    {MODIFIER_KEYS.map((mod) => (
                       <Button
-                        key={keyName}
+                        key={mod}
+                        compact
+                        tone={activeModifiers.includes(mod) ? "primary" : "secondary"}
+                        label={mod}
+                        onPress={() => toggleModifier(mod)}
+                      />
+                    ))}
+                  </View>
+                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    {SPECIAL_KEYS.map((item) => (
+                      <Button
+                        key={item.key}
                         compact
                         tone="secondary"
-                        label={keyName}
+                        label={item.label}
                         disabled={busyKey !== null}
-                        onPress={() => void handleSendKey(viewingSession.sessionId, keyName)}
+                        onPress={() => void handleSendKey(viewingSession.sessionId, item.key)}
                       />
                     ))}
                   </View>

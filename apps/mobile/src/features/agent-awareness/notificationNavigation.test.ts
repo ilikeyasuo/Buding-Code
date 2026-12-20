@@ -71,6 +71,44 @@ describe("extractAgentNotificationDeepLink", () => {
     ).toBe("/threads/env%201/thread%2F2");
   });
 
+  it("routes OpenBot channel, bot, task, and section notifications", () => {
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ deepLink: "/settings/bots/channel/env-1/ch-9" }),
+      ),
+    ).toBe("/settings/bots/channel/env-1/ch-9");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ deepLink: "openbot://channels/env-1/ch-9" }),
+      ),
+    ).toBe("/settings/bots/channel/env-1/ch-9");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ deepLink: "openbot://bots/env-1/bot-4" }),
+      ),
+    ).toBe("/settings/bots/bot/env-1/bot-4");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ environmentId: "env-1", channelId: "ch-2" }),
+      ),
+    ).toBe("/settings/bots/channel/env-1/ch-2");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ environmentId: "env-1", botId: "bot-7" }),
+      ),
+    ).toBe("/settings/bots/bot/env-1/bot-7");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ environmentId: "env-1", kind: "openbot-task", taskId: "task-3" }),
+      ),
+    ).toBe("/settings/bots/section/env-1/tasks?focusTaskId=task-3");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ environmentId: "env-1", kind: "vault-approval" }),
+      ),
+    ).toBe("/settings/bots/section/env-1/vault");
+  });
+
   it("ignores malformed or external links", () => {
     expect(
       extractAgentNotificationDeepLink(responseWithData({ deepLink: "https://example.com" })),

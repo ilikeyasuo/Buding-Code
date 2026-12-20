@@ -357,6 +357,12 @@ export function SettingsTab() {
         options={{ title: m(msg({ context: "navigation tab, list of chat threads" })`Chats`) }}
       />
       <SettingsStack.Screen
+        name="OverflowBots"
+        component={StandardOpenBotScreen}
+        getId={() => "OverflowBots"}
+        options={{ title: m(msg("Bots & channels")) }}
+      />
+      <SettingsStack.Screen
         name="OverflowPullRequests"
         component={PullRequestsScreen}
         getId={() => "OverflowPullRequests"}

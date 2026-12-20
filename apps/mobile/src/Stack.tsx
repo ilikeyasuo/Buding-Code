@@ -446,10 +446,12 @@ const SETTINGS_SCREENS = {
   }),
   SettingsOpenBotSection: createNativeStackScreen({
     screen: OpenBotSectionRouteScreen,
+    linking: "settings/bots/section/:environmentId/:section",
     options: settingsPage(),
   }),
   SettingsOpenBotChannel: createNativeStackScreen({
     screen: OpenBotChannelRouteScreen,
+    linking: "settings/bots/channel/:environmentId/:channelId",
     options: settingsPage(),
   }),
   SettingsOpenBotChannelSettings: createNativeStackScreen({
@@ -458,6 +460,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsOpenBotBot: createNativeStackScreen({
     screen: OpenBotBotRouteScreen,
+    linking: "settings/bots/bot/:environmentId/:botId",
     options: settingsPage(),
   }),
   SettingsOpenBotBotModel: createNativeStackScreen({

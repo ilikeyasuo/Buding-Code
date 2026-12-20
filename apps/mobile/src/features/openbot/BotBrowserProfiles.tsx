@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { StackActions, useNavigation } from "@react-navigation/native";
+import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
 import type {
   EnvironmentId,
   OpenBotAgentBrowserProfile,
@@ -14,6 +16,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
@@ -50,6 +53,10 @@ function BrowserProfilesBody({
   readonly bots: ReadonlyArray<OpenBotBot>;
 }) {
   const m = useMessages();
+  const navigation = useNavigation();
+  const directThreads = openBotDirectThreads(
+    useAtomValue(environmentThreadShells.quietThreadShellsAtom),
+  );
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotBrowserProfiles({ environmentId, input: {} }),
   );
@@ -243,12 +250,30 @@ function BrowserProfilesBody({
           </Text>
           {bots.map((bot) => {
             const currentKey = agentProfileKey(snapshot.agentProfiles[bot.id]);
+            const latestThread = directThreads(environmentId, bot)[0];
             return (
               <View
                 key={bot.id}
                 className="gap-1.5 rounded-lg border border-border-subtle bg-subtle/40 p-2.5"
               >
-                <Text className="font-t3-medium text-xs text-foreground">{bot.name}</Text>
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="font-t3-medium text-xs text-foreground">{bot.name}</Text>
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    disabled={!latestThread}
+                    label={m(msg("Live Browser"))}
+                    onPress={() => {
+                      if (!latestThread) return;
+                      navigation.dispatch(
+                        StackActions.push("ThreadBrowserPreview", {
+                          environmentId,
+                          threadId: latestThread.id,
+                        }),
+                      );
+                    }}
+                  />
+                </View>
                 <View className="flex-row flex-wrap gap-1.5">
                   <Button
                     size="compact"

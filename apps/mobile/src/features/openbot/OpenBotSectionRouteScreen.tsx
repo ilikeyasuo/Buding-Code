@@ -15,6 +15,7 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { serverEnvironment } from "../../state/server";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { BotAdminPolicies } from "./BotAdminPolicies";
 import { BotAgentTasks } from "./BotAgentTasks";
@@ -145,7 +146,13 @@ export function OpenBotSectionRouteScreen() {
   const navigation = useNavigation();
   const route =
     useRoute<RouteProp<Record<string, OpenBotSectionRouteParams>, "SettingsOpenBotSection">>();
-  const { environmentId, section, focusTaskId, openbot } = route.params;
+  const { availableTargets } = useSettingsEnvironmentFilter();
+  const rawEnvironmentId = route.params.environmentId;
+  const environmentId =
+    rawEnvironmentId && rawEnvironmentId !== "default"
+      ? rawEnvironmentId
+      : (availableTargets[0]?.environmentId ?? rawEnvironmentId);
+  const { section, focusTaskId, openbot } = route.params;
   const title = m(OPENBOT_SECTION_LABELS[section] ?? msg("Bots & channels"));
 
   const push = (name: string, params: Record<string, unknown>) => {
@@ -160,13 +167,15 @@ export function OpenBotSectionRouteScreen() {
         contentContainerClassName="gap-5 px-4 py-4"
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
       >
-        <OpenBotSectionContent
-          environmentId={environmentId}
-          section={section}
-          focusTaskId={focusTaskId}
-          openbot={openbot}
-          push={push}
-        />
+        {environmentId && environmentId !== "default" ? (
+          <OpenBotSectionContent
+            environmentId={environmentId}
+            section={section}
+            focusTaskId={focusTaskId}
+            openbot={openbot}
+            push={push}
+          />
+        ) : null}
       </ScrollView>
     </SettingsScreen>
   );

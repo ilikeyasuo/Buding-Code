@@ -20,7 +20,6 @@ import {
   type OpenBotNearNetwork,
   type OpenBotOrgEdition,
   type OpenBotOrgRole,
-  type OpenBotRemoteDesktopProvider,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -43,7 +42,6 @@ type ExtensionsTab =
   | "plugins"
   | "sites"
   | "near"
-  | "remoteDesktop"
   | "processes"
   | "orgs"
   | "mcpAccess"
@@ -54,11 +52,6 @@ const DEFAULT_MCP_ACTIONS: readonly OpenBotMcpAccessPermissionAction[] = ["tasks
 
 const SITE_VISIBILITIES: readonly OpenBotHostedSiteVisibility[] = ["public", "org", "private"];
 const NEAR_NETWORKS: readonly OpenBotNearNetwork[] = ["testnet", "mainnet"];
-const REMOTE_DESKTOP_PROVIDERS: readonly OpenBotRemoteDesktopProvider[] = [
-  "sunshine",
-  "vnc",
-  "screen-gateway",
-];
 const ORG_EDITIONS: readonly OpenBotOrgEdition[] = ["personal", "team", "enterprise"];
 const ORG_ROLES: readonly OpenBotOrgRole[] = ["owner", "admin", "member", "viewer"];
 
@@ -140,7 +133,6 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
           ? `${m(msg("NEAR Wallet"))} (${pendingSignCount})`
           : m(msg("NEAR Wallet")),
     },
-    { id: "remoteDesktop", label: m(msg("Remote Desktop")) },
     { id: "processes", label: `${m(msg("Processes"))} (${snapshot.processes.length})` },
     { id: "orgs", label: `${m(msg("Organizations"))} (${snapshot.orgs.length})` },
     { id: "mcpAccess", label: m(msg("MCP Access")) },
@@ -170,9 +162,6 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
       ) : null}
       {tab === "near" ? (
         <NearWalletSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
-      ) : null}
-      {tab === "remoteDesktop" ? (
-        <RemoteDesktopSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
       ) : null}
       {tab === "processes" ? (
         <ProcessesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
@@ -1021,237 +1010,6 @@ function NearWalletSection({
             {quoteSummary}
           </Text>
         ) : null}
-      </View>
-    </View>
-  );
-}
-
-function RemoteDesktopSection({
-  snapshot,
-  canManage,
-  dispatch,
-}: {
-  readonly snapshot: OpenBotExtensionsSnapshot;
-  readonly canManage: boolean;
-  readonly dispatch: DispatchAction;
-}) {
-  const m = useMessages();
-  const theme = useTheme();
-  const rd = snapshot.remoteDesktop;
-  const [busy, setBusy] = useState(false);
-  const [pairKey, setPairKey] = useState(0);
-  const [providerDraft, setProviderDraft] = useState<OpenBotRemoteDesktopProvider | null>(null);
-  const [portDraft, setPortDraft] = useState<string | null>(null);
-  const [fpsDraft, setFpsDraft] = useState<string | null>(null);
-  const [bitrateDraft, setBitrateDraft] = useState<string | null>(null);
-  const [pin, setPin] = useState("");
-  const [clientName, setClientName] = useState("");
-
-  const provider = providerDraft ?? rd.provider;
-  const port = portDraft ?? String(rd.port);
-  const fps = fpsDraft ?? String(rd.fps);
-  const bitrateKbps = bitrateDraft ?? String(rd.bitrateKbps);
-
-  const saveSettings = async () => {
-    const parsedPort = parsePositiveInt(port);
-    const parsedFps = parsePositiveInt(fps);
-    const parsedBitrate = parsePositiveInt(bitrateKbps);
-    setBusy(true);
-    const res = await dispatch({
-      _tag: "configureRemoteDesktop",
-      provider,
-      ...(parsedPort !== undefined ? { port: parsedPort } : {}),
-      ...(parsedFps !== undefined ? { fps: parsedFps } : {}),
-      ...(parsedBitrate !== undefined ? { bitrateKbps: parsedBitrate } : {}),
-    });
-    setBusy(false);
-    if (res._tag === "Success") {
-      setProviderDraft(null);
-      setPortDraft(null);
-      setFpsDraft(null);
-      setBitrateDraft(null);
-    }
-  };
-
-  return (
-    <View layout={{ gap: 10 }}>
-      <View layout={{ gap: 6, padding: 12 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
-        <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
-          {`${rd.running ? m(msg("Streaming")) : m(msg("Stopped"))} · ${rd.hostAddress}:${rd.port}`}
-        </Text>
-        <Text color={theme.secondary} fontSize={12}>
-          {rd.sunshineInstalled ? m(msg("Sunshine installed")) : m(msg("Sunshine not installed"))}
-        </Text>
-        {rd.remoteDesktopCapabilities?.runtimePath ? (
-          <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
-            {`${m(msg("Runtime"))}: ${rd.remoteDesktopCapabilities.runtimePath}`}
-          </Text>
-        ) : null}
-        {rd.remoteDesktopCapabilities ? (
-          <Text color={theme.secondary} fontSize={12}>
-            {`${m(msg("Active sessions"))}: ${rd.remoteDesktopCapabilities.activeSessions}`}
-          </Text>
-        ) : null}
-        {rd.lastError ? (
-          <Text color={theme.danger} fontSize={12}>
-            {rd.lastError}
-          </Text>
-        ) : null}
-        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          <Button
-            compact
-            tone={rd.running ? "danger" : "primary"}
-            disabled={busy || !canManage}
-            label={rd.running ? m(msg("Stop Streaming")) : m(msg("Start Streaming"))}
-            onPress={async () => {
-              setBusy(true);
-              await dispatch({
-                _tag: rd.running ? "stopRemoteDesktop" : "startRemoteDesktop",
-              });
-              setBusy(false);
-            }}
-          />
-          <Button
-            compact
-            tone="secondary"
-            disabled={busy || !canManage || (!rd.enabled && !rd.running)}
-            label={m(msg("New Session"))}
-            onPress={async () => {
-              setBusy(true);
-              await dispatch({ _tag: "createRemoteSession" });
-              setBusy(false);
-            }}
-          />
-        </View>
-        {rd.displays && rd.displays.length > 0 ? (
-          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {rd.displays.map((display) => (
-              <Button
-                key={display.id}
-                compact
-                tone={rd.selectedDisplayId === display.id ? "primary" : "secondary"}
-                disabled={busy || !canManage}
-                label={display.label}
-                onPress={async () => {
-                  setBusy(true);
-                  await dispatch({ _tag: "selectRemoteDisplay", displayId: display.id });
-                  setBusy(false);
-                }}
-              />
-            ))}
-          </View>
-        ) : null}
-        {rd.sessions && rd.sessions.length > 0
-          ? rd.sessions.map((session) => (
-              <View
-                key={session.id}
-                layout={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: 8,
-                }}
-                style={{ background: theme.groupedCard, cornerRadius: 8 }}
-              >
-                <Text color={theme.foreground} fontSize={12} numberOfLines={1}>
-                  {`${session.id} · ${session.phase}`}
-                </Text>
-                <Button
-                  compact
-                  tone="danger"
-                  disabled={busy || !canManage}
-                  label={m(msg("Close"))}
-                  onPress={async () => {
-                    setBusy(true);
-                    await dispatch({ _tag: "closeRemoteSession", sessionId: session.id });
-                    setBusy(false);
-                  }}
-                />
-              </View>
-            ))
-          : null}
-      </View>
-
-      <View layout={{ gap: 8, padding: 12 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
-        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {REMOTE_DESKTOP_PROVIDERS.map((item) => (
-            <Button
-              key={item}
-              compact
-              tone={provider === item ? "primary" : "secondary"}
-              label={item}
-              onPress={() => setProviderDraft(item)}
-            />
-          ))}
-        </View>
-        <TextInput
-          defaultValue={port}
-          onTextChanged={(event) => setPortDraft(event.text)}
-          placeholder={m(msg("Port"))}
-          layout={{ minHeight: 34 }}
-        />
-        <TextInput
-          defaultValue={fps}
-          onTextChanged={(event) => setFpsDraft(event.text)}
-          placeholder={m(msg("FPS"))}
-          layout={{ minHeight: 34 }}
-        />
-        <TextInput
-          defaultValue={bitrateKbps}
-          onTextChanged={(event) => setBitrateDraft(event.text)}
-          placeholder={m(msg("Bitrate (kbps)"))}
-          layout={{ minHeight: 34 }}
-        />
-        <Button
-          compact
-          tone="secondary"
-          disabled={busy || !canManage}
-          label={m(msg("Save Settings"))}
-          onPress={() => void saveSettings()}
-        />
-      </View>
-
-      <View
-        key={`pair-${pairKey}`}
-        layout={{ gap: 8, padding: 12 }}
-        style={{ background: theme.subtle, cornerRadius: 10 }}
-      >
-        <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
-          {m(msg("Pair Moonlight / Remote Client"))}
-        </Text>
-        <TextInput
-          defaultValue={pin}
-          onTextChanged={(event) => setPin(event.text)}
-          placeholder={m(msg("4-digit pairing PIN"))}
-          layout={{ minHeight: 34 }}
-        />
-        <TextInput
-          defaultValue={clientName}
-          onTextChanged={(event) => setClientName(event.text)}
-          placeholder={m(msg("Client name (optional)"))}
-          layout={{ minHeight: 34 }}
-        />
-        <Button
-          compact
-          tone="secondary"
-          disabled={busy || !canManage || !pin.trim()}
-          label={m(msg("Pair Client"))}
-          onPress={async () => {
-            setBusy(true);
-            const res = await dispatch({
-              _tag: "pairRemoteDesktop",
-              pin: pin.trim(),
-              ...(clientName.trim() ? { clientName: clientName.trim() } : {}),
-            });
-            setBusy(false);
-            if (res._tag === "Success") {
-              setPin("");
-              setClientName("");
-              setPairKey((k) => k + 1);
-            }
-          }}
-        />
       </View>
     </View>
   );

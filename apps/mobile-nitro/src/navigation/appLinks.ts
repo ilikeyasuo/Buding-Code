@@ -1,6 +1,7 @@
 import type { SourceControlProviderKind } from "@t3tools/contracts";
 import { openBotMarketLink, openBotMarketPath } from "@t3tools/shared/openbotLinks";
 
+import type { OpenBotHubSection } from "../features/openbot/OpenBotSectionScreen.tsx";
 import { promptLinkSearchFromQuery } from "../features/prompt-links/prompt-link-model.ts";
 import type { ServerSettingsPage, SettingsRoutes } from "../routes.ts";
 
@@ -83,6 +84,15 @@ export type AppLink =
       readonly issueKey: string;
       readonly host?: string;
     }
+  | { readonly kind: "openbot-channel"; readonly environmentId: string; readonly channelId: string }
+  | { readonly kind: "openbot-bot"; readonly environmentId: string; readonly botId: string }
+  | {
+      readonly kind: "openbot-section";
+      readonly environmentId?: string;
+      readonly section: OpenBotHubSection;
+      readonly focusTaskId?: string;
+      readonly openbot?: string;
+    }
   | { readonly kind: "settings"; readonly screen: SettingsLinkScreen };
 
 export type SettingsLinkScreen =
@@ -113,11 +123,39 @@ export type SettingsLinkScreen =
         | "Project"
         | "LicenseDetail"
         | "OverflowChats"
+        | "OverflowBots"
         | "OverflowPullRequests"
         | "OverflowIssues"
         | "OverflowUsage"
       >;
     };
+
+const OPENBOT_SECTION_SET = new Set<OpenBotHubSection>([
+  "search",
+  "tasks",
+  "dashboard",
+  "workflows",
+  "schedule",
+  "library",
+  "crm",
+  "remoteDesktop",
+  "computerUse",
+  "browserProfiles",
+  "vault",
+  "email",
+  "extensions",
+  "integrations",
+  "marketplace",
+  "policies",
+  "transfer",
+]);
+
+function asOpenBotSection(value: string | null | undefined): OpenBotHubSection | null {
+  if (!value) return null;
+  return OPENBOT_SECTION_SET.has(value as OpenBotHubSection) ? (value as OpenBotHubSection) : null;
+}
+
+const OPENBOT_SCHEME = /^openbot:\/*/i;
 
 /** Custom schemes (`t3nitro`, `t3nitro-dev`, `t3code`, `t3code-dev`, `t3code-preview`) and hosted universal links. */
 const APP_SCHEME = /^(?:t3nitro(?:-dev)?|t3code(?:-dev|-preview)?):\/*/i;
@@ -195,6 +233,93 @@ export function parseAppLink(href: string): AppLink | null {
 
   const market = openBotMarketLink(trimmed);
   if (market) return { kind: "settings", screen: { name: "OpenBot", openbot: market.link } };
+
+  if (OPENBOT_SCHEME.test(trimmed)) {
+    const rawRest = trimmed.replace(OPENBOT_SCHEME, "").split("#")[0] ?? "";
+    const queryIdx = rawRest.indexOf("?");
+    const obPath = (queryIdx === -1 ? rawRest : rawRest.slice(0, queryIdx)).replace(/\/+$/, "");
+    const obQuery = new URLSearchParams(queryIdx === -1 ? "" : rawRest.slice(queryIdx + 1));
+    const obSegments = obPath === "" ? [] : obPath.split("/");
+    const head = obSegments[0];
+
+    if (head === "channels" && obSegments.length === 3) {
+      const environmentId = decode(obSegments[1]);
+      const channelId = decode(obSegments[2]);
+      if (environmentId && channelId) {
+        return { kind: "openbot-channel", environmentId, channelId };
+      }
+      return null;
+    }
+    if ((head === "bots" || head === "agents") && obSegments.length === 3) {
+      const environmentId = decode(obSegments[1]);
+      const botId = decode(obSegments[2]);
+      if (environmentId && botId) {
+        return { kind: "openbot-bot", environmentId, botId };
+      }
+      return null;
+    }
+    if (head === "sections") {
+      const focusTaskId = obQuery.get("focusTaskId")?.trim();
+      if (obSegments.length === 3) {
+        const environmentId = decode(obSegments[1]);
+        const section = asOpenBotSection(decode(obSegments[2]));
+        if (environmentId && section) {
+          return {
+            kind: "openbot-section",
+            environmentId,
+            section,
+            ...(focusTaskId ? { focusTaskId } : undefined),
+          };
+        }
+        return null;
+      }
+      if (obSegments.length === 2) {
+        const section = asOpenBotSection(decode(obSegments[1]));
+        const environmentId = obQuery.get("environmentId")?.trim();
+        if (section) {
+          return {
+            kind: "openbot-section",
+            ...(environmentId ? { environmentId } : undefined),
+            section,
+            ...(focusTaskId ? { focusTaskId } : undefined),
+          };
+        }
+        return null;
+      }
+      return null;
+    }
+    if (head === "connect") {
+      const pairingUrl = obQuery.get("pairingUrl")?.trim() || obQuery.get("url")?.trim() || trimmed;
+      return { kind: "settings", screen: { name: "AddEnvironment", pairingUrl } };
+    }
+    if (head === "join") {
+      const pairingUrl = obQuery.get("pairingUrl")?.trim() || obQuery.get("url")?.trim();
+      if (pairingUrl) {
+        return { kind: "settings", screen: { name: "AddEnvironment", pairingUrl } };
+      }
+      return { kind: "settings", screen: { name: "OpenBot", openbot: trimmed } };
+    }
+    if (head === "plugins" && obSegments.length >= 2) {
+      const environmentId = obQuery.get("environmentId")?.trim();
+      return {
+        kind: "openbot-section",
+        ...(environmentId ? { environmentId } : undefined),
+        section: "extensions",
+        openbot: `https://openbot.run/plugins/${obSegments.slice(1).join("/")}`,
+      };
+    }
+    if (head === "templates" && obSegments.length >= 2) {
+      const environmentId = obQuery.get("environmentId")?.trim();
+      return {
+        kind: "openbot-section",
+        ...(environmentId ? { environmentId } : undefined),
+        section: "marketplace",
+        openbot: `https://openbot.run/templates/${obSegments.slice(1).join("/")}`,
+      };
+    }
+    return null;
+  }
+
   let rest: string;
   if (APP_SCHEME.test(trimmed)) {
     rest = trimmed.replace(APP_SCHEME, "");
@@ -336,6 +461,50 @@ export function parseAppLink(href: string): AppLink | null {
         return environmentId
           ? { kind: "settings", screen: { name: "Environment", environmentId } }
           : null;
+      } else if (segments[1] === "bots" && segments.length >= 4) {
+        if (segments[2] === "channel" && segments.length === 5) {
+          const environmentId = decode(segments[3]);
+          const channelId = decode(segments[4]);
+          return environmentId && channelId
+            ? { kind: "openbot-channel", environmentId, channelId }
+            : null;
+        }
+        if (segments[2] === "bot" && segments.length === 5) {
+          const environmentId = decode(segments[3]);
+          const botId = decode(segments[4]);
+          return environmentId && botId ? { kind: "openbot-bot", environmentId, botId } : null;
+        }
+        if (segments[2] === "section") {
+          const focusTaskId = query.get("focusTaskId")?.trim();
+          const openbot = query.get("openbot")?.trim();
+          if (segments.length === 5) {
+            const environmentId = decode(segments[3]);
+            const section = asOpenBotSection(decode(segments[4]));
+            return environmentId && section
+              ? {
+                  kind: "openbot-section",
+                  environmentId,
+                  section,
+                  ...(focusTaskId ? { focusTaskId } : undefined),
+                  ...(openbot ? { openbot } : undefined),
+                }
+              : null;
+          }
+          if (segments.length === 4) {
+            const section = asOpenBotSection(decode(segments[3]));
+            const environmentId = query.get("environmentId")?.trim();
+            return section
+              ? {
+                  kind: "openbot-section",
+                  ...(environmentId ? { environmentId } : undefined),
+                  section,
+                  ...(focusTaskId ? { focusTaskId } : undefined),
+                  ...(openbot ? { openbot } : undefined),
+                }
+              : null;
+          }
+        }
+        return null;
       } else if (
         segments[1] === "scheduled-tasks" &&
         segments[2] === "new" &&
