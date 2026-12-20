@@ -2352,4 +2352,84 @@ echo '{"wakeAgent": false}'
         }).pipe(Effect.provide(ServerSettingsService.layerTest())),
       ),
   );
+
+  it.effect(
+    "enforces per-bot memoryEnabled & external memory delegation, unifies SQLite browser profiles, and enforces messaging_* parity",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          const runTool = yield* botToolRunner();
+
+          // 1. Per-bot memory toggle off refuses remember; external memory delegates to Hindsight/Mem0.
+          channels.setAgentMemorySetting(designBot.id, { mode: "off" });
+          const refusedOff = yield* runTool("openbot_remember", { text: "Remember me" });
+          expect(refusedOff.isFailure).toBe(true);
+
+          channels.bindExternalMemoryInvoker(({ tool, arguments: args }) =>
+            Effect.succeed({
+              result: {
+                content: [{ type: "text", text: `${tool}:${JSON.stringify(args)}` }],
+              },
+            }),
+          );
+          channels.setAgentMemorySetting(designBot.id, {
+            mode: "mem0",
+            mcpServerId: "mem0-server",
+          });
+          const savedExt = yield* runTool("openbot_remember", { text: "Prefer dark mode" });
+          expect(savedExt).toMatchObject({
+            isFailure: false,
+            result: { status: "saved", savedIn: "Mem0" },
+          });
+          const searchedExt = yield* runTool("openbot_search_memories", { query: "dark" });
+          expect(searchedExt).toMatchObject({
+            isFailure: false,
+            result: { source: "Mem0" },
+          });
+          const refusedForget = yield* runTool("openbot_forget_memory", { memoryId: "m-1" });
+          expect(refusedForget.isFailure).toBe(true);
+          channels.setAgentMemorySetting(designBot.id, { mode: "openbot" });
+
+          // 2. Unified SQLite BotBrowserProfiles visible to browser_profile MCP tool.
+          const createdProfile = yield* channels.browserProfiles.action({
+            _tag: "createProfile",
+            name: "QA Profile",
+          });
+          expect(createdProfile._tag).toBe("profile");
+          if (createdProfile._tag === "profile") {
+            yield* channels.browserProfiles.action({
+              _tag: "setAgentProfile",
+              agentId: designBot.id,
+              profile: { kind: "profile", profileId: createdProfile.profile.id },
+            });
+          }
+          const listedProfiles = yield* runTool("browser_profile", { action: "list" });
+          expect(listedProfiles).toMatchObject({
+            isFailure: false,
+            result: { activeProfile: "QA Profile" },
+          });
+
+          // 3. messaging_post validates Discord embeds, skips missing files, and messaging_history validates scope.
+          const emptyPost = yield* runTool("messaging_post", {
+            connectionId: "conn-1",
+            chatId: "C123",
+          });
+          expect(emptyPost.isFailure).toBe(true);
+
+          const badEmbed = yield* runTool("messaging_post", {
+            connectionId: "conn-1",
+            chatId: "C123",
+            embeds: [{}],
+          });
+          expect(badEmbed.isFailure).toBe(true);
+
+          const badHistoryScope = yield* runTool("messaging_history", {
+            scope: "channel",
+          });
+          expect(badHistoryScope.isFailure).toBe(true);
+        }).pipe(Effect.provide(ServerSettingsService.layerTest())),
+      ),
+  );
 });

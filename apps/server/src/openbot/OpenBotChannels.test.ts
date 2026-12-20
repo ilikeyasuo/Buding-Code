@@ -29,9 +29,15 @@ import * as PubSub from "effect/PubSub";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ServerSettingsService } from "../serverSettings.ts";
+import { createOverrideRateTable, parseRateTable } from "../usage/usagePricing.ts";
+import { AgentAccessStale, agentAccessLevel, makeAgentAccessStore } from "./AgentAccessStore.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
+import { buildIncrementalOpenBotTurnContext } from "./DeveloperInstructions.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
+import { listAppliedOpenBotMigrations, runOpenBotMigrations } from "./OpenBotMigrations.ts";
+import { makeServerSafeMode } from "./ServerSafeMode.ts";
+import { estimateProviderTurnsCostUsd } from "./TurnCostEstimator.ts";
 import * as Queue from "effect/Queue";
 import {
   actor,
@@ -1109,5 +1115,247 @@ describe("OpenBotChannels", () => {
         expect(updated.leadAgentId).toBe(backupBot.id);
       }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "computes real USD turn costs, runs idempotent migrations, enforces AgentAccessStore + ServerSafeMode, and builds incremental DeveloperInstructions",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-p0-p1-" });
+
+        // 1. Real USD turn cost estimation (including cache pricing, overrides, localCommand, unpriced fail-closed).
+        const rateTable = parseRateTable({
+          "anthropic/claude-sonnet-4-6": {
+            input_cost_per_token: 3e-6,
+            output_cost_per_token: 15e-6,
+            cache_read_input_token_cost: 0.3e-6,
+            cache_creation_input_token_cost: 3.75e-6,
+          },
+        });
+        const priced = estimateProviderTurnsCostUsd(
+          [
+            {
+              turnTokenUsage: {
+                usageScope: "main_agent",
+                usageStatus: "complete",
+                inputTokens: 10_000,
+                cachedInputTokens: 4_000,
+                cacheCreationTokens: 1_000,
+                outputTokens: 2_000,
+                hasSubagents: false,
+                models: ["claude-sonnet-4-6"],
+              },
+            },
+          ],
+          "claude-sonnet-4-6",
+          rateTable,
+        );
+        // uncached=5000*3e-6 (0.015) + cached=4000*0.3e-6 (0.0012) + write=1000*3.75e-6 (0.00375) + out=2000*15e-6 (0.03)
+        expect(priced).toBeCloseTo(0.04995, 6);
+
+        const overrideCost = estimateProviderTurnsCostUsd(
+          [
+            {
+              turnTokenUsage: {
+                usageScope: "main_agent",
+                usageStatus: "complete",
+                inputTokens: 1_000,
+                outputTokens: 1_000,
+                hasSubagents: false,
+                models: ["custom-model"],
+              },
+            },
+          ],
+          "custom-model",
+          rateTable,
+          createOverrideRateTable({
+            "custom-model": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 10 },
+          }),
+        );
+        expect(overrideCost).toBeCloseTo(0.012, 6);
+
+        expect(
+          estimateProviderTurnsCostUsd(
+            [
+              {
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "complete",
+                  inputTokens: 500,
+                  outputTokens: 100,
+                  hasSubagents: false,
+                  models: ["unknown-unpriced-xyz"],
+                },
+              },
+            ],
+            "unknown-unpriced-xyz",
+            rateTable,
+          ),
+        ).toBeNull();
+
+        // 2. AgentAccessStore RBAC + optimistic concurrency + ServerSafeMode marker persistence.
+        const accessStore = yield* makeAgentAccessStore({
+          filePath: path.join(baseDir, "agent-access.json"),
+        });
+        expect(yield* accessStore.load()).toBe(true);
+        const saved = yield* accessStore.set(
+          "local",
+          {
+            revision: 0,
+            everyone: { "bot-design": "none" },
+            roles: [
+              {
+                id: "designers",
+                name: "Designers",
+                memberIds: ["member-alice"],
+                agents: { "bot-design": "manage" },
+              },
+            ],
+          },
+          new Set(["bot-design"]),
+          new Set(["bot-design"]),
+          "owner",
+        );
+        expect(saved.revision).toBe(1);
+        expect(accessStore.levelForPerson("local", "bot-design", "chat")).toBe("manage");
+        expect(accessStore.levelForPerson("member-alice", "bot-design", "chat")).toBe("manage");
+        expect(accessStore.levelForPerson("member-bob", "bot-design", "chat")).toBe("none");
+        expect(
+          agentAccessLevel("closed", { id: "member-alice", role: "member" }, "bot-design"),
+        ).toBe("none");
+        const stale = yield* accessStore
+          .set("local", { revision: 0, everyone: {}, roles: [] }, new Set(), new Set())
+          .pipe(Effect.flip);
+        expect(stale).toBeInstanceOf(AgentAccessStale);
+
+        const safeMode = yield* makeServerSafeMode({ stateDir: baseDir });
+        expect(safeMode.isActive()).toBe(false);
+        yield* safeMode.enter({ reason: "database_recovery" });
+        expect(safeMode.isActive()).toBe(true);
+        expect(safeMode.isOperationAllowed("read")).toBe(true);
+        expect(safeMode.isOperationAllowed("chat")).toBe(false);
+        const markerStat = yield* fs.stat(path.join(baseDir, "server-safe-mode"));
+        expect(markerStat.mode & 0o777).toBe(0o600);
+        yield* safeMode.exit();
+        expect(safeMode.isActive()).toBe(false);
+
+        // 3. DeveloperInstructions full & incremental turn delta behavior.
+        const turn1 = buildIncrementalOpenBotTurnContext(undefined, {
+          agent: { id: "bot-design", name: "Dana", title: "Designer", workspacePath: baseDir },
+          responseStyle: "natural",
+          sharedInstructions: {
+            enabled: true,
+            aboutUser: "Prefers concise summaries.",
+            rules: "Always cite sources.",
+          },
+          sectionTeammates: {
+            name: "Product",
+            members: [{ id: "bot-fe", name: "Finn", title: "Frontend" }],
+          },
+          vault: { available: true, savedLogins: true, cards: false, contacts: true },
+          computerUse: { enabled: true, ready: true },
+          instructionsFile: { fileName: "AGENTS.md", text: "# Dana\n\n## Duties\nShip great UI." },
+          platform: "darwin",
+        });
+        const joined1 = turn1.blocks.join("\n");
+        expect(joined1).toContain("Dana (Designer)");
+        expect(joined1).toContain("<about_user>");
+        expect(joined1).toContain("<rules_for_every_agent>");
+        expect(joined1).toContain("<openbot_section_teammates>");
+        expect(joined1).toContain("<openbot_saved_logins>");
+        expect(joined1).toContain("iPhone Mirroring");
+        expect(joined1).toContain("<openbot_agent_instructions>");
+
+        // Unchanged turn 2 emits no redundant AGENTS.md / teammates / savedLogins blocks.
+        const turn2 = buildIncrementalOpenBotTurnContext(turn1.nextState, {
+          agent: { id: "bot-design", name: "Dana", title: "Designer", workspacePath: baseDir },
+          responseStyle: "natural",
+          sharedInstructions: {
+            enabled: true,
+            aboutUser: "Prefers concise summaries.",
+            rules: "Always cite sources.",
+          },
+          sectionTeammates: {
+            name: "Product",
+            members: [{ id: "bot-fe", name: "Finn", title: "Frontend" }],
+          },
+          vault: { available: true, savedLogins: true, cards: false, contacts: true },
+          computerUse: { enabled: true, ready: true },
+          instructionsFile: { fileName: "AGENTS.md", text: "# Dana\n\n## Duties\nShip great UI." },
+          platform: "darwin",
+        });
+        expect(turn2.blocks).toEqual([]);
+
+        // Changed AGENTS.md on turn 3 emits only the incremental update.
+        const turn3 = buildIncrementalOpenBotTurnContext(turn2.nextState, {
+          agent: { id: "bot-design", name: "Dana", title: "Designer", workspacePath: baseDir },
+          responseStyle: "natural",
+          sharedInstructions: {
+            enabled: true,
+            aboutUser: "Prefers concise summaries.",
+            rules: "Always cite sources.",
+          },
+          sectionTeammates: {
+            name: "Product",
+            members: [{ id: "bot-fe", name: "Finn", title: "Frontend" }],
+          },
+          vault: { available: true, savedLogins: true, cards: false, contacts: true },
+          computerUse: { enabled: true, ready: true },
+          instructionsFile: {
+            fileName: "AGENTS.md",
+            text: "# Dana\n\n## Duties\nShip great UI and tokens.",
+          },
+          platform: "darwin",
+        });
+        expect(turn3.blocks).toHaveLength(1);
+        expect(turn3.blocks[0]).toContain("<openbot_agent_instructions>");
+        expect(turn3.blocks[0]).toContain("Ship great UI and tokens.");
+
+        // 4. OpenBotChannels migrations, per-bot memory settings, external memory delegation, and hooks RBAC.
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const applied = listAppliedOpenBotMigrations(channels.database.connection);
+          expect(applied.map((m) => m.version)).toEqual([1, 2, 3]);
+          expect(runOpenBotMigrations(channels.database.connection)).toEqual([]);
+
+          channels.setAgentMemorySetting("bot-design", { mode: "off" });
+          expect(channels.isAgentMemoryEnabled("bot-design")).toBe(false);
+
+          const invoked: Array<{
+            mcpServerId: string;
+            tool: string;
+            args: Record<string, unknown>;
+          }> = [];
+          channels.bindExternalMemoryInvoker(({ mcpServerId, tool, arguments: toolArgs }) =>
+            Effect.sync(() => {
+              invoked.push({ mcpServerId, tool, args: { ...toolArgs } });
+              return { result: { content: [{ type: "text", text: "retained ok" }] } };
+            }),
+          );
+          channels.setAgentMemorySetting("bot-design", {
+            mode: "hindsight",
+            mcpServerId: "hindsight-mcp",
+          });
+          expect(channels.isAgentMemoryEnabled("bot-design")).toBe(true);
+          const externalSource = channels.agentExternalMemory("bot-design");
+          expect(externalSource).toEqual({ app: "hindsight", mcpServerId: "hindsight-mcp" });
+          const savedExternal = yield* channels.callExternalMemoryTool({
+            tool: "remember",
+            arguments: { text: "Always use 8px spacing" },
+            agentId: "bot-design",
+            source: externalSource!,
+          });
+          expect(savedExternal.ok).toBe(true);
+          expect(invoked).toEqual([
+            {
+              mcpServerId: "hindsight-mcp",
+              tool: "retain",
+              args: { bank_id: "openbot-agent-bot-design", content: "Always use 8px spacing" },
+            },
+          ]);
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 import type { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import type { AgentAccessStoreHandle } from "./AgentAccessStore.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import {
   type BotUsageLimits,
@@ -28,6 +29,7 @@ import {
 } from "./BotUsageLimits.ts";
 import type { ChannelThreads } from "./ChannelThreads.ts";
 import type { ChannelTurnState } from "./ChannelTurnState.ts";
+import type { ServerSafeModeHandle } from "./ServerSafeMode.ts";
 
 export type ChannelEvent =
   | {
@@ -161,6 +163,8 @@ export interface ChannelHookInputs {
   readonly routines?: ChannelRoutineToolPort;
   readonly quietRoutineRequest?: (requestMessageId: string) => boolean;
   readonly channelParallelLimit?: (channelId: string) => number;
+  readonly agentAccess?: AgentAccessStoreHandle;
+  readonly safeMode?: ServerSafeModeHandle;
   readonly emit: (event: ChannelEvent) => void;
   readonly logError: (message: string, error: unknown) => void;
 }
@@ -176,6 +180,8 @@ export const makeChannelHooks = ({
   routines,
   quietRoutineRequest,
   channelParallelLimit,
+  agentAccess,
+  safeMode,
   emit,
   logError,
 }: ChannelHookInputs): ChannelHooks & {
@@ -344,7 +350,14 @@ export const makeChannelHooks = ({
     memberFoldersChanged: (agentIds) => {
       if (agentIds.length > 0) emit({ type: "memberFolders", agentIds: [...agentIds] });
     },
-    personAgentLevel: (personId) => (personId == "local" ? "manage" : "chat"),
+    personAgentLevel: (personId, agentId) => {
+      if (safeMode?.isActive()) return "none";
+      if (personId == "local") return "manage";
+      if (agentAccess && agentId) {
+        return agentAccess.levelForPerson(personId, agentId, "chat");
+      }
+      return "chat";
+    },
     remotePerson: (personId) => personId != "local",
     ...(routines ? { routines } : {}),
     ...(quietRoutineRequest ? { quietRoutineRequest } : {}),

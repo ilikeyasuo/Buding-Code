@@ -34,6 +34,7 @@ import {
   ManagedSkillService,
   SKILL_CREATOR_SKILL_SLUG,
   dataSkillMarkdown,
+  openBotIdentity,
   siteHostingSkillMarkdown,
   skillCreatorMarkdown,
   readAgentInstructionsFile,
@@ -198,6 +199,7 @@ export class OpenBotBots extends Context.Service<
         readonly botId: string;
         readonly name?: string | undefined;
         readonly title?: string | undefined;
+        readonly duties?: string | undefined;
         readonly modelSelection?: ModelSelection | undefined;
         readonly runtimeMode?: RuntimeMode | undefined;
         readonly backupModels?: OpenBotBackupModels | null | undefined;
@@ -240,6 +242,36 @@ const slug = (name: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-|-$/gu, "") || "bot";
+
+export function updateBotDutiesMarkdown(input: {
+  readonly existingText: string | null;
+  readonly previous: { readonly name: string; readonly title: string };
+  readonly name: string;
+  readonly title: string;
+  readonly duties: string;
+}): string {
+  const body = input.duties.trim();
+  const section = body.length > 0 ? `## Duties\n\n${body}\n` : "## Duties\n\n";
+  if (input.existingText === null || input.existingText.trim().length === 0) {
+    return `# ${input.name}\n\n${openBotIdentity(input.name, input.title)}\n\n${section}`;
+  }
+  const normalized = reviewedBotRules(input.existingText, input.previous, input.name, input.title);
+  const headingMatch = /^##[ \t]+Duties[ \t]*$/mu.exec(normalized);
+  if (headingMatch === null) {
+    const trimmed = normalized.replace(/\s+$/u, "");
+    return `${trimmed}\n\n${section}`;
+  }
+  const start = headingMatch.index;
+  const afterHeading = start + headingMatch[0].length;
+  const rest = normalized.slice(afterHeading);
+  const nextHeading = /\n#{1,2}[ \t]+\S/u.exec(rest);
+  const before = normalized.slice(0, start);
+  if (nextHeading === null) {
+    return `${before}${section}`;
+  }
+  const trailing = rest.slice(nextHeading.index + 1);
+  return `${before}${section}\n${trailing}`;
+}
 
 const instructionsFailure = (error: AgentInstructionsFileRefused | AgentInstructionsFileFailed) =>
   error._tag === "AgentInstructionsFileRefused"
@@ -689,6 +721,22 @@ const make = Effect.gen(function* () {
               workspaceOf(bot),
               reviewedBotRules(text, bot, name, title),
               expected,
+            ).pipe(Effect.mapError(instructionsFailure));
+          } else if (input.duties !== undefined) {
+            const currentRules = yield* readAgentInstructionsFile(workspaceOf(bot)).pipe(
+              Effect.mapError(instructionsFailure),
+            );
+            const nextText = updateBotDutiesMarkdown({
+              existingText: currentRules.exists ? currentRules.text : null,
+              previous: bot,
+              name,
+              title,
+              duties: input.duties,
+            });
+            yield* saveAgentInstructionsFile(
+              workspaceOf(bot),
+              nextText,
+              currentRules.exists ? currentRules.text : "",
             ).pipe(Effect.mapError(instructionsFailure));
           }
           if (name != bot.name) yield* projects.rename(ProjectId.make(bot.projectId), name);

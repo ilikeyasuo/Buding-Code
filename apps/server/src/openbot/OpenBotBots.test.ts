@@ -1341,4 +1341,38 @@ describe("OpenBotBots", () => {
         }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("updates bot duties in AGENTS.md while preserving custom sections", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-update-duties-" });
+      const projects = fakeProjects();
+      yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const created = yield* bots.create({
+          name: "Ops Bot",
+          title: "SRE",
+          duties: "Initial duties.",
+        });
+        const initial = yield* bots.readInstructions(created.id);
+        yield* bots.saveInstructions({
+          botId: created.id,
+          expected: initial.text,
+          text: `${initial.text}\n## Guardrails\n\nNever drop production databases.\n`,
+        });
+
+        yield* bots.update({
+          botId: created.id,
+          title: "Principal SRE",
+          duties: "Monitor deploys and triage alerts.",
+        });
+        const after = yield* bots.readInstructions(created.id);
+        expect(after.text).toContain("Principal SRE");
+        expect(after.text).toContain("Monitor deploys and triage alerts.");
+        expect(after.text).not.toContain("Initial duties.");
+        expect(after.text).toContain("## Guardrails");
+        expect(after.text).toContain("Never drop production databases.");
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

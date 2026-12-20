@@ -4,6 +4,7 @@ import {
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  AuthAccessReadScope,
   AuthAccessWriteScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -1016,4 +1017,77 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "allows read-only paired clients to query OpenBot read streams while keeping mutations and webhook URLs behind write scope",
+  () =>
+    Effect.gen(function* () {
+      const tested = [
+        WS_METHODS.openbotWorkflows,
+        WS_METHODS.openbotCrm,
+        WS_METHODS.openbotBrowserProfiles,
+        WS_METHODS.openbotVault,
+        WS_METHODS.openbotMcpAccess,
+        WS_METHODS.openbotAdminPolicies,
+        WS_METHODS.openbotWebhooks,
+        WS_METHODS.openbotBrowserProfilesAction,
+        WS_METHODS.openbotVaultAction,
+      ] as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      );
+      const handlers = Layer.mergeAll(
+        group.toLayerHandler(WS_METHODS.openbotWorkflows, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotCrm, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotBrowserProfiles, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotVault, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotMcpAccess, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotAdminPolicies, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotWebhooks, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotBrowserProfilesAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotVaultAction, () => Effect.never),
+      );
+
+      const reader = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+      );
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotWorkflows]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotCrm]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotBrowserProfiles]({}))).toEqual([]);
+      expect(
+        yield* Stream.runCollect(reader[WS_METHODS.openbotVault]({})).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessReadScope });
+      expect(
+        yield* reader[WS_METHODS.openbotBrowserProfilesAction]({
+          _tag: "createProfile",
+          name: "Work",
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+
+      const accessReader = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlers,
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthAccessReadScope]),
+          ),
+        ),
+      );
+      expect(yield* Stream.runCollect(accessReader[WS_METHODS.openbotVault]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(accessReader[WS_METHODS.openbotMcpAccess]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(accessReader[WS_METHODS.openbotAdminPolicies]({}))).toEqual(
+        [],
+      );
+      expect(
+        yield* Stream.runCollect(
+          accessReader[WS_METHODS.openbotWebhooks]({ target: { botId: "bot-1" } }),
+        ).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      expect(
+        yield* accessReader[WS_METHODS.openbotVaultAction]({ _tag: "reload" }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+    }).pipe(Effect.scoped),
 );

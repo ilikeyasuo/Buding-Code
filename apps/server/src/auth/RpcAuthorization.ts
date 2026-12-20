@@ -155,31 +155,32 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotMessageState]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotUnread]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotRoutineCalendar]: AuthOrchestrationReadScope,
-  [WS_METHODS.openbotWorkflows]: AuthAccessWriteScope,
-  [WS_METHODS.openbotWorkflowDetail]: AuthAccessWriteScope,
-  [WS_METHODS.openbotWorkflowRuns]: AuthAccessWriteScope,
-  [WS_METHODS.openbotVault]: AuthAccessWriteScope,
-  [WS_METHODS.openbotCrm]: AuthAccessWriteScope,
-  [WS_METHODS.openbotGitHub]: AuthAccessWriteScope,
-  [WS_METHODS.openbotMessaging]: AuthAccessWriteScope,
-  [WS_METHODS.openbotEmail]: AuthAccessWriteScope,
-  [WS_METHODS.openbotComputerUse]: AuthAccessWriteScope,
-  [WS_METHODS.openbotExtensions]: AuthAccessWriteScope,
-  [WS_METHODS.openbotDashboardPages]: AuthAccessWriteScope,
-  [WS_METHODS.openbotWidgets]: AuthAccessWriteScope,
-  [WS_METHODS.openbotAgentExtras]: AuthAccessWriteScope,
+  [WS_METHODS.openbotWorkflows]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotWorkflowDetail]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotWorkflowRuns]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotVault]: AuthAccessReadScope,
+  [WS_METHODS.openbotCrm]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotGitHub]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotMessaging]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotEmail]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotComputerUse]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotExtensions]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotDashboardPages]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotWidgets]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotAgentExtras]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotAskUi]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotAgentTasks]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotConversationSearch]: AuthOrchestrationReadScope,
-  [WS_METHODS.openbotMcpAccess]: AuthAccessWriteScope,
-  [WS_METHODS.openbotClientComputer]: AuthAccessWriteScope,
-  [WS_METHODS.openbotLibrary]: AuthAccessWriteScope,
-  [WS_METHODS.openbotAdminPolicies]: AuthAccessWriteScope,
-  [WS_METHODS.openbotBrowserProfiles]: AuthAccessWriteScope,
+  [WS_METHODS.openbotMcpAccess]: AuthAccessReadScope,
+  [WS_METHODS.openbotClientComputer]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotLibrary]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotAdminPolicies]: AuthAccessReadScope,
+  [WS_METHODS.openbotBrowserProfiles]: AuthOrchestrationReadScope,
   [WS_METHODS.remoteDesktopSnapshot]: AuthAccessReadScope,
   [WS_METHODS.deviceManagementSnapshot]: AuthAccessReadScope,
+  // Live webhook snapshots return secret trigger URLs, so they stay behind write scope.
   [WS_METHODS.openbotWebhooks]: AuthAccessWriteScope,
-  [WS_METHODS.openbotRoutineFeed]: AuthAccessWriteScope,
+  [WS_METHODS.openbotRoutineFeed]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotSharedTables]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotDashboard]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotSidebarLayout]: AuthOrchestrationReadScope,
@@ -384,10 +385,36 @@ const sendsProviderSignOutPrompt = (method: string, payload: unknown): boolean =
   }
 };
 
+// Read-only OpenBot query/subscription methods whose snapshots redact raw secrets.
+const OPENBOT_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
+  WS_METHODS.openbotWorkflows,
+  WS_METHODS.openbotWorkflowDetail,
+  WS_METHODS.openbotWorkflowRuns,
+  WS_METHODS.openbotVault,
+  WS_METHODS.openbotCrm,
+  WS_METHODS.openbotGitHub,
+  WS_METHODS.openbotMessaging,
+  WS_METHODS.openbotEmail,
+  WS_METHODS.openbotComputerUse,
+  WS_METHODS.openbotExtensions,
+  WS_METHODS.openbotDashboardPages,
+  WS_METHODS.openbotWidgets,
+  WS_METHODS.openbotAgentExtras,
+  WS_METHODS.openbotMcpAccess,
+  WS_METHODS.openbotClientComputer,
+  WS_METHODS.openbotLibrary,
+  WS_METHODS.openbotAdminPolicies,
+  WS_METHODS.openbotBrowserProfiles,
+  WS_METHODS.openbotRoutineFeed,
+]);
+
 const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
+  if (OPENBOT_READ_ONLY_RPC_METHODS.has(method)) {
+    return [requiredScopeForRpcMethod(method)];
+  }
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
   }

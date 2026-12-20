@@ -519,4 +519,28 @@ describe("BotAgentExtras", () => {
         }),
       ).pipe(Effect.provide(Layer.merge(NodeServices.layer, ServerSettingsService.layerTest()))),
   );
+
+  it.effect(
+    "enforces 0o600 permissions on local fallback key and secret envelope when ServerSecretStore is absent",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-key-mode-" });
+          const extras = yield* makeBotAgentExtras({ stateDir });
+          try {
+            yield* extras.action({ _tag: "setGeminiLiveKey", apiKey: "AIzaSyTestHardenedKey1234" });
+            const keyFile = path.join(stateDir, "openbot-gemini-live.key");
+            const secretFile = path.join(stateDir, "openbot-gemini-live-key.v1.json");
+            const keyStat = yield* fs.stat(keyFile);
+            const secretStat = yield* fs.stat(secretFile);
+            expect(keyStat.mode & 0o777).toBe(0o600);
+            expect(secretStat.mode & 0o777).toBe(0o600);
+          } finally {
+            yield* extras.close();
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
