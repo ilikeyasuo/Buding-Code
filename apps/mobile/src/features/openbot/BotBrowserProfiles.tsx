@@ -6,6 +6,7 @@ import type {
   OpenBotAgentBrowserProfile,
   OpenBotBot,
   OpenBotBrowserProfilesAction,
+  OpenBotClientBrowserAction,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
@@ -37,11 +38,252 @@ export function BotBrowserProfiles({
   const m = useMessages();
 
   return (
-    <SettingsSection title={m(msg("Browser profiles"))}>
-      <View className="gap-3 px-4 py-3">
-        <BrowserProfilesBody environmentId={environmentId} bots={bots} />
+    <View className="gap-4">
+      <SettingsSection title={m(msg("Browser profiles"))}>
+        <View className="gap-3 px-4 py-3">
+          <BrowserProfilesBody environmentId={environmentId} bots={bots} />
+        </View>
+      </SettingsSection>
+      <SettingsSection title={m(msg("Client Browser Hub"))}>
+        <View className="gap-3 px-4 py-3">
+          <ClientBrowserHubBody environmentId={environmentId} bots={bots} />
+        </View>
+      </SettingsSection>
+    </View>
+  );
+}
+
+function ClientBrowserHubBody({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+}) {
+  const m = useMessages();
+  const snapshotResult = useAtomValue(
+    serverEnvironment.openbotClientBrowser({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotClientBrowserAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotClientBrowserAction, {
+    reportFailure: false,
+  });
+
+  const [busy, setBusy] = useState(false);
+  const [openUrls, setOpenUrls] = useState<Record<string, string>>({});
+  const [navUrls, setNavUrls] = useState<Record<string, string>>({});
+
+  if (AsyncResult.isFailure(snapshotResult)) {
+    return (
+      <Text className="text-xs text-foreground-muted">
+        {m(msg("Could not load connected client browsers."))}
+      </Text>
+    );
+  }
+  if (!AsyncResult.isSuccess(snapshotResult)) {
+    return <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>;
+  }
+
+  const snapshot = snapshotResult.value;
+  const actorAgentId = bots[0]?.id ?? "mobile-user";
+  const actorAgentName = bots[0]?.name ?? "Mobile";
+
+  const exec = async (input: OpenBotClientBrowserAction) => {
+    setBusy(true);
+    const res = await runAction({ environmentId, input }).finally(() => setBusy(false));
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Client Browser Hub")), res);
+      return false;
+    }
+    return true;
+  };
+
+  return (
+    <View className="gap-3">
+      <View className="flex-row items-center justify-between gap-2">
+        <Text className="text-xs text-foreground-muted">
+          {snapshot.pendingCount > 0
+            ? m(
+                msg`${{ sessions: snapshot.sessions.length }} connected · ${{ pending: snapshot.pendingCount }} pending`,
+              )
+            : m(msg`${{ sessions: snapshot.sessions.length }} connected browsers`)}
+        </Text>
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={!canManage || busy}
+          label={m(msg("Refresh"))}
+          onPress={() => void exec({ _tag: "list" })}
+        />
       </View>
-    </SettingsSection>
+
+      {snapshot.sessions.length === 0 ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(msg("No shared client browser sessions are connected right now."))}
+        </Text>
+      ) : (
+        snapshot.sessions.map((session) => {
+          const openUrlDraft = openUrls[session.sessionId] ?? "";
+          return (
+            <View
+              key={session.sessionId}
+              className="gap-2 rounded-lg border border-border-subtle bg-subtle/40 p-2.5"
+            >
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="min-w-0 flex-1">
+                  <Text className="font-t3-semibold text-xs text-foreground" numberOfLines={1}>
+                    {`${session.chromeKey} · ${session.memberId}`}
+                  </Text>
+                  <Text className="text-[11px] text-foreground-muted">
+                    {`${session.status} · ${m(msg`${{ count: session.tabs.length }} tabs`)}`}
+                  </Text>
+                </View>
+                <Button
+                  size="compact"
+                  tone="danger"
+                  disabled={!canManage || busy}
+                  label={m(msg("Disconnect"))}
+                  onPress={() =>
+                    void exec({ _tag: "disconnectSession", sessionId: session.sessionId })
+                  }
+                />
+              </View>
+
+              <View className="flex-row items-center gap-2">
+                <TextInput
+                  value={openUrlDraft}
+                  onChangeText={(value) =>
+                    setOpenUrls((prev) => ({ ...prev, [session.sessionId]: value }))
+                  }
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={canManage && !busy}
+                  placeholder={m(msg("Open URL (https://…)"))}
+                  className="flex-1 rounded-lg border border-border bg-screen px-2.5 py-1.5 text-xs text-foreground"
+                />
+                <Button
+                  size="compact"
+                  tone="primary"
+                  disabled={!canManage || busy || !openUrlDraft.trim()}
+                  label={m(msg("Open"))}
+                  onPress={() => {
+                    const url = openUrlDraft.trim();
+                    if (!url) return;
+                    void exec({
+                      _tag: "requestCommand",
+                      sessionId: session.sessionId,
+                      chromeKey: session.chromeKey,
+                      memberId: session.memberId,
+                      agentId: actorAgentId,
+                      agentName: actorAgentName,
+                      command: { kind: "open", url },
+                    }).then((ok) => {
+                      if (ok) setOpenUrls((prev) => ({ ...prev, [session.sessionId]: "" }));
+                    });
+                  }}
+                />
+              </View>
+
+              {session.tabs.length === 0 ? (
+                <Text className="text-[11px] text-foreground-muted">
+                  {m(msg("No open tabs reported."))}
+                </Text>
+              ) : (
+                session.tabs.map((tab) => {
+                  const navKey = `${session.sessionId}:${tab.id}`;
+                  const navDraft = navUrls[navKey] ?? "";
+                  return (
+                    <View
+                      key={tab.id}
+                      className="gap-1.5 rounded-lg border border-border-subtle bg-screen p-2"
+                    >
+                      <Text className="font-t3-medium text-xs text-foreground" numberOfLines={1}>
+                        {tab.active ? `● ${tab.title || tab.url}` : tab.title || tab.url}
+                      </Text>
+                      <Text className="text-[11px] text-foreground-muted" numberOfLines={1}>
+                        {tab.url}
+                      </Text>
+                      <View className="flex-row items-center gap-1.5">
+                        <TextInput
+                          value={navDraft}
+                          onChangeText={(value) =>
+                            setNavUrls((prev) => ({ ...prev, [navKey]: value }))
+                          }
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          editable={canManage && !busy}
+                          placeholder={m(msg("Navigate to URL…"))}
+                          className="flex-1 rounded-lg border border-border px-2 py-1 text-xs text-foreground"
+                        />
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={!canManage || busy || !navDraft.trim()}
+                          label={m(msg("Go"))}
+                          onPress={() => {
+                            const url = navDraft.trim();
+                            if (!url) return;
+                            void exec({
+                              _tag: "requestCommand",
+                              sessionId: session.sessionId,
+                              chromeKey: session.chromeKey,
+                              memberId: session.memberId,
+                              agentId: actorAgentId,
+                              agentName: actorAgentName,
+                              command: { kind: "navigate", tabId: tab.id, url },
+                            }).then((ok) => {
+                              if (ok) setNavUrls((prev) => ({ ...prev, [navKey]: "" }));
+                            });
+                          }}
+                        />
+                      </View>
+                      <View className="flex-row flex-wrap gap-1.5">
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={!canManage || busy}
+                          label={m(msg("Reload"))}
+                          onPress={() =>
+                            void exec({
+                              _tag: "requestCommand",
+                              sessionId: session.sessionId,
+                              chromeKey: session.chromeKey,
+                              memberId: session.memberId,
+                              agentId: actorAgentId,
+                              agentName: actorAgentName,
+                              command: { kind: "navigate", tabId: tab.id, direction: "reload" },
+                            })
+                          }
+                        />
+                        <Button
+                          size="compact"
+                          tone="danger"
+                          disabled={!canManage || busy}
+                          label={m(msg("Close tab"))}
+                          onPress={() =>
+                            void exec({
+                              _tag: "requestCommand",
+                              sessionId: session.sessionId,
+                              chromeKey: session.chromeKey,
+                              memberId: session.memberId,
+                              agentId: actorAgentId,
+                              agentName: actorAgentName,
+                              command: { kind: "close_tab", tabId: tab.id },
+                            })
+                          }
+                        />
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          );
+        })
+      )}
+    </View>
   );
 }
 

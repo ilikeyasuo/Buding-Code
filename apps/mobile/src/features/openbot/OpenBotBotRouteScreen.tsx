@@ -62,6 +62,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
+import { BotContextControls } from "./BotContextControls";
 import { BotRoutineFeed } from "./BotRoutineFeed";
 import { BotSharedTables } from "./BotSharedTables";
 import { MemberAvatar } from "./OpenBotAvatars";
@@ -88,7 +89,8 @@ type BotSubPage =
   | "routineFeed"
   | "fileAccess"
   | "folders"
-  | "concurrency";
+  | "concurrency"
+  | "context";
 
 export function OpenBotBotRouteScreen() {
   const route = useRoute<RouteProp<Record<string, OpenBotBotRouteParams>, "SettingsOpenBotBot">>();
@@ -411,6 +413,8 @@ function BotEditorForm({
         return gt`Folders & exclusions`;
       case "concurrency":
         return gt`When busy & concurrency`;
+      case "context":
+        return gt`Context & compaction`;
       case null:
         return bot ? bot.name : gt`New bot`;
     }
@@ -687,6 +691,16 @@ function BotEditorForm({
                 detail={concurrencySummary}
                 onPress={() => openSubPage("concurrency")}
               />
+              {bot ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <ListRow
+                    icon="arrow.down.right.and.arrow.up.left"
+                    label={gt`Context & compaction`}
+                    onPress={() => openSubPage("context")}
+                  />
+                </>
+              ) : null}
               {bot && canMute ? (
                 <>
                   <View className="ml-4 h-px bg-border-subtle" />
@@ -872,6 +886,10 @@ function BotEditorForm({
               <ChannelFoldersSection environmentId={environmentId} bot={bot} exclusions />
             ) : null}
           </>
+        ) : null}
+
+        {subPage === "context" && bot ? (
+          <BotContextControls environmentId={environmentId} agentId={bot.id} />
         ) : null}
 
         {subPage === "concurrency" ? (

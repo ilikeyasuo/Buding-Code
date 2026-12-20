@@ -37,6 +37,7 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
+import { BotContextControls } from "./BotContextControls";
 import { ChannelFoldersSection } from "./OpenBotChannelFolders";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines";
 import { OpenBotMemoryText } from "./OpenBotMemoryText";
@@ -419,6 +420,15 @@ function ChannelSettingsForm({
                     }
                   />
                 </SettingsSection>
+
+                {leadBot ? (
+                  <BotContextControls
+                    environmentId={environmentId}
+                    agentId={leadBot.id}
+                    agentName={leadBot.name}
+                    channelId={channelId}
+                  />
+                ) : null}
 
                 {canAdmin ? (
                   <SettingsSection title={gt`Danger zone`}>

@@ -6,6 +6,7 @@ import type {
   OpenBotAgentBrowserProfile,
   OpenBotBot,
   OpenBotBrowserProfilesAction,
+  OpenBotClientBrowserAction,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -39,11 +40,309 @@ export function BotBrowserProfiles({
 }) {
   const m = useMessages();
   return (
-    <GroupedSection title={m(msg("Browser profiles"))}>
-      <View layout={{ padding: 14, gap: 10 }}>
-        <BrowserProfilesBody environmentId={environmentId} bots={bots} />
+    <View layout={{ gap: 16 }}>
+      <GroupedSection title={m(msg("Browser profiles"))}>
+        <View layout={{ padding: 14, gap: 10 }}>
+          <BrowserProfilesBody environmentId={environmentId} bots={bots} />
+        </View>
+      </GroupedSection>
+      <GroupedSection title={m(msg("Client Browser Hub"))}>
+        <View layout={{ padding: 14, gap: 10 }}>
+          <ClientBrowserHubBody environmentId={environmentId} bots={bots} />
+        </View>
+      </GroupedSection>
+    </View>
+  );
+}
+
+function ClientBrowserHubBody({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const snapshotResult = useAtomValue(
+    serverEnvironment.openbotClientBrowser({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotClientBrowserAction.permissionAtom(environmentId),
+  );
+
+  const [busy, setBusy] = useState(false);
+  const [inputRev, setInputRev] = useState(0);
+  const [openUrls, setOpenUrls] = useState<Record<string, string>>({});
+  const [navUrls, setNavUrls] = useState<Record<string, string>>({});
+
+  if (AsyncResult.isFailure(snapshotResult)) {
+    return (
+      <Text fontSize={12} color={theme.secondary}>
+        {m(msg("Could not load connected client browsers."))}
+      </Text>
+    );
+  }
+  if (!AsyncResult.isSuccess(snapshotResult)) {
+    return (
+      <Text fontSize={12} color={theme.secondary}>
+        {m(msg("Loading…"))}
+      </Text>
+    );
+  }
+
+  const snapshot = snapshotResult.value;
+  const actorAgentId = bots[0]?.id ?? "mobile-user";
+  const actorAgentName = bots[0]?.name ?? "Mobile";
+
+  const exec = async (input: OpenBotClientBrowserAction) => {
+    setBusy(true);
+    const res = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.openbotClientBrowserAction,
+      { environmentId, input },
+    ).finally(() => setBusy(false));
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Client Browser Hub")), res, m);
+      return false;
+    }
+    return true;
+  };
+
+  return (
+    <View layout={{ gap: 10 }}>
+      <View
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Text fontSize={12} color={theme.secondary}>
+          {snapshot.pendingCount > 0
+            ? m(
+                msg`${{ sessions: snapshot.sessions.length }} connected · ${{ pending: snapshot.pendingCount }} pending`,
+              )
+            : m(msg`${{ sessions: snapshot.sessions.length }} connected browsers`)}
+        </Text>
+        <Button
+          compact
+          tone="secondary"
+          disabled={!canManage || busy}
+          label={m(msg("Refresh"))}
+          onPress={() => void exec({ _tag: "list" })}
+        />
       </View>
-    </GroupedSection>
+
+      {snapshot.sessions.length === 0 ? (
+        <Text fontSize={12} color={theme.secondary}>
+          {m(msg("No shared client browser sessions are connected right now."))}
+        </Text>
+      ) : (
+        snapshot.sessions.map((session) => {
+          const openUrlDraft = openUrls[session.sessionId] ?? "";
+          return (
+            <View
+              key={session.sessionId}
+              layout={{ gap: 8, padding: 10 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
+            >
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text
+                    fontSize={12}
+                    fontWeight="semibold"
+                    color={theme.foreground}
+                    numberOfLines={1}
+                  >
+                    {`${session.chromeKey} · ${session.memberId}`}
+                  </Text>
+                  <Text fontSize={11} color={theme.secondary}>
+                    {`${session.status} · ${m(msg`${{ count: session.tabs.length }} tabs`)}`}
+                  </Text>
+                </View>
+                <Button
+                  compact
+                  tone="danger"
+                  disabled={!canManage || busy}
+                  label={m(msg("Disconnect"))}
+                  onPress={() =>
+                    void exec({ _tag: "disconnectSession", sessionId: session.sessionId })
+                  }
+                />
+              </View>
+
+              <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <View
+                  layout={{
+                    flex: 1,
+                    paddingLeft: 8,
+                    paddingRight: 8,
+                    paddingTop: 4,
+                    paddingBottom: 4,
+                  }}
+                  style={{ background: theme.screen, cornerRadius: 8 }}
+                >
+                  <TextInput
+                    key={`cb-open-${session.sessionId}-${inputRev}`}
+                    defaultValue={openUrlDraft}
+                    placeholder={m(msg("Open URL (https://…)"))}
+                    onTextChanged={(e) =>
+                      setOpenUrls((prev) => ({ ...prev, [session.sessionId]: e.text }))
+                    }
+                    layout={{ minHeight: 28 }}
+                  />
+                </View>
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={!canManage || busy || !openUrlDraft.trim()}
+                  label={m(msg("Open"))}
+                  onPress={() => {
+                    const url = openUrlDraft.trim();
+                    if (!url) return;
+                    void exec({
+                      _tag: "requestCommand",
+                      sessionId: session.sessionId,
+                      chromeKey: session.chromeKey,
+                      memberId: session.memberId,
+                      agentId: actorAgentId,
+                      agentName: actorAgentName,
+                      command: { kind: "open", url },
+                    }).then((ok) => {
+                      if (ok) {
+                        setOpenUrls((prev) => ({ ...prev, [session.sessionId]: "" }));
+                        setInputRev((rev) => rev + 1);
+                      }
+                    });
+                  }}
+                />
+              </View>
+
+              {session.tabs.length === 0 ? (
+                <Text fontSize={11} color={theme.secondary}>
+                  {m(msg("No open tabs reported."))}
+                </Text>
+              ) : (
+                session.tabs.map((tab) => {
+                  const navKey = `${session.sessionId}:${tab.id}`;
+                  const navDraft = navUrls[navKey] ?? "";
+                  return (
+                    <View
+                      key={tab.id}
+                      layout={{ gap: 6, padding: 8 }}
+                      style={{ background: theme.screen, cornerRadius: 8 }}
+                    >
+                      <Text
+                        fontSize={12}
+                        fontWeight="medium"
+                        color={theme.foreground}
+                        numberOfLines={1}
+                      >
+                        {tab.active ? `● ${tab.title || tab.url}` : tab.title || tab.url}
+                      </Text>
+                      <Text fontSize={11} color={theme.secondary} numberOfLines={1}>
+                        {tab.url}
+                      </Text>
+                      <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <View
+                          layout={{
+                            flex: 1,
+                            paddingLeft: 8,
+                            paddingRight: 8,
+                            paddingTop: 3,
+                            paddingBottom: 3,
+                          }}
+                          style={{ background: theme.subtle, cornerRadius: 6 }}
+                        >
+                          <TextInput
+                            key={`cb-nav-${navKey}-${inputRev}`}
+                            defaultValue={navDraft}
+                            placeholder={m(msg("Navigate to URL…"))}
+                            onTextChanged={(e) =>
+                              setNavUrls((prev) => ({ ...prev, [navKey]: e.text }))
+                            }
+                            layout={{ minHeight: 26 }}
+                          />
+                        </View>
+                        <Button
+                          compact
+                          tone="secondary"
+                          disabled={!canManage || busy || !navDraft.trim()}
+                          label={m(msg("Go"))}
+                          onPress={() => {
+                            const url = navDraft.trim();
+                            if (!url) return;
+                            void exec({
+                              _tag: "requestCommand",
+                              sessionId: session.sessionId,
+                              chromeKey: session.chromeKey,
+                              memberId: session.memberId,
+                              agentId: actorAgentId,
+                              agentName: actorAgentName,
+                              command: { kind: "navigate", tabId: tab.id, url },
+                            }).then((ok) => {
+                              if (ok) {
+                                setNavUrls((prev) => ({ ...prev, [navKey]: "" }));
+                                setInputRev((rev) => rev + 1);
+                              }
+                            });
+                          }}
+                        />
+                      </View>
+                      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        <Button
+                          compact
+                          tone="secondary"
+                          disabled={!canManage || busy}
+                          label={m(msg("Reload"))}
+                          onPress={() =>
+                            void exec({
+                              _tag: "requestCommand",
+                              sessionId: session.sessionId,
+                              chromeKey: session.chromeKey,
+                              memberId: session.memberId,
+                              agentId: actorAgentId,
+                              agentName: actorAgentName,
+                              command: { kind: "navigate", tabId: tab.id, direction: "reload" },
+                            })
+                          }
+                        />
+                        <Button
+                          compact
+                          tone="danger"
+                          disabled={!canManage || busy}
+                          label={m(msg("Close tab"))}
+                          onPress={() =>
+                            void exec({
+                              _tag: "requestCommand",
+                              sessionId: session.sessionId,
+                              chromeKey: session.chromeKey,
+                              memberId: session.memberId,
+                              agentId: actorAgentId,
+                              agentName: actorAgentName,
+                              command: { kind: "close_tab", tabId: tab.id },
+                            })
+                          }
+                        />
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          );
+        })
+      )}
+    </View>
   );
 }
 

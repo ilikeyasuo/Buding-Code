@@ -28,6 +28,7 @@ import { PendingApprovalCard, PendingUserInputCard } from "../thread/RequestCard
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
 import { BotEmailConfirmCard } from "./BotEmailConfirmCard.tsx";
 import { BotAskUiCard } from "./BotAskUiCard.tsx";
+import { BotMobileBridgeCard } from "./BotMobileBridgeCard.tsx";
 import { BotVaultApprovalCard } from "./BotVaultApprovalCard.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -88,6 +89,11 @@ export function OpenBotChannelRequests(props: {
       />
       <BotVaultApprovalCard environmentId={environmentId} />
       <BotEmailConfirmCard environmentId={environmentId} />
+      <BotMobileBridgeCard
+        environmentId={environmentId}
+        threadIds={threads.map((thread) => thread.threadId)}
+        agentIds={props.members.map((bot) => bot.id)}
+      />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}

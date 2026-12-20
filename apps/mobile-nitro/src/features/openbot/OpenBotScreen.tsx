@@ -55,6 +55,8 @@ import { confirmAlert, prompt } from "../../ui/uikit.ts";
 import { Note, SettingsPage } from "../settings/controls.tsx";
 import { settingsTargetsAtom, type SettingsTarget } from "../settings/EnvironmentPicker.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
+import { BotMobileBridgeCard } from "./BotMobileBridgeCard.tsx";
+import { BotSafeModeBanner } from "./BotSafeModeBanner.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { OPENBOT_HUB_SECTION_GROUPS, type OpenBotHubSection } from "./OpenBotSectionScreen.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
@@ -341,6 +343,11 @@ function EnvironmentOpenBotSection({
     useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} })),
     () => [],
   );
+  const mobileBridgeRequests =
+    AsyncResult.getOrElse(
+      useAtomValue(serverEnvironment.openbotMobileBridge({ environmentId, input: {} })),
+      () => null,
+    )?.pendingRequests ?? [];
   const directThreads = openBotDirectThreads(
     useAtomValue(environmentThreadShells.quietThreadShellsAtom),
   );
@@ -1110,6 +1117,11 @@ function EnvironmentOpenBotSection({
         </Text>
       ) : null}
 
+      <BotSafeModeBanner
+        environmentId={environmentId}
+        onOpenAdminPolicies={() => openSection("policies")}
+      />
+
       {preview ? (
         <BotMarketplace
           key={preview.link}
@@ -1130,7 +1142,7 @@ function EnvironmentOpenBotSection({
         ]}
       />
 
-      {attentionItems.length > 0 ? (
+      {attentionItems.length > 0 || mobileBridgeRequests.length > 0 ? (
         <GroupedSection title={m(msg("Needs you"))}>
           <Pressable onPress={() => setAttentionOpen((open) => !open)}>
             <View
@@ -1145,13 +1157,16 @@ function EnvironmentOpenBotSection({
               }}
             >
               <Text fontSize={13} fontWeight="semibold" color={theme.primary}>
-                {m(msg`${{ count: attentionItems.length }} waiting for attention`)}
+                {m(
+                  msg`${{ count: attentionItems.length + mobileBridgeRequests.length }} waiting for attention`,
+                )}
               </Text>
               <Text fontSize={13} fontWeight="medium" color={theme.secondary}>
                 {attentionOpen ? m(msg("Hide")) : m(msg("Show"))}
               </Text>
             </View>
           </Pressable>
+          {attentionOpen ? <BotMobileBridgeCard environmentId={environmentId} /> : null}
           {attentionOpen
             ? attentionItems.map((entry) => (
                 <Pressable

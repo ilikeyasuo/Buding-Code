@@ -22,6 +22,7 @@ import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, chooseOption, confirm } from "../../ui/uikit.ts";
+import { BotGoogleAppsPanel } from "./BotGoogleApps.tsx";
 import { OpenBotQrCode } from "./OpenBotQrCode.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -522,6 +523,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
 
   return (
     <View layout={{ gap: 10 }}>
+      <BotGoogleAppsPanel environmentId={environmentId} bots={bots} />
       <Text color={theme.secondary} fontSize={13}>
         {m(msg("GitHub"))}
       </Text>

@@ -2,6 +2,7 @@ import { Children, createContext, memo, type ReactNode, useContext } from "react
 import { Platform } from "nitro-ui-core";
 import { type ColorValue, Text, View } from "nitro-ui-renderer";
 
+import { rtlTextAlign, useLayoutDirection } from "../i18n/messages.ts";
 import { Icon } from "./Icon.tsx";
 import { Pressable } from "./Pressable.tsx";
 import { useTheme } from "./theme.ts";
@@ -18,6 +19,10 @@ const GROUPED_ROW_LAYOUT = {
   paddingRight: rem(1),
   paddingTop: rem(0.75),
   paddingBottom: rem(0.75),
+} as const;
+const GROUPED_ROW_RTL_LAYOUT = {
+  ...GROUPED_ROW_LAYOUT,
+  flexDirection: "row-reverse",
 } as const;
 const TITLE_COLUMN_LAYOUT = { flex: 1, gap: 4 } as const;
 const FLEX_ONE_LAYOUT = { flex: 1 } as const;
@@ -121,6 +126,10 @@ export const GroupedRow = memo(function GroupedRow(props: {
 }) {
   const theme = useTheme();
   const size = useTextRoles();
+  const direction = useLayoutDirection();
+  const isRtl = direction === "rtl";
+  const textAlign = rtlTextAlign(direction);
+  const rowLayout = isRtl ? GROUPED_ROW_RTL_LAYOUT : GROUPED_ROW_LAYOUT;
   const sidebar = useContext(SidebarListContext);
   const disabled = props.disabled === true;
   const tint = disabled ? theme.tertiary : props.tint;
@@ -139,6 +148,7 @@ export const GroupedRow = memo(function GroupedRow(props: {
         <Text
           fontSize={size("body")}
           color={tint ?? theme.foreground}
+          textAlign={textAlign}
           numberOfLines={1}
           iosRenderer="core-text"
           layout={FLEX_ONE_LAYOUT}
@@ -150,12 +160,18 @@ export const GroupedRow = memo(function GroupedRow(props: {
           <Text
             fontSize={size("body")}
             color={tint ?? theme.foreground}
+            textAlign={textAlign}
             numberOfLines={1}
             iosRenderer="core-text"
           >
             {props.title}
           </Text>
-          <Text fontSize={size("footnote")} color={theme.muted} numberOfLines={2}>
+          <Text
+            fontSize={size("footnote")}
+            color={theme.muted}
+            textAlign={textAlign}
+            numberOfLines={2}
+          >
             {props.subtitle}
           </Text>
         </View>
@@ -173,16 +189,16 @@ export const GroupedRow = memo(function GroupedRow(props: {
       )}
       {props.accessory}
       {props.chevron === true ? (
-        <Icon name="chevron.right" size={16} color={theme.chevron} />
+        <Icon name={isRtl ? "chevron.left" : "chevron.right"} size={16} color={theme.chevron} />
       ) : null}
     </>
   );
   return props.onPress === undefined || disabled ? (
-    <View layout={GROUPED_ROW_LAYOUT} style={rowStyle}>
+    <View layout={rowLayout} style={rowStyle}>
       {children}
     </View>
   ) : (
-    <Pressable onPress={props.onPress} layout={GROUPED_ROW_LAYOUT} style={rowStyle}>
+    <Pressable onPress={props.onPress} layout={rowLayout} style={rowStyle}>
       {children}
     </Pressable>
   );
@@ -213,6 +229,10 @@ export function LargeTitle(props: { readonly title: string; readonly topInset: n
 function SidebarRow(props: Parameters<typeof GroupedRow>[0]) {
   const theme = useTheme();
   const size = useTextRoles();
+  const direction = useLayoutDirection();
+  const isRtl = direction === "rtl";
+  const textAlign = rtlTextAlign(direction);
+  const rowLayout = isRtl ? GROUPED_ROW_RTL_LAYOUT : GROUPED_ROW_LAYOUT;
   const disabled = props.disabled === true;
   const tint = disabled ? theme.tertiary : props.tint;
   const selectedStyle =
@@ -232,6 +252,7 @@ function SidebarRow(props: Parameters<typeof GroupedRow>[0]) {
         <Text
           fontSize={size("body")}
           color={tint ?? theme.foreground}
+          textAlign={textAlign}
           numberOfLines={1}
           iosRenderer="core-text"
           layout={FLEX_ONE_LAYOUT}
@@ -243,12 +264,18 @@ function SidebarRow(props: Parameters<typeof GroupedRow>[0]) {
           <Text
             fontSize={size("body")}
             color={tint ?? theme.foreground}
+            textAlign={textAlign}
             numberOfLines={1}
             iosRenderer="core-text"
           >
             {props.title}
           </Text>
-          <Text fontSize={size("footnote")} color={theme.muted} numberOfLines={2}>
+          <Text
+            fontSize={size("footnote")}
+            color={theme.muted}
+            textAlign={textAlign}
+            numberOfLines={2}
+          >
             {props.subtitle}
           </Text>
         </View>
@@ -268,13 +295,13 @@ function SidebarRow(props: Parameters<typeof GroupedRow>[0]) {
     </>
   );
   return props.onPress === undefined || disabled ? (
-    <View layout={GROUPED_ROW_LAYOUT} style={selectedStyle}>
+    <View layout={rowLayout} style={selectedStyle}>
       {children}
     </View>
   ) : (
     <Pressable
       onPress={props.onPress}
-      layout={GROUPED_ROW_LAYOUT}
+      layout={rowLayout}
       style={selectedStyle ?? SIDEBAR_PRESSABLE_STYLE}
     >
       {children}

@@ -71,6 +71,8 @@ import {
   type SettingsTarget,
 } from "../settings/settings-environment-filter";
 import { BotMarketplace } from "./BotMarketplace";
+import { BotMobileBridgeCard } from "./BotMobileBridgeCard";
+import { BotSafeModeBanner } from "./BotSafeModeBanner";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars";
 import {
   OPENBOT_SERVER_SETTINGS_ITEMS,
@@ -599,6 +601,11 @@ function EnvironmentOpenBotSection({
     useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} })),
     () => [],
   );
+  const mobileBridgeRequests =
+    AsyncResult.getOrElse(
+      useAtomValue(serverEnvironment.openbotMobileBridge({ environmentId, input: {} })),
+      () => null,
+    )?.pendingRequests ?? [];
   const directThreads = openBotDirectThreads(
     useAtomValue(environmentThreadShells.quietThreadShellsAtom),
   );
@@ -1327,6 +1334,7 @@ function EnvironmentOpenBotSection({
   const hasVisibleContent =
     pinnedItems.length > 0 ||
     attentionItems.length > 0 ||
+    mobileBridgeRequests.length > 0 ||
     visibleFolderGroups.length > 0 ||
     unreadGroupItems.length > 0 ||
     mainListItems.length > 0;
@@ -1342,6 +1350,11 @@ function EnvironmentOpenBotSection({
           {target.label}
         </Text>
       ) : null}
+
+      <BotSafeModeBanner
+        environmentId={environmentId}
+        onOpenAdminPolicies={() => openSection("policies")}
+      />
 
       {preview ? (
         <BotMarketplace
@@ -1451,7 +1464,7 @@ function EnvironmentOpenBotSection({
         </View>
       ) : null}
 
-      {attentionItems.length > 0 ? (
+      {attentionItems.length > 0 || mobileBridgeRequests.length > 0 ? (
         <View className="gap-2">
           <RowPressable
             accessibilityRole="button"
@@ -1468,7 +1481,7 @@ function EnvironmentOpenBotSection({
                   textRole="micro"
                   className="font-t3-semibold text-warning-foreground tabular-nums"
                 >
-                  {attentionItems.length}
+                  {attentionItems.length + mobileBridgeRequests.length}
                 </Text>
               </View>
             </View>
@@ -1481,119 +1494,128 @@ function EnvironmentOpenBotSection({
           </RowPressable>
 
           {attentionOpen ? (
-            <SettingsSection>
-              {attentionItems.map((entry, index) => {
-                const isLast = index === attentionItems.length - 1;
-                const onPress = () => {
-                  if (entry.kind === "channel") {
-                    push("SettingsOpenBotChannel", {
-                      environmentId,
-                      channelId: entry.channel.id,
-                    });
-                  } else if (entry.task && !reads.get(entry.bot.id)?.latest) {
-                    openSection("tasks", entry.task.id);
-                  } else {
-                    openBotChat(entry.bot);
-                  }
-                };
-                return (
-                  <View key={entry.key}>
-                    <RowPressable
-                      accessibilityRole="button"
-                      onPress={onPress}
-                      android_ripple={{ color: rippleStyle.backgroundColor }}
-                      unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
-                      className="min-h-14 flex-row items-center gap-3 bg-grouped-card px-4 py-2.5"
-                    >
-                      {entry.kind === "channel" ? (
-                        <View className="size-9 overflow-hidden rounded-xl">
-                          <ChannelAvatar
-                            environmentId={environmentId}
-                            channel={entry.channel}
-                            bots={bots}
-                            size={36}
-                          />
-                        </View>
-                      ) : (
-                        <MemberAvatar
-                          environmentId={environmentId}
-                          bots={bots}
-                          id={entry.bot.id}
-                          name={entry.bot.name}
-                          size={36}
-                        />
-                      )}
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <View className="flex-row items-center gap-1.5">
-                          <Text
-                            textRole="footnote"
-                            className="shrink font-t3-semibold text-foreground"
-                            numberOfLines={1}
-                          >
-                            {entry.kind === "channel" ? `# ${entry.channel.name}` : entry.bot.name}
-                          </Text>
-                          <View
-                            className={cn(
-                              "rounded-md px-1.5 py-0.5",
-                              entry.kind === "channel" ? "bg-primary/10" : "bg-subtle",
-                            )}
-                          >
-                            <Text
-                              textRole="micro"
-                              className={cn(
-                                "font-t3-medium",
-                                entry.kind === "channel"
-                                  ? "text-primary-text"
-                                  : "text-foreground-muted",
-                              )}
-                            >
-                              {entry.kind === "channel" ? <T>Channel</T> : <T>Bot</T>}
-                            </Text>
-                          </View>
-                        </View>
-                        <Text
-                          textRole="caption"
-                          className={
-                            entry.urgent ? "text-warning-foreground" : "text-foreground-muted"
-                          }
-                          numberOfLines={1}
+            <>
+              <BotMobileBridgeCard environmentId={environmentId} compactMargin />
+              {attentionItems.length > 0 ? (
+                <SettingsSection>
+                  {attentionItems.map((entry, index) => {
+                    const isLast = index === attentionItems.length - 1;
+                    const onPress = () => {
+                      if (entry.kind === "channel") {
+                        push("SettingsOpenBotChannel", {
+                          environmentId,
+                          channelId: entry.channel.id,
+                        });
+                      } else if (entry.task && !reads.get(entry.bot.id)?.latest) {
+                        openSection("tasks", entry.task.id);
+                      } else {
+                        openBotChat(entry.bot);
+                      }
+                    };
+                    return (
+                      <View key={entry.key}>
+                        <RowPressable
+                          accessibilityRole="button"
+                          onPress={onPress}
+                          android_ripple={{ color: rippleStyle.backgroundColor }}
+                          unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
+                          className="min-h-14 flex-row items-center gap-3 bg-grouped-card px-4 py-2.5"
                         >
-                          {entry.subtitle}
-                        </Text>
-                      </View>
-                      <View className="items-end gap-1 pl-1">
-                        {entry.updatedAt.length > 0 ? (
-                          <Text
-                            textRole="caption"
-                            className="text-foreground-tertiary tabular-nums"
-                          >
-                            <RelativeTime timestamp={entry.updatedAt} />
-                          </Text>
-                        ) : null}
-                        {entry.kind === "channel" && entry.channel.unreadCount > 0 ? (
-                          <View className="min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5">
+                          {entry.kind === "channel" ? (
+                            <View className="size-9 overflow-hidden rounded-xl">
+                              <ChannelAvatar
+                                environmentId={environmentId}
+                                channel={entry.channel}
+                                bots={bots}
+                                size={36}
+                              />
+                            </View>
+                          ) : (
+                            <MemberAvatar
+                              environmentId={environmentId}
+                              bots={bots}
+                              id={entry.bot.id}
+                              name={entry.bot.name}
+                              size={36}
+                            />
+                          )}
+                          <View className="min-w-0 flex-1 gap-0.5">
+                            <View className="flex-row items-center gap-1.5">
+                              <Text
+                                textRole="footnote"
+                                className="shrink font-t3-semibold text-foreground"
+                                numberOfLines={1}
+                              >
+                                {entry.kind === "channel"
+                                  ? `# ${entry.channel.name}`
+                                  : entry.bot.name}
+                              </Text>
+                              <View
+                                className={cn(
+                                  "rounded-md px-1.5 py-0.5",
+                                  entry.kind === "channel" ? "bg-primary/10" : "bg-subtle",
+                                )}
+                              >
+                                <Text
+                                  textRole="micro"
+                                  className={cn(
+                                    "font-t3-medium",
+                                    entry.kind === "channel"
+                                      ? "text-primary-text"
+                                      : "text-foreground-muted",
+                                  )}
+                                >
+                                  {entry.kind === "channel" ? <T>Channel</T> : <T>Bot</T>}
+                                </Text>
+                              </View>
+                            </View>
                             <Text
-                              textRole="micro"
-                              className="font-t3-semibold text-primary-foreground tabular-nums"
+                              textRole="caption"
+                              className={
+                                entry.urgent ? "text-warning-foreground" : "text-foreground-muted"
+                              }
+                              numberOfLines={1}
                             >
-                              {entry.channel.unreadCount > 99 ? "99+" : entry.channel.unreadCount}
+                              {entry.subtitle}
                             </Text>
                           </View>
-                        ) : (
-                          <View
-                            className={cn(
-                              "size-2 rounded-full",
-                              entry.urgent ? "bg-warning-foreground" : "bg-primary",
+                          <View className="items-end gap-1 pl-1">
+                            {entry.updatedAt.length > 0 ? (
+                              <Text
+                                textRole="caption"
+                                className="text-foreground-tertiary tabular-nums"
+                              >
+                                <RelativeTime timestamp={entry.updatedAt} />
+                              </Text>
+                            ) : null}
+                            {entry.kind === "channel" && entry.channel.unreadCount > 0 ? (
+                              <View className="min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5">
+                                <Text
+                                  textRole="micro"
+                                  className="font-t3-semibold text-primary-foreground tabular-nums"
+                                >
+                                  {entry.channel.unreadCount > 99
+                                    ? "99+"
+                                    : entry.channel.unreadCount}
+                                </Text>
+                              </View>
+                            ) : (
+                              <View
+                                className={cn(
+                                  "size-2 rounded-full",
+                                  entry.urgent ? "bg-warning-foreground" : "bg-primary",
+                                )}
+                              />
                             )}
-                          />
-                        )}
+                          </View>
+                        </RowPressable>
+                        {!isLast ? <View className="ml-16 border-b border-border-subtle" /> : null}
                       </View>
-                    </RowPressable>
-                    {!isLast ? <View className="ml-16 border-b border-border-subtle" /> : null}
-                  </View>
-                );
-              })}
-            </SettingsSection>
+                    );
+                  })}
+                </SettingsSection>
+              ) : null}
+            </>
           ) : null}
         </View>
       ) : null}

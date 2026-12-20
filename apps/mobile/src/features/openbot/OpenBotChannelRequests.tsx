@@ -32,6 +32,7 @@ import { SecretRequestCard } from "../threads/SecretRequestCard";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "./BotEmailConfirmCard";
 import { BotAskUiCard } from "./BotAskUiCard";
+import { BotMobileBridgeCard } from "./BotMobileBridgeCard";
 import { BotVaultApprovalCard } from "./BotVaultApprovalCard";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
@@ -88,6 +89,11 @@ export function OpenBotChannelRequests(props: {
       />
       <BotVaultApprovalCard environmentId={environmentId} />
       <BotEmailConfirmCard environmentId={environmentId} />
+      <BotMobileBridgeCard
+        environmentId={environmentId}
+        threadIds={threads.map((thread) => thread.threadId)}
+        agentIds={props.members.map((bot) => bot.id)}
+      />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}
