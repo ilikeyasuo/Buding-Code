@@ -176,6 +176,11 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotLibrary]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotAdminPolicies]: AuthAccessReadScope,
   [WS_METHODS.openbotBrowserProfiles]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotGoogleApps]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotApprovalAutomation]: AuthAccessReadScope,
+  [WS_METHODS.openbotAccess]: AuthAccessReadScope,
+  [WS_METHODS.openbotClientBrowser]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotMobileBridge]: AuthOrchestrationReadScope,
   [WS_METHODS.remoteDesktopSnapshot]: AuthAccessReadScope,
   [WS_METHODS.deviceManagementSnapshot]: AuthAccessReadScope,
   // Live webhook and routine-feed snapshots return secret URLs/tokens, so they stay behind write scope.
@@ -405,6 +410,11 @@ const OPENBOT_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.openbotLibrary,
   WS_METHODS.openbotAdminPolicies,
   WS_METHODS.openbotBrowserProfiles,
+  WS_METHODS.openbotGoogleApps,
+  WS_METHODS.openbotApprovalAutomation,
+  WS_METHODS.openbotAccess,
+  WS_METHODS.openbotClientBrowser,
+  WS_METHODS.openbotMobileBridge,
 ]);
 
 const requiredScopesForRpcCall = (

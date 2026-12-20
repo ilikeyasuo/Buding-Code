@@ -4301,6 +4301,41 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotBrowserProfilesAction]: (input) =>
             withChannels((api) => api.browserProfilesAction(input)),
+          [WS_METHODS.openbotGoogleApps]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.googleApps
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotGoogleAppsAction]: (input) =>
+            withChannels((api) => api.googleAppsAction(input)),
+          [WS_METHODS.openbotSideQuestion]: (input) =>
+            withChannels((api) => api.sideQuestion(input)),
+          [WS_METHODS.openbotQueueAction]: (input) => withChannels((api) => api.queueAction(input)),
+          [WS_METHODS.openbotApprovalAutomation]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.approvalAutomation
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotApprovalAutomationAction]: (input) =>
+            withChannels((api) => api.approvalAutomationAction(input)),
+          [WS_METHODS.openbotContextAction]: (input) =>
+            withChannels((api) => api.contextAction(input)),
+          [WS_METHODS.openbotAccess]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.access
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotAccessAction]: (input) =>
+            withChannels((api) => api.accessAction(input)),
+          [WS_METHODS.openbotClientBrowser]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.clientBrowser
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotClientBrowserAction]: (input) =>
+            withChannels((api) => api.clientBrowserAction(input)),
+          [WS_METHODS.openbotMobileBridge]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.mobileBridge
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotMobileBridgeAction]: (input) =>
+            withChannels((api) => api.mobileBridgeAction(input)),
           [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)

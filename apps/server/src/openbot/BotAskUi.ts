@@ -55,10 +55,21 @@ interface PendingAskUiEntry {
   readonly deferred: Deferred.Deferred<AskUiDecision>;
 }
 
+export interface BotAskUiHooks {
+  readonly onCreated?: (request: OpenBotAskUiRequest) => Effect.Effect<void>;
+  readonly onResolved?: (
+    request: OpenBotAskUiRequest,
+    decision: AskUiDecision,
+  ) => Effect.Effect<void>;
+}
+
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 
-export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (changed: () => void) {
+export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
+  changed: () => void,
+  hooks?: BotAskUiHooks,
+) {
   const random = yield* SecureRandom.SecureRandom;
   const pending = new Map<string, PendingAskUiEntry>();
 
@@ -74,6 +85,9 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (changed: () =>
     if (!entry) return false;
     pending.delete(requestId);
     yield* Deferred.succeed(entry.deferred, decision);
+    if (hooks?.onResolved) {
+      yield* hooks.onResolved(entry.request, decision).pipe(Effect.ignore);
+    }
     changed();
     return true;
   });
@@ -125,6 +139,9 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (changed: () =>
     const deferred = yield* Deferred.make<AskUiDecision>();
     pending.set(requestId, { request, deferred });
     changed();
+    if (hooks?.onCreated) {
+      yield* hooks.onCreated(request).pipe(Effect.ignore);
+    }
 
     const outcome = yield* Deferred.await(deferred).pipe(
       Effect.timeoutOption(Duration.millis(timeoutMs)),

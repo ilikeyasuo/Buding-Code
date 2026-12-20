@@ -1096,3 +1096,114 @@ it.effect(
       ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
     }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "enforces exact read/operate/access scopes for Wave 2A OpenBot RPCs (Google Apps, Runtime, Access, ClientBrowser, MobileBridge)",
+  () =>
+    Effect.gen(function* () {
+      const tested = [
+        WS_METHODS.openbotGoogleApps,
+        WS_METHODS.openbotGoogleAppsAction,
+        WS_METHODS.openbotSideQuestion,
+        WS_METHODS.openbotQueueAction,
+        WS_METHODS.openbotApprovalAutomation,
+        WS_METHODS.openbotApprovalAutomationAction,
+        WS_METHODS.openbotContextAction,
+        WS_METHODS.openbotAccess,
+        WS_METHODS.openbotAccessAction,
+        WS_METHODS.openbotClientBrowser,
+        WS_METHODS.openbotClientBrowserAction,
+        WS_METHODS.openbotMobileBridge,
+        WS_METHODS.openbotMobileBridgeAction,
+      ] as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      );
+      const handlers = Layer.mergeAll(
+        group.toLayerHandler(WS_METHODS.openbotGoogleApps, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotGoogleAppsAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotSideQuestion, () =>
+          Effect.succeed({ answer: "ok", agentId: "bot-1", model: "m" }),
+        ),
+        group.toLayerHandler(WS_METHODS.openbotQueueAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotApprovalAutomation, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotApprovalAutomationAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotContextAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotAccess, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotAccessAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotClientBrowser, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotClientBrowserAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotMobileBridge, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotMobileBridgeAction, () => Effect.never),
+      );
+
+      const reader = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+      );
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotGoogleApps]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotClientBrowser]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotMobileBridge]({}))).toEqual([]);
+      expect(
+        yield* Stream.runCollect(reader[WS_METHODS.openbotAccess]({})).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessReadScope });
+      expect(
+        yield* Stream.runCollect(reader[WS_METHODS.openbotApprovalAutomation]({})).pipe(
+          Effect.flip,
+        ),
+      ).toMatchObject({ requiredPermission: AuthAccessReadScope });
+      expect(
+        yield* reader[WS_METHODS.openbotGoogleAppsAction]({ _tag: "resetUsage" }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      expect(
+        yield* reader[WS_METHODS.openbotSideQuestion]({
+          agentId: "bot-1",
+          question: "Quick question?",
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+
+      const accessReader = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlers,
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthAccessReadScope]),
+          ),
+        ),
+      );
+      expect(yield* Stream.runCollect(accessReader[WS_METHODS.openbotAccess]({}))).toEqual([]);
+      expect(
+        yield* Stream.runCollect(accessReader[WS_METHODS.openbotApprovalAutomation]({})),
+      ).toEqual([]);
+      expect(
+        yield* accessReader[WS_METHODS.openbotAccessAction]({ _tag: "exitSafeMode" }).pipe(
+          Effect.flip,
+        ),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      expect(
+        yield* accessReader[WS_METHODS.openbotApprovalAutomationAction]({
+          _tag: "setDefault",
+          defaultAutoApprove: true,
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+
+      const operator = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlers,
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+          ),
+        ),
+      );
+      expect(
+        yield* operator[WS_METHODS.openbotSideQuestion]({
+          agentId: "bot-1",
+          question: "Quick question?",
+        }),
+      ).toMatchObject({ answer: "ok" });
+      expect(
+        yield* operator[WS_METHODS.openbotAccessAction]({ _tag: "exitSafeMode" }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+    }).pipe(Effect.scoped),
+);

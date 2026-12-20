@@ -61,6 +61,11 @@ export type ChannelEvent =
   | { readonly type: "library" }
   | { readonly type: "adminPolicies" }
   | { readonly type: "browserProfiles" }
+  | { readonly type: "googleApps" }
+  | { readonly type: "approvalAutomation" }
+  | { readonly type: "access" }
+  | { readonly type: "clientBrowser" }
+  | { readonly type: "mobileBridge" }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }

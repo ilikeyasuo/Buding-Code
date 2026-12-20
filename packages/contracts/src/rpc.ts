@@ -646,6 +646,35 @@ import {
   OpenBotBrowserProfilesSnapshot,
 } from "./openbotBrowserProfiles.ts";
 import {
+  OpenBotGoogleAppsAction,
+  OpenBotGoogleAppsResult,
+  OpenBotGoogleAppsSnapshot,
+} from "./openbotGoogleApps.ts";
+import {
+  OpenBotClientBrowserAction,
+  OpenBotClientBrowserResult,
+  OpenBotClientBrowserSnapshot,
+} from "./openbotClientBrowser.ts";
+import {
+  OpenBotMobileBridgeAction,
+  OpenBotMobileBridgeResult,
+  OpenBotMobileBridgeSnapshot,
+} from "./openbotMobileBridge.ts";
+import {
+  OpenBotAccessAction,
+  OpenBotAccessResult,
+  OpenBotAccessSnapshot,
+  OpenBotApprovalAutomationAction,
+  OpenBotApprovalAutomationResult,
+  OpenBotApprovalAutomationSnapshot,
+  OpenBotContextAction,
+  OpenBotContextResult,
+  OpenBotQueueAction,
+  OpenBotQueueResult,
+  OpenBotSideQuestionInput,
+  OpenBotSideQuestionResult,
+} from "./openbotRuntime.ts";
+import {
   RemoteDesktopAction,
   RemoteDesktopActionResult,
   RemoteDesktopError,
@@ -957,6 +986,19 @@ export const WS_METHODS = {
   openbotAdminPoliciesAction: "openbot.adminPolicies.action",
   openbotBrowserProfiles: "openbot.browserProfiles.snapshot",
   openbotBrowserProfilesAction: "openbot.browserProfiles.action",
+  openbotGoogleApps: "openbot.googleApps",
+  openbotGoogleAppsAction: "openbot.googleApps.action",
+  openbotSideQuestion: "openbot.sideQuestion",
+  openbotQueueAction: "openbot.queue.action",
+  openbotApprovalAutomation: "openbot.approvalAutomation",
+  openbotApprovalAutomationAction: "openbot.approvalAutomation.action",
+  openbotContextAction: "openbot.context.action",
+  openbotAccess: "openbot.access",
+  openbotAccessAction: "openbot.access.action",
+  openbotClientBrowser: "openbot.clientBrowser",
+  openbotClientBrowserAction: "openbot.clientBrowser.action",
+  openbotMobileBridge: "openbot.mobileBridge",
+  openbotMobileBridgeAction: "openbot.mobileBridge.action",
   remoteDesktopSnapshot: "remoteDesktop.snapshot",
   remoteDesktopAction: "remoteDesktop.action",
   deviceManagementSnapshot: "deviceManagement.snapshot",
@@ -3410,6 +3452,76 @@ const WsOpenBotBrowserProfilesActionRpc = Rpc.make(WS_METHODS.openbotBrowserProf
   success: OpenBotBrowserProfilesResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotGoogleAppsRpc = Rpc.make(WS_METHODS.openbotGoogleApps, {
+  payload: Schema.Struct({}),
+  success: OpenBotGoogleAppsSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotGoogleAppsActionRpc = Rpc.make(WS_METHODS.openbotGoogleAppsAction, {
+  payload: OpenBotGoogleAppsAction,
+  success: OpenBotGoogleAppsResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotSideQuestionRpc = Rpc.make(WS_METHODS.openbotSideQuestion, {
+  payload: OpenBotSideQuestionInput,
+  success: OpenBotSideQuestionResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotQueueActionRpc = Rpc.make(WS_METHODS.openbotQueueAction, {
+  payload: OpenBotQueueAction,
+  success: OpenBotQueueResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotApprovalAutomationRpc = Rpc.make(WS_METHODS.openbotApprovalAutomation, {
+  payload: Schema.Struct({}),
+  success: OpenBotApprovalAutomationSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotApprovalAutomationActionRpc = Rpc.make(WS_METHODS.openbotApprovalAutomationAction, {
+  payload: OpenBotApprovalAutomationAction,
+  success: OpenBotApprovalAutomationResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotContextActionRpc = Rpc.make(WS_METHODS.openbotContextAction, {
+  payload: OpenBotContextAction,
+  success: OpenBotContextResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotAccessRpc = Rpc.make(WS_METHODS.openbotAccess, {
+  payload: Schema.Struct({}),
+  success: OpenBotAccessSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotAccessActionRpc = Rpc.make(WS_METHODS.openbotAccessAction, {
+  payload: OpenBotAccessAction,
+  success: OpenBotAccessResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotClientBrowserRpc = Rpc.make(WS_METHODS.openbotClientBrowser, {
+  payload: Schema.Struct({}),
+  success: OpenBotClientBrowserSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotClientBrowserActionRpc = Rpc.make(WS_METHODS.openbotClientBrowserAction, {
+  payload: OpenBotClientBrowserAction,
+  success: OpenBotClientBrowserResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotMobileBridgeRpc = Rpc.make(WS_METHODS.openbotMobileBridge, {
+  payload: Schema.Struct({}),
+  success: OpenBotMobileBridgeSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotMobileBridgeActionRpc = Rpc.make(WS_METHODS.openbotMobileBridgeAction, {
+  payload: OpenBotMobileBridgeAction,
+  success: OpenBotMobileBridgeResult,
+  error: OpenBotChannelRpcError,
+});
 const RemoteDesktopRpcError = Schema.Union([RemoteDesktopError, EnvironmentAuthorizationError]);
 const WsRemoteDesktopSnapshotRpc = Rpc.make(WS_METHODS.remoteDesktopSnapshot, {
   payload: Schema.Struct({}),
@@ -3869,6 +3981,19 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotAdminPoliciesActionRpc,
   WsOpenBotBrowserProfilesRpc,
   WsOpenBotBrowserProfilesActionRpc,
+  WsOpenBotGoogleAppsRpc,
+  WsOpenBotGoogleAppsActionRpc,
+  WsOpenBotSideQuestionRpc,
+  WsOpenBotQueueActionRpc,
+  WsOpenBotApprovalAutomationRpc,
+  WsOpenBotApprovalAutomationActionRpc,
+  WsOpenBotContextActionRpc,
+  WsOpenBotAccessRpc,
+  WsOpenBotAccessActionRpc,
+  WsOpenBotClientBrowserRpc,
+  WsOpenBotClientBrowserActionRpc,
+  WsOpenBotMobileBridgeRpc,
+  WsOpenBotMobileBridgeActionRpc,
   WsRemoteDesktopSnapshotRpc,
   WsRemoteDesktopActionRpc,
   WsDeviceManagementSnapshotRpc,

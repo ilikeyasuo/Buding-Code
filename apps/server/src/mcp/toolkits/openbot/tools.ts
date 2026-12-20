@@ -30,6 +30,7 @@ import { EMAIL_TOOL_DEFINITIONS } from "../../../openbot/BotEmail.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OPENBOT_EXTRA_TOOLS } from "./extraTools.ts";
+import { OPENBOT_WAVE2_TOOLS } from "./wave2Tools.ts";
 
 const botTool = <Name extends string>(name: Name, tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
   (
@@ -639,11 +640,12 @@ const SendExternalMessageTool = Tool.make("openbot_send_external_message", {
 
 const MessagingHistoryTool = Tool.make("messaging_history", {
   description:
-    "Read archived external messaging history for a connected Telegram, Discord, Slack, or WhatsApp connection. Supports scope: 'channel' (default) or 'conversation' (current thread/reply chain), plus optional chat, keyword, cursor, and limit filters.",
+    "Read archived or live remote external messaging history for a connected Telegram, Discord, Slack, or WhatsApp connection. Supports scope: 'channel' (default) or 'conversation' (current thread/reply chain), remote: true for live Slack/Discord API fetch, plus optional chat, keyword, cursor, and limit filters.",
   parameters: Schema.Struct({
     connectionId: Schema.optional(TrimmedNonEmptyString),
     chatId: Schema.optional(TrimmedNonEmptyString),
     scope: Schema.optional(Schema.Literals(["channel", "conversation"])),
+    remote: Schema.optional(Schema.Boolean),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
     before: Schema.optional(TrimmedNonEmptyString),
@@ -2068,4 +2070,5 @@ export const OpenBotBotToolkit = Toolkit.make(
   LibraryFoldersTool,
   ReadImageTool,
   ...OPENBOT_EXTRA_TOOLS,
+  ...OPENBOT_WAVE2_TOOLS,
 );

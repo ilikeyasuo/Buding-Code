@@ -2009,6 +2009,74 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotGoogleApps: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-google-apps",
+      tag: WS_METHODS.openbotGoogleApps,
+    }),
+    openbotGoogleAppsAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-google-apps.action",
+      tag: WS_METHODS.openbotGoogleAppsAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotSideQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-side-question",
+      tag: WS_METHODS.openbotSideQuestion,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotQueueAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-queue.action",
+      tag: WS_METHODS.openbotQueueAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotApprovalAutomation: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-approval-automation",
+      tag: WS_METHODS.openbotApprovalAutomation,
+    }),
+    openbotApprovalAutomationAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-approval-automation.action",
+      tag: WS_METHODS.openbotApprovalAutomationAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotContextAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-context.action",
+      tag: WS_METHODS.openbotContextAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotAccess: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-access",
+      tag: WS_METHODS.openbotAccess,
+    }),
+    openbotAccessAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-access.action",
+      tag: WS_METHODS.openbotAccessAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotClientBrowser: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-client-browser",
+      tag: WS_METHODS.openbotClientBrowser,
+    }),
+    openbotClientBrowserAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-client-browser.action",
+      tag: WS_METHODS.openbotClientBrowserAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotMobileBridge: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-mobile-bridge",
+      tag: WS_METHODS.openbotMobileBridge,
+    }),
+    openbotMobileBridgeAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-mobile-bridge.action",
+      tag: WS_METHODS.openbotMobileBridgeAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     remoteDesktop: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:remote-desktop",
       tag: WS_METHODS.remoteDesktopSnapshot,

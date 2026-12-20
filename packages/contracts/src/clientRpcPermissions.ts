@@ -148,6 +148,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotLibraryAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotAdminPoliciesAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotBrowserProfilesAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotGoogleAppsAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotSideQuestion]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotQueueAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotApprovalAutomationAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotContextAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotAccessAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotClientBrowserAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotMobileBridgeAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteDesktopAction]: AuthAccessWriteScope,
   [WS_METHODS.deviceManagementAction]: AuthAccessWriteScope,
   [WS_METHODS.agentSkillsAction]: AuthAccessWriteScope,
@@ -241,6 +249,14 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotAdminPoliciesAction ||
     method == WS_METHODS.openbotBrowserProfiles ||
     method == WS_METHODS.openbotBrowserProfilesAction ||
+    method == WS_METHODS.openbotGoogleApps ||
+    method == WS_METHODS.openbotGoogleAppsAction ||
+    method == WS_METHODS.openbotApprovalAutomation ||
+    method == WS_METHODS.openbotApprovalAutomationAction ||
+    method == WS_METHODS.openbotAccess ||
+    method == WS_METHODS.openbotAccessAction ||
+    method == WS_METHODS.openbotClientBrowser ||
+    method == WS_METHODS.openbotClientBrowserAction ||
     method == WS_METHODS.openbotWebhooks ||
     method == WS_METHODS.openbotWebhookChange ||
     method == WS_METHODS.openbotRoutineAutomation ||

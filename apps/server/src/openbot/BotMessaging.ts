@@ -1566,12 +1566,12 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   const fetchWithRateLimit = Effect.fn("OpenBot.messagingFetchWithRateLimit")(function* (
     connectionId: string,
     platform: "slack" | "discord" | "telegram",
-    perform: () => Promise<Response>,
+    perform: (signal?: AbortSignal) => Promise<Response>,
     maxRetries = RATE_LIMIT_MAX_RETRIES,
   ): Effect.fn.Return<Response | null> {
     for (let attempt = 0; ; attempt += 1) {
       const response = yield* Effect.tryPromise({
-        try: perform,
+        try: (signal) => perform(signal),
         catch: () => null,
       }).pipe(Effect.orElseSucceed(() => null));
       if (!response) return null;
@@ -8139,7 +8139,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       const url = `https://api.telegram.org/bot${conn.token}/getUpdates?limit=25&timeout=${timeout}${
         offset !== undefined ? `&offset=${offset}` : ""
       }`;
-      const response = yield* fetchWithRateLimit(conn.id, "telegram", () => httpFetch(url));
+      const response = yield* fetchWithRateLimit(conn.id, "telegram", (signal) =>
+        httpFetch(url, signal ? { signal } : undefined),
+      );
       if (!response?.ok) continue;
       const body = (yield* Effect.tryPromise({
         try: () => response.json(),
@@ -8251,6 +8253,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     telegramSend: sendTelegram,
     discordSend: sendDiscord,
     slackSend: sendSlack,
+    hasTelegramPollingConnections: () =>
+      connections.some((c) => c.platform === "telegram" && c.enabled && !c.signingSecret),
     pollTelegramOnce,
     receiveSlackWebhook,
     receiveTelegramWebhook,
