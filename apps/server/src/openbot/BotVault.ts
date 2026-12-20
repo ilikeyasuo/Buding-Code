@@ -376,6 +376,11 @@ export interface BotVaultCliCommandResult {
 
 export interface BotVaultOptions {
   readonly onAudit?: (entry: AppendAuditInput) => Effect.Effect<void>;
+  readonly onSecretApprovalCreated?: (request: OpenBotVaultSecretRequest) => Effect.Effect<void>;
+  readonly onSecretApprovalResolved?: (
+    request: OpenBotVaultSecretRequest,
+    approved: boolean,
+  ) => Effect.Effect<void>;
   readonly protonPassRunCli?: ProtonPassCliRunner;
   readonly runBitwardenCli?: (
     executable: string,
@@ -1198,6 +1203,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     const deferred = yield* Deferred.make<SecretApprovalDecision, OpenBotChannelError>();
     pendingRequests.set(id, { request, deferred });
     changed();
+    if (options?.onSecretApprovalCreated) {
+      yield* options.onSecretApprovalCreated(request).pipe(Effect.ignore);
+    }
 
     const timeoutMs = input.timeoutMs ?? DEFAULT_SECRET_APPROVAL_TIMEOUT_MS;
     return yield* Deferred.await(deferred).pipe(
@@ -2044,6 +2052,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           yield* Deferred.fail(entry.deferred, refused("Secret request was denied by user.")).pipe(
             Effect.ignore,
           );
+          if (options?.onSecretApprovalResolved) {
+            yield* options.onSecretApprovalResolved(entry.request, false).pipe(Effect.ignore);
+          }
           yield* audit({
             actor: "owner",
             action: "vault.secret-approval",
@@ -2109,6 +2120,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           saveToVault,
         };
         yield* Deferred.succeed(entry.deferred, decision).pipe(Effect.ignore);
+        if (options?.onSecretApprovalResolved) {
+          yield* options.onSecretApprovalResolved(entry.request, true).pipe(Effect.ignore);
+        }
         yield* audit({
           actor: "owner",
           action: "vault.secret-approval",
@@ -2127,6 +2141,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
             entry.deferred,
             refused("Secret request was dismissed by user."),
           ).pipe(Effect.ignore);
+          if (options?.onSecretApprovalResolved) {
+            yield* options.onSecretApprovalResolved(entry.request, false).pipe(Effect.ignore);
+          }
           yield* audit({
             actor: "owner",
             action: "vault.secret-dismiss",

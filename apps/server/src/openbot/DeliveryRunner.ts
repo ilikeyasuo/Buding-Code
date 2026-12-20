@@ -48,6 +48,7 @@ import {
   normalizeChannelMessageId,
   toConversationSnapshot,
 } from "./conversationSnapshot.ts";
+import { leavesWorkUndone, stoppedBeforeNextStep } from "./BotApprovalAutomation.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { makeTurnCostEstimator } from "./TurnCostEstimator.ts";
 
@@ -220,10 +221,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     keys: ReadonlyArray<string>,
     text: string,
     agentId: string,
+    replaceMessageId?: string | null,
   ) {
     for (const key of keys) {
       const outcome = yield* channels.messaging
-        .forwardReplyToExternal(key, text, { agentId })
+        .forwardReplyToExternal(key, text, {
+          agentId,
+          ...(replaceMessageId !== undefined ? { replaceMessageId } : {}),
+        })
         .pipe(
           Effect.orElseSucceed(() => ({ posted: false as const, failure: "unknown" as const })),
         );
@@ -415,6 +420,9 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             ? turns.observe(turnId, item, { channelId, agentId })
             : turns.observe(turnId, item);
         if (item.type === "assistant_message") {
+          if (item.text.trim().length > 0) {
+            yield* channels.externalImBridge.updateProgress(item.threadId, item.text);
+          }
           const incoming = toConversationSnapshot(
             agentId,
             threadId,
@@ -451,6 +459,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         }
         if (item.type === "dynamic_tool") {
           running.observedToolSteps.add(item.id);
+          const toolLabel = item.toolName ? `Running ${item.toolName}…` : "Running tool…";
+          yield* channels.externalImBridge.updateProgress(item.threadId, toolLabel);
           const maxTurnsPerRun = channels.adminPolicies.policies().maxTurnsPerRun;
           if (
             maxTurnsPerRun !== null &&
@@ -537,11 +547,23 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
 
   const notifyExternalStatus = (
     targetKey: string | null,
-    status: { readonly type: "working" | "completed" | "failed" },
+    status: { readonly type: "working" | "completed" | "failed" | "stopped" },
   ): Effect.Effect<void> =>
     targetKey === null
       ? Effect.void
-      : channels.messaging.sendStatusUpdate(targetKey, status).pipe(Effect.asVoid, Effect.ignore);
+      : status.type === "working"
+        ? channels.messaging.sendStatusUpdate(targetKey, status).pipe(Effect.asVoid, Effect.ignore)
+        : channels.externalImBridge
+            .finishRun(targetKey, status.type, {
+              clearStatusMessage: status.type === "completed",
+              messaging: channels.messaging,
+              ...(status.type === "failed"
+                ? { summaryText: "Run failed." }
+                : status.type === "stopped"
+                  ? { summaryText: "Run stopped." }
+                  : {}),
+            })
+            .pipe(Effect.asVoid, Effect.ignore);
 
   const boundExternalKeyForContext = (context: DeliveryContext): string | null => {
     if (context.channelId !== undefined) {
@@ -991,12 +1013,88 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           .pipe(Effect.orElseSucceed(() => null));
         if (boundRoute !== null) {
           if (ended.status == "completed" && effectiveAnswer) {
-            yield* forwardExternalReply([deliveryRouteKey], effectiveAnswer.text, agentId).pipe(
-              Effect.ignore,
-            );
-            yield* notifyExternalStatus(deliveryRouteKey, { type: "completed" });
+            const replaceMessageId =
+              boundRoute.platform === "whatsapp"
+                ? channels.externalImBridge.statusMessageIdFor(deliveryRouteKey)
+                : null;
+            yield* forwardExternalReply(
+              [deliveryRouteKey],
+              effectiveAnswer.text,
+              agentId,
+              replaceMessageId,
+            ).pipe(Effect.ignore);
+            yield* channels.externalImBridge
+              .finishRun(deliveryRouteKey, "completed", {
+                clearStatusMessage: boundRoute.platform !== "whatsapp",
+                messaging: channels.messaging,
+              })
+              .pipe(Effect.ignore);
           } else if (ended.status !== "completed") {
-            yield* notifyExternalStatus(deliveryRouteKey, { type: "failed" });
+            yield* notifyExternalStatus(deliveryRouteKey, {
+              type: ended.status === "interrupted" ? "stopped" : "failed",
+            });
+          }
+        }
+        // Plan continuation / finish check for user DM turns that clearly left work undone.
+        if (
+          ended.status === "completed" &&
+          effectiveAnswer &&
+          !quiet &&
+          channels.approvalAutomation.continuation.limit > 0 &&
+          (stoppedBeforeNextStep(effectiveAnswer.text) || leavesWorkUndone(effectiveAnswer.text))
+        ) {
+          const decision = channels.approvalAutomation.continuation.consider({
+            agentId,
+            taskId: context.taskId ?? null,
+            deliveryIds: [delivery.id],
+            plan: null,
+            answer: effectiveAnswer.text,
+            finishCheck: channels.approvalAutomation.finishCheckEnabled() ? "allowed" : "no",
+            worked: false,
+            origin: delivery.messageId,
+          });
+          let continuationPrompt: string | null = null;
+          if (decision?.kind === "nextStep" || decision?.kind === "plan") {
+            continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
+              agentId,
+              context.taskId ?? null,
+              delivery.id,
+            );
+          } else if (decision?.kind === "check") {
+            const checked = yield* channels.runFinishCheck(agentId, {
+              request: [delivery.text],
+              context: [],
+              steps: [],
+              plan: null,
+              answer: effectiveAnswer.text,
+              earlierGaps: decision.earlierGaps,
+              continuations: decision.continuations,
+            });
+            if (checked.gap !== null) {
+              const next = channels.approvalAutomation.continuation.afterFinishCheck(
+                agentId,
+                context.taskId ?? null,
+                checked.gap,
+              );
+              if (next) {
+                continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
+                  agentId,
+                  context.taskId ?? null,
+                  delivery.id,
+                );
+              }
+            }
+          }
+          if (continuationPrompt !== null && mailbox.queuedDeliveryIds(agentId).length === 0) {
+            yield* mailbox
+              .enqueue({
+                sender: { kind: "user" },
+                recipientAgentIds: [agentId],
+                ...(context.taskId ? { taskId: context.taskId } : {}),
+                text: continuationPrompt,
+                replyToMessageId: delivery.messageId,
+              })
+              .pipe(Effect.ignore);
           }
         }
       }
@@ -1071,12 +1169,26 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           .pipe(Effect.orElseSucceed(() => null));
         if (boundRoute !== null) {
           if (channelAnswer) {
-            yield* forwardExternalReply([externalReq.bindingKey], channelAnswer.text, agentId).pipe(
-              Effect.ignore,
-            );
-            yield* notifyExternalStatus(externalReq.bindingKey, { type: "completed" });
+            const replaceMessageId =
+              boundRoute.platform === "whatsapp"
+                ? channels.externalImBridge.statusMessageIdFor(externalReq.bindingKey)
+                : null;
+            yield* forwardExternalReply(
+              [externalReq.bindingKey],
+              channelAnswer.text,
+              agentId,
+              replaceMessageId,
+            ).pipe(Effect.ignore);
+            yield* channels.externalImBridge
+              .finishRun(externalReq.bindingKey, "completed", {
+                clearStatusMessage: boundRoute.platform !== "whatsapp",
+                messaging: channels.messaging,
+              })
+              .pipe(Effect.ignore);
           } else if (ended.status !== "completed") {
-            yield* notifyExternalStatus(externalReq.bindingKey, { type: "failed" });
+            yield* notifyExternalStatus(externalReq.bindingKey, {
+              type: ended.status === "interrupted" ? "stopped" : "failed",
+            });
           }
         }
       }
@@ -1098,6 +1210,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       const { delivery } = context;
       const direct = context.senderTaskId !== undefined && delivery.sender.kind == "agent";
       const routine = delivery.sender.kind == "routine";
+      let claimedExternalDeliveryKey: string | null = null;
       if (delivery.sender.kind === "user" && !context.localScript) {
         const deliveryRouteKey = `delivery:${delivery.id}`;
         const claimed = yield* channels.messaging
@@ -1108,7 +1221,21 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           })
           .pipe(Effect.orElseSucceed(() => null));
         if (claimed !== null) {
-          yield* notifyExternalStatus(deliveryRouteKey, { type: "working" });
+          claimedExternalDeliveryKey = deliveryRouteKey;
+          yield* channels.externalImBridge
+            .startRun({
+              bindingKey: deliveryRouteKey,
+              agentId,
+              agentName: bot.name,
+              deliveryId: delivery.id,
+              requesterId: claimed.senderId,
+              messaging: channels.messaging,
+              onStop: () =>
+                Effect.sync(() => {
+                  mailbox.setStatus(delivery.id, "interrupted", { error: "Stopped by user." });
+                }),
+            })
+            .pipe(Effect.ignore);
         }
       }
       const recoverable = direct || routine || context.localScript;
@@ -1213,6 +1340,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             channels.agentTasks.markRunning(agentTask.id, turn.turnId);
             activeTaskTurns.set(turn.threadId, { taskId: agentTask.id, turnId: turn.turnId });
           }
+          if (claimedExternalDeliveryKey !== null) {
+            channels.externalImBridge.attachThread(
+              claimedExternalDeliveryKey,
+              turn.threadId,
+              turn.turnId,
+              () =>
+                threads
+                  .interrupt({ threadId: turn.threadId, turnId: turn.turnId })
+                  .pipe(Effect.ignore),
+            );
+          }
           mailbox.setStatus(context.delivery.id, "running", {
             turnId: turn.turnId,
             taskId: agentTask ? agentTask.id : turn.threadId,
@@ -1282,12 +1420,29 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const agentBot = bots.profile(agentId);
     if (agentBot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
     const externalChannelReq = resolveExternalChannelRequest(context.channelId, context.taskId);
+    let claimedExternalChannelKey: string | null = null;
     if (externalChannelReq !== null) {
       const claimed = yield* channels.messaging
         .claimInboundRoute(externalChannelReq)
         .pipe(Effect.orElseSucceed(() => null));
       if (claimed !== null) {
-        yield* notifyExternalStatus(externalChannelReq.bindingKey, { type: "working" });
+        claimedExternalChannelKey = externalChannelReq.bindingKey;
+        yield* channels.externalImBridge
+          .startRun({
+            bindingKey: externalChannelReq.bindingKey,
+            agentId,
+            agentName: agentBot.name,
+            deliveryId: context.delivery.id,
+            requesterId: claimed.senderId,
+            messaging: channels.messaging,
+            onStop: () =>
+              Effect.sync(() => {
+                mailbox.setStatus(context.delivery.id, "interrupted", {
+                  error: "Stopped by user.",
+                });
+              }),
+          })
+          .pipe(Effect.ignore);
       }
     }
     const choice = limits.take(agentBot);
@@ -1397,6 +1552,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           observedToolSteps: new Set(),
           maxTurnsExceeded: false,
         });
+        if (claimedExternalChannelKey !== null) {
+          channels.externalImBridge.attachThread(
+            claimedExternalChannelKey,
+            turn.threadId,
+            turn.turnId,
+            () =>
+              threads
+                .interrupt({ threadId: turn.threadId, turnId: turn.turnId })
+                .pipe(Effect.ignore),
+          );
+        }
         yield* Effect.gen(function* () {
           mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });
           const after = yield* threads.session(turn.threadId);
@@ -1628,6 +1794,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   };
 
   const take = Effect.fn("DeliveryRunner.take")((context: DeliveryContext) => {
+    if (channels.queueControls.isEditing(context.delivery.id)) return Effect.void;
     const agentId = context.delivery.recipientAgentId;
     const sender = context.delivery.sender;
     const runIn =

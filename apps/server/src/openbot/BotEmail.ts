@@ -173,6 +173,13 @@ const runArrivalCallback = (
 export interface BotEmailOptions {
   readonly agentIds?: () => readonly string[];
   readonly onEmailArrival?: BotEmailArrivalCallback;
+  readonly onSendConfirmationCreated?: (
+    confirmation: OpenBotEmailPendingConfirmation,
+  ) => Effect.Effect<void>;
+  readonly onSendConfirmationResolved?: (
+    confirmation: OpenBotEmailPendingConfirmation,
+    decision: EmailSendConfirmationDecisionResult["decision"],
+  ) => Effect.Effect<void>;
 }
 
 export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
@@ -381,6 +388,9 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     >();
     pendingConfirmations.set(id, { confirmation, deferred });
     changed();
+    if (options?.onSendConfirmationCreated) {
+      yield* options.onSendConfirmationCreated(confirmation).pipe(Effect.ignore);
+    }
 
     const timeoutMs = input.timeoutMs ?? DEFAULT_SEND_CONFIRMATION_TIMEOUT_MS;
     return yield* Deferred.await(deferred).pipe(
@@ -430,6 +440,11 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       body: input.editedBody ?? entry.confirmation.body,
     };
     yield* Deferred.succeed(entry.deferred, outcome).pipe(Effect.ignore);
+    if (options?.onSendConfirmationResolved) {
+      yield* options
+        .onSendConfirmationResolved(entry.confirmation, outcome.decision)
+        .pipe(Effect.ignore);
+    }
     changed();
     return outcome;
   });

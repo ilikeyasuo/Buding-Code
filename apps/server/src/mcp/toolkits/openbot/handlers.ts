@@ -74,6 +74,7 @@ import { assertFullAccess, loadCaller } from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { createChannel, sendToChannel, showChannel } from "../../../openbot/OpenBotAdmin.ts";
 import { openBotExtraHandlers } from "./extraTools.ts";
+import { openBotWave2Handlers } from "./wave2Tools.ts";
 import {
   NoUpdateInput,
   MemoryRecall,
@@ -2583,6 +2584,48 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         );
       }
       const chatId = input.chatId ?? activeRoute?.chatId;
+      const conn = channels.messaging
+        .snapshot()
+        .connections.find((candidate) => candidate.id === connectionId);
+      if (
+        input.remote === true &&
+        conn &&
+        chatId &&
+        (conn.platform === "slack" || conn.platform === "discord")
+      ) {
+        const remoteResult =
+          conn.platform === "slack"
+            ? yield* channels.messaging.fetchSlackHistory({
+                connectionId,
+                channelId: chatId,
+                ...(scope === "conversation" && activeRoute?.threadTs
+                  ? { threadTs: activeRoute.threadTs }
+                  : {}),
+                ...(input.limit !== undefined ? { limit: input.limit } : {}),
+              })
+            : yield* channels.messaging.fetchDiscordHistory({
+                connectionId,
+                channelId: chatId,
+                ...(scope === "conversation" && activeRoute?.threadKey
+                  ? { threadKey: activeRoute.threadKey }
+                  : {}),
+                ...(input.limit !== undefined ? { limit: input.limit } : {}),
+                ...(input.before !== undefined ? { before: input.before } : {}),
+              });
+        const filteredRemote =
+          input.query && input.query.trim().length > 0
+            ? remoteResult.messages.filter((entry) =>
+                entry.text.toLowerCase().includes(input.query!.trim().toLowerCase()),
+              )
+            : remoteResult.messages;
+        return {
+          connectionId,
+          chatId,
+          scope,
+          remote: true,
+          messages: boundMessagingHistory(filteredRemote),
+        };
+      }
       const result = yield* channels.messaging.listHistory({
         connectionId,
         ...(chatId !== undefined ? { chatId } : {}),
@@ -2591,6 +2634,47 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         ...(input.before !== undefined ? { before: input.before } : {}),
       });
       const rawMessages = Array.isArray(result.messages) ? result.messages : [];
+      if (
+        rawMessages.length === 0 &&
+        input.remote !== false &&
+        conn &&
+        chatId &&
+        (conn.platform === "slack" || conn.platform === "discord")
+      ) {
+        const remoteResult =
+          conn.platform === "slack"
+            ? yield* channels.messaging.fetchSlackHistory({
+                connectionId,
+                channelId: chatId,
+                ...(scope === "conversation" && activeRoute?.threadTs
+                  ? { threadTs: activeRoute.threadTs }
+                  : {}),
+                ...(input.limit !== undefined ? { limit: input.limit } : {}),
+              })
+            : yield* channels.messaging.fetchDiscordHistory({
+                connectionId,
+                channelId: chatId,
+                ...(scope === "conversation" && activeRoute?.threadKey
+                  ? { threadKey: activeRoute.threadKey }
+                  : {}),
+                ...(input.limit !== undefined ? { limit: input.limit } : {}),
+                ...(input.before !== undefined ? { before: input.before } : {}),
+              });
+        if (remoteResult.messages.length > 0) {
+          const filteredRemote =
+            input.query && input.query.trim().length > 0
+              ? remoteResult.messages.filter((entry) =>
+                  entry.text.toLowerCase().includes(input.query!.trim().toLowerCase()),
+                )
+              : remoteResult.messages;
+          return {
+            ...result,
+            scope,
+            remote: true,
+            messages: boundMessagingHistory(filteredRemote),
+          };
+        }
+      }
       const scopedMessages =
         scope === "conversation" && activeRoute
           ? rawMessages.filter((entry) => {
@@ -5312,4 +5396,5 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
     recallMemory("list_memories", input),
   ),
   ...openBotExtraHandlers,
+  ...openBotWave2Handlers,
 });

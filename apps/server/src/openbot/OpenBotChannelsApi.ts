@@ -109,6 +109,27 @@ import {
   type OpenBotBrowserProfilesAction,
   type OpenBotBrowserProfilesResult,
   type OpenBotBrowserProfilesSnapshot,
+  type OpenBotGoogleAppsAction,
+  type OpenBotGoogleAppsResult,
+  type OpenBotGoogleAppsSnapshot,
+  type OpenBotSideQuestionInput,
+  type OpenBotSideQuestionResult,
+  type OpenBotQueueAction,
+  type OpenBotQueueResult,
+  type OpenBotApprovalAutomationAction,
+  type OpenBotApprovalAutomationResult,
+  type OpenBotApprovalAutomationSnapshot,
+  type OpenBotContextAction,
+  type OpenBotContextResult,
+  type OpenBotAccessAction,
+  type OpenBotAccessResult,
+  type OpenBotAccessSnapshot,
+  type OpenBotClientBrowserAction,
+  type OpenBotClientBrowserResult,
+  type OpenBotClientBrowserSnapshot,
+  type OpenBotMobileBridgeAction,
+  type OpenBotMobileBridgeResult,
+  type OpenBotMobileBridgeSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -152,6 +173,11 @@ import {
 import * as DocumentText from "../provider/DocumentText.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  LOCAL_ACCESS_SERVER_ID,
+  agentAccessRank,
+  agentAccessSnapshot,
+} from "./AgentAccessStore.ts";
 import {
   ChannelDecisionRouter,
   DEFAULT_DECISION_RECENT_MESSAGES,
@@ -371,6 +397,38 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly browserProfilesAction: (
       input: OpenBotBrowserProfilesAction,
     ) => Effect.Effect<OpenBotBrowserProfilesResult, OpenBotChannelError>;
+    readonly googleApps: Stream.Stream<OpenBotGoogleAppsSnapshot, OpenBotChannelError>;
+    readonly googleAppsAction: (
+      input: OpenBotGoogleAppsAction,
+    ) => Effect.Effect<OpenBotGoogleAppsResult, OpenBotChannelError>;
+    readonly sideQuestion: (
+      input: OpenBotSideQuestionInput,
+    ) => Effect.Effect<OpenBotSideQuestionResult, OpenBotChannelError>;
+    readonly queueAction: (
+      input: OpenBotQueueAction,
+    ) => Effect.Effect<OpenBotQueueResult, OpenBotChannelError>;
+    readonly approvalAutomation: Stream.Stream<
+      OpenBotApprovalAutomationSnapshot,
+      OpenBotChannelError
+    >;
+    readonly approvalAutomationAction: (
+      input: OpenBotApprovalAutomationAction,
+    ) => Effect.Effect<OpenBotApprovalAutomationResult, OpenBotChannelError>;
+    readonly contextAction: (
+      input: OpenBotContextAction,
+    ) => Effect.Effect<OpenBotContextResult, OpenBotChannelError>;
+    readonly access: Stream.Stream<OpenBotAccessSnapshot, OpenBotChannelError>;
+    readonly accessAction: (
+      input: OpenBotAccessAction,
+    ) => Effect.Effect<OpenBotAccessResult, OpenBotChannelError>;
+    readonly clientBrowser: Stream.Stream<OpenBotClientBrowserSnapshot, OpenBotChannelError>;
+    readonly clientBrowserAction: (
+      input: OpenBotClientBrowserAction,
+    ) => Effect.Effect<OpenBotClientBrowserResult, OpenBotChannelError>;
+    readonly mobileBridge: Stream.Stream<OpenBotMobileBridgeSnapshot, OpenBotChannelError>;
+    readonly mobileBridgeAction: (
+      input: OpenBotMobileBridgeAction,
+    ) => Effect.Effect<OpenBotMobileBridgeResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -1218,6 +1276,207 @@ const make = Effect.gen(function* () {
     ),
     browserProfilesAction: Effect.fn("OpenBotChannelsApi.browserProfilesAction")((input) =>
       channels.browserProfiles.action(input),
+    ),
+    googleApps: changes(
+      (event) => event.type == "googleApps",
+      Effect.sync(() => channels.googleApps.snapshot()),
+    ),
+    googleAppsAction: Effect.fn("OpenBotChannelsApi.googleAppsAction")((input) =>
+      channels.googleApps.action(input),
+    ),
+    sideQuestion: Effect.fn("OpenBotChannelsApi.sideQuestion")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      if (!viewer.admin) {
+        const level = channels.agentAccess.levelForPerson(
+          viewer.id,
+          input.agentId,
+          "chat",
+          LOCAL_ACCESS_SERVER_ID,
+          "member",
+        );
+        if (agentAccessRank(level) < agentAccessRank("chat")) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "You do not have chat access to this agent.",
+          });
+        }
+      }
+      return yield* channels.askSideQuestion(input);
+    }),
+    queueAction: Effect.fn("OpenBotChannelsApi.queueAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      if (!viewer.admin) {
+        const level = channels.agentAccess.levelForPerson(
+          viewer.id,
+          input.agentId,
+          "chat",
+          LOCAL_ACCESS_SERVER_ID,
+          "member",
+        );
+        if (agentAccessRank(level) < agentAccessRank("chat")) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "You do not have chat access to this agent.",
+          });
+        }
+      }
+      return yield* channels.queueControls.action(input);
+    }),
+    approvalAutomation: changes(
+      (event) => event.type == "approvalAutomation",
+      Effect.sync(() => channels.approvalAutomation.snapshot()),
+    ),
+    approvalAutomationAction: Effect.fn("OpenBotChannelsApi.approvalAutomationAction")((input) =>
+      channels.approvalAutomation.action(input),
+    ),
+    contextAction: Effect.fn("OpenBotChannelsApi.contextAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      if (input._tag !== "setCacheExpiry" && !viewer.admin) {
+        const level = channels.agentAccess.levelForPerson(
+          viewer.id,
+          input.agentId,
+          "chat",
+          LOCAL_ACCESS_SERVER_ID,
+          "member",
+        );
+        if (agentAccessRank(level) < agentAccessRank("chat")) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "You do not have chat access to this agent.",
+          });
+        }
+      }
+      return yield* channels.contextAction(input);
+    }),
+    access: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        const readSnapshot = (): OpenBotAccessSnapshot => {
+          const shown = ["code", ...channels.bots.all().map((bot) => bot.id)];
+          const snap = agentAccessSnapshot(
+            channels.agentAccess.levels(LOCAL_ACCESS_SERVER_ID),
+            { id: viewer.id, role: viewer.admin ? "admin" : "member" },
+            shown,
+            "chat",
+          );
+          return {
+            serverId: LOCAL_ACCESS_SERVER_ID,
+            revision: snap.revision,
+            mine: snap.mine,
+            ...(snap.everyone !== undefined ? { everyone: snap.everyone } : {}),
+            ...(snap.roles !== undefined ? { roles: snap.roles } : {}),
+            safeMode: channels.safeMode.status(),
+          };
+        };
+        return changes(
+          (event) => event.type == "access" || event.type == "bots",
+          Effect.sync(readSnapshot),
+        );
+      }),
+    ),
+    accessAction: Effect.fn("OpenBotChannelsApi.accessAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const serverId =
+        input._tag === "saveAccess"
+          ? (input.serverId ?? LOCAL_ACCESS_SERVER_ID)
+          : LOCAL_ACCESS_SERVER_ID;
+      if (input._tag === "saveAccess") {
+        const knownIds = new Set(["code", ...channels.bots.all().map((bot) => bot.id)]);
+        const shownIds = new Set([
+          ...knownIds,
+          ...Object.keys(input.everyone),
+          ...input.roles.flatMap((role) => Object.keys(role.agents)),
+        ]);
+        yield* channels.agentAccess
+          .set(
+            serverId,
+            {
+              revision: input.revision,
+              everyone: { ...input.everyone },
+              roles: input.roles.map((role) => ({
+                id: role.id,
+                name: role.name,
+                memberIds: [...role.memberIds],
+                agents: { ...role.agents },
+              })),
+            },
+            shownIds,
+            shownIds,
+            viewer.name,
+          )
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OpenBotChannelError({
+                  reason: error._tag === "AgentAccessStale" ? "refused" : "failed",
+                  message: error.message,
+                }),
+            ),
+          );
+      } else if (input._tag === "enterSafeMode") {
+        yield* channels.safeMode
+          .enter({
+            reason: input.reason,
+            ...(input.detail !== undefined ? { detail: input.detail } : {}),
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OpenBotChannelError({
+                  reason: "failed",
+                  message: error.message,
+                }),
+            ),
+          );
+      } else {
+        yield* channels.safeMode.exit().pipe(
+          Effect.mapError(
+            (error) =>
+              new OpenBotChannelError({
+                reason: "failed",
+                message: error.message,
+              }),
+          ),
+        );
+      }
+      yield* PubSub.publish(channels.events, { type: "access" });
+      const shown = ["code", ...channels.bots.all().map((bot) => bot.id)];
+      const snap = agentAccessSnapshot(
+        channels.agentAccess.levels(serverId),
+        { id: viewer.id, role: viewer.admin ? "admin" : "member" },
+        shown,
+        "chat",
+      );
+      return {
+        _tag: "snapshot" as const,
+        snapshot: {
+          serverId,
+          revision: snap.revision,
+          mine: snap.mine,
+          ...(snap.everyone !== undefined ? { everyone: snap.everyone } : {}),
+          ...(snap.roles !== undefined ? { roles: snap.roles } : {}),
+          safeMode: channels.safeMode.status(),
+        },
+      };
+    }),
+    clientBrowser: changes(
+      (event) => event.type == "clientBrowser",
+      Effect.sync(() => channels.clientBrowser.snapshot()),
+    ),
+    clientBrowserAction: Effect.fn("OpenBotChannelsApi.clientBrowserAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const withMember =
+        "memberId" in input && input.memberId === undefined
+          ? { ...input, memberId: viewer.id }
+          : input;
+      return yield* channels.clientBrowser.action(withMember);
+    }),
+    mobileBridge: changes(
+      (event) => event.type == "mobileBridge",
+      Effect.sync(() => channels.mobileBridge.snapshot()),
+    ),
+    mobileBridgeAction: Effect.fn("OpenBotChannelsApi.mobileBridgeAction")((input) =>
+      channels.mobileBridge.action(input),
     ),
     webhooks: (target) =>
       changes(

@@ -148,6 +148,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotLibraryAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotAdminPoliciesAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotBrowserProfilesAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotGoogleAppsAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotSideQuestion]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotQueueAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotApprovalAutomationAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotContextAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotAccessAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotClientBrowserAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotMobileBridgeAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteDesktopAction]: AuthAccessWriteScope,
   [WS_METHODS.deviceManagementAction]: AuthAccessWriteScope,
   [WS_METHODS.agentSkillsAction]: AuthAccessWriteScope,
@@ -205,42 +213,28 @@ export function clientRpcRequiredScopes(
   )
     return [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope];
   if (
-    method == WS_METHODS.openbotWorkflows ||
-    method == WS_METHODS.openbotWorkflowDetail ||
-    method == WS_METHODS.openbotWorkflowRuns ||
     method == WS_METHODS.openbotWorkflowAction ||
-    method == WS_METHODS.openbotVault ||
     method == WS_METHODS.openbotVaultAction ||
-    method == WS_METHODS.openbotCrm ||
     method == WS_METHODS.openbotCrmAction ||
-    method == WS_METHODS.openbotGitHub ||
     method == WS_METHODS.openbotGitHubAction ||
-    method == WS_METHODS.openbotMessaging ||
     method == WS_METHODS.openbotMessagingAction ||
-    method == WS_METHODS.openbotEmail ||
     method == WS_METHODS.openbotEmailAction ||
     method == WS_METHODS.openbotTransfer ||
-    method == WS_METHODS.openbotComputerUse ||
     method == WS_METHODS.openbotComputerUseAction ||
-    method == WS_METHODS.openbotExtensions ||
     method == WS_METHODS.openbotExtensionsAction ||
-    method == WS_METHODS.openbotDashboardPages ||
     method == WS_METHODS.openbotDashboardPagesAction ||
-    method == WS_METHODS.openbotWidgets ||
     method == WS_METHODS.openbotWidgetsAction ||
-    method == WS_METHODS.openbotAgentExtras ||
     method == WS_METHODS.openbotAgentExtrasAction ||
-    method == WS_METHODS.openbotMcpAccess ||
     method == WS_METHODS.openbotMcpAccessAction ||
-    method == WS_METHODS.openbotClientComputer ||
     method == WS_METHODS.openbotClientComputerAction ||
     method == WS_METHODS.openbotRoutineResultsAction ||
-    method == WS_METHODS.openbotLibrary ||
     method == WS_METHODS.openbotLibraryAction ||
-    method == WS_METHODS.openbotAdminPolicies ||
     method == WS_METHODS.openbotAdminPoliciesAction ||
-    method == WS_METHODS.openbotBrowserProfiles ||
     method == WS_METHODS.openbotBrowserProfilesAction ||
+    method == WS_METHODS.openbotGoogleAppsAction ||
+    method == WS_METHODS.openbotApprovalAutomationAction ||
+    method == WS_METHODS.openbotAccessAction ||
+    method == WS_METHODS.openbotClientBrowserAction ||
     method == WS_METHODS.openbotWebhooks ||
     method == WS_METHODS.openbotWebhookChange ||
     method == WS_METHODS.openbotRoutineAutomation ||

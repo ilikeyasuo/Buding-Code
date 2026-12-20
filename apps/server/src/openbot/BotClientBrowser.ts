@@ -1,0 +1,396 @@
+import {
+  OPENBOT_LOCAL_MEMBER_ID,
+  OpenBotChannelError,
+  type OpenBotClientBrowserAction,
+  type OpenBotClientBrowserCommand,
+  type OpenBotClientBrowserFailureCode,
+  type OpenBotClientBrowserPendingCommand,
+  type OpenBotClientBrowserResult,
+  type OpenBotClientBrowserResultData,
+  type OpenBotClientBrowserSession,
+  type OpenBotClientBrowserSnapshot,
+  type OpenBotClientBrowserTab,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
+import * as Option from "effect/Option";
+
+const DEFAULT_PRESENCE_TTL_MS = 90_000;
+const DEFAULT_RECONNECT_WAIT_MS = 10_000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 45_000;
+
+export interface BotClientBrowserTiming {
+  readonly presenceMs?: number;
+  readonly reconnectMs?: number;
+  readonly commandMs?: number;
+}
+
+interface SessionPresence {
+  readonly sessionId: string;
+  readonly chromeKey: string;
+  readonly memberId: string;
+  tabs: OpenBotClientBrowserTab[];
+  status: "connected" | "reconnecting";
+  order: number;
+  connectedAt: string;
+  lastSeenAt: string;
+  expiresAtMs: number;
+  reconnectExpiresAtMs: number | null;
+}
+
+interface PendingBrowserCommand {
+  readonly item: OpenBotClientBrowserPendingCommand;
+  readonly deferred: Deferred.Deferred<
+    | { readonly ok: true; readonly result: OpenBotClientBrowserResultData }
+    | { readonly ok: false; readonly code: OpenBotClientBrowserFailureCode; readonly error: string }
+  >;
+}
+
+const sha256HexPrefix = (value: string, length: number): Effect.Effect<string> =>
+  Effect.promise(async () => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Hex.encode(new Uint8Array(digest)).slice(0, length);
+  });
+
+const stableShortKey = (value: string, length: number): string => {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0").slice(0, length);
+};
+
+const isoFromMs = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
+const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
+const failed = (message: string) => new OpenBotChannelError({ reason: "failed", message });
+
+export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function* (
+  changed: () => void,
+  timing: BotClientBrowserTiming = {},
+) {
+  const random = yield* SecureRandom.SecureRandom;
+  const clock = yield* Clock.Clock;
+  const presenceMs = timing.presenceMs ?? DEFAULT_PRESENCE_TTL_MS;
+  const reconnectMs = timing.reconnectMs ?? DEFAULT_RECONNECT_WAIT_MS;
+  const commandMs = timing.commandMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+
+  const sessions = new Map<string, SessionPresence>();
+  const pending = new Map<string, PendingBrowserCommand>();
+  let orderSeq = 0;
+
+  const failPendingForSession = (
+    sessionId: string,
+    code: OpenBotClientBrowserFailureCode,
+    error: string,
+  ) => {
+    for (const [id, entry] of pending) {
+      if (entry.item.sessionId !== sessionId) continue;
+      pending.delete(id);
+      Deferred.doneUnsafe(entry.deferred, Effect.succeed({ ok: false, code, error }));
+    }
+  };
+
+  const pruneExpired = (nowMs: number) => {
+    let removed = false;
+    for (const [sessionId, session] of sessions) {
+      const expired =
+        session.expiresAtMs <= nowMs ||
+        (session.reconnectExpiresAtMs !== null && session.reconnectExpiresAtMs <= nowMs);
+      if (expired) {
+        sessions.delete(sessionId);
+        failPendingForSession(sessionId, "not-shared", "Browser session ended.");
+        removed = true;
+      }
+    }
+    if (removed) changed();
+  };
+
+  const toPublicSession = (session: SessionPresence): OpenBotClientBrowserSession => ({
+    sessionId: session.sessionId,
+    chromeKey: session.chromeKey,
+    memberId: session.memberId,
+    tabs: session.tabs.map((tab) => ({ ...tab })),
+    status: session.status,
+    connectedAt: session.connectedAt,
+    lastSeenAt: session.lastSeenAt,
+  });
+
+  const snapshot = (memberId?: string): OpenBotClientBrowserSnapshot => {
+    pruneExpired(clock.currentTimeMillisUnsafe());
+    const list = [...sessions.values()]
+      .filter((s) => !memberId || s.memberId === memberId)
+      .sort((a, b) => b.order - a.order)
+      .map(toPublicSession);
+    return {
+      sessions: list,
+      pendingCount: pending.size,
+    };
+  };
+
+  const sharedTabs = (memberId = OPENBOT_LOCAL_MEMBER_ID) => {
+    pruneExpired(clock.currentTimeMillisUnsafe());
+    const memberHash = stableShortKey(memberId, 8);
+    return [...sessions.values()]
+      .filter((s) => s.memberId === memberId)
+      .sort((a, b) => b.order - a.order)
+      .flatMap((s) =>
+        s.tabs.map((tab) => ({
+          ...tab,
+          id: `chrome:${memberHash}:${s.chromeKey}:${tab.id}`,
+          rawTabId: tab.id,
+          chromeKey: s.chromeKey,
+          sessionId: s.sessionId,
+        })),
+      );
+  };
+
+  const resolveTabTarget = (
+    tabId: string,
+    memberId = OPENBOT_LOCAL_MEMBER_ID,
+  ): { readonly session: SessionPresence; readonly rawTabId: string } | null => {
+    pruneExpired(clock.currentTimeMillisUnsafe());
+    if (tabId.startsWith("chrome:")) {
+      const parts = tabId.slice("chrome:".length).split(":");
+      const chromeKey = parts[1] ?? "";
+      const rawTabId = parts.slice(2).join(":");
+      const session = [...sessions.values()].find(
+        (s) => s.chromeKey === chromeKey && (!memberId || s.memberId === memberId),
+      );
+      return session && rawTabId ? { session, rawTabId } : null;
+    }
+    const matching = [...sessions.values()]
+      .filter((s) => !memberId || s.memberId === memberId)
+      .sort((a, b) => b.order - a.order)
+      .find((s) => s.tabs.some((tab) => tab.id === tabId));
+    return matching ? { session: matching, rawTabId: tabId } : null;
+  };
+
+  const requestCommand = Effect.fn("BotClientBrowser.requestCommand")(function* (input: {
+    readonly memberId?: string;
+    readonly sessionId?: string;
+    readonly chromeKey?: string;
+    readonly agentId: string;
+    readonly agentName: string;
+    readonly command: OpenBotClientBrowserCommand;
+  }): Effect.fn.Return<OpenBotClientBrowserResultData, OpenBotChannelError> {
+    const nowMs = yield* Clock.currentTimeMillis;
+    pruneExpired(nowMs);
+    const memberId = input.memberId ?? OPENBOT_LOCAL_MEMBER_ID;
+    const memberSessions = [...sessions.values()]
+      .filter((s) => s.memberId === memberId)
+      .sort((a, b) => b.order - a.order);
+    const session = input.sessionId
+      ? memberSessions.find((s) => s.sessionId === input.sessionId)
+      : input.chromeKey
+        ? memberSessions.find((s) => s.chromeKey === input.chromeKey)
+        : memberSessions[0];
+    if (!session) {
+      return yield* notFound("No shared Chrome browser session is connected.");
+    }
+
+    const requestId = yield* random.uuidV4();
+    const deferred = yield* Deferred.make<
+      | { readonly ok: true; readonly result: OpenBotClientBrowserResultData }
+      | {
+          readonly ok: false;
+          readonly code: OpenBotClientBrowserFailureCode;
+          readonly error: string;
+        }
+    >();
+    const item: OpenBotClientBrowserPendingCommand = {
+      requestId,
+      sessionId: session.sessionId,
+      chromeKey: session.chromeKey,
+      memberId: session.memberId,
+      agentId: input.agentId,
+      agentName: input.agentName.slice(0, 64),
+      command: input.command,
+      createdAt: isoFromMs(nowMs),
+    };
+    pending.set(requestId, { item, deferred });
+    changed();
+
+    const outcome = yield* Deferred.await(deferred).pipe(
+      Effect.timeoutOption(Duration.millis(commandMs)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (pending.delete(requestId)) changed();
+        }),
+      ),
+    );
+    if (Option.isNone(outcome)) {
+      return yield* failed("The Chrome browser extension did not answer in time.");
+    }
+    if (!outcome.value.ok) {
+      if (outcome.value.code === "denied") {
+        return yield* refused(outcome.value.error || "The person denied this action in Chrome.");
+      }
+      if (outcome.value.code === "not-found" || outcome.value.code === "not-shared") {
+        return yield* notFound(outcome.value.error || "The Chrome tab is no longer shared.");
+      }
+      return yield* failed(outcome.value.error || "Chrome could not complete the action.");
+    }
+    return outcome.value.result;
+  });
+
+  const action = Effect.fn("BotClientBrowser.action")(function* (
+    input: OpenBotClientBrowserAction,
+  ): Effect.fn.Return<OpenBotClientBrowserResult, OpenBotChannelError> {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMs(nowMs);
+    pruneExpired(nowMs);
+
+    switch (input._tag) {
+      case "list":
+        return { _tag: "snapshot" as const, snapshot: snapshot(input.memberId) };
+
+      case "setPresence": {
+        const memberId = input.memberId ?? OPENBOT_LOCAL_MEMBER_ID;
+        const existing = sessions.get(input.sessionId);
+        if (!input.sharing || (existing && existing.memberId !== memberId)) {
+          sessions.delete(input.sessionId);
+          failPendingForSession(input.sessionId, "not-shared", "Browser sharing stopped.");
+        }
+        if (input.sharing) {
+          const kept = sessions.get(input.sessionId);
+          const chromeKey = kept?.chromeKey ?? (yield* sha256HexPrefix(input.sessionId, 6));
+          sessions.set(input.sessionId, {
+            sessionId: input.sessionId,
+            chromeKey,
+            memberId,
+            tabs: input.tabs.map((t) => ({ ...t })),
+            status: "connected",
+            order: kept?.order ?? ++orderSeq,
+            connectedAt: kept?.connectedAt ?? nowIso,
+            lastSeenAt: nowIso,
+            expiresAtMs: nowMs + presenceMs,
+            reconnectExpiresAtMs: null,
+          });
+        }
+        changed();
+        return { _tag: "snapshot" as const, snapshot: snapshot(input.memberId) };
+      }
+
+      case "connectionLost": {
+        const existing = sessions.get(input.sessionId);
+        if (existing) {
+          existing.status = "reconnecting";
+          existing.reconnectExpiresAtMs = nowMs + reconnectMs;
+          changed();
+        }
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+
+      case "connectionBack": {
+        const existing = sessions.get(input.sessionId);
+        const memberId = input.memberId ?? existing?.memberId;
+        if (existing && (!memberId || existing.memberId === memberId)) {
+          existing.status = "connected";
+          existing.lastSeenAt = nowIso;
+          existing.expiresAtMs = nowMs + presenceMs;
+          existing.reconnectExpiresAtMs = null;
+          changed();
+        }
+        return { _tag: "snapshot" as const, snapshot: snapshot(input.memberId) };
+      }
+
+      case "disconnectSession": {
+        sessions.delete(input.sessionId);
+        failPendingForSession(input.sessionId, "not-shared", "Browser session disconnected.");
+        changed();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+
+      case "pollPendingCommands": {
+        const commands = [...pending.values()]
+          .filter(
+            (entry) =>
+              entry.item.sessionId === input.sessionId &&
+              (!input.memberId || entry.item.memberId === input.memberId),
+          )
+          .map((entry) => entry.item);
+        return {
+          _tag: "pendingCommands" as const,
+          commands,
+          snapshot: snapshot(input.memberId),
+        };
+      }
+
+      case "submitCommandResult": {
+        const entry = pending.get(input.requestId);
+        if (
+          !entry ||
+          entry.item.sessionId !== input.sessionId ||
+          (input.memberId && entry.item.memberId !== input.memberId)
+        ) {
+          return {
+            _tag: "commandResultAccepted" as const,
+            accepted: false,
+            snapshot: snapshot(input.memberId),
+          };
+        }
+        pending.delete(input.requestId);
+        yield* Deferred.succeed(
+          entry.deferred,
+          input.ok
+            ? { ok: true as const, result: input.result ?? {} }
+            : {
+                ok: false as const,
+                code: input.code ?? "failed",
+                error: input.error ?? "Browser command failed.",
+              },
+        );
+        changed();
+        return {
+          _tag: "commandResultAccepted" as const,
+          accepted: true,
+          snapshot: snapshot(input.memberId),
+        };
+      }
+
+      case "requestCommand": {
+        const result = yield* requestCommand({
+          ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+          ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+          ...(input.chromeKey !== undefined ? { chromeKey: input.chromeKey } : {}),
+          agentId: input.agentId,
+          agentName: input.agentName,
+          command: input.command,
+        });
+        return {
+          _tag: "commandResult" as const,
+          result,
+          snapshot: snapshot(input.memberId),
+        };
+      }
+    }
+  });
+
+  const close = () =>
+    Effect.sync(() => {
+      for (const sessionId of sessions.keys()) {
+        failPendingForSession(sessionId, "not-shared", "Server shutting down.");
+      }
+      sessions.clear();
+      pending.clear();
+    });
+
+  return {
+    snapshot,
+    sharedTabs,
+    resolveTabTarget,
+    requestCommand,
+    action,
+    close,
+  };
+});
+
+export type BotClientBrowser = Effect.Success<ReturnType<typeof makeBotClientBrowser>>;

@@ -22,6 +22,7 @@ import {
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { OPENBOT_DASHBOARD_PAGE_PATH_PREFIX } from "./BotDashboardPages.ts";
 import { OPENBOT_GITHUB_WEBHOOK_PATH } from "./BotGitHub.ts";
+import { OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH } from "./BotGoogleApps.ts";
 import { OPENBOT_MCP_LINK_ROUTE } from "./BotMcpAccess.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
@@ -98,8 +99,16 @@ const answer = (status: number) =>
 
 export const layerBotWebhookRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    const { webhooks, github, messaging, workflows, extensions, mcpAccess, dashboardPages } =
-      yield* OpenBotChannels;
+    const {
+      webhooks,
+      github,
+      messaging,
+      workflows,
+      extensions,
+      mcpAccess,
+      dashboardPages,
+      googleApps,
+    } = yield* OpenBotChannels;
     const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
     const maybeAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
@@ -341,6 +350,58 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           status: 200,
           headers: { "cache-control": "no-store" },
         });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("GET", OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH, (request) =>
+      Effect.gen(function* () {
+        const url = new URL(request.url, "http://localhost");
+        const errorParam = url.searchParams.get("error");
+        if (errorParam) {
+          return HttpServerResponse.text(
+            `<!doctype html><html><body><h2>Google Apps Sign-In Cancelled</h2><p>${errorParam.replace(/[<>&"]/gu, "")}</p></body></html>`,
+            {
+              status: 400,
+              contentType: "text/html; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        const code = url.searchParams.get("code")?.trim() ?? "";
+        const state = url.searchParams.get("state")?.trim() ?? "";
+        if (!code || !state) {
+          return HttpServerResponse.text(
+            "<!doctype html><html><body><h2>Missing OAuth parameters</h2><p>Missing code or state.</p></body></html>",
+            {
+              status: 400,
+              contentType: "text/html; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        const outcome = yield* googleApps.handleOAuthCallback({ code, state }).pipe(
+          Effect.map(() => ({ ok: true as const })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+        );
+        if (!outcome.ok) {
+          const safeMsg = outcome.message.replace(/[<>&"]/gu, "");
+          return HttpServerResponse.text(
+            `<!doctype html><html><body><h2>Google Apps Sign-In Failed</h2><p>${safeMsg}</p></body></html>`,
+            {
+              status: 400,
+              contentType: "text/html; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        return HttpServerResponse.text(
+          "<!doctype html><html><body><h2>Google Apps Connected</h2><p>You can close this window and return to OpenBot.</p><script>window.close();</script></body></html>",
+          {
+            status: 200,
+            contentType: "text/html; charset=utf-8",
+            headers: { "cache-control": "no-store" },
+          },
+        );
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
     );
 

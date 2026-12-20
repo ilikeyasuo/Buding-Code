@@ -1,0 +1,935 @@
+import {
+  type OpenBotClientBrowserCommand,
+  OpenBotClientBrowserTarget,
+  OpenBotHealthGroupBy,
+  OpenBotHealthMetricType,
+  OpenBotHealthWriteSample,
+  OrchestratorMcpFailure,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { GOOGLE_APPS_SEARCH_CALLS } from "../../../openbot/BotGoogleApps.ts";
+import {
+  validateHealthReadSpec,
+  validateHealthWriteSpec,
+} from "../../../openbot/BotMobileDeviceBridge.ts";
+import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
+
+const wave2Dependencies = [
+  McpInvocationContext.McpInvocationContext,
+  ThreadManagementService.ThreadManagementService,
+  OpenBotChannels,
+];
+
+const invalid = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+const refused = (message: string) =>
+  new OrchestratorMcpFailure({ code: "capability_denied", message });
+
+const failed = (message: string) =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")(function* () {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  const threadScope = yield* McpInvocationContext.requireThreadScope(
+    invocation,
+    "This OpenBot tool",
+  );
+  const channels = yield* OpenBotChannels;
+  const callerId = threadScope.openbotBotId ?? "code";
+  const callerName = channels.bots.get(callerId)?.name ?? "Assistant";
+  const threadId = threadScope.thread.threadId;
+  const link = channels.links.byT3Thread(threadId);
+  const inChannel =
+    threadScope.openbotChannel === true ||
+    (link !== undefined && channels.service.store.channelForThread(link.openbotThreadId) !== null);
+  const inExternalChat = channels.externalImBridge.findActiveRun(callerId, threadId) !== null;
+  return {
+    channels,
+    threadId,
+    callerId,
+    callerName,
+    inChannel,
+    inExternalChat,
+  };
+});
+
+// ── Google Apps MCP Tools ──────────────────────────────────────────────────────
+
+const GoogleAppsUsageTool = Tool.make("google_apps_usage", {
+  description:
+    "Check connected Google Apps accounts (Gmail, Google Calendar, Google Drive), agent permissions, and monthly/daily call allowance.",
+  parameters: Schema.Struct({}),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Google Apps usage & status")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleGmailSearchTool = Tool.make("google_gmail_search", {
+  description:
+    "Search Gmail messages/threads in a connected Google account using Gmail search syntax (e.g. from:, subject:, is:unread). Counts as 10 Google Apps units.",
+  parameters: Schema.Struct({
+    query: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+    maxResults: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Search Gmail")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleGmailReadTool = Tool.make("google_gmail_read", {
+  description: "Read a Gmail message or thread by ID from a connected Google account.",
+  parameters: Schema.Struct({
+    messageId: Schema.optional(TrimmedNonEmptyString),
+    threadId: Schema.optional(TrimmedNonEmptyString),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Read Gmail message")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleGmailDraftTool = Tool.make("google_gmail_draft", {
+  description: "Create a Gmail draft in a connected Google account.",
+  parameters: Schema.Struct({
+    to: TrimmedNonEmptyString,
+    subject: Schema.String.check(Schema.isMaxLength(500)),
+    body: Schema.String.check(Schema.isMaxLength(50_000)),
+    cc: Schema.optional(Schema.String),
+    bcc: Schema.optional(Schema.String),
+    threadId: Schema.optional(TrimmedNonEmptyString),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Create Gmail draft")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleGmailSendDraftTool = Tool.make("google_gmail_send_draft", {
+  description:
+    "Send an existing Gmail draft by draftId after explicit user confirmation. Not available in external chats without confirmation.",
+  parameters: Schema.Struct({
+    draftId: TrimmedNonEmptyString,
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Send Gmail draft")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleCalendarListTool = Tool.make("google_calendar_list", {
+  description: "List events from a connected Google Calendar within an optional ISO time range.",
+  parameters: Schema.Struct({
+    calendarId: Schema.optional(TrimmedNonEmptyString),
+    timeMin: Schema.optional(TrimmedNonEmptyString),
+    timeMax: Schema.optional(TrimmedNonEmptyString),
+    query: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
+    maxResults: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "List Google Calendar events")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleCalendarCreateTool = Tool.make("google_calendar_create", {
+  description: "Create a new event in a connected Google Calendar.",
+  parameters: Schema.Struct({
+    calendarId: Schema.optional(TrimmedNonEmptyString),
+    summary: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    description: Schema.optional(Schema.String.check(Schema.isMaxLength(8_000))),
+    location: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+    start: TrimmedNonEmptyString,
+    end: TrimmedNonEmptyString,
+    attendees: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Create Google Calendar event")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDriveSearchTool = Tool.make("google_drive_search", {
+  description: "Search or list files in a connected Google Drive account.",
+  parameters: Schema.Struct({
+    query: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+    pageSize: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Search Google Drive")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDriveReadTool = Tool.make("google_drive_read", {
+  description: "Read file metadata (and optionally text content) from Google Drive by fileId.",
+  parameters: Schema.Struct({
+    fileId: TrimmedNonEmptyString,
+    includeContent: Schema.optional(Schema.Boolean),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Read Google Drive file")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+// ── Client-Browser Hub MCP Tools ───────────────────────────────────────────────
+
+const ClientBrowserListTabsTool = Tool.make("client_browser_list_tabs", {
+  description: "List shared Chrome tabs from the user's connected OpenBot browser extension.",
+  parameters: Schema.Struct({}),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "List shared Chrome tabs")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserOpenTool = Tool.make("client_browser_open", {
+  description: "Open a URL in a new tab in the user's shared Chrome browser.",
+  parameters: Schema.Struct({
+    url: TrimmedNonEmptyString,
+    chromeKey: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Open URL in shared Chrome")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserSnapshotTool = Tool.make("client_browser_snapshot", {
+  description: "Capture an accessibility/DOM snapshot of a shared Chrome tab.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Snapshot shared Chrome tab")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserScreenshotTool = Tool.make("client_browser_screenshot", {
+  description: "Capture a screenshot of a shared Chrome tab.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Screenshot shared Chrome tab")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserNavigateTool = Tool.make("client_browser_navigate", {
+  description:
+    "Navigate a shared Chrome tab to a URL or history direction (back, forward, reload).",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    url: Schema.optional(TrimmedNonEmptyString),
+    direction: Schema.optional(Schema.Literals(["back", "forward", "reload"])),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Navigate shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserClickTool = Tool.make("client_browser_click", {
+  description: "Click an element in a shared Chrome tab by ref, css selector, text, or x/y point.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    target: OpenBotClientBrowserTarget,
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Click in shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserTypeTool = Tool.make("client_browser_type", {
+  description: "Type text into an element in a shared Chrome tab.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    target: OpenBotClientBrowserTarget,
+    text: Schema.String,
+    submit: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Type into shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserPressTool = Tool.make("client_browser_press", {
+  description: "Send a key press to a shared Chrome tab.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    key: TrimmedNonEmptyString,
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Press key in shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserScrollTool = Tool.make("client_browser_scroll", {
+  description: "Scroll a shared Chrome tab by deltaX/deltaY pixels.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    deltaX: Schema.optional(Schema.Number),
+    deltaY: Schema.optional(Schema.Number),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Scroll shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserWaitForTool = Tool.make("client_browser_wait_for", {
+  description: "Wait for text or a millisecond delay in a shared Chrome tab.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    text: Schema.optional(TrimmedNonEmptyString),
+    ms: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 50, maximum: 30_000 }))),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Wait in shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientBrowserCloseTabTool = Tool.make("client_browser_close_tab", {
+  description: "Close a shared Chrome tab.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Close shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+// ── Server Install Command & Mobile Device Bridge MCP Tools ────────────────────
+
+const CreateServerInstallCommandTool = Tool.make("create_server_install_command", {
+  description:
+    "Make a one-time command that installs OpenBot as a server on a Linux computer or VPS, signed in to the user's account. Works once for 15 minutes: never save, log, or share it.",
+  parameters: Schema.Struct({
+    label: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+    hostName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+    expiresInMinutes: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 30 })),
+    ),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Create server install command")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const RequestLocationTool = Tool.make("request_location", {
+  description:
+    'Ask the user for their current location on their device when the request needs where they are. Result: "shared" with latitude/longitude/accuracyMeters/capturedAt or a typed place; "declined"; or "expired". Not in a channel or external chat.',
+  parameters: Schema.Struct({
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Request user location")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ReadHealthTool = Tool.make("read_health", {
+  description:
+    'Read the user\'s Apple Health data on their mobile device when requested. Result: "shared" with data and noData; "declined"; or "expired". Not in a channel or external chat.',
+  parameters: Schema.Struct({
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
+    types: Schema.Array(OpenBotHealthMetricType),
+    startDate: TrimmedNonEmptyString,
+    endDate: TrimmedNonEmptyString,
+    groupBy: Schema.optional(OpenBotHealthGroupBy),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Read Apple Health data")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const WriteHealthTool = Tool.make("write_health", {
+  description:
+    'Save Apple Health samples on the user\'s mobile device after user approval. Result: "saved" with savedCount; "declined"; or "expired". Not in a channel or external chat.',
+  parameters: Schema.Struct({
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
+    samples: Schema.Array(OpenBotHealthWriteSample),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Write Apple Health samples")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const OPENBOT_WAVE2_TOOLS = [
+  GoogleAppsUsageTool,
+  GoogleGmailSearchTool,
+  GoogleGmailReadTool,
+  GoogleGmailDraftTool,
+  GoogleGmailSendDraftTool,
+  GoogleCalendarListTool,
+  GoogleCalendarCreateTool,
+  GoogleDriveSearchTool,
+  GoogleDriveReadTool,
+  ClientBrowserListTabsTool,
+  ClientBrowserOpenTool,
+  ClientBrowserSnapshotTool,
+  ClientBrowserScreenshotTool,
+  ClientBrowserNavigateTool,
+  ClientBrowserClickTool,
+  ClientBrowserTypeTool,
+  ClientBrowserPressTool,
+  ClientBrowserScrollTool,
+  ClientBrowserWaitForTool,
+  ClientBrowserCloseTabTool,
+  CreateServerInstallCommandTool,
+  RequestLocationTool,
+  ReadHealthTool,
+  WriteHealthTool,
+] as const;
+
+const OpenBotWave2Toolkit = Toolkit.make(...OPENBOT_WAVE2_TOOLS);
+
+const runBrowserTabCommand = Effect.fn("OpenBotWave2Tools.runBrowserTabCommand")(function* (
+  tabId: string,
+  buildCommand: (rawTabId: string) => OpenBotClientBrowserCommand,
+) {
+  const { channels, callerId, callerName } = yield* resolveCallerContext();
+  const resolved = channels.clientBrowser.resolveTabTarget(tabId);
+  if (!resolved) {
+    return yield* invalid("The Chrome tab is not shared now. Call client_browser_list_tabs.");
+  }
+  return yield* channels.clientBrowser
+    .requestCommand({
+      sessionId: resolved.session.sessionId,
+      memberId: resolved.session.memberId,
+      agentId: callerId,
+      agentName: callerName,
+      command: buildCommand(resolved.rawTabId),
+    })
+    .pipe(Effect.mapError((error) => failed(error.message)));
+});
+
+const buildRawRfc2822Email = (input: {
+  readonly to: string;
+  readonly subject: string;
+  readonly body: string;
+  readonly cc?: string;
+  readonly bcc?: string;
+}): string => {
+  const headers = [
+    `To: ${input.to}`,
+    ...(input.cc ? [`Cc: ${input.cc}`] : []),
+    ...(input.bcc ? [`Bcc: ${input.bcc}`] : []),
+    `Subject: ${input.subject}`,
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    input.body,
+  ];
+  return Buffer.from(headers.join("\r\n"), "utf8").toString("base64url");
+};
+
+export const openBotWave2Handlers = {
+  google_apps_usage: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const snap = channels.googleApps.snapshot();
+      const agentPolicy = snap.agentPolicies.find((p) => p.agentId === callerId) ?? null;
+      return {
+        accounts: snap.accounts,
+        usage: snap.usage,
+        agentPolicy,
+        stopCard: snap.stopCard,
+      };
+    }),
+  ),
+  google_gmail_search: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const params = new URLSearchParams({
+        maxResults: String(input.maxResults ?? 20),
+        ...(input.query ? { q: input.query } : {}),
+      });
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "gmail",
+          url: `https://gmail.googleapis.com/gmail/v1/users/me/threads?${params.toString()}`,
+          calls: GOOGLE_APPS_SEARCH_CALLS,
+          agentId: callerId,
+          permission: "read",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_gmail_read: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      if (!input.messageId && !input.threadId) {
+        return yield* invalid("Provide messageId or threadId.");
+      }
+      const { channels, callerId } = yield* resolveCallerContext();
+      const url = input.threadId
+        ? `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(input.threadId)}`
+        : `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(input.messageId!)}`;
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "gmail",
+          url,
+          calls: 1,
+          agentId: callerId,
+          permission: "read",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_gmail_draft: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const raw = buildRawRfc2822Email({
+        to: input.to,
+        subject: input.subject,
+        body: input.body,
+        ...(input.cc ? { cc: input.cc } : {}),
+        ...(input.bcc ? { bcc: input.bcc } : {}),
+      });
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "gmail",
+          method: "POST",
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts",
+          body: {
+            message: {
+              raw,
+              ...(input.threadId ? { threadId: input.threadId } : {}),
+            },
+          },
+          calls: 1,
+          agentId: callerId,
+          permission: "write",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, accountId: res.accountId, draft: res.data };
+    }),
+  ),
+  google_gmail_send_draft: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId, callerName, threadId } = yield* resolveCallerContext();
+      const decision = yield* channels.askUi
+        .requestInput({
+          kind: "ask_ui",
+          agentId: callerId,
+          agentName: callerName,
+          threadId,
+          title: "Send Gmail draft?",
+          message: `Allow ${callerName} to send Gmail draft ${input.draftId}?`,
+          danger: true,
+          actions: [
+            { id: "confirm", label: "Send draft", style: "danger" },
+            { id: "cancel", label: "Cancel", style: "secondary" },
+          ],
+        })
+        .pipe(Effect.mapError((error) => refused(error.message)));
+      if (decision.status !== "answered" || decision.actionId !== "confirm") {
+        return { ok: false, cancelled: true, status: decision.status };
+      }
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "gmail",
+          method: "POST",
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send",
+          body: { id: input.draftId },
+          calls: 1,
+          agentId: callerId,
+          permission: "write",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, sent: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_calendar_list: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const calendarId = encodeURIComponent(input.calendarId ?? "primary");
+      const params = new URLSearchParams({
+        singleEvents: "true",
+        orderBy: "startTime",
+        maxResults: String(input.maxResults ?? 25),
+        ...(input.timeMin ? { timeMin: input.timeMin } : {}),
+        ...(input.timeMax ? { timeMax: input.timeMax } : {}),
+        ...(input.query ? { q: input.query } : {}),
+      });
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "calendar",
+          url: `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events?${params.toString()}`,
+          calls: 1,
+          agentId: callerId,
+          permission: "read",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_calendar_create: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const calendarId = encodeURIComponent(input.calendarId ?? "primary");
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "calendar",
+          method: "POST",
+          url: `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events`,
+          body: {
+            summary: input.summary,
+            ...(input.description ? { description: input.description } : {}),
+            ...(input.location ? { location: input.location } : {}),
+            start: { dateTime: input.start },
+            end: { dateTime: input.end },
+            ...(input.attendees && input.attendees.length > 0
+              ? { attendees: input.attendees.map((email) => ({ email })) }
+              : {}),
+          },
+          calls: 1,
+          agentId: callerId,
+          permission: "write",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, accountId: res.accountId, event: res.data };
+    }),
+  ),
+  google_drive_search: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const params = new URLSearchParams({
+        pageSize: String(input.pageSize ?? 25),
+        fields: "files(id,name,mimeType,modifiedTime,webViewLink,size)",
+        ...(input.query ? { q: input.query } : {}),
+      });
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "drive",
+          url: `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+          calls: 1,
+          agentId: callerId,
+          permission: "read",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_drive_read: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const fileId = encodeURIComponent(input.fileId);
+      const url = input.includeContent
+        ? `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`
+        : `https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,name,mimeType,modifiedTime,webViewLink,size,description`;
+      const res = yield* channels.googleApps
+        .googleApiRequest({
+          app: "drive",
+          url,
+          calls: 1,
+          agentId: callerId,
+          permission: "read",
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) {
+        return { ok: false, error: res.error, stopCard: res.stopCard };
+      }
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+
+  // Client-Browser Hub handlers
+  client_browser_list_tabs: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels } = yield* resolveCallerContext();
+      return { tabs: channels.clientBrowser.sharedTabs() };
+    }),
+  ),
+  client_browser_open: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId, callerName } = yield* resolveCallerContext();
+      return yield* channels.clientBrowser
+        .requestCommand({
+          ...(input.chromeKey ? { chromeKey: input.chromeKey } : {}),
+          agentId: callerId,
+          agentName: callerName,
+          command: { kind: "open", url: input.url },
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+    }),
+  ),
+  client_browser_snapshot: McpToolAccess.readsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({ kind: "snapshot", tabId: rawTabId })),
+  ),
+  client_browser_screenshot: McpToolAccess.readsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({ kind: "screenshot", tabId: rawTabId })),
+  ),
+  client_browser_navigate: McpToolAccess.actsAsCaller((input) => {
+    if (!input.url && !input.direction) {
+      return Effect.fail(invalid("client_browser_navigate needs url or direction."));
+    }
+    return runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "navigate",
+      tabId: rawTabId,
+      ...(input.url ? { url: input.url } : {}),
+      ...(input.direction ? { direction: input.direction } : {}),
+    }));
+  }),
+  client_browser_click: McpToolAccess.actsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "click",
+      tabId: rawTabId,
+      target: input.target,
+    })),
+  ),
+  client_browser_type: McpToolAccess.actsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "type",
+      tabId: rawTabId,
+      target: input.target,
+      text: input.text,
+      ...(input.submit !== undefined ? { submit: input.submit } : {}),
+    })),
+  ),
+  client_browser_press: McpToolAccess.actsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "press",
+      tabId: rawTabId,
+      key: input.key,
+    })),
+  ),
+  client_browser_scroll: McpToolAccess.actsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "scroll",
+      tabId: rawTabId,
+      deltaX: input.deltaX ?? 0,
+      deltaY: input.deltaY ?? 0,
+    })),
+  ),
+  client_browser_wait_for: McpToolAccess.actsAsCaller((input) => {
+    if (input.text === undefined && input.ms === undefined) {
+      return Effect.fail(invalid("client_browser_wait_for needs text or ms."));
+    }
+    return runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "wait_for",
+      tabId: rawTabId,
+      ...(input.text !== undefined ? { text: input.text } : {}),
+      ...(input.ms !== undefined ? { ms: input.ms } : {}),
+    }));
+  }),
+  client_browser_close_tab: McpToolAccess.actsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({ kind: "close_tab", tabId: rawTabId })),
+  ),
+
+  // Server Install Command & Mobile Device Bridge handlers
+  create_server_install_command: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* resolveCallerContext();
+      if (!channels.safeMode.isOperationAllowed("manage")) {
+        return yield* refused("Server is in safe mode; cannot mint install commands.");
+      }
+      return yield* channels.mobileBridge.createServerInstallCommand({
+        ...(input.label ? { label: input.label } : {}),
+        ...(input.hostName ? { hostName: input.hostName } : {}),
+        ...(input.expiresInMinutes !== undefined
+          ? { expiresInMinutes: input.expiresInMinutes }
+          : {}),
+      });
+    }),
+  ),
+  request_location: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId, callerName, threadId, inChannel, inExternalChat } =
+        yield* resolveCallerContext();
+      if (inExternalChat) {
+        return yield* invalid(
+          "request_location does not work in an external chat. Ask the person for a place in your answer.",
+        );
+      }
+      if (inChannel) {
+        return yield* invalid(
+          "request_location does not work in a channel, because all members read it. Ask the person for a place in your answer.",
+        );
+      }
+      return yield* channels.mobileBridge
+        .enqueueRequest({
+          kind: "location",
+          agentId: callerId,
+          agentName: callerName,
+          threadId,
+          reason: input.reason,
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+    }),
+  ),
+  read_health: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId, callerName, threadId, inChannel, inExternalChat } =
+        yield* resolveCallerContext();
+      if (inExternalChat) {
+        return yield* invalid(
+          "read_health does not work in an external chat. Ask the person for the values in your answer.",
+        );
+      }
+      if (inChannel) {
+        return yield* invalid(
+          "read_health does not work in a channel, because all members read it. Ask the person for the values in your answer.",
+        );
+      }
+      const spec = {
+        types: [...input.types],
+        startDate: input.startDate,
+        endDate: input.endDate,
+        ...(input.groupBy ? { groupBy: input.groupBy } : {}),
+      };
+      const error = validateHealthReadSpec(spec);
+      if (error) return yield* invalid(error);
+      return yield* channels.mobileBridge
+        .enqueueRequest({
+          kind: "health_read",
+          agentId: callerId,
+          agentName: callerName,
+          threadId,
+          reason: input.reason,
+          healthRead: spec,
+        })
+        .pipe(Effect.mapError((err) => failed(err.message)));
+    }),
+  ),
+  write_health: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId, callerName, threadId, inChannel, inExternalChat } =
+        yield* resolveCallerContext();
+      if (inExternalChat) {
+        return yield* invalid("write_health does not work in an external chat.");
+      }
+      if (inChannel) {
+        return yield* invalid("write_health does not work in a channel.");
+      }
+      const spec = { samples: [...input.samples] };
+      const error = validateHealthWriteSpec(spec);
+      if (error) return yield* invalid(error);
+      return yield* channels.mobileBridge
+        .enqueueRequest({
+          kind: "health_write",
+          agentId: callerId,
+          agentName: callerName,
+          threadId,
+          reason: input.reason,
+          healthWrite: spec,
+        })
+        .pipe(Effect.mapError((err) => failed(err.message)));
+    }),
+  ),
+} satisfies McpToolAccess.Handlers<typeof OpenBotWave2Toolkit.tools>;
