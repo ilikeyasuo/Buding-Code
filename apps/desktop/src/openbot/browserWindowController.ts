@@ -1,0 +1,1000 @@
+import * as Electron from "electron";
+
+import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+
+export interface OpenBotBrowserBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export type OpenBotBrowserControllerRole = "agent" | "human" | "none";
+
+export interface OpenBotBrowserSessionDescriptor {
+  readonly tabId?: string | null;
+  readonly botId?: string | null;
+  readonly botName?: string | null;
+  readonly profileId?: string | null;
+  readonly profileName?: string | null;
+  readonly url?: string | null;
+  readonly title?: string | null;
+  readonly controller?: OpenBotBrowserControllerRole;
+  readonly takeoverActive?: boolean;
+  readonly bounds?: OpenBotBrowserBounds;
+}
+
+export interface OpenBotBrowserWindowState {
+  readonly pipOpen: boolean;
+  readonly windowOpen: boolean;
+  readonly tabId: string | null;
+  readonly botId: string | null;
+  readonly botName: string | null;
+  readonly profileId: string | null;
+  readonly profileName: string | null;
+  readonly url: string | null;
+  readonly title: string | null;
+  readonly controller: OpenBotBrowserControllerRole;
+  readonly takeoverActive: boolean;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly loading: boolean;
+  readonly pipBounds: OpenBotBrowserBounds | null;
+  readonly windowBounds: OpenBotBrowserBounds | null;
+}
+
+export type OpenBotBrowserWindowEvent =
+  | { readonly type: "state"; readonly state: OpenBotBrowserWindowState }
+  | { readonly type: "dock"; readonly source: "pip" | "window"; readonly tabId: string | null }
+  | {
+      readonly type: "takeover";
+      readonly source: "pip" | "window";
+      readonly tabId: string | null;
+    }
+  | {
+      readonly type: "handback";
+      readonly source: "pip" | "window";
+      readonly tabId: string | null;
+    }
+  | {
+      readonly type: "navigate";
+      readonly source: "pip" | "window";
+      readonly url: string;
+      readonly tabId: string | null;
+    }
+  | {
+      readonly type: "closed";
+      readonly source: "pip" | "window";
+      readonly tabId: string | null;
+    };
+
+export const BROWSER_PIP_MIN_WIDTH = 300;
+export const BROWSER_PIP_MIN_HEIGHT = 220;
+const BROWSER_PIP_DEFAULT_WIDTH = 440;
+const BROWSER_PIP_DEFAULT_HEIGHT = 320;
+const BROWSER_PIP_DISPLAY_MARGIN = 16;
+
+export const DETACHED_BROWSER_MIN_WIDTH = 480;
+export const DETACHED_BROWSER_MIN_HEIGHT = 360;
+const DETACHED_BROWSER_DEFAULT_WIDTH = 1200;
+const DETACHED_BROWSER_DEFAULT_HEIGHT = 820;
+
+const PIP_CHROME_HEIGHT = 40;
+const WINDOW_CHROME_HEIGHT = 48;
+const DARK_WINDOW_BG = "#111415";
+
+export function rectanglesIntersect(
+  left: OpenBotBrowserBounds,
+  right: OpenBotBrowserBounds,
+): boolean {
+  return (
+    left.x < right.x + right.width &&
+    left.x + left.width > right.x &&
+    left.y < right.y + right.height &&
+    left.y + left.height > right.y
+  );
+}
+
+export function constrainBrowserPictureInPictureBounds(
+  savedBounds: OpenBotBrowserBounds | undefined,
+  mainWindowBounds: OpenBotBrowserBounds,
+  workAreas: readonly OpenBotBrowserBounds[],
+): OpenBotBrowserBounds {
+  const fallbackWorkArea = workAreas[0] ?? mainWindowBounds;
+  const mainCenter = {
+    x: mainWindowBounds.x + mainWindowBounds.width / 2,
+    y: mainWindowBounds.y + mainWindowBounds.height / 2,
+  };
+  const mainWorkArea =
+    workAreas.find(
+      (area) =>
+        mainCenter.x >= area.x &&
+        mainCenter.x <= area.x + area.width &&
+        mainCenter.y >= area.y &&
+        mainCenter.y <= area.y + area.height,
+    ) ?? fallbackWorkArea;
+  const target = savedBounds
+    ? (workAreas.find((area) => rectanglesIntersect(savedBounds, area)) ?? mainWorkArea)
+    : mainWorkArea;
+  const width = Math.min(
+    target.width,
+    Math.max(BROWSER_PIP_MIN_WIDTH, savedBounds?.width ?? BROWSER_PIP_DEFAULT_WIDTH),
+  );
+  const height = Math.min(
+    target.height,
+    Math.max(BROWSER_PIP_MIN_HEIGHT, savedBounds?.height ?? BROWSER_PIP_DEFAULT_HEIGHT),
+  );
+  const defaultX = target.x + target.width - width - BROWSER_PIP_DISPLAY_MARGIN;
+  const defaultY = target.y + target.height - height - BROWSER_PIP_DISPLAY_MARGIN;
+  return {
+    x: Math.round(
+      Math.min(target.x + target.width - width, Math.max(target.x, savedBounds?.x ?? defaultX)),
+    ),
+    y: Math.round(
+      Math.min(target.y + target.height - height, Math.max(target.y, savedBounds?.y ?? defaultY)),
+    ),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+function containsCenter(area: OpenBotBrowserBounds, bounds: OpenBotBrowserBounds): boolean {
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height / 2;
+  return x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height;
+}
+
+function fitIntoDetachedArea(
+  bounds: OpenBotBrowserBounds,
+  area: OpenBotBrowserBounds,
+): OpenBotBrowserBounds {
+  const width = Math.min(area.width, Math.max(DETACHED_BROWSER_MIN_WIDTH, bounds.width));
+  const height = Math.min(area.height, Math.max(DETACHED_BROWSER_MIN_HEIGHT, bounds.height));
+  return {
+    x: Math.round(Math.min(area.x + area.width - width, Math.max(area.x, bounds.x))),
+    y: Math.round(Math.min(area.y + area.height - height, Math.max(area.y, bounds.y))),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+export function detachedBrowserWindowBounds(
+  savedBounds: OpenBotBrowserBounds | undefined,
+  mainWindowBounds: OpenBotBrowserBounds,
+  workAreas: readonly OpenBotBrowserBounds[],
+): OpenBotBrowserBounds {
+  const savedArea = savedBounds && workAreas.find((area) => rectanglesIntersect(savedBounds, area));
+  if (savedBounds && savedArea) return fitIntoDetachedArea(savedBounds, savedArea);
+  const mainArea =
+    workAreas.find((area) => containsCenter(area, mainWindowBounds)) ??
+    workAreas[0] ??
+    mainWindowBounds;
+  const otherArea = workAreas.find((area) => area !== mainArea);
+  if (otherArea) return { ...otherArea };
+  const width = Math.min(mainArea.width, DETACHED_BROWSER_DEFAULT_WIDTH);
+  const height = Math.min(mainArea.height, DETACHED_BROWSER_DEFAULT_HEIGHT);
+  return {
+    x: Math.round(mainArea.x + (mainArea.width - width) / 2),
+    y: Math.round(mainArea.y + (mainArea.height - height) / 2),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+export function partitionForBrowserProfile(profileId: string | null | undefined): string {
+  const trimmed = profileId?.trim();
+  if (!trimmed || trimmed === "shared") return "persist:openbot-browser-shared";
+  if (trimmed === "incognito") return "openbot-browser-incognito";
+  const safe = trimmed.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+  return `persist:openbot-browser-profile-${safe || "default"}`;
+}
+
+export function normalizeBrowserNavigationUrl(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//iu.test(trimmed)) {
+    try {
+      return new URL(trimmed).href;
+    } catch {
+      return null;
+    }
+  }
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/iu.test(trimmed)) {
+    try {
+      return new URL(`https://${trimmed}`).href;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function buildChromeHtml(mode: "pip" | "window"): string {
+  const isPip = mode === "pip";
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="color-scheme" content="dark" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #14171a;
+    color: #f4f6f8;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    user-select: none;
+  }
+  #bar {
+    height: ${isPip ? PIP_CHROME_HEIGHT : WINDOW_CHROME_HEIGHT}px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+    ${isPip ? "-webkit-app-region: drag;" : ""}
+  }
+  .nodrag { -webkit-app-region: no-drag; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.08);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #22c55e;
+    flex-shrink: 0;
+  }
+  .dot.agent { background: #38bdf8; }
+  .dot.takeover { background: #f59e0b; }
+  .title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #cbd5e1;
+  }
+  form#nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  input#url {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(0,0,0,0.35);
+    color: #f8fafc;
+    padding: 0 10px;
+    font-size: 12px;
+    outline: none;
+  }
+  input#url:focus { border-color: #60a5fa; }
+  button {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06);
+    color: #f1f5f9;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { background: rgba(255,255,255,0.14); }
+  button:disabled { opacity: 0.4; cursor: default; }
+  button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+  button.warn { background: rgba(245, 158, 11, 0.2); border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; }
+</style>
+</head>
+<body>
+  <div id="bar">
+    ${
+      isPip
+        ? `
+      <span class="pill"><span id="dot" class="dot"></span><span id="bot">OpenBot</span></span>
+      <span id="title" class="title">Browser</span>
+      <button id="takeover" class="nodrag" type="button">Take over</button>
+      <button id="handback" class="nodrag primary" type="button" style="display:none">Hand back</button>
+      <button id="popout" class="nodrag" type="button" title="Open independent window">Window</button>
+      <button id="dock" class="nodrag" type="button" title="Return to dock">Dock</button>
+      <button id="close" class="nodrag" type="button" title="Close">✕</button>
+    `
+        : `
+      <button id="back" type="button" title="Back">←</button>
+      <button id="forward" type="button" title="Forward">→</button>
+      <button id="reload" type="button" title="Reload">↻</button>
+      <form id="nav">
+        <input id="url" type="text" placeholder="Enter URL…" autocomplete="off" spellcheck="false" />
+      </form>
+      <span class="pill"><span id="dot" class="dot"></span><span id="bot">OpenBot</span></span>
+      <button id="takeover" type="button">Take over</button>
+      <button id="handback" class="primary" type="button" style="display:none">Hand back</button>
+      <button id="pip" type="button" title="Picture-in-Picture">PiP</button>
+      <button id="dock" type="button" title="Return to dock">Dock</button>
+    `
+    }
+  </div>
+  <script>
+    function emit(action, value) {
+      const encoded = value ? encodeURIComponent(value) : "";
+      window.location.hash = "#action=" + action + (encoded ? "&v=" + encoded : "") + "&t=" + Date.now();
+    }
+    const $ = (id) => document.getElementById(id);
+    $("takeover")?.addEventListener("click", () => emit("takeover"));
+    $("handback")?.addEventListener("click", () => emit("handback"));
+    $("dock")?.addEventListener("click", () => emit("dock"));
+    $("close")?.addEventListener("click", () => emit("close"));
+    $("popout")?.addEventListener("click", () => emit("window"));
+    $("pip")?.addEventListener("click", () => emit("pip"));
+    $("back")?.addEventListener("click", () => emit("back"));
+    $("forward")?.addEventListener("click", () => emit("forward"));
+    $("reload")?.addEventListener("click", () => emit("reload"));
+    $("nav")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = $("url");
+      if (input && input.value.trim()) emit("navigate", input.value.trim());
+    });
+    window.__applyOpenBotBrowserChrome = function(state) {
+      const bot = $("bot");
+      if (bot) bot.textContent = state.botName || state.profileName || "OpenBot Browser";
+      const dot = $("dot");
+      if (dot) {
+        dot.className = "dot" + (state.takeoverActive ? " takeover" : state.controller === "agent" ? " agent" : "");
+      }
+      const title = $("title");
+      if (title) title.textContent = state.title || state.url || "Browser";
+      const urlInput = $("url");
+      if (urlInput && document.activeElement !== urlInput && typeof state.url === "string") {
+        urlInput.value = state.url;
+      }
+      const back = $("back");
+      if (back) back.disabled = !state.canGoBack;
+      const forward = $("forward");
+      if (forward) forward.disabled = !state.canGoForward;
+      const takeoverBtn = $("takeover");
+      const handbackBtn = $("handback");
+      if (takeoverBtn && handbackBtn) {
+        if (state.takeoverActive || state.controller === "human") {
+          takeoverBtn.style.display = "none";
+          handbackBtn.style.display = "inline-block";
+        } else {
+          takeoverBtn.style.display = "inline-block";
+          handbackBtn.style.display = "none";
+        }
+      }
+    };
+  </script>
+</body>
+</html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+function buildEmptyPageDataUrl(title: string): string {
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="color-scheme" content="dark" />
+<style>
+  html, body {
+    margin: 0; width: 100%; height: 100%;
+    display: grid; place-items: center;
+    background: #0f1114; color: #94a3b8;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+  }
+</style>
+</head>
+<body><div>${escapeHtml(title)}</div></body>
+</html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+const managedBrowserWindows = new WeakSet<Electron.BrowserWindow>();
+
+export function isOpenBotBrowserWindow(window: Electron.BrowserWindow): boolean {
+  return managedBrowserWindows.has(window);
+}
+
+interface ManagedBrowserSurface {
+  readonly mode: "pip" | "window";
+  readonly window: Electron.BrowserWindow;
+  readonly contentView: Electron.WebContentsView;
+  readonly partition: string;
+}
+
+class OpenBotBrowserWindowController {
+  #mainWindow: Electron.BrowserWindow | null = null;
+  #platform: NodeJS.Platform = "darwin";
+  #onEvent: ((event: OpenBotBrowserWindowEvent) => void) | null = null;
+  #pip: ManagedBrowserSurface | null = null;
+  #detached: ManagedBrowserSurface | null = null;
+  #pipBounds: OpenBotBrowserBounds | null = null;
+  #windowBounds: OpenBotBrowserBounds | null = null;
+  #state: OpenBotBrowserWindowState = {
+    pipOpen: false,
+    windowOpen: false,
+    tabId: null,
+    botId: null,
+    botName: null,
+    profileId: null,
+    profileName: null,
+    url: null,
+    title: null,
+    controller: "none",
+    takeoverActive: false,
+    canGoBack: false,
+    canGoForward: false,
+    loading: false,
+    pipBounds: null,
+    windowBounds: null,
+  };
+
+  attachMainWindow(
+    mainWindow: Electron.BrowserWindow | null,
+    platform: NodeJS.Platform,
+    onEvent: (event: OpenBotBrowserWindowEvent) => void,
+  ): void {
+    this.#platform = platform;
+    this.#onEvent = onEvent;
+    if (mainWindow && !mainWindow.isDestroyed() && this.#mainWindow !== mainWindow) {
+      this.#mainWindow = mainWindow;
+      mainWindow.once("closed", () => {
+        if (this.#mainWindow === mainWindow) {
+          this.#mainWindow = null;
+          this.dispose();
+        }
+      });
+    }
+  }
+
+  getState(): OpenBotBrowserWindowState {
+    return this.#state;
+  }
+
+  openPip(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
+    this.#applyDescriptor(descriptor);
+    const existing = this.#pip;
+    const partition = partitionForBrowserProfile(this.#state.profileId);
+
+    if (existing && !existing.window.isDestroyed()) {
+      if (existing.partition !== partition) {
+        this.closePip(false);
+      } else {
+        this.#syncSurfaceUrl(existing, this.#state.url);
+        this.#syncChrome(existing);
+        existing.window.showInactive();
+        existing.window.moveTop();
+        this.#emitState();
+        return this.#state;
+      }
+    }
+
+    const workAreas = Electron.screen.getAllDisplays().map((display) => display.workArea);
+    const mainBounds =
+      this.#mainWindow && !this.#mainWindow.isDestroyed()
+        ? this.#mainWindow.getBounds()
+        : (workAreas[0] ?? { x: 0, y: 0, width: 1280, height: 800 });
+    const bounds = constrainBrowserPictureInPictureBounds(
+      descriptor.bounds ?? this.#pipBounds ?? undefined,
+      mainBounds,
+      workAreas,
+    );
+
+    const isMac = this.#platform === "darwin";
+    const win = new Electron.BrowserWindow({
+      ...bounds,
+      minWidth: BROWSER_PIP_MIN_WIDTH,
+      minHeight: BROWSER_PIP_MIN_HEIGHT,
+      frame: false,
+      show: false,
+      resizable: true,
+      fullscreenable: false,
+      maximizable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      backgroundColor: DARK_WINDOW_BG,
+      title: this.#state.botName ? `${this.#state.botName} · Browser PiP` : "OpenBot Browser PiP",
+      ...(isMac ? { type: "panel" as const } : {}),
+      webPreferences: {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      },
+    });
+    managedBrowserWindows.add(win);
+    win.setAlwaysOnTop(true, isMac ? "floating" : "normal");
+    if (isMac) {
+      win.setVisibleOnAllWorkspaces(true, {
+        visibleOnFullScreen: true,
+        skipTransformProcessType: true,
+      });
+    }
+
+    const surface = this.#mountSurface("pip", win, partition, PIP_CHROME_HEIGHT);
+    this.#pip = surface;
+    this.#pipBounds = bounds;
+    this.#state = { ...this.#state, pipOpen: true, pipBounds: bounds };
+    this.#syncBackgroundThrottling();
+
+    win.on("move", () => {
+      if (win.isDestroyed()) return;
+      this.#pipBounds = win.getBounds();
+      this.#state = { ...this.#state, pipBounds: this.#pipBounds };
+    });
+    win.on("resize", () => {
+      if (win.isDestroyed()) return;
+      this.#pipBounds = win.getBounds();
+      this.#state = { ...this.#state, pipBounds: this.#pipBounds };
+      this.#layoutContentView(surface, PIP_CHROME_HEIGHT);
+    });
+    win.once("closed", () => {
+      if (this.#pip !== surface) return;
+      this.#pip = null;
+      this.#state = { ...this.#state, pipOpen: false };
+      this.#syncBackgroundThrottling();
+      this.#emit({ type: "closed", source: "pip", tabId: this.#state.tabId });
+      this.#emitState();
+    });
+
+    win.showInactive();
+    win.moveTop();
+    this.#emitState();
+    return this.#state;
+  }
+
+  dockPip(): OpenBotBrowserWindowState {
+    const tabId = this.#state.tabId;
+    this.closePip(false);
+    this.#revealMainWindow();
+    this.#emit({ type: "dock", source: "pip", tabId });
+    this.#emitState();
+    return this.#state;
+  }
+
+  closePip(emitClosed = true): OpenBotBrowserWindowState {
+    const surface = this.#pip;
+    this.#pip = null;
+    if (surface && !surface.window.isDestroyed()) {
+      surface.window.destroy();
+    }
+    this.#state = { ...this.#state, pipOpen: false };
+    this.#syncBackgroundThrottling();
+    if (emitClosed) {
+      this.#emit({ type: "closed", source: "pip", tabId: this.#state.tabId });
+    }
+    this.#emitState();
+    return this.#state;
+  }
+
+  openDetachedWindow(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
+    this.#applyDescriptor(descriptor);
+    const existing = this.#detached;
+    const partition = partitionForBrowserProfile(this.#state.profileId);
+
+    if (existing && !existing.window.isDestroyed()) {
+      if (existing.partition !== partition) {
+        this.closeDetachedWindow(false);
+      } else {
+        this.#syncSurfaceUrl(existing, this.#state.url);
+        this.#syncChrome(existing);
+        if (existing.window.isMinimized()) existing.window.restore();
+        existing.window.show();
+        existing.window.focus();
+        this.#emitState();
+        return this.#state;
+      }
+    }
+
+    const workAreas = Electron.screen.getAllDisplays().map((display) => display.workArea);
+    const mainBounds =
+      this.#mainWindow && !this.#mainWindow.isDestroyed()
+        ? this.#mainWindow.getBounds()
+        : (workAreas[0] ?? { x: 0, y: 0, width: 1280, height: 800 });
+    const bounds = detachedBrowserWindowBounds(
+      descriptor.bounds ?? this.#windowBounds ?? undefined,
+      mainBounds,
+      workAreas,
+    );
+
+    const win = new Electron.BrowserWindow({
+      ...bounds,
+      minWidth: DETACHED_BROWSER_MIN_WIDTH,
+      minHeight: DETACHED_BROWSER_MIN_HEIGHT,
+      show: false,
+      backgroundColor: DARK_WINDOW_BG,
+      autoHideMenuBar: true,
+      title: this.#state.botName
+        ? `${this.#state.botName} · OpenBot Browser`
+        : this.#state.profileName
+          ? `${this.#state.profileName} · OpenBot Browser`
+          : "OpenBot Browser",
+      webPreferences: {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      },
+    });
+    managedBrowserWindows.add(win);
+
+    const surface = this.#mountSurface("window", win, partition, WINDOW_CHROME_HEIGHT);
+    this.#detached = surface;
+    this.#windowBounds = bounds;
+    this.#state = { ...this.#state, windowOpen: true, windowBounds: bounds };
+    this.#syncBackgroundThrottling();
+
+    win.on("move", () => {
+      if (win.isDestroyed()) return;
+      this.#windowBounds = win.getNormalBounds();
+      this.#state = { ...this.#state, windowBounds: this.#windowBounds };
+    });
+    win.on("resize", () => {
+      if (win.isDestroyed()) return;
+      this.#windowBounds = win.getNormalBounds();
+      this.#state = { ...this.#state, windowBounds: this.#windowBounds };
+      this.#layoutContentView(surface, WINDOW_CHROME_HEIGHT);
+    });
+    win.once("closed", () => {
+      if (this.#detached !== surface) return;
+      this.#detached = null;
+      this.#state = { ...this.#state, windowOpen: false };
+      this.#syncBackgroundThrottling();
+      this.#emit({ type: "closed", source: "window", tabId: this.#state.tabId });
+      this.#emitState();
+    });
+
+    win.show();
+    win.focus();
+    this.#emitState();
+    return this.#state;
+  }
+
+  focusDetachedWindow(): boolean {
+    const surface = this.#detached;
+    if (!surface || surface.window.isDestroyed()) return false;
+    if (surface.window.isMinimized()) surface.window.restore();
+    surface.window.show();
+    surface.window.focus();
+    return true;
+  }
+
+  closeDetachedWindow(emitClosed = true): OpenBotBrowserWindowState {
+    const surface = this.#detached;
+    this.#detached = null;
+    if (surface && !surface.window.isDestroyed()) {
+      surface.window.destroy();
+    }
+    this.#state = { ...this.#state, windowOpen: false };
+    this.#syncBackgroundThrottling();
+    if (emitClosed) {
+      this.#emit({ type: "closed", source: "window", tabId: this.#state.tabId });
+    }
+    this.#emitState();
+    return this.#state;
+  }
+
+  navigate(rawUrl: string): OpenBotBrowserWindowState {
+    const normalized = normalizeBrowserNavigationUrl(rawUrl);
+    if (!normalized) return this.#state;
+    this.#state = { ...this.#state, url: normalized };
+    if (this.#pip && !this.#pip.window.isDestroyed()) {
+      this.#syncSurfaceUrl(this.#pip, normalized);
+      this.#syncChrome(this.#pip);
+    }
+    if (this.#detached && !this.#detached.window.isDestroyed()) {
+      this.#syncSurfaceUrl(this.#detached, normalized);
+      this.#syncChrome(this.#detached);
+    }
+    this.#emitState();
+    return this.#state;
+  }
+
+  updateSessionState(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
+    const previousUrl = this.#state.url;
+    this.#applyDescriptor(descriptor);
+    if (this.#pip && !this.#pip.window.isDestroyed()) {
+      if (this.#state.url && this.#state.url !== previousUrl) {
+        this.#syncSurfaceUrl(this.#pip, this.#state.url);
+      }
+      this.#syncChrome(this.#pip);
+    }
+    if (this.#detached && !this.#detached.window.isDestroyed()) {
+      if (this.#state.url && this.#state.url !== previousUrl) {
+        this.#syncSurfaceUrl(this.#detached, this.#state.url);
+      }
+      this.#syncChrome(this.#detached);
+    }
+    this.#emitState();
+    return this.#state;
+  }
+
+  dispose(): void {
+    this.closePip(false);
+    this.closeDetachedWindow(false);
+  }
+
+  #applyDescriptor(descriptor: OpenBotBrowserSessionDescriptor): void {
+    const normalizedUrl =
+      descriptor.url !== undefined ? normalizeBrowserNavigationUrl(descriptor.url) : undefined;
+    this.#state = {
+      ...this.#state,
+      ...(descriptor.tabId !== undefined ? { tabId: descriptor.tabId } : {}),
+      ...(descriptor.botId !== undefined ? { botId: descriptor.botId } : {}),
+      ...(descriptor.botName !== undefined ? { botName: descriptor.botName } : {}),
+      ...(descriptor.profileId !== undefined ? { profileId: descriptor.profileId } : {}),
+      ...(descriptor.profileName !== undefined ? { profileName: descriptor.profileName } : {}),
+      ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
+      ...(descriptor.title !== undefined ? { title: descriptor.title } : {}),
+      ...(descriptor.controller !== undefined ? { controller: descriptor.controller } : {}),
+      ...(descriptor.takeoverActive !== undefined
+        ? { takeoverActive: descriptor.takeoverActive }
+        : {}),
+    };
+  }
+
+  #mountSurface(
+    mode: "pip" | "window",
+    window: Electron.BrowserWindow,
+    partition: string,
+    chromeHeight: number,
+  ): ManagedBrowserSurface {
+    const contentView = new Electron.WebContentsView({
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      },
+    });
+    window.contentView.addChildView(contentView);
+
+    const surface: ManagedBrowserSurface = { mode, window, contentView, partition };
+    this.#layoutContentView(surface, chromeHeight);
+
+    const wc = contentView.webContents;
+    wc.setWindowOpenHandler(({ url }) => {
+      const safe = normalizeBrowserNavigationUrl(url);
+      if (safe) void wc.loadURL(safe).catch(() => undefined);
+      return { action: "deny" };
+    });
+
+    const syncFromContent = () => {
+      if (wc.isDestroyed()) return;
+      const currentUrl = wc.getURL();
+      const safeUrl = normalizeBrowserNavigationUrl(currentUrl);
+      const currentTitle = wc.getTitle().trim();
+      this.#state = {
+        ...this.#state,
+        ...(safeUrl ? { url: safeUrl } : {}),
+        ...(currentTitle ? { title: currentTitle } : {}),
+        canGoBack: wc.navigationHistory.canGoBack(),
+        canGoForward: wc.navigationHistory.canGoForward(),
+        loading: wc.isLoading(),
+      };
+      if (!window.isDestroyed() && currentTitle) {
+        window.setTitle(
+          this.#state.botName ? `${currentTitle} · ${this.#state.botName}` : currentTitle,
+        );
+      }
+      this.#syncChrome(surface);
+      this.#emitState();
+    };
+
+    wc.on("did-start-loading", syncFromContent);
+    wc.on("did-stop-loading", syncFromContent);
+    wc.on("did-navigate", (_event, url) => {
+      syncFromContent();
+      const safeUrl = normalizeBrowserNavigationUrl(url);
+      if (safeUrl) {
+        this.#emit({ type: "navigate", source: mode, url: safeUrl, tabId: this.#state.tabId });
+      }
+    });
+    wc.on("did-navigate-in-page", syncFromContent);
+    wc.on("page-title-updated", syncFromContent);
+
+    window.webContents.on("did-navigate-in-page", (_event, rawUrl) => {
+      this.#handleChromeHashAction(surface, rawUrl);
+    });
+    window.webContents.on("did-finish-load", () => {
+      this.#syncChrome(surface);
+    });
+
+    void window.loadURL(buildChromeHtml(mode)).catch(() => undefined);
+    this.#syncSurfaceUrl(surface, this.#state.url);
+    return surface;
+  }
+
+  #layoutContentView(surface: ManagedBrowserSurface, chromeHeight: number): void {
+    if (surface.window.isDestroyed() || surface.contentView.webContents.isDestroyed()) return;
+    const { width, height } = surface.window.getContentBounds();
+    surface.contentView.setBounds({
+      x: 0,
+      y: chromeHeight,
+      width: Math.max(0, width),
+      height: Math.max(0, height - chromeHeight),
+    });
+  }
+
+  #syncSurfaceUrl(surface: ManagedBrowserSurface, url: string | null): void {
+    const wc = surface.contentView.webContents;
+    if (wc.isDestroyed()) return;
+    if (url) {
+      if (wc.getURL() !== url) {
+        void wc.loadURL(url).catch(() => undefined);
+      }
+    } else if (!wc.getURL()) {
+      const label = this.#state.botName
+        ? `Ready for ${this.#state.botName}`
+        : "Enter a URL above or start a browser task";
+      void wc.loadURL(buildEmptyPageDataUrl(label)).catch(() => undefined);
+    }
+  }
+
+  #syncChrome(surface: ManagedBrowserSurface): void {
+    if (surface.window.isDestroyed() || surface.window.webContents.isDestroyed()) return;
+    const payload = JSON.stringify({
+      botName: this.#state.botName,
+      profileName: this.#state.profileName,
+      url: this.#state.url,
+      title: this.#state.title,
+      controller: this.#state.controller,
+      takeoverActive: this.#state.takeoverActive,
+      canGoBack: this.#state.canGoBack,
+      canGoForward: this.#state.canGoForward,
+    });
+    void surface.window.webContents
+      .executeJavaScript(
+        `window.__applyOpenBotBrowserChrome && window.__applyOpenBotBrowserChrome(${payload})`,
+        true,
+      )
+      .catch(() => undefined);
+  }
+
+  #handleChromeHashAction(surface: ManagedBrowserSurface, rawUrl: string): void {
+    const hashIndex = rawUrl.indexOf("#");
+    if (hashIndex < 0) return;
+    const params = new URLSearchParams(rawUrl.slice(hashIndex + 1));
+    const action = params.get("action");
+    const value = params.get("v");
+    const wc = surface.contentView.webContents;
+
+    switch (action) {
+      case "takeover":
+        this.#state = { ...this.#state, controller: "human" };
+        this.#syncChrome(surface);
+        this.#emit({ type: "takeover", source: surface.mode, tabId: this.#state.tabId });
+        this.#emitState();
+        return;
+      case "handback":
+        this.#state = { ...this.#state, controller: "agent", takeoverActive: false };
+        this.#syncChrome(surface);
+        this.#emit({ type: "handback", source: surface.mode, tabId: this.#state.tabId });
+        this.#emitState();
+        return;
+      case "dock":
+        if (surface.mode === "pip") {
+          this.dockPip();
+        } else {
+          const tabId = this.#state.tabId;
+          this.closeDetachedWindow(false);
+          this.#revealMainWindow();
+          this.#emit({ type: "dock", source: "window", tabId });
+          this.#emitState();
+        }
+        return;
+      case "close":
+        if (surface.mode === "pip") this.closePip(true);
+        else this.closeDetachedWindow(true);
+        return;
+      case "window":
+        this.closePip(false);
+        this.openDetachedWindow({});
+        return;
+      case "pip":
+        this.closeDetachedWindow(false);
+        this.openPip({});
+        return;
+      case "back":
+        if (!wc.isDestroyed() && wc.navigationHistory.canGoBack()) {
+          wc.navigationHistory.goBack();
+        }
+        return;
+      case "forward":
+        if (!wc.isDestroyed() && wc.navigationHistory.canGoForward()) {
+          wc.navigationHistory.goForward();
+        }
+        return;
+      case "reload":
+        if (!wc.isDestroyed()) {
+          if (wc.isLoading()) wc.stop();
+          else wc.reload();
+        }
+        return;
+      case "navigate":
+        if (value) {
+          const normalized = normalizeBrowserNavigationUrl(value);
+          if (normalized) {
+            this.navigate(normalized);
+            this.#emit({
+              type: "navigate",
+              source: surface.mode,
+              url: normalized,
+              tabId: this.#state.tabId,
+            });
+          }
+        }
+        return;
+    }
+  }
+
+  #syncBackgroundThrottling(): void {
+    const main = this.#mainWindow;
+    if (!main || main.isDestroyed() || main.webContents.isDestroyed()) return;
+    holdBackgroundThrottlingOff(
+      main.webContents,
+      "openbot-browser-window",
+      this.#pip !== null || this.#detached !== null,
+    );
+  }
+
+  #revealMainWindow(): void {
+    const main = this.#mainWindow;
+    if (!main || main.isDestroyed()) return;
+    if (main.isMinimized()) main.restore();
+    main.show();
+    main.focus();
+  }
+
+  #emitState(): void {
+    this.#emit({ type: "state", state: this.#state });
+  }
+
+  #emit(event: OpenBotBrowserWindowEvent): void {
+    this.#onEvent?.(event);
+  }
+}
+
+const singleton = new OpenBotBrowserWindowController();
+
+export function getOpenBotBrowserWindowController(): OpenBotBrowserWindowController {
+  return singleton;
+}
+
+export function disposeOpenBotBrowserWindows(): void {
+  singleton.dispose();
+}

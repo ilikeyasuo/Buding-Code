@@ -18,6 +18,11 @@ import {
   writeBackgroundTrayPreference,
 } from "../../window/BackgroundTray.ts";
 import {
+  disposeOpenBotBrowserWindows,
+  getOpenBotBrowserWindowController,
+  type OpenBotBrowserWindowEvent,
+} from "../../openbot/browserWindowController.ts";
+import {
   disposeClientComputerRunner,
   executeClientComputerCommand,
   getClientComputerMachineInfo,
@@ -177,10 +182,185 @@ export const backgroundTraySet = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const BrowserBoundsSchema = Schema.Struct({
+  x: Schema.Number,
+  y: Schema.Number,
+  width: Schema.Number,
+  height: Schema.Number,
+});
+
+const BrowserControllerRoleSchema = Schema.Literals(["agent", "human", "none"]);
+
+const BrowserSessionDescriptorSchema = Schema.Struct({
+  tabId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  botId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  botName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  profileId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  profileName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  controller: Schema.optionalKey(BrowserControllerRoleSchema),
+  takeoverActive: Schema.optionalKey(Schema.Boolean),
+  bounds: Schema.optionalKey(BrowserBoundsSchema),
+});
+
+const BrowserWindowStateSchema = Schema.Struct({
+  pipOpen: Schema.Boolean,
+  windowOpen: Schema.Boolean,
+  tabId: Schema.NullOr(Schema.String),
+  botId: Schema.NullOr(Schema.String),
+  botName: Schema.NullOr(Schema.String),
+  profileId: Schema.NullOr(Schema.String),
+  profileName: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  controller: BrowserControllerRoleSchema,
+  takeoverActive: Schema.Boolean,
+  canGoBack: Schema.Boolean,
+  canGoForward: Schema.Boolean,
+  loading: Schema.Boolean,
+  pipBounds: Schema.NullOr(BrowserBoundsSchema),
+  windowBounds: Schema.NullOr(BrowserBoundsSchema),
+});
+
+function broadcastBrowserWindowEvent(
+  targetWindow: Electron.BrowserWindow | null,
+  event: OpenBotBrowserWindowEvent,
+): void {
+  const candidates =
+    targetWindow && !targetWindow.isDestroyed()
+      ? [targetWindow]
+      : Electron.BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+  const main = candidates[0] ?? null;
+  if (!main || main.webContents.isDestroyed()) return;
+  main.webContents.send(IpcChannels.OPENBOT_BROWSER_WINDOW_EVENT_CHANNEL, event);
+}
+
+function attachBrowserControllerToMain(
+  targetWindow: Electron.BrowserWindow | null,
+  platform: NodeJS.Platform,
+) {
+  const controller = getOpenBotBrowserWindowController();
+  controller.attachMainWindow(targetWindow, platform, (event) => {
+    broadcastBrowserWindowEvent(targetWindow, event);
+  });
+  return controller;
+}
+
+export const browserPipOpen = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_PIP_OPEN_CHANNEL,
+  payload: BrowserSessionDescriptorSchema,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserPipOpen")(function* (descriptor) {
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const controller = attachBrowserControllerToMain(targetWindow, platform);
+    return controller.openPip(descriptor);
+  }),
+});
+
+export const browserPipDock = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_PIP_DOCK_CHANNEL,
+  payload: Schema.Void,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserPipDock")(function* () {
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const controller = attachBrowserControllerToMain(targetWindow, platform);
+    return controller.dockPip();
+  }),
+});
+
+export const browserPipClose = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_PIP_CLOSE_CHANNEL,
+  payload: Schema.Void,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserPipClose")(function* () {
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const controller = attachBrowserControllerToMain(targetWindow, platform);
+    return controller.closePip();
+  }),
+});
+
+export const browserWindowOpen = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_WINDOW_OPEN_CHANNEL,
+  payload: BrowserSessionDescriptorSchema,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserWindowOpen")(function* (descriptor) {
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const controller = attachBrowserControllerToMain(targetWindow, platform);
+    return controller.openDetachedWindow(descriptor);
+  }),
+});
+
+export const browserWindowFocus = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_WINDOW_FOCUS_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.browserWindowFocus")(function* () {
+    return yield* Effect.sync(() => getOpenBotBrowserWindowController().focusDetachedWindow());
+  }),
+});
+
+export const browserWindowClose = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_WINDOW_CLOSE_CHANNEL,
+  payload: Schema.Void,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserWindowClose")(function* () {
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const controller = attachBrowserControllerToMain(targetWindow, platform);
+    return controller.closeDetachedWindow();
+  }),
+});
+
+export const browserWindowNavigate = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_WINDOW_NAVIGATE_CHANNEL,
+  payload: Schema.String,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserWindowNavigate")(function* (url) {
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const controller = attachBrowserControllerToMain(targetWindow, platform);
+    return controller.navigate(url);
+  }),
+});
+
+export const browserWindowUpdate = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_WINDOW_UPDATE_CHANNEL,
+  payload: BrowserSessionDescriptorSchema,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserWindowUpdate")(function* (descriptor) {
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const controller = attachBrowserControllerToMain(targetWindow, platform);
+    return controller.updateSessionState(descriptor);
+  }),
+});
+
+export const browserWindowGetState = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BROWSER_WINDOW_GET_STATE_CHANNEL,
+  payload: Schema.Void,
+  result: BrowserWindowStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.browserWindowGetState")(function* () {
+    return yield* Effect.sync(() => getOpenBotBrowserWindowController().getState());
+  }),
+});
+
 export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.installCleanup")(
   function* () {
     yield* Effect.sync(() => {
       Electron.app.once("will-quit", () => {
+        disposeOpenBotBrowserWindows();
         disposeScreenAsk();
         void disposeClientComputerRunner();
       });

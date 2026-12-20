@@ -1,9 +1,95 @@
 import { useEffect, useState } from "react";
 
+export interface OpenBotBrowserBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export type OpenBotBrowserControllerRole = "agent" | "human" | "none";
+
+export interface OpenBotBrowserSessionDescriptor {
+  readonly tabId?: string | null;
+  readonly botId?: string | null;
+  readonly botName?: string | null;
+  readonly profileId?: string | null;
+  readonly profileName?: string | null;
+  readonly url?: string | null;
+  readonly title?: string | null;
+  readonly controller?: OpenBotBrowserControllerRole;
+  readonly takeoverActive?: boolean;
+  readonly bounds?: OpenBotBrowserBounds;
+}
+
+export interface OpenBotBrowserWindowState {
+  readonly pipOpen: boolean;
+  readonly windowOpen: boolean;
+  readonly tabId: string | null;
+  readonly botId: string | null;
+  readonly botName: string | null;
+  readonly profileId: string | null;
+  readonly profileName: string | null;
+  readonly url: string | null;
+  readonly title: string | null;
+  readonly controller: OpenBotBrowserControllerRole;
+  readonly takeoverActive: boolean;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly loading: boolean;
+  readonly pipBounds: OpenBotBrowserBounds | null;
+  readonly windowBounds: OpenBotBrowserBounds | null;
+}
+
+export type OpenBotBrowserWindowEvent =
+  | { readonly type: "state"; readonly state: OpenBotBrowserWindowState }
+  | { readonly type: "dock"; readonly source: "pip" | "window"; readonly tabId: string | null }
+  | {
+      readonly type: "takeover";
+      readonly source: "pip" | "window";
+      readonly tabId: string | null;
+    }
+  | {
+      readonly type: "handback";
+      readonly source: "pip" | "window";
+      readonly tabId: string | null;
+    }
+  | {
+      readonly type: "navigate";
+      readonly source: "pip" | "window";
+      readonly url: string;
+      readonly tabId: string | null;
+    }
+  | {
+      readonly type: "closed";
+      readonly source: "pip" | "window";
+      readonly tabId: string | null;
+    };
+
 export interface OpenBotDesktopBridge {
   readonly getKeepRunningInBackground: () => Promise<boolean>;
   readonly setKeepRunningInBackground: (enabled: boolean) => Promise<boolean>;
   readonly onKeepRunningInBackgroundChange: (listener: (enabled: boolean) => void) => () => void;
+  readonly browserPip?: {
+    readonly open: (
+      descriptor: OpenBotBrowserSessionDescriptor,
+    ) => Promise<OpenBotBrowserWindowState>;
+    readonly dock: () => Promise<OpenBotBrowserWindowState>;
+    readonly close: () => Promise<OpenBotBrowserWindowState>;
+  };
+  readonly browserWindow?: {
+    readonly open: (
+      descriptor: OpenBotBrowserSessionDescriptor,
+    ) => Promise<OpenBotBrowserWindowState>;
+    readonly focus: () => Promise<boolean>;
+    readonly close: () => Promise<OpenBotBrowserWindowState>;
+    readonly navigate: (url: string) => Promise<OpenBotBrowserWindowState>;
+    readonly update: (
+      descriptor: OpenBotBrowserSessionDescriptor,
+    ) => Promise<OpenBotBrowserWindowState>;
+    readonly getState: () => Promise<OpenBotBrowserWindowState>;
+    readonly onEvent: (listener: (event: OpenBotBrowserWindowEvent) => void) => () => void;
+  };
 }
 
 declare global {
@@ -15,6 +101,74 @@ declare global {
 export function readOpenBotDesktopBridge(): OpenBotDesktopBridge | null {
   if (typeof window === "undefined") return null;
   return window.openbotDesktopBridge ?? null;
+}
+
+export function useOpenBotBrowserWindowState(onEvent?: (event: OpenBotBrowserWindowEvent) => void) {
+  const bridge = readOpenBotDesktopBridge();
+  const browserWindow = bridge?.browserWindow;
+  const [state, setState] = useState<OpenBotBrowserWindowState | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize Electron Picture-in-Picture and independent browser window state with the main renderer.
+  useEffect(() => {
+    if (!browserWindow) return;
+    let active = true;
+    void browserWindow
+      .getState()
+      .then((initial) => {
+        if (active) setState(initial);
+      })
+      .catch(() => undefined);
+    const unsubscribe = browserWindow.onEvent((event) => {
+      if (!active) return;
+      if (event.type === "state") {
+        setState(event.state);
+      }
+      onEvent?.(event);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [browserWindow, onEvent]);
+
+  return {
+    supported: Boolean(bridge?.browserPip && bridge?.browserWindow),
+    state,
+    openPip: async (descriptor: OpenBotBrowserSessionDescriptor) => {
+      if (!bridge?.browserPip) return null;
+      const next = await bridge.browserPip.open(descriptor).catch(() => null);
+      if (next) setState(next);
+      return next;
+    },
+    dockPip: async () => {
+      if (!bridge?.browserPip) return null;
+      const next = await bridge.browserPip.dock().catch(() => null);
+      if (next) setState(next);
+      return next;
+    },
+    closePip: async () => {
+      if (!bridge?.browserPip) return null;
+      const next = await bridge.browserPip.close().catch(() => null);
+      if (next) setState(next);
+      return next;
+    },
+    openWindow: async (descriptor: OpenBotBrowserSessionDescriptor) => {
+      if (!bridge?.browserWindow) return null;
+      const next = await bridge.browserWindow.open(descriptor).catch(() => null);
+      if (next) setState(next);
+      return next;
+    },
+    closeWindow: async () => {
+      if (!bridge?.browserWindow) return null;
+      const next = await bridge.browserWindow.close().catch(() => null);
+      if (next) setState(next);
+      return next;
+    },
+    updateSession: async (descriptor: OpenBotBrowserSessionDescriptor) => {
+      if (!bridge?.browserWindow) return null;
+      return await bridge.browserWindow.update(descriptor).catch(() => null);
+    },
+  } as const;
 }
 
 export function useKeepRunningInBackground() {

@@ -49,6 +49,11 @@ import {
 } from "../chat/AssistantCitationSource";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
 import { ReadAloudButton } from "../chat/ReadAloudButton";
+import { OpenBotMessageCards } from "../chat/openbot/OpenBotMessageCards";
+import {
+  parseOpenBotMessageCards,
+  type OpenBotChatCardPayload,
+} from "../chat/openbot/parseOpenBotChatCards";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { Badge } from "../ui/badge";
 import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
@@ -648,7 +653,29 @@ function MessageRow(props: {
   const copyText = channelMessageCopyText(message.text);
   const time = formatShortTimestamp(message.createdAt, timestampFormat);
   const streaming = message.status === "streaming";
-  const collapsible = entry.author.kind === "agent" && !streaming && isLongChannelMessage(text);
+  const parsedCards = !own && !streaming ? parseOpenBotMessageCards(text) : { text, cards: [] };
+  const htmlAttachmentCards: OpenBotChatCardPayload[] =
+    !own && !streaming && message.attachments
+      ? message.attachments
+          .filter(
+            (attachment) =>
+              attachment.previewUrl &&
+              (attachment.mimeType === "text/html" ||
+                attachment.name.toLowerCase().endsWith(".html")),
+          )
+          .map((attachment) => ({
+            kind: "chat-visual" as const,
+            title: attachment.name,
+            src: attachment.previewUrl!,
+          }))
+      : [];
+  const allMessageCards =
+    htmlAttachmentCards.length > 0
+      ? [...parsedCards.cards, ...htmlAttachmentCards]
+      : parsedCards.cards;
+  const renderedAgentText = parsedCards.text;
+  const collapsible =
+    entry.author.kind === "agent" && !streaming && isLongChannelMessage(renderedAgentText);
   const isExpanded = expanded || props.forceExpanded === true;
   const collapsed = collapsible && !isExpanded;
   const canReply = !props.archived && props.canSend;
@@ -896,27 +923,39 @@ function MessageRow(props: {
             <DecisionRoutePill route={props.decisionRoute} botsById={props.botsById} />
           </div>
         ) : null}
-        <div className={cn(collapsed && "relative max-h-72 overflow-hidden")}>
-          <div
-            data-assistant-citation-source={entry.id}
-            data-assistant-citation-environment={props.environmentId}
-            data-assistant-citation-thread={channelCitationThreadId(entry.channelId)}
-          >
-            <ChatMarkdown
-              text={text}
-              cwd={bot?.workspacePath}
-              environmentId={props.environmentId}
-              isStreaming={streaming}
-              streamingId={message.id}
-            />
-          </div>
-          {collapsed ? (
+        {renderedAgentText.trim().length > 0 ? (
+          <div className={cn(collapsed && "relative max-h-72 overflow-hidden")}>
             <div
-              aria-hidden
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-background to-transparent"
-            />
-          ) : null}
-        </div>
+              data-assistant-citation-source={entry.id}
+              data-assistant-citation-environment={props.environmentId}
+              data-assistant-citation-thread={channelCitationThreadId(entry.channelId)}
+            >
+              <ChatMarkdown
+                text={renderedAgentText}
+                cwd={bot?.workspacePath}
+                environmentId={props.environmentId}
+                isStreaming={streaming}
+                streamingId={message.id}
+              />
+            </div>
+            {collapsed ? (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-background to-transparent"
+              />
+            ) : null}
+          </div>
+        ) : null}
+        {allMessageCards.length > 0 ? (
+          <OpenBotMessageCards
+            environmentId={props.environmentId}
+            messageId={entry.id}
+            cards={allMessageCards}
+            botId={entry.author.kind === "agent" ? entry.author.id : null}
+            agentName={entry.author.kind === "agent" ? entry.author.name : null}
+            channelId={entry.channelId}
+          />
+        ) : null}
         {collapsible ? (
           <div className="mt-1">
             <Button

@@ -695,4 +695,31 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
     return () =>
       ipcRenderer.removeListener(IpcChannels.OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL, wrapped);
   },
+  browserPip: {
+    open: (descriptor: unknown) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_PIP_OPEN_CHANNEL, descriptor),
+    dock: () => ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_PIP_DOCK_CHANNEL),
+    close: () => ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_PIP_CLOSE_CHANNEL),
+  },
+  browserWindow: {
+    open: (descriptor: unknown) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_WINDOW_OPEN_CHANNEL, descriptor),
+    focus: () => ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_WINDOW_FOCUS_CHANNEL),
+    close: () => ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_WINDOW_CLOSE_CHANNEL),
+    navigate: (url: string) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_WINDOW_NAVIGATE_CHANNEL, url),
+    update: (descriptor: unknown) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_WINDOW_UPDATE_CHANNEL, descriptor),
+    getState: () => ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_WINDOW_GET_STATE_CHANNEL),
+    onEvent: (listener: (event: unknown) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload === "object" && payload !== null) {
+          listener(payload);
+        }
+      };
+      ipcRenderer.on(IpcChannels.OPENBOT_BROWSER_WINDOW_EVENT_CHANNEL, wrapped);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.OPENBOT_BROWSER_WINDOW_EVENT_CHANNEL, wrapped);
+    },
+  },
 });

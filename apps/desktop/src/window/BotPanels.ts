@@ -3,6 +3,10 @@ import * as NodeChildProcess from "node:child_process";
 import type { DesktopBotDisplay, DesktopBotPanelCommand } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { BOT_PANEL_DISPLAYS_CHANNEL } from "../ipc/channels.ts";
+import {
+  disposeOpenBotBrowserWindows,
+  isOpenBotBrowserWindow,
+} from "../openbot/browserWindowController.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { installComputerUseOverlay } from "./ComputerUseOverlay.ts";
 
@@ -17,7 +21,8 @@ type Panel = {
 
 const owners = new WeakMap<Electron.BrowserWindow, ReturnType<typeof installBotPanels>>();
 const panels = new WeakSet<Electron.BrowserWindow>();
-export const isBotPanel = (window: Electron.BrowserWindow) => panels.has(window);
+export const isBotPanel = (window: Electron.BrowserWindow) =>
+  panels.has(window) || isOpenBotBrowserWindow(window);
 export const botPanelsFor = (window: Electron.BrowserWindow) => owners.get(window);
 
 export function botPanelNotch(
@@ -324,6 +329,7 @@ export function installBotPanels(
 
   function clear() {
     computerUseOverlay.destroy();
+    disposeOpenBotBrowserWindows();
     prepared.clear();
     opening.clear();
     for (const { window } of live.values()) {
