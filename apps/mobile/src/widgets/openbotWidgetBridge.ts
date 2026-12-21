@@ -13,6 +13,47 @@ import { environmentPresentations } from "../state/presentation";
 import { appAtomRegistry } from "../state/atom-registry";
 import { serverEnvironment } from "../state/server";
 
+import type { AgentActivityOpenBotEntryProps } from "./AgentActivity";
+
+const MAX_WIDGET_OPENBOT_ENTRIES = 8;
+
+const OPENBOT_ENTRY_KIND_ORDER: Readonly<Record<OpenBotWidgetSnapshotEntry["kind"], number>> = {
+  custom: 0,
+  channel: 1,
+  bot: 2,
+};
+
+/** Converts OpenBot snapshot entries into serializable widget props prioritized by custom widgets, channels, then bots. */
+export function toAgentActivityOpenBotEntries(
+  entries: ReadonlyArray<OpenBotWidgetSnapshotEntry>,
+  m: M,
+  limit = MAX_WIDGET_OPENBOT_ENTRIES,
+): ReadonlyArray<AgentActivityOpenBotEntryProps> {
+  return [...entries]
+    .sort((left, right) => {
+      const kindDiff = OPENBOT_ENTRY_KIND_ORDER[left.kind] - OPENBOT_ENTRY_KIND_ORDER[right.kind];
+      if (kindDiff !== 0) return kindDiff;
+      return right.updatedAt.localeCompare(left.updatedAt);
+    })
+    .slice(0, limit)
+    .map((entry) => ({
+      key: entry.key,
+      kind: entry.kind,
+      kindLabel:
+        entry.kind === "custom"
+          ? m(msg("Widget"))
+          : entry.kind === "channel"
+            ? m(msg("Channel"))
+            : m(msg("Bot")),
+      environmentLabel: entry.environmentLabel,
+      title: entry.title,
+      subtitle: entry.subtitle,
+      ...(entry.accent ? { accent: entry.accent } : {}),
+      deepLink: entry.deepLink,
+      updatedAt: entry.updatedAt,
+    }));
+}
+
 type ActivityItem = RelayAgentActivityAggregateState["activities"][number];
 
 export interface OpenBotWidgetSnapshotEntry {
@@ -86,7 +127,7 @@ export function buildOpenBotWidgetEntries(input: {
       environmentId: input.environmentId,
       environmentLabel: input.environmentLabel,
       title: `#${channel.name}`,
-      subtitle: preview || channel.title || `#${channel.name}`,
+      subtitle: preview || channel.title || "",
       deepLink: openbotChannelDeepLink(input.environmentId, channel.id),
       updatedAt: channel.lastMessage?.at ?? channel.createdAt,
     });
@@ -99,7 +140,7 @@ export function buildOpenBotWidgetEntries(input: {
       environmentId: input.environmentId,
       environmentLabel: input.environmentLabel,
       title: bot.name,
-      subtitle: bot.title || bot.name,
+      subtitle: bot.title || "",
       deepLink: openbotBotDeepLink(input.environmentId, bot.id),
       updatedAt: new Date(0).toISOString(),
     });

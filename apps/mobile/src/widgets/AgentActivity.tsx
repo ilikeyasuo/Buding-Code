@@ -63,6 +63,18 @@ export interface AgentActivityText {
   readonly needYou: Readonly<Record<string, string>>;
 }
 
+export interface AgentActivityOpenBotEntryProps {
+  readonly key: string;
+  readonly kind: "custom" | "channel" | "bot";
+  readonly kindLabel: string;
+  readonly environmentLabel: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly accent?: string;
+  readonly deepLink: string;
+  readonly updatedAt: string;
+}
+
 export interface AgentActivityProps {
   readonly text?: AgentActivityText;
   readonly title: string;
@@ -70,6 +82,7 @@ export interface AgentActivityProps {
   readonly activeCount: number;
   readonly updatedAt: string;
   readonly activities: ReadonlyArray<AgentActivityRowProps>;
+  readonly openbotEntries?: ReadonlyArray<AgentActivityOpenBotEntryProps>;
 }
 
 // Widget serialization excludes module helpers; use only imported view/modifier factories.

@@ -88,6 +88,7 @@ import {
   loadChannelPinIds,
   saveChannelPinIds,
 } from "./OpenBotChannelOverlays";
+import { OpenBotContextUsageSheet, OpenBotMemoryChangesSheet } from "./OpenBotInspectionSheets";
 import { syncOpenBotLiveActivity } from "../agent-awareness/openbotLiveActivity";
 import {
   ChannelMessagesContext,
@@ -231,6 +232,8 @@ function ChannelView(props: {
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [thinkingModalOpen, setThinkingModalOpen] = useState(false);
+  const [memoryChangesOpen, setMemoryChangesOpen] = useState(false);
+  const [contextUsageOpen, setContextUsageOpen] = useState(false);
   const [queueModalOpen, setQueueModalOpen] = useState(false);
   const [sideQuestionModalOpen, setSideQuestionModalOpen] = useState(false);
   const [pinsModalOpen, setPinsModalOpen] = useState(false);
@@ -907,8 +910,23 @@ function ChannelView(props: {
           channel.archived
             ? []
             : [
+                {
+                  icon: "brain" as AppSymbolName,
+                  accessibilityLabel: gt`Turn thinking`,
+                  onPress: () => setThinkingModalOpen(true),
+                },
+                {
+                  icon: "doc.text" as AppSymbolName,
+                  accessibilityLabel: gt`Memory changes`,
+                  onPress: () => setMemoryChangesOpen(true),
+                },
                 ...(members.length > 0
                   ? [
+                      {
+                        icon: "chart.bar.xaxis" as AppSymbolName,
+                        accessibilityLabel: gt`Context usage`,
+                        onPress: () => setContextUsageOpen(true),
+                      },
                       {
                         icon: "questionmark.bubble" as AppSymbolName,
                         accessibilityLabel: gt`Side question`,
@@ -1452,6 +1470,19 @@ function ChannelView(props: {
         steps={workingSteps}
         commentary={commentaryMessages}
         nameOf={nameOf}
+      />
+      <OpenBotMemoryChangesSheet
+        visible={memoryChangesOpen}
+        onClose={() => setMemoryChangesOpen(false)}
+        environmentId={environmentId}
+        target={{ kind: "channel", channelId: channel.id, channelName: channel.name }}
+      />
+      <OpenBotContextUsageSheet
+        visible={contextUsageOpen}
+        onClose={() => setContextUsageOpen(false)}
+        environmentId={environmentId}
+        agents={members.map((member) => ({ id: member.id, name: member.name }))}
+        channelId={channel.id}
       />
       <OpenBotQueuedMessagesModal
         visible={queueModalOpen}

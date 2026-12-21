@@ -10,10 +10,11 @@ import type {
   RemoteDeviceSummary,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Image, Pressable, TextInput, View, type GestureResponderEvent } from "react-native";
-import { WebView } from "react-native-webview";
+import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -25,6 +26,11 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { reportOpenBotFailure } from "./openbotHelpers";
 import { OpenBotLockGate } from "./OpenBotAppLock";
+import {
+  authenticateOpenBotBiometric,
+  isOpenBotBiometricAvailable,
+  setOpenBotSecureScreen,
+} from "./openbotAppLockStore";
 
 const AUTH_MODES: readonly RemoteDesktopAuthMode[] = [
   "temp_only",
@@ -56,40 +62,129 @@ const SPECIAL_KEYS = [
   { key: "ArrowRight", label: "→" },
 ] as const;
 
-interface OptionalLocalAuthModule {
-  hasHardwareAsync?: () => Promise<boolean>;
-  isEnrolledAsync?: () => Promise<boolean>;
-  authenticateAsync?: (opts: {
-    promptMessage: string;
-    cancelLabel?: string;
-    fallbackLabel?: string;
-  }) => Promise<{ success: boolean }>;
+const KEEP_AWAKE_TAG = "openbot-remote-desktop";
+
+interface WebRtcConnectionStats {
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly codec: string | null;
+  readonly fps: number | null;
+  readonly bitrateKbps: number | null;
+  readonly decodeMs: number | null;
+  readonly bufferMs: number | null;
+  readonly hostMs: number | null;
+  readonly packetsLost: number | null;
+  readonly framesDropped: number | null;
+  readonly nacks: number | null;
+  readonly route: string | null;
+  readonly updatedAt: number;
 }
 
-async function promptOptionalBiometricUnlock(
+interface SessionDirectEndpoints {
+  readonly p2pEndpoints: readonly string[];
+  readonly relayTicket: string | null;
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function parseWebRtcStatsMessage(raw: string): Partial<WebRtcConnectionStats> | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const payload =
+      parsed.type === "webrtc-stats" && typeof parsed.stats === "object" && parsed.stats !== null
+        ? (parsed.stats as Record<string, unknown>)
+        : parsed;
+    const transport =
+      typeof payload.transport === "object" && payload.transport !== null
+        ? (payload.transport as Record<string, unknown>)
+        : null;
+    const width = asFiniteNumber(payload.videoWidth ?? payload.width);
+    const height = asFiniteNumber(payload.videoHeight ?? payload.height);
+    const fps = asFiniteNumber(transport?.webrtcFps ?? payload.fps ?? payload.videoFps);
+    const codec =
+      typeof payload.videoCodec === "string"
+        ? payload.videoCodec.slice(0, 32)
+        : typeof payload.codec === "string"
+          ? payload.codec.slice(0, 32)
+          : null;
+    const packetsLost = asFiniteNumber(transport?.webrtcPacketsLost ?? payload.packetsLost);
+    const framesDropped = asFiniteNumber(transport?.webrtcFramesDropped ?? payload.framesDropped);
+    const nacks = asFiniteNumber(transport?.webrtcNackCount ?? payload.nacks);
+    const hostMs = asFiniteNumber(payload.avgHostProcessingLatencyMs ?? payload.hostMs);
+    const decodeMs = asFiniteNumber(payload.decodeMs);
+    const bufferMs = asFiniteNumber(payload.bufferMs);
+    const bitrateKbps = asFiniteNumber(payload.bitrateKbps);
+    const route = typeof payload.route === "string" ? payload.route : null;
+    if (
+      width === null &&
+      height === null &&
+      fps === null &&
+      codec === null &&
+      packetsLost === null &&
+      route === null
+    ) {
+      return null;
+    }
+    return {
+      width,
+      height,
+      codec,
+      fps,
+      bitrateKbps,
+      decodeMs,
+      bufferMs,
+      hostMs,
+      packetsLost,
+      framesDropped,
+      nacks,
+      route,
+      updatedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveDirectProxyOrRelayUrl(input: {
+  readonly streamViewerUrl: string | null;
+  readonly endpoints: SessionDirectEndpoints | null;
+  readonly hostAddress: string | null;
+  readonly port: number | null;
+  readonly running: boolean;
+}): { readonly url: string; readonly routeLabel: string } | null {
+  if (input.streamViewerUrl) {
+    return { url: input.streamViewerUrl, routeLabel: "stream" };
+  }
+  const httpEndpoint = input.endpoints?.p2pEndpoints.find((endpoint) =>
+    /^https?:\/\//iu.test(endpoint.trim()),
+  );
+  if (httpEndpoint) {
+    const base = httpEndpoint.trim();
+    const url = input.endpoints?.relayTicket
+      ? `${base}${base.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(input.endpoints.relayTicket)}`
+      : base;
+    return { url, routeLabel: input.endpoints?.relayTicket ? "relay" : "p2p" };
+  }
+  if (input.running && input.hostAddress && input.port) {
+    const addr = input.hostAddress.trim();
+    if (addr) {
+      const normalized = /^https?:\/\//iu.test(addr) ? addr : `http://${addr}:${input.port}`;
+      return { url: normalized, routeLabel: "direct" };
+    }
+  }
+  return null;
+}
+
+async function promptDeviceUnlock(
   promptMessage: string,
   cancelLabel: string,
   confirmLabel: string,
 ): Promise<boolean> {
-  try {
-    const modName = "expo-local-authentication";
-    const dynamicRequire = (globalThis as { require?: (id: string) => unknown }).require;
-    const localAuth = (
-      typeof dynamicRequire === "function" ? dynamicRequire(modName) : null
-    ) as OptionalLocalAuthModule | null;
-    if (localAuth?.hasHardwareAsync && localAuth?.authenticateAsync) {
-      const hasHardware = await localAuth.hasHardwareAsync();
-      const enrolled = localAuth.isEnrolledAsync ? await localAuth.isEnrolledAsync() : hasHardware;
-      if (hasHardware && enrolled) {
-        const result = await localAuth.authenticateAsync({
-          promptMessage,
-          cancelLabel,
-        });
-        return result.success;
-      }
-    }
-  } catch {
-    // expo-local-authentication not installed; fall back to explicit confirmation.
+  if (await isOpenBotBiometricAvailable()) {
+    return authenticateOpenBotBiometric(promptMessage, cancelLabel);
   }
   return new Promise<boolean>((resolve) => {
     Dialog.confirm({
@@ -153,6 +248,14 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     height: 220,
   });
   const [requireUnlock, setRequireUnlock] = useState(false);
+  const [sessionEndpoints, setSessionEndpoints] = useState<
+    Readonly<Record<string, SessionDirectEndpoints>>
+  >({});
+  const [streamStatus, setStreamStatus] = useState<
+    "connecting" | "connected" | "switching" | "fallback"
+  >("connecting");
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [webrtcStats, setWebrtcStats] = useState<WebRtcConnectionStats | null>(null);
 
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
   const host = snapshot?.host ?? null;
@@ -163,7 +266,35 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     : null;
 
   const activeStreamSession = sunshine?.sessions?.find((s) => Boolean(s.viewerUrl?.trim())) ?? null;
-  const activeViewerUrl = activeStreamSession?.viewerUrl?.trim() || null;
+  const currentSessionEndpoints = viewingSessionId
+    ? (sessionEndpoints[viewingSessionId] ?? null)
+    : null;
+  const resolvedStream = resolveDirectProxyOrRelayUrl({
+    streamViewerUrl: activeStreamSession?.viewerUrl?.trim() || null,
+    endpoints: currentSessionEndpoints,
+    hostAddress: sunshine?.hostAddress ?? null,
+    port: sunshine?.port ?? null,
+    running: sunshine?.running ?? false,
+  });
+  const activeViewerUrl = resolvedStream?.url ?? null;
+  const availableDisplays =
+    activeStreamSession?.displays && activeStreamSession.displays.length > 0
+      ? activeStreamSession.displays
+      : (sunshine?.displays ?? []);
+  const selectedDisplayId =
+    activeStreamSession?.selectedDisplayId ?? sunshine?.selectedDisplayId ?? null;
+  const isViewerActive = Boolean(viewingSessionId || activeViewerUrl);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the device screen awake and sets secure screen while an interactive remote desktop viewer is open
+  useEffect(() => {
+    if (!isViewerActive) return;
+    void activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
+    void setOpenBotSecureScreen(true);
+    return () => {
+      void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+      void setOpenBotSecureScreen(false);
+    };
+  }, [isViewerActive]);
 
   const authModeLabel = (mode: RemoteDesktopAuthMode) => {
     if (mode === "temp_only") return m(msg("Temp code"));
@@ -229,9 +360,12 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     return () => clearInterval(timer);
   }, [pollIntervalMs, viewingSessionId, viewMode, activeViewerUrl]);
 
-  const openSessionViewer = async (sessionId: string) => {
+  const openSessionViewer = async (
+    sessionId: string,
+    hasDirectStream = Boolean(activeViewerUrl),
+  ) => {
     if (requireUnlock) {
-      const ok = await promptOptionalBiometricUnlock(
+      const ok = await promptDeviceUnlock(
         m(msg("Unlock remote desktop")),
         m(msg("Cancel")),
         m(msg("Unlock")),
@@ -239,9 +373,12 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
       if (!ok) return;
     }
     setStreamFallbackReason(null);
-    setViewMode(activeViewerUrl ? "stream" : "frame");
+    setStreamStatus(hasDirectStream ? "connecting" : "fallback");
+    setViewMode(hasDirectStream ? "stream" : "frame");
     setViewingSessionId(sessionId);
-    void captureSessionFrame(sessionId);
+    if (!hasDirectStream) {
+      void captureSessionFrame(sessionId);
+    }
   };
 
   const handleConnectByCode = async () => {
@@ -256,7 +393,22 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     if (result && result._tag === "session") {
       setConnectCode("");
       setConnectPassword("");
-      void openSessionViewer(result.session.sessionId);
+      const endpoints: SessionDirectEndpoints = {
+        p2pEndpoints: result.p2pEndpoints,
+        relayTicket: result.relayTicket ?? null,
+      };
+      setSessionEndpoints((prev) => ({
+        ...prev,
+        [result.session.sessionId]: endpoints,
+      }));
+      const nextStream = resolveDirectProxyOrRelayUrl({
+        streamViewerUrl: activeStreamSession?.viewerUrl?.trim() || null,
+        endpoints,
+        hostAddress: sunshine?.hostAddress ?? null,
+        port: sunshine?.port ?? null,
+        running: sunshine?.running ?? false,
+      });
+      void openSessionViewer(result.session.sessionId, Boolean(nextStream));
     }
   };
 
@@ -271,7 +423,22 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
       m(msg("Could not connect to device")),
     );
     if (result && result._tag === "session") {
-      void openSessionViewer(result.session.sessionId);
+      const endpoints: SessionDirectEndpoints = {
+        p2pEndpoints: result.p2pEndpoints,
+        relayTicket: result.relayTicket ?? null,
+      };
+      setSessionEndpoints((prev) => ({
+        ...prev,
+        [result.session.sessionId]: endpoints,
+      }));
+      const nextStream = resolveDirectProxyOrRelayUrl({
+        streamViewerUrl: activeStreamSession?.viewerUrl?.trim() || null,
+        endpoints,
+        hostAddress: sunshine?.hostAddress ?? null,
+        port: sunshine?.port ?? null,
+        running: sunshine?.running ?? false,
+      });
+      void openSessionViewer(result.session.sessionId, Boolean(nextStream));
     }
   };
 
@@ -421,7 +588,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
         Math.min(1, dragOriginRef.current.y + dy / Math.max(1, stageSize.height)),
       );
       setCursorNorm({ x: nx, y: ny });
-      const now = Date.now();
+      const now = evt.nativeEvent.timestamp;
       if (now - lastMoveSentAtRef.current >= 60) {
         lastMoveSentAtRef.current = now;
         void sendControlEvent(viewingSession.sessionId, {
@@ -454,7 +621,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
       setCursorNorm({ x: nx, y: ny });
     }
 
-    const now = Date.now();
+    const now = evt.nativeEvent.timestamp;
     const clicks = now - lastTapAtRef.current < 300 ? 2 : 1;
     lastTapAtRef.current = now;
     const targetSessionId = viewingSession.sessionId;
@@ -474,6 +641,26 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     setActiveModifiers((prev) =>
       prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod],
     );
+  };
+
+  const handleWebViewMessage = (event: WebViewMessageEvent): void => {
+    const next = parseWebRtcStatsMessage(event.nativeEvent.data);
+    if (!next) return;
+    setWebrtcStats((prev) => ({
+      width: next.width ?? prev?.width ?? null,
+      height: next.height ?? prev?.height ?? null,
+      codec: next.codec ?? prev?.codec ?? null,
+      fps: next.fps ?? prev?.fps ?? null,
+      bitrateKbps: next.bitrateKbps ?? prev?.bitrateKbps ?? null,
+      decodeMs: next.decodeMs ?? prev?.decodeMs ?? null,
+      bufferMs: next.bufferMs ?? prev?.bufferMs ?? null,
+      hostMs: next.hostMs ?? prev?.hostMs ?? null,
+      packetsLost: next.packetsLost ?? prev?.packetsLost ?? null,
+      framesDropped: next.framesDropped ?? prev?.framesDropped ?? null,
+      nacks: next.nacks ?? prev?.nacks ?? null,
+      route: next.route ?? prev?.route ?? null,
+      updatedAt: next.updatedAt ?? prev?.updatedAt ?? 0,
+    }));
   };
 
   return (
@@ -855,33 +1042,170 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
 
           {viewingSession || activeViewerUrl ? (
             <View className="gap-2.5 rounded-xl border border-accent/40 bg-surface-elevated p-2.5">
-              <View className="flex-row items-center justify-between gap-2">
-                <Text className="font-t3-medium text-xs text-foreground">
-                  {m(msg("Interactive remote viewer"))}
-                </Text>
-                {activeViewerUrl && viewingSession ? (
-                  <View className="flex-row gap-1">
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text className="font-t3-medium text-xs text-foreground">
+                    {m(msg("Interactive remote viewer"))}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {viewMode === "stream" && activeViewerUrl
+                      ? streamStatus === "connected"
+                        ? m(
+                            msg`Connected · ${{ route: webrtcStats?.route ?? activeStreamSession?.transport ?? resolvedStream?.routeLabel ?? "stream" }}`,
+                          )
+                        : streamStatus === "switching"
+                          ? m(msg("Switching display…"))
+                          : m(msg("Connecting WebRTC stream…"))
+                      : m(msg`Frame mode · ${{ transport: viewingSession?.transport ?? "relay" }}`)}
+                  </Text>
+                </View>
+                <View className="flex-row flex-wrap gap-1">
+                  <Button
+                    size="compact"
+                    tone={statsOpen ? "primary" : "secondary"}
+                    label={m(msg("Stats"))}
+                    onPress={() => setStatsOpen((open) => !open)}
+                  />
+                  {activeViewerUrl && viewingSession ? (
+                    <>
+                      <Button
+                        size="compact"
+                        tone={viewMode === "stream" ? "primary" : "secondary"}
+                        label={m(msg("Live stream"))}
+                        onPress={() => {
+                          setStreamFallbackReason(null);
+                          setStreamStatus("connecting");
+                          setViewMode("stream");
+                        }}
+                      />
+                      <Button
+                        size="compact"
+                        tone={viewMode === "frame" ? "primary" : "secondary"}
+                        label={m(msg("Frames"))}
+                        onPress={() => {
+                          setStreamStatus("fallback");
+                          setViewMode("frame");
+                          void captureSessionFrame(viewingSession.sessionId);
+                        }}
+                      />
+                    </>
+                  ) : null}
+                </View>
+              </View>
+
+              {availableDisplays.length > 1 ? (
+                <View className="gap-1">
+                  <Text className="text-xs text-foreground-muted">{m(msg("Display"))}</Text>
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {availableDisplays.map((display) => (
+                      <Button
+                        key={display.id}
+                        size="compact"
+                        tone={selectedDisplayId === display.id ? "primary" : "secondary"}
+                        label={`${display.label} (${display.width}×${display.height})`}
+                        disabled={busyKey !== null || !canManageExtensions}
+                        onPress={() => {
+                          setStreamStatus("switching");
+                          void invokeSunshine(
+                            `display:${display.id}`,
+                            { _tag: "selectRemoteDisplay", displayId: display.id },
+                            m(msg("Could not select display")),
+                          ).finally(() => {
+                            if (viewMode === "stream" && activeViewerUrl) {
+                              setStreamStatus("connected");
+                            }
+                          });
+                        }}
+                      />
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+
+              {statsOpen ? (
+                <View className="gap-1 rounded-lg border border-border bg-screen p-2.5">
+                  <Text className="font-t3-semibold text-xs text-foreground">
+                    {m(msg("Connection stats"))}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {m(
+                      msg`Route: ${{
+                        route:
+                          webrtcStats?.route ??
+                          activeStreamSession?.transport ??
+                          viewingSession?.transport ??
+                          resolvedStream?.routeLabel ??
+                          "",
+                      }} · Mode: ${{
+                        mode:
+                          viewMode === "stream"
+                            ? "WebRTC"
+                            : (viewingSession?.mode ?? "frame_stream"),
+                      }}`,
+                    )}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {m(
+                      msg`Resolution: ${{
+                        width: webrtcStats?.width ?? frame?.width ?? viewingSession?.width ?? "",
+                      }}×${{
+                        height:
+                          webrtcStats?.height ?? frame?.height ?? viewingSession?.height ?? "",
+                      }} · FPS: ${{
+                        fps: webrtcStats?.fps ?? viewingSession?.fps ?? sunshine?.fps ?? "",
+                      }}`,
+                    )}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {m(
+                      msg`Codec: ${{ codec: webrtcStats?.codec ?? "" }} · Bitrate: ${{
+                        bitrate: webrtcStats?.bitrateKbps ?? sunshine?.bitrateKbps ?? "",
+                      }} kbps`,
+                    )}
+                  </Text>
+                  {webrtcStats?.hostMs != null ||
+                  webrtcStats?.decodeMs != null ||
+                  webrtcStats?.bufferMs != null ? (
+                    <Text className="text-xs text-foreground-muted">
+                      {m(
+                        msg`Latency: Host ${{ host: webrtcStats.hostMs ?? "" }}ms · Decode ${{
+                          decode: webrtcStats.decodeMs ?? "",
+                        }}ms · Buffer ${{ buffer: webrtcStats.bufferMs ?? "" }}ms`,
+                      )}
+                    </Text>
+                  ) : null}
+                  {webrtcStats?.packetsLost != null ||
+                  webrtcStats?.framesDropped != null ||
+                  webrtcStats?.nacks != null ? (
+                    <Text className="text-xs text-foreground-muted">
+                      {m(
+                        msg`Packets lost: ${{ lost: webrtcStats.packetsLost ?? 0 }} · Dropped: ${{
+                          dropped: webrtcStats.framesDropped ?? 0,
+                        }} · NACKs: ${{ nacks: webrtcStats.nacks ?? 0 }}`,
+                      )}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {streamFallbackReason ? (
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+                    {streamFallbackReason}
+                  </Text>
+                  {activeViewerUrl ? (
                     <Button
                       size="compact"
-                      tone={viewMode === "stream" ? "primary" : "secondary"}
-                      label={m(msg("Live stream"))}
+                      tone="secondary"
+                      label={m(msg("Retry stream"))}
                       onPress={() => {
                         setStreamFallbackReason(null);
+                        setStreamStatus("connecting");
                         setViewMode("stream");
                       }}
                     />
-                    <Button
-                      size="compact"
-                      tone={viewMode === "frame" ? "primary" : "secondary"}
-                      label={m(msg("Frames"))}
-                      onPress={() => setViewMode("frame")}
-                    />
-                  </View>
-                ) : null}
-              </View>
-
-              {streamFallbackReason ? (
-                <Text className="text-xs text-foreground-muted">{streamFallbackReason}</Text>
+                  ) : null}
+                </View>
               ) : null}
 
               {viewMode === "stream" && activeViewerUrl ? (
@@ -891,17 +1215,23 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                     javaScriptEnabled
                     mediaPlaybackRequiresUserAction={false}
                     allowsInlineMediaPlayback
+                    onLoadEnd={() => setStreamStatus("connected")}
+                    onMessage={handleWebViewMessage}
                     onError={() => {
+                      setStreamStatus("fallback");
                       setStreamFallbackReason(
-                        m(msg("Stream unavailable; switched to frame mode.")),
+                        m(msg("Direct/relay stream unavailable; fell back to frame mode.")),
                       );
                       setViewMode("frame");
+                      if (viewingSession) void captureSessionFrame(viewingSession.sessionId);
                     }}
                     onHttpError={() => {
+                      setStreamStatus("fallback");
                       setStreamFallbackReason(
-                        m(msg("Stream unavailable; switched to frame mode.")),
+                        m(msg("Direct/relay stream unavailable; fell back to frame mode.")),
                       );
                       setViewMode("frame");
+                      if (viewingSession) void captureSessionFrame(viewingSession.sessionId);
                     }}
                   />
                 </View>

@@ -12,6 +12,7 @@ import {
 import { createWidget, type WidgetEnvironment } from "expo-widgets";
 
 import type {
+  AgentActivityOpenBotEntryProps,
   AgentActivityPhase,
   AgentActivityProps,
   AgentActivityRowProps,
@@ -67,11 +68,14 @@ export function AgentActivityWidget(
     return 3;
   };
 
-  const loaded = props.activities !== undefined;
+  const loaded = props.activities !== undefined || props.openbotEntries !== undefined;
   const rows = [...(props.activities ?? [])].sort(
     (a, b) => phasePriority(a.phase) - phasePriority(b.phase),
   );
-  const shown = rows.slice(0, accessory || small ? 2 : 4);
+  const maxRows = accessory || small ? 2 : 4;
+  const shown = rows.slice(0, maxRows);
+  const openbotEntries = props.openbotEntries ?? [];
+  const openbotShown = openbotEntries.slice(0, Math.max(0, maxRows - shown.length));
   const attentionCount = rows.filter(
     (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
   ).length;
@@ -91,7 +95,9 @@ export function AgentActivityWidget(
             ? (text?.failed ?? "Failed")
             : rows.length > 0
               ? (text?.done ?? "Done")
-              : "";
+              : openbotShown.length > 0
+                ? "OpenBot"
+                : "";
   const summaryTint = rows[0] ? phaseTint(rows[0].phase) : secondaryForeground;
   const emptyMessage = loaded
     ? (props.subtitle ?? text?.noActiveAgents ?? "No active agents")
@@ -99,10 +105,10 @@ export function AgentActivityWidget(
 
   // Widget taps open the containing app, and every build accepts the prod
   // scheme as a link prefix, so dev and preview builds route this too.
-  const linkRow = rows[0];
+  const linkTarget = rows[0]?.deepLink ?? openbotShown[0]?.deepLink ?? null;
   const deepLink =
-    linkRow && linkRow.deepLink.startsWith("/") && !linkRow.deepLink.startsWith("//")
-      ? `t3code://${linkRow.deepLink.slice(1)}`
+    linkTarget && linkTarget.startsWith("/") && !linkTarget.startsWith("//")
+      ? `t3code://${linkTarget.slice(1)}`
       : null;
 
   const background = accessory ? "clear" : isLightScheme ? "#ffffff" : "#1c1c1e";
@@ -170,6 +176,67 @@ export function AgentActivityWidget(
       </HStack>
     );
 
+  const openbotTint = (entry: AgentActivityOpenBotEntryProps): Foreground => {
+    if (monochrome) return primaryForeground;
+    if (entry.accent && /^#[0-9a-fA-F]{6}$/.test(entry.accent)) return entry.accent;
+    if (entry.kind === "custom") return isLightScheme ? "#4f46e5" : "#a5b4fc";
+    if (entry.kind === "channel") return isLightScheme ? "#0284c7" : "#7dd3fc";
+    return isLightScheme ? "#059669" : "#6ee7b7";
+  };
+
+  const renderOpenBotEntry = (entry: AgentActivityOpenBotEntryProps, key: string) =>
+    small || accessory ? (
+      <VStack key={key} alignment="leading" spacing={1}>
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: accessory ? 13 : 12 }),
+            foregroundStyle(primaryForeground),
+            lineLimit(1),
+          ]}
+        >
+          {entry.title}
+        </Text>
+        <Text
+          modifiers={[
+            font({ weight: "medium", size: 11 }),
+            foregroundStyle(openbotTint(entry)),
+            lineLimit(1),
+          ]}
+        >
+          {entry.subtitle || entry.environmentLabel}
+        </Text>
+      </VStack>
+    ) : (
+      <HStack key={key} spacing={7} alignment="center">
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 13 }),
+            foregroundStyle(primaryForeground),
+            lineLimit(1),
+          ]}
+        >
+          {entry.title}
+        </Text>
+        {entry.subtitle ? (
+          <Text
+            modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}
+          >
+            {entry.subtitle}
+          </Text>
+        ) : null}
+        <Spacer minLength={8} />
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 11 }),
+            foregroundStyle(openbotTint(entry)),
+            layoutPriority(1),
+          ]}
+        >
+          {entry.kindLabel}
+        </Text>
+      </HStack>
+    );
+
   return (
     <VStack alignment="leading" spacing={accessory ? 2 : 8} modifiers={rootModifiers}>
       <HStack spacing={6} alignment="center">
@@ -185,9 +252,10 @@ export function AgentActivityWidget(
         </Text>
         <Spacer minLength={0} />
       </HStack>
-      {shown.length > 0 ? (
+      {shown.length > 0 || openbotShown.length > 0 ? (
         <VStack alignment="leading" spacing={accessory ? 1 : small ? 6 : 5}>
           {shown.map((row, index) => renderRow(row, `${row.threadId}:${index}`))}
+          {openbotShown.map((entry, index) => renderOpenBotEntry(entry, `${entry.key}:${index}`))}
         </VStack>
       ) : (
         <Text modifiers={[font({ size: 12 }), foregroundStyle(secondaryForeground), lineLimit(2)]}>

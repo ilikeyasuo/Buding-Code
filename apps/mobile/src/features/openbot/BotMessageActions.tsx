@@ -1,4 +1,5 @@
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { useIsFocused } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -29,8 +30,14 @@ import {
 import { botProjects } from "../../state/botProjects";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
-import { environmentThreadDetails } from "../../state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { syncOpenBotLiveActivity } from "../agent-awareness/openbotLiveActivity";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import {
+  OpenBotContextUsageSheet,
+  OpenBotMemoryChangesSheet,
+  OpenBotThreadTurnThinkingSheet,
+} from "./OpenBotInspectionSheets";
 import { OpenBotQueuedMessagesModal, OpenBotSideQuestionModal } from "./OpenBotChannelOverlays";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -121,6 +128,78 @@ function BotSession({
   const changeUnread = useAtomCommand(serverEnvironment.changeOpenBotUnread);
 
   const markers = useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} }));
+  const threadShell = useAtomValue(environmentThreadShells.quietThreadShellAtom(thread));
+  const threadStatus = threadShell ? resolveThreadListStatus(threadShell) : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs Bot DM turn lifecycle updates to iOS Live Activities
+  useEffect(() => {
+    if (!threadStatus) return;
+    if (threadStatus === "approval") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg("Waiting for approval")),
+        phase: "waiting_for_approval",
+      });
+    } else if (
+      threadStatus === "input" ||
+      threadStatus === "action" ||
+      threadStatus === "request"
+    ) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg("Waiting for input")),
+        phase: "waiting_for_input",
+      });
+    } else if (threadStatus === "preparing") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg("Starting…")),
+        phase: "starting",
+      });
+    } else if (threadStatus === "working" || threadStatus === "waiting") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg("Working…")),
+        phase: "running",
+      });
+    } else if (threadStatus === "failed" || threadStatus === "limited") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg("Failed")),
+        phase: "failed",
+      });
+    } else if (threadStatus === "ready") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg("Done")),
+        phase: "completed",
+      });
+    }
+  }, [environmentId, botId, botName, threadStatus, m]);
   const markUnread = async (messageId: MessageId) => {
     await changeUnread({ environmentId, input: { _tag: "unread", botId, threadId, messageId } });
   };
@@ -318,10 +397,13 @@ export function BotThreadBanners({ topInset = 0 }: { readonly topInset?: number 
   const canRead = useEnvironmentScope(chat?.thread.environmentId ?? null, AuthFilesystemReadScope);
   const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [memoryChangesOpen, setMemoryChangesOpen] = useState(false);
+  const [contextUsageOpen, setContextUsageOpen] = useState(false);
   const hasSkillQuestion = Boolean(chat?.canOperate && canRead && chat.state.skillSuggestion);
   const hasWaits = Boolean(chat?.state.waits?.length);
   const hasPins = Boolean(chat?.state.pins.length);
-  const hasQuickTools = Boolean(chat?.canOperate);
+  const hasQuickTools = Boolean(chat);
   if (!hasSkillQuestion && !hasWaits && !hasPins && !hasQuickTools) return null;
   const agents = chat ? [{ id: chat.botId, name: chat.botName }] : [];
   return (
@@ -349,14 +431,54 @@ export function BotThreadBanners({ topInset = 0 }: { readonly topInset?: number 
               <Button
                 size="compact"
                 tone="secondary"
-                label={gt`Side question`}
-                onPress={() => setSideQuestionOpen(true)}
+                label={gt`Thinking`}
+                onPress={() => setThinkingOpen(true)}
               />
               <Button
                 size="compact"
                 tone="secondary"
-                label={gt`Queue`}
-                onPress={() => setQueueOpen(true)}
+                label={gt`Memory`}
+                onPress={() => setMemoryChangesOpen(true)}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                label={gt`Context`}
+                onPress={() => setContextUsageOpen(true)}
+              />
+              {chat.canOperate ? (
+                <>
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={gt`Side question`}
+                    onPress={() => setSideQuestionOpen(true)}
+                  />
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={gt`Queue`}
+                    onPress={() => setQueueOpen(true)}
+                  />
+                </>
+              ) : null}
+              <OpenBotThreadTurnThinkingSheet
+                visible={thinkingOpen}
+                onClose={() => setThinkingOpen(false)}
+                threadRef={chat.thread}
+                botName={chat.botName}
+              />
+              <OpenBotMemoryChangesSheet
+                visible={memoryChangesOpen}
+                onClose={() => setMemoryChangesOpen(false)}
+                environmentId={chat.thread.environmentId}
+                target={{ kind: "bot", botId: chat.botId, botName: chat.botName }}
+              />
+              <OpenBotContextUsageSheet
+                visible={contextUsageOpen}
+                onClose={() => setContextUsageOpen(false)}
+                environmentId={chat.thread.environmentId}
+                agents={agents}
               />
               <OpenBotSideQuestionModal
                 visible={sideQuestionOpen}

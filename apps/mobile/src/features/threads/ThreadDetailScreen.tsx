@@ -3,6 +3,7 @@ import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard";
 import { BotAskUiCard } from "../openbot/BotAskUiCard";
 import { BotMobileBridgeCard } from "../openbot/BotMobileBridgeCard";
+import { BotNearSignCard } from "../openbot/BotNearSignCard";
 import { BotVaultApprovalCard } from "../openbot/BotVaultApprovalCard";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -2104,6 +2105,9 @@ function ThreadDetailBody(
                           threadId={props.selectedThreadDetailRef.threadId}
                         />
                         <BotVaultApprovalCard
+                          environmentId={props.selectedThreadDetailRef.environmentId}
+                        />
+                        <BotNearSignCard
                           environmentId={props.selectedThreadDetailRef.environmentId}
                         />
                         <BotEmailConfirmCard

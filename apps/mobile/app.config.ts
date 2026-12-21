@@ -290,6 +290,14 @@ const config: ExpoConfig = {
       UIViewControllerBasedStatusBarAppearance: true,
       NSPhotoLibraryAddUsageDescription:
         "Allow T3 Code to save images and videos to your photo library.",
+      NSLocationWhenInUseUsageDescription:
+        "Allow Bud Code to share your current location with an assistant when you approve a location request.",
+      NSHealthShareUsageDescription:
+        "Allow Bud Code to read Apple Health data when you approve an assistant health request.",
+      NSHealthUpdateUsageDescription:
+        "Allow Bud Code to save health entries to Apple Health when you approve an assistant health request.",
+      NSFaceIDUsageDescription:
+        "Allow Bud Code to use Face ID to unlock App Lock, Vault, and Remote Desktop.",
       // System picture in picture needs background audio to start and survive outside the app.
       UIBackgroundModes: ["audio"],
       ITSAppUsesNonExemptEncryption: false,

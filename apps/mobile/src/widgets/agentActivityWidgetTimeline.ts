@@ -3,7 +3,11 @@ import { mSource, msg, plural, part } from "gt-react-native";
 
 import type { MessageResolver } from "../i18n/messages";
 
-import type { AgentActivityProps, AgentActivityText } from "./AgentActivity";
+import type {
+  AgentActivityOpenBotEntryProps,
+  AgentActivityProps,
+  AgentActivityText,
+} from "./AgentActivity";
 
 // The widget only refreshes while the app is open, so after this long it stops
 // claiming an agent is still working. Matches the Live Activity's stale date.
@@ -87,8 +91,10 @@ export function agentActivityWidgetTimeline(
   source: AgentActivityWidgetSource,
   now: number,
   resolve: MessageResolver = mSource,
+  openbotEntries: ReadonlyArray<AgentActivityOpenBotEntryProps> = [],
 ) {
   const updatedAt = new Date(now).toISOString();
+  const entriesProp = openbotEntries.length > 0 ? { openbotEntries } : {};
   if (source.kind !== "snapshot" || !source.aggregate) {
     const props: AgentActivityProps = {
       text: agentActivityText(0, resolve),
@@ -104,6 +110,7 @@ export function agentActivityWidgetTimeline(
       activeCount: 0,
       updatedAt,
       activities: [],
+      ...entriesProp,
     };
     return [{ date: new Date(now), props }];
   }
@@ -116,6 +123,7 @@ export function agentActivityWidgetTimeline(
     activeCount: aggregate.activeCount,
     updatedAt: aggregate.updatedAt,
     activities: aggregate.activities,
+    ...entriesProp,
   };
   const hasInFlightRows = props.activities.some(
     (row) => row.phase !== "completed" && row.phase !== "failed",

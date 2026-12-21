@@ -2,19 +2,27 @@ import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   OpenBotAskUiButton,
+  OpenBotAskUiField,
   OpenBotAskUiRequest,
   ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import * as Haptics from "expo-haptics";
 import { msg, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
-import { TextInput, View } from "react-native";
+import { AccessibilityInfo, Pressable, TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { reportOpenBotFailure } from "./openbotHelpers";
+
+const HOLD_CONFIRM_MS = 800;
+const REQUEST_ALLOWANCE_TTL_MS = 5 * 60_000;
+const SECRET_MASK = "••••••••";
+const autoApprovedAskUiIds = new Set<string>();
 
 interface AskUiDraft {
   readonly values: Readonly<Record<string, string>>;
@@ -26,21 +34,80 @@ const EMPTY_DRAFT: AskUiDraft = {
   text: "",
 };
 
-function filterRequests(
-  requests: ReadonlyArray<OpenBotAskUiRequest>,
+type ExtendedAskUiField = OpenBotAskUiField & {
+  readonly kind: string;
+  readonly secret?: boolean;
+  readonly isSecret?: boolean;
+  readonly multiline?: boolean;
+  readonly multiple?: boolean;
+  readonly placeholder?: string;
+};
+
+type ExtendedAskUiStatus = OpenBotAskUiRequest["status"] | "closed";
+
+interface SettledRecord {
+  readonly request: OpenBotAskUiRequest;
+  readonly status: ExtendedAskUiStatus;
+  readonly actionLabel: string | null;
+  readonly values: Readonly<Record<string, string>>;
+  readonly note: string;
+}
+
+interface RequestAllowance {
+  readonly actionId: string;
+  readonly expiresAt: number;
+}
+
+function resolveFieldKind(field: OpenBotAskUiField): string {
+  const ext = field as ExtendedAskUiField;
+  const raw = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "text";
+  if (ext.secret === true || ext.isSecret === true) return "password";
+  if (raw === "secret" || raw === "password") return "password";
+  if (raw === "textarea" || raw === "multiline" || ext.multiline === true) return "textarea";
+  if (raw === "date") return "date";
+  if (raw === "segmented") return "segmented";
+  if (raw === "quick_replies" || raw === "quick-replies") return "quick_replies";
+  if (raw === "choice" || raw === "multiselect") return "choice";
+  return raw;
+}
+
+function isSecretField(field: OpenBotAskUiField): boolean {
+  return resolveFieldKind(field) === "password";
+}
+
+function isMultiChoiceField(field: OpenBotAskUiField): boolean {
+  const ext = field as ExtendedAskUiField;
+  const raw = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "";
+  return ext.multiple === true || raw === "multiselect";
+}
+
+function parseMultiValue(raw: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function formatIsoDate(offsetDays: number): string {
+  const date = new Date(Date.now() + offsetDays * 86_400_000);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function matchesScope(
+  request: OpenBotAskUiRequest,
   scope: {
     readonly threadId?: ThreadId | string | null;
     readonly channelId?: string | null;
     readonly threadIds?: ReadonlyArray<string>;
     readonly agentIds?: ReadonlyArray<string>;
   },
-): ReadonlyArray<OpenBotAskUiRequest> {
-  const pending = requests.filter((request) => request.status === "pending");
-  if (pending.length === 0) return pending;
+): boolean {
   if (scope.threadId) {
-    return pending.filter(
-      (request) => request.threadId == null || request.threadId === scope.threadId,
-    );
+    return request.threadId == null || request.threadId === scope.threadId;
   }
   if (
     scope.channelId ||
@@ -50,12 +117,10 @@ function filterRequests(
     const threadIdSet = new Set(scope.threadIds ?? []);
     if (scope.channelId) threadIdSet.add(scope.channelId);
     const agentIdSet = new Set(scope.agentIds ?? []);
-    return pending.filter((request) => {
-      if (request.threadId != null) return threadIdSet.has(request.threadId);
-      return agentIdSet.size === 0 || agentIdSet.has(request.agentId);
-    });
+    if (request.threadId != null) return threadIdSet.has(request.threadId);
+    return agentIdSet.size === 0 || agentIdSet.has(request.agentId);
   }
-  return pending;
+  return true;
 }
 
 function keyedSteps(
@@ -75,13 +140,6 @@ function keyedSteps(
 function isCancelAction(action: OpenBotAskUiButton): boolean {
   const normalized = action.id.trim().toLowerCase();
   return normalized === "cancel" || normalized === "decline" || normalized === "dismiss";
-}
-
-const REQUEST_ALLOWANCE_TTL_MS = 5 * 60_000;
-
-interface RequestAllowance {
-  readonly actionId: string;
-  readonly expiresAt: number;
 }
 
 function askUiAllowanceKey(environmentId: EnvironmentId, req: OpenBotAskUiRequest): string | null {
@@ -106,6 +164,133 @@ function toneFor(action: OpenBotAskUiButton, index: number): "primary" | "second
   return index === 0 ? "primary" : "secondary";
 }
 
+function requiresHoldConfirm(req: OpenBotAskUiRequest, action: OpenBotAskUiButton, index: number) {
+  if (isCancelAction(action)) return false;
+  if (action.style === "danger") return true;
+  if (req.danger && (action.style === "primary" || index === 0)) return true;
+  return false;
+}
+
+function HoldConfirmButton({
+  label,
+  tone,
+  disabled,
+  screenReader,
+  onConfirm,
+  onFallbackPrompt,
+}: {
+  readonly label: string;
+  readonly tone: "primary" | "secondary" | "danger";
+  readonly disabled: boolean;
+  readonly screenReader: boolean;
+  readonly onConfirm: () => void;
+  readonly onFallbackPrompt: () => void;
+}) {
+  const m = useMessages();
+  const [holding, setHolding] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const completedRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startedAtRef = useRef(0);
+
+  const stopTimer = () => {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up hold timer if unmounted mid-press
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  if (screenReader) {
+    return (
+      <Button
+        size="compact"
+        tone={tone}
+        disabled={disabled}
+        label={label}
+        onPress={onFallbackPrompt}
+      />
+    );
+  }
+
+  const handlePressIn = () => {
+    if (disabled) return;
+    completedRef.current = false;
+    startedAtRef.current = Date.now();
+    setHolding(true);
+    setProgress(0.08);
+    void Haptics.selectionAsync().catch(() => undefined);
+    stopTimer();
+    timerRef.current = setInterval(() => {
+      const elapsed = Date.now() - startedAtRef.current;
+      const ratio = Math.min(1, elapsed / HOLD_CONFIRM_MS);
+      setProgress(ratio);
+      if (ratio >= 1) {
+        stopTimer();
+        completedRef.current = true;
+        setHolding(false);
+        setProgress(0);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+          () => undefined,
+        );
+        onConfirm();
+      }
+    }, 40);
+  };
+
+  const handlePressOut = () => {
+    stopTimer();
+    if (!completedRef.current && holding) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(
+        () => undefined,
+      );
+    }
+    setHolding(false);
+    setProgress(0);
+  };
+
+  const containerClass =
+    tone === "danger"
+      ? "overflow-hidden rounded-full border border-danger bg-danger/15"
+      : "overflow-hidden rounded-full border border-accent bg-accent/15";
+  const fillClass = tone === "danger" ? "bg-danger/40" : "bg-accent/35";
+  const textClass =
+    tone === "danger"
+      ? "font-t3-semibold text-xs text-danger-foreground"
+      : "font-t3-semibold text-xs text-foreground";
+
+  return (
+    <Pressable
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint={m(msg("Press and hold to confirm"))}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      className={`min-h-8 justify-center px-3 py-1.5 ${containerClass} ${disabled ? "opacity-50" : ""}`}
+    >
+      {holding ? (
+        <View
+          pointerEvents="none"
+          className={`absolute inset-y-0 left-0 ${fillClass}`}
+          style={{ width: `${Math.round(progress * 100)}%` }}
+        />
+      ) : null}
+      <Text className={textClass}>{holding ? m(msg("Hold…")) : label}</Text>
+    </Pressable>
+  );
+}
+
 export function BotAskUiCard({
   environmentId,
   threadId,
@@ -128,36 +313,93 @@ export function BotAskUiCard({
     label: "interactive confirmation request",
     reportFailure: false,
   });
+
   const [drafts, setDrafts] = useState<Readonly<Record<string, AskUiDraft>>>({});
+  const [revealedSecrets, setRevealedSecrets] = useState<Readonly<Record<string, boolean>>>({});
   const [validationErrors, setValidationErrors] = useState<Readonly<Record<string, string>>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [confirmingAction, setConfirmingAction] = useState<{
+    readonly requestId: string;
+    readonly action: OpenBotAskUiButton;
+  } | null>(null);
+  const [settledRecords, setSettledRecords] = useState<ReadonlyArray<SettledRecord>>([]);
+  const [dismissedSettledIds, setDismissedSettledIds] = useState<ReadonlyArray<string>>([]);
+  const [screenReader, setScreenReader] = useState(false);
   const [requestAllowances, setRequestAllowances] = useState<
     Readonly<Record<string, RequestAllowance>>
   >({});
-  const autoApprovedIds = useRef(new Set<string>());
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const pending = AsyncResult.isSuccess(snapshotResult)
-    ? filterRequests(snapshotResult.value.pendingRequests, {
-        ...(threadId !== undefined ? { threadId } : {}),
-        ...(channelId !== undefined ? { channelId } : {}),
-        ...(threadIds !== undefined ? { threadIds } : {}),
-        ...(agentIds !== undefined ? { agentIds } : {}),
-      })
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes clock periodically to detect expired pending requests
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to OS screen-reader state so destructive holds offer a 2-step tap fallback
+  useEffect(() => {
+    let active = true;
+    void AccessibilityInfo.isScreenReaderEnabled().then((enabled) => {
+      if (active) setScreenReader(enabled);
+    });
+    const sub = AccessibilityInfo.addEventListener("screenReaderChanged", setScreenReader);
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, []);
+
+  const scope = {
+    ...(threadId !== undefined ? { threadId } : {}),
+    ...(channelId !== undefined ? { channelId } : {}),
+    ...(threadIds !== undefined ? { threadIds } : {}),
+    ...(agentIds !== undefined ? { agentIds } : {}),
+  };
+
+  const allScoped = AsyncResult.isSuccess(snapshotResult)
+    ? snapshotResult.value.pendingRequests.filter((request) => matchesScope(request, scope))
     : [];
+
+  const pending = allScoped.filter((request) => {
+    if (request.status !== "pending") return false;
+    const expiresMs = Date.parse(request.expiresAt);
+    return Number.isNaN(expiresMs) || expiresMs > nowMs;
+  });
+
+  const serverSettled: SettledRecord[] = allScoped
+    .filter((request) => {
+      if (dismissedSettledIds.includes(request.requestId)) return false;
+      if (settledRecords.some((item) => item.request.requestId === request.requestId)) return false;
+      if (request.status !== "pending") return true;
+      const expiresMs = Date.parse(request.expiresAt);
+      return !Number.isNaN(expiresMs) && expiresMs <= nowMs;
+    })
+    .map((request) => ({
+      request,
+      status: request.status === "pending" ? "expired" : request.status,
+      actionLabel: null,
+      values: {},
+      note: "",
+    }));
+
+  const visibleSettled = [
+    ...settledRecords.filter((item) => !dismissedSettledIds.includes(item.request.requestId)),
+    ...serverSettled,
+  ];
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-approves matching subsequent requests while a user's "Allow for this request" allowance is active
   useEffect(() => {
     if (!canRespond || pending.length === 0) return;
-    const now = Date.now();
     for (const req of pending) {
-      if (autoApprovedIds.current.has(req.requestId)) continue;
+      const dedupeKey = `${environmentId}:${req.requestId}`;
+      if (autoApprovedAskUiIds.has(dedupeKey)) continue;
       const key = askUiAllowanceKey(environmentId, req);
       if (!key) continue;
       const allowance = requestAllowances[key];
-      if (!allowance || allowance.expiresAt <= now) continue;
+      if (!allowance || allowance.expiresAt <= nowMs) continue;
       const matched = req.actions.find((action) => action.id === allowance.actionId);
       if (!matched || isCancelAction(matched)) continue;
-      autoApprovedIds.current.add(req.requestId);
+      autoApprovedAskUiIds.add(dedupeKey);
       void runAction({
         environmentId,
         input: {
@@ -167,12 +409,12 @@ export function BotAskUiCard({
         },
       });
     }
-  }, [canRespond, environmentId, pending, requestAllowances, runAction]);
+  }, [canRespond, environmentId, nowMs, pending, requestAllowances, runAction]);
 
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
-  if (pending.length === 0) return null;
+  if (pending.length === 0 && visibleSettled.length === 0) return null;
 
-  const allPlans = pending.every((request) => request.kind === "acknowledge_request");
+  const allPlans = pending.length > 0 && pending.every((req) => req.kind === "acknowledge_request");
   const draftFor = (requestId: string): AskUiDraft => drafts[requestId] ?? EMPTY_DRAFT;
 
   const updateFieldValue = (requestId: string, fieldId: string, value: string) => {
@@ -186,6 +428,14 @@ export function BotAskUiCard({
       delete next[requestId];
       return next;
     });
+  };
+
+  const toggleMultiChoiceOption = (requestId: string, fieldId: string, option: string) => {
+    const current = parseMultiValue(draftFor(requestId).values[fieldId] ?? "");
+    const next = current.includes(option)
+      ? current.filter((item) => item !== option)
+      : [...current, option];
+    updateFieldValue(requestId, fieldId, next.join("\n"));
   };
 
   const updateNoteText = (requestId: string, text: string) => {
@@ -208,17 +458,25 @@ export function BotAskUiCard({
       delete next[requestId];
       return next;
     });
+    setConfirmingAction((current) => (current?.requestId === requestId ? null : current));
   };
 
   const respond = async (
     req: OpenBotAskUiRequest,
     action: OpenBotAskUiButton,
-    options?: { readonly allowForRequest?: boolean },
+    options?: {
+      readonly allowForRequest?: boolean;
+      readonly valueOverrides?: Readonly<Record<string, string>>;
+    },
   ) => {
     const draft = draftFor(req.requestId);
+    const mergedValues: Record<string, string> = {
+      ...draft.values,
+      ...options?.valueOverrides,
+    };
     if (!isCancelAction(action)) {
       const missing = req.fields.find(
-        (field) => field.required && (draft.values[field.id] ?? "").trim().length === 0,
+        (field) => field.required && (mergedValues[field.id] ?? "").trim().length === 0,
       );
       if (missing) {
         setValidationErrors((current) => ({
@@ -227,10 +485,22 @@ export function BotAskUiCard({
         }));
         return;
       }
+      const badDate = req.fields.find((field) => {
+        if (resolveFieldKind(field) !== "date") return false;
+        const val = (mergedValues[field.id] ?? "").trim();
+        return val.length > 0 && !/^\d{4}-\d{2}-\d{2}$/u.test(val);
+      });
+      if (badDate) {
+        setValidationErrors((current) => ({
+          ...current,
+          [req.requestId]: m(msg`Use YYYY-MM-DD format for ${{ field: badDate.label }}`),
+        }));
+        return;
+      }
     }
     const values: Record<string, string> = {};
     for (const field of req.fields) {
-      const value = draft.values[field.id];
+      const value = mergedValues[field.id];
       if (value !== undefined && value.length > 0) values[field.id] = value;
     }
     const trimmedText = draft.text.trim();
@@ -250,6 +520,16 @@ export function BotAskUiCard({
       reportOpenBotFailure(m(msg("Action confirmation requested")), result);
       return;
     }
+    setSettledRecords((prev) => [
+      {
+        request: req,
+        status: isCancelAction(action) ? "closed" : "answered",
+        actionLabel: action.label,
+        values,
+        note: trimmedText,
+      },
+      ...prev.filter((item) => item.request.requestId !== req.requestId).slice(0, 4),
+    ]);
     if (options?.allowForRequest) {
       const key = askUiAllowanceKey(environmentId, req);
       if (key) {
@@ -273,16 +553,44 @@ export function BotAskUiCard({
       reportOpenBotFailure(m(msg("Action confirmation requested")), result);
       return;
     }
+    setSettledRecords((prev) => [
+      {
+        request: req,
+        status: "skipped",
+        actionLabel: null,
+        values: {},
+        note: "",
+      },
+      ...prev.filter((item) => item.request.requestId !== req.requestId).slice(0, 4),
+    ]);
     clearRequest(req.requestId);
   };
 
-  const headerTitle = allPlans
-    ? m(msg("Plan confirmation requested"))
-    : m(msg("Action confirmation requested"));
+  const settledStatusLabel = (status: ExtendedAskUiStatus): string => {
+    switch (status) {
+      case "answered":
+        return m(msg("Answered"));
+      case "expired":
+        return m(msg("Expired"));
+      case "skipped":
+        return m(msg("Skipped"));
+      case "closed":
+        return m(msg("Closed"));
+      default:
+        return String(status);
+    }
+  };
+
+  const headerTitle =
+    pending.length === 0
+      ? m(msg("Recent confirmations"))
+      : allPlans
+        ? m(msg("Plan confirmation requested"))
+        : m(msg("Action confirmation requested"));
 
   return (
     <View className="mx-4 my-2 gap-2.5 rounded-xl border border-border bg-card p-3">
-      <Text className="text-sm font-semibold text-foreground">
+      <Text className="text-sm font-t3-semibold text-foreground">
         {pending.length > 1 ? `${headerTitle} (${pending.length})` : headerTitle}
       </Text>
 
@@ -290,11 +598,16 @@ export function BotAskUiCard({
         const draft = draftFor(req.requestId);
         const busy = submittingId !== null;
         const validationError = validationErrors[req.requestId] ?? null;
+        const hasHeldAction = req.actions.some((action, index) =>
+          requiresHoldConfirm(req, action, index),
+        );
+        const activeConfirm =
+          confirmingAction?.requestId === req.requestId ? confirmingAction.action : null;
 
         return (
           <View key={req.requestId} className="gap-2 border-t border-border pt-2">
             <View className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground">
+              <Text className="text-sm font-t3-medium text-foreground">
                 {req.title ? `${req.title} · ${req.agentName}` : req.agentName}
                 {req.danger ? ` · ${m(msg("High risk"))}` : ""}
                 {req.estimatedMinutes != null && req.estimatedMinutes > 0
@@ -318,31 +631,177 @@ export function BotAskUiCard({
 
             {req.fields.map((field) => {
               const value = draft.values[field.id] ?? "";
+              const kind = resolveFieldKind(field);
+              const options = field.options ?? [];
+              const secretKey = `${req.requestId}:${field.id}`;
+              const secretVisible = revealedSecrets[secretKey] === true;
+              const ext = field as ExtendedAskUiField;
+
               return (
                 <View key={field.id} className="gap-1">
-                  <Text className="text-xs font-medium text-foreground">
+                  <Text className="text-xs font-t3-medium text-foreground">
                     {field.required ? `${field.label} *` : field.label}
                   </Text>
-                  {field.kind === "select" ? (
+
+                  {kind === "segmented" && options.length > 0 ? (
+                    options.length <= 4 ? (
+                      <SegmentedControl
+                        selected={value || options[0]!}
+                        onSelect={(next) => updateFieldValue(req.requestId, field.id, next)}
+                        options={options.map((option) => ({ value: option, label: option }))}
+                      />
+                    ) : (
+                      <View className="flex-row flex-wrap gap-1.5">
+                        {options.map((option) => (
+                          <Button
+                            key={option}
+                            size="compact"
+                            tone={value === option ? "primary" : "secondary"}
+                            label={option}
+                            disabled={!canRespond || busy}
+                            onPress={() => updateFieldValue(req.requestId, field.id, option)}
+                          />
+                        ))}
+                      </View>
+                    )
+                  ) : kind === "quick_replies" && options.length > 0 ? (
                     <View className="flex-row flex-wrap gap-1.5">
-                      {(field.options ?? []).map((option) => (
+                      {options.map((option) => (
                         <Button
                           key={option}
                           size="compact"
                           tone={value === option ? "primary" : "secondary"}
                           label={option}
                           disabled={!canRespond || busy}
-                          onPress={() => updateFieldValue(req.requestId, field.id, option)}
+                          onPress={() => {
+                            void Haptics.selectionAsync().catch(() => undefined);
+                            updateFieldValue(req.requestId, field.id, option);
+                            const quickSubmit = primaryConfirmAction(req);
+                            const otherMissing = req.fields.some(
+                              (other) =>
+                                other.id !== field.id &&
+                                other.required &&
+                                (draft.values[other.id] ?? "").trim().length === 0,
+                            );
+                            if (quickSubmit && !req.danger && !otherMissing) {
+                              void respond(req, quickSubmit, {
+                                valueOverrides: { [field.id]: option },
+                              });
+                            }
+                          }}
                         />
                       ))}
+                    </View>
+                  ) : (kind === "choice" || kind === "select") && options.length > 0 ? (
+                    <View className="flex-row flex-wrap gap-1.5">
+                      {options.map((option) => {
+                        const multi = isMultiChoiceField(field);
+                        const selected = multi
+                          ? parseMultiValue(value).includes(option)
+                          : value === option;
+                        return (
+                          <Button
+                            key={option}
+                            size="compact"
+                            tone={selected ? "primary" : "secondary"}
+                            label={multi && selected ? `✓ ${option}` : option}
+                            disabled={!canRespond || busy}
+                            onPress={() => {
+                              void Haptics.selectionAsync().catch(() => undefined);
+                              if (multi) {
+                                toggleMultiChoiceOption(req.requestId, field.id, option);
+                              } else {
+                                updateFieldValue(req.requestId, field.id, option);
+                              }
+                            }}
+                          />
+                        );
+                      })}
+                    </View>
+                  ) : kind === "password" ? (
+                    <View className="flex-row items-center gap-1.5">
+                      <TextInput
+                        value={value}
+                        editable={canRespond && !busy}
+                        secureTextEntry={!secretVisible}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        placeholder={ext.placeholder ?? field.label}
+                        onChangeText={(next) => updateFieldValue(req.requestId, field.id, next)}
+                        className="min-w-0 flex-1 rounded-lg border border-border bg-screen px-2.5 py-2 text-xs text-foreground"
+                      />
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        label={secretVisible ? m(msg("Hide")) : m(msg("Show"))}
+                        onPress={() =>
+                          setRevealedSecrets((prev) => ({
+                            ...prev,
+                            [secretKey]: !prev[secretKey],
+                          }))
+                        }
+                      />
+                    </View>
+                  ) : kind === "textarea" ? (
+                    <TextInput
+                      value={value}
+                      editable={canRespond && !busy}
+                      multiline
+                      numberOfLines={4}
+                      textAlignVertical="top"
+                      placeholder={ext.placeholder ?? field.label}
+                      onChangeText={(next) => updateFieldValue(req.requestId, field.id, next)}
+                      className="min-h-24 rounded-lg border border-border bg-screen px-2.5 py-2 text-xs text-foreground"
+                    />
+                  ) : kind === "date" ? (
+                    <View className="gap-1.5">
+                      <TextInput
+                        value={value}
+                        editable={canRespond && !busy}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        keyboardType="numbers-and-punctuation"
+                        placeholder={ext.placeholder ?? m(msg("YYYY-MM-DD"))}
+                        onChangeText={(next) => updateFieldValue(req.requestId, field.id, next)}
+                        className="rounded-lg border border-border bg-screen px-2.5 py-2 text-xs text-foreground"
+                      />
+                      <View className="flex-row flex-wrap gap-1.5">
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={!canRespond || busy}
+                          label={m(msg("Today"))}
+                          onPress={() =>
+                            updateFieldValue(req.requestId, field.id, formatIsoDate(0))
+                          }
+                        />
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={!canRespond || busy}
+                          label={m(msg("Tomorrow"))}
+                          onPress={() =>
+                            updateFieldValue(req.requestId, field.id, formatIsoDate(1))
+                          }
+                        />
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={!canRespond || busy}
+                          label={m(msg("+7 days"))}
+                          onPress={() =>
+                            updateFieldValue(req.requestId, field.id, formatIsoDate(7))
+                          }
+                        />
+                      </View>
                     </View>
                   ) : (
                     <TextInput
                       value={value}
                       editable={canRespond && !busy}
-                      placeholder={field.label}
+                      placeholder={ext.placeholder ?? field.label}
                       onChangeText={(next) => updateFieldValue(req.requestId, field.id, next)}
-                      className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                      className="rounded-lg border border-border bg-screen px-2.5 py-2 text-xs text-foreground"
                     />
                   )}
                 </View>
@@ -355,47 +814,142 @@ export function BotAskUiCard({
                 editable={canRespond && !busy}
                 placeholder={m(msg("Optional note for the bot…"))}
                 onChangeText={(next) => updateNoteText(req.requestId, next)}
-                className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                className="rounded-lg border border-border bg-screen px-2.5 py-2 text-xs text-foreground"
               />
             ) : null}
 
             {validationError ? (
-              <Text className="text-xs text-danger">{validationError}</Text>
+              <Text className="text-xs text-danger-foreground">{validationError}</Text>
             ) : null}
 
-            <View className="flex-row flex-wrap justify-end gap-1.5">
+            {activeConfirm ? (
+              <View className="gap-2 rounded-lg border border-danger/40 bg-danger/10 p-2.5">
+                <Text className="font-t3-medium text-xs text-foreground">
+                  {m(msg`Confirm "${{ action: activeConfirm.label }}"?`)}
+                </Text>
+                <View className="flex-row justify-end gap-1.5">
+                  <Button
+                    size="compact"
+                    tone="text"
+                    label={m(msg("Cancel"))}
+                    onPress={() => setConfirmingAction(null)}
+                  />
+                  <Button
+                    size="compact"
+                    tone="danger"
+                    disabled={!canRespond || busy}
+                    label={m(msg("Confirm"))}
+                    onPress={() => void respond(req, activeConfirm)}
+                  />
+                </View>
+              </View>
+            ) : (
+              <>
+                <View className="flex-row flex-wrap justify-end gap-1.5">
+                  <Button
+                    size="compact"
+                    tone="text"
+                    label={m(msg("Skip"))}
+                    disabled={!canRespond || busy}
+                    onPress={() => void skip(req)}
+                  />
+                  {(() => {
+                    const confirmAction =
+                      askUiAllowanceKey(environmentId, req) !== null
+                        ? primaryConfirmAction(req)
+                        : null;
+                    if (!confirmAction) return null;
+                    return (
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        label={m(msg("Allow for this request"))}
+                        disabled={!canRespond || busy}
+                        onPress={() => void respond(req, confirmAction, { allowForRequest: true })}
+                      />
+                    );
+                  })()}
+                  {req.actions.map((action, index) =>
+                    requiresHoldConfirm(req, action, index) ? (
+                      <HoldConfirmButton
+                        key={action.id}
+                        label={action.label}
+                        tone={toneFor(action, index)}
+                        disabled={!canRespond || busy}
+                        screenReader={screenReader}
+                        onConfirm={() => void respond(req, action)}
+                        onFallbackPrompt={() =>
+                          setConfirmingAction({ requestId: req.requestId, action })
+                        }
+                      />
+                    ) : (
+                      <Button
+                        key={action.id}
+                        size="compact"
+                        tone={toneFor(action, index)}
+                        label={action.label}
+                        disabled={!canRespond || busy}
+                        onPress={() => void respond(req, action)}
+                      />
+                    ),
+                  )}
+                </View>
+                {hasHeldAction && !screenReader ? (
+                  <Text className="text-right text-xs text-foreground-muted">
+                    {m(msg("Press and hold to confirm destructive action."))}
+                  </Text>
+                ) : null}
+              </>
+            )}
+          </View>
+        );
+      })}
+
+      {visibleSettled.map((settled) => {
+        const { request, status, actionLabel, values, note } = settled;
+        return (
+          <View
+            key={`settled:${request.requestId}`}
+            className="gap-1.5 border-t border-border pt-2 opacity-80"
+          >
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+                <Text className="font-t3-medium text-xs text-foreground" numberOfLines={1}>
+                  {request.title || request.agentName}
+                </Text>
+                <Text className="text-xs text-foreground-muted">
+                  {`· ${settledStatusLabel(status)}${actionLabel ? ` (${actionLabel})` : ""}`}
+                </Text>
+              </View>
               <Button
                 size="compact"
                 tone="text"
-                label={m(msg("Skip"))}
-                disabled={!canRespond || busy}
-                onPress={() => void skip(req)}
+                label={m(msg("Dismiss"))}
+                onPress={() =>
+                  setDismissedSettledIds((prev) =>
+                    prev.includes(request.requestId) ? prev : [...prev, request.requestId],
+                  )
+                }
               />
-              {(() => {
-                const confirmAction =
-                  askUiAllowanceKey(environmentId, req) !== null ? primaryConfirmAction(req) : null;
-                if (!confirmAction) return null;
-                return (
-                  <Button
-                    size="compact"
-                    tone="secondary"
-                    label={m(msg("Allow for this request"))}
-                    disabled={!canRespond || busy}
-                    onPress={() => void respond(req, confirmAction, { allowForRequest: true })}
-                  />
-                );
-              })()}
-              {req.actions.map((action, index) => (
-                <Button
-                  key={action.id}
-                  size="compact"
-                  tone={toneFor(action, index)}
-                  label={action.label}
-                  disabled={!canRespond || busy}
-                  onPress={() => void respond(req, action)}
-                />
-              ))}
             </View>
+            {request.fields
+              .filter((field) => Boolean(values[field.id]))
+              .map((field) => {
+                const rawVal = values[field.id] ?? "";
+                const displayVal = isSecretField(field)
+                  ? SECRET_MASK
+                  : rawVal.split("\n").filter(Boolean).join(", ");
+                return (
+                  <Text key={field.id} className="text-xs text-foreground-muted" numberOfLines={2}>
+                    {`${field.label}: ${displayVal}`}
+                  </Text>
+                );
+              })}
+            {note ? (
+              <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                {note}
+              </Text>
+            ) : null}
           </View>
         );
       })}

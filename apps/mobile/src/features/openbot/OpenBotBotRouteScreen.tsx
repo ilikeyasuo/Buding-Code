@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { openBotDirectThreads } from "@t3tools/client-runtime/state/thread-status";
+import {
+  openBotDirectThreads,
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import {
   StackActions,
   useNavigation,
@@ -61,6 +64,7 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { syncOpenBotLiveActivity } from "../agent-awareness/openbotLiveActivity";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
@@ -71,6 +75,11 @@ import { MemberAvatar } from "./OpenBotAvatars";
 import { clearBotRuntimePicks, useBotRuntime } from "./OpenBotBotModelPicker";
 import { ChannelFoldersSection } from "./OpenBotChannelFolders";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines";
+import {
+  OpenBotContextUsageSheet,
+  OpenBotMemoryChangesSheet,
+  OpenBotThreadTurnThinkingSheet,
+} from "./OpenBotInspectionSheets";
 import { OpenBotMemoryText } from "./OpenBotMemoryText";
 import { BotPictureSection } from "./OpenBotPictureEditors";
 import { formatEssentialBudget, reportOpenBotFailure } from "./openbotHelpers";
@@ -426,6 +435,81 @@ function BotEditorForm({
     useAtomValue(environmentThreadShells.quietThreadShellsAtom),
   );
   const activeBotThread = bot ? (directThreads(environmentId, bot)[0] ?? null) : null;
+  const activeBotThreadStatus = activeBotThread ? resolveThreadListStatus(activeBotThread) : null;
+  const [thinkingSheetOpen, setThinkingSheetOpen] = useState(false);
+  const [memorySheetOpen, setMemorySheetOpen] = useState(false);
+  const [contextSheetOpen, setContextSheetOpen] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes Bot DM thread execution status to iOS Live Activities
+  useEffect(() => {
+    if (!bot || !activeBotThreadStatus) return;
+    if (activeBotThreadStatus === "approval") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: gt`Waiting for approval`,
+        phase: "waiting_for_approval",
+      });
+    } else if (
+      activeBotThreadStatus === "input" ||
+      activeBotThreadStatus === "action" ||
+      activeBotThreadStatus === "request"
+    ) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: gt`Waiting for input`,
+        phase: "waiting_for_input",
+      });
+    } else if (activeBotThreadStatus === "preparing") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: gt`Starting…`,
+        phase: "starting",
+      });
+    } else if (activeBotThreadStatus === "working" || activeBotThreadStatus === "waiting") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: gt`Working…`,
+        phase: "running",
+      });
+    } else if (activeBotThreadStatus === "failed" || activeBotThreadStatus === "limited") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: gt`Failed`,
+        phase: "failed",
+      });
+    } else if (activeBotThreadStatus === "ready") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: gt`Done`,
+        phase: "completed",
+      });
+    }
+  }, [bot, activeBotThreadStatus, environmentId, gt]);
+
   const showSkillsRow = Boolean(bot?.workspacePath && canReadFilesystem && canEditSkills);
   const showAutomationSection = Boolean(bot && (canManageRoutines || canManageRoutineFeed));
 
@@ -435,6 +519,29 @@ function BotEditorForm({
       // Native Back pops before removal guards; a bar action lets the guard return to overview first.
       guardBack={subPage !== null}
       actions={[
+        ...(bot && subPage === null
+          ? [
+              ...(activeBotThread
+                ? [
+                    {
+                      accessibilityLabel: gt`Turn thinking`,
+                      icon: "brain" as AppSymbolName,
+                      onPress: () => setThinkingSheetOpen(true),
+                    },
+                  ]
+                : []),
+              {
+                accessibilityLabel: gt`Memory changes`,
+                icon: "doc.text" as AppSymbolName,
+                onPress: () => setMemorySheetOpen(true),
+              },
+              {
+                accessibilityLabel: gt`Context usage`,
+                icon: "chart.bar.xaxis" as AppSymbolName,
+                onPress: () => setContextSheetOpen(true),
+              },
+            ]
+          : []),
         {
           accessibilityLabel: bot ? gt`Save bot` : gt`Create bot`,
           icon: "checkmark",
@@ -935,6 +1042,28 @@ function BotEditorForm({
           </>
         ) : null}
       </ScrollView>
+      {bot ? (
+        <>
+          <OpenBotThreadTurnThinkingSheet
+            visible={thinkingSheetOpen}
+            onClose={() => setThinkingSheetOpen(false)}
+            threadRef={activeBotThread ? { environmentId, threadId: activeBotThread.id } : null}
+            botName={bot.name}
+          />
+          <OpenBotMemoryChangesSheet
+            visible={memorySheetOpen}
+            onClose={() => setMemorySheetOpen(false)}
+            environmentId={environmentId}
+            target={{ kind: "bot", botId: bot.id, botName: bot.name }}
+          />
+          <OpenBotContextUsageSheet
+            visible={contextSheetOpen}
+            onClose={() => setContextSheetOpen(false)}
+            environmentId={environmentId}
+            agents={[{ id: bot.id, name: bot.name }]}
+          />
+        </>
+      ) : null}
     </SettingsScreen>
   );
 }

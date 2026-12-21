@@ -59,4 +59,47 @@ describe("agentActivityWidgetTimeline", () => {
       ["completed", "Done"],
     ]);
   });
+
+  it("publishes OpenBot custom widgets, channels, and bots in widget timeline entries", () => {
+    const openbotEntries = [
+      {
+        key: "env-1/openbot:w1",
+        kind: "custom" as const,
+        kindLabel: "Widget",
+        environmentLabel: "Home Mac",
+        title: "Daily Steps",
+        subtitle: "8,420 · goal 10k",
+        accent: "#4f46e5",
+        deepLink: "/settings/bots/bot/env-1/bot-1",
+        updatedAt: "2026-10-18T09:59:00.000Z",
+      },
+      {
+        key: "env-1/openbot-channel:c1",
+        kind: "channel" as const,
+        kindLabel: "Channel",
+        environmentLabel: "Home Mac",
+        title: "#ops",
+        subtitle: "All checks green",
+        deepLink: "/settings/bots/channel/env-1/c1",
+        updatedAt: "2026-10-18T09:58:00.000Z",
+      },
+    ];
+
+    const idleTimeline = agentActivityWidgetTimeline(
+      { kind: "snapshot", aggregate: null },
+      now,
+      undefined,
+      openbotEntries,
+    );
+    expect(idleTimeline[0]?.props.openbotEntries).toEqual(openbotEntries);
+
+    const activeTimeline = agentActivityWidgetTimeline(
+      { kind: "snapshot", aggregate: aggregate([row("running", "Working")]) },
+      now,
+      undefined,
+      openbotEntries,
+    );
+    expect(activeTimeline[0]?.props.openbotEntries).toEqual(openbotEntries);
+    expect(activeTimeline[1]?.props.openbotEntries).toEqual(openbotEntries);
+  });
 });
