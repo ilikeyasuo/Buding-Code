@@ -81,6 +81,7 @@ const listeners = new Set<() => void>();
 function applyTextStyleToDocument(style: TextStylePreference): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  if (!root) return;
   for (const setting of TEXT_STYLE_SETTINGS) {
     const value = style[setting];
     if (value === DEFAULT_TEXT_STYLE[setting]) {
