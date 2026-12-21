@@ -147,6 +147,15 @@ export const PORT_FORWARD_SHARES_LOOPBACK_CHANNEL = "desktop:port-forward-shares
 export const MAC_PERMISSION_HELPER_CHANNEL = "desktop:mac-permission-helper";
 
 export const CHECK_SYSTEM_PERMISSION_CHANNEL = "desktop:check-system-permission";
+export const REQUEST_MAC_AUTOMATION_CHANNEL = "desktop:request-mac-automation";
+export const REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL = "desktop:remote-desktop-list-displays";
+export const REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL =
+  "desktop:remote-desktop-get-display-status";
+export const REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL = "desktop:remote-desktop-get-stream-source";
+export const REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL = "desktop:remote-desktop-capture-frame";
+export const REMOTE_DESKTOP_DISPLAYS_CHANGED_CHANNEL = "desktop:remote-desktop-displays-changed";
+export const REMOTE_DESKTOP_SET_ACTIVE_SESSIONS_CHANNEL =
+  "desktop:remote-desktop-set-active-sessions";
 export const APPLE_SPEECH_AVAILABLE_CHANNEL = "desktop:apple-speech-available";
 export const APPLE_SPEECH_PREPARE_CHANNEL = "desktop:apple-speech-prepare";
 export const APPLE_SPEECH_TRANSCRIBE_CHANNEL = "desktop:apple-speech-transcribe";
@@ -177,6 +186,34 @@ export const OPENBOT_SCREEN_ASK_SET_SHORTCUT_CHANNEL = "desktop:openbot-screen-a
 export const OPENBOT_SCREEN_ASK_CAPTURE_REGION_CHANNEL =
   "desktop:openbot-screen-ask-capture-region";
 export const OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL = "desktop:openbot-screen-ask-trigger";
+export const OPENBOT_SCREEN_ASK_REMEMBER_DRAFT_CHANNEL =
+  "desktop:openbot-screen-ask-remember-draft";
+export const OPENBOT_SCREEN_ASK_GET_DRAFT_CHANNEL = "desktop:openbot-screen-ask-get-draft";
+export const OPENBOT_SCREEN_ASK_CLEAR_DRAFT_CHANNEL = "desktop:openbot-screen-ask-clear-draft";
+export const OPENBOT_SCREEN_ASK_SHOW_FLOATING_REPLY_CHANNEL =
+  "desktop:openbot-screen-ask-show-floating-reply";
+export const OPENBOT_SCREEN_ASK_PUBLISH_REPLIES_CHANNEL =
+  "desktop:openbot-screen-ask-publish-replies";
+export const OPENBOT_SCREEN_ASK_CLOSE_FLOATING_REPLY_CHANNEL =
+  "desktop:openbot-screen-ask-close-floating-reply";
+export const OPENBOT_LOGIN_ITEM_GET_CHANNEL = "desktop:openbot-login-item-get";
+export const OPENBOT_LOGIN_ITEM_SET_CHANNEL = "desktop:openbot-login-item-set";
+export const OPENBOT_KEEP_AWAKE_GET_CHANNEL = "desktop:openbot-keep-awake-get";
+export const OPENBOT_KEEP_AWAKE_SET_CHANNEL = "desktop:openbot-keep-awake-set";
+export const OPENBOT_EXTERNAL_LINK_GET_CHANNEL = "desktop:openbot-external-link-get";
+export const OPENBOT_EXTERNAL_LINK_SET_CHANNEL = "desktop:openbot-external-link-set";
+export const OPENBOT_EXTERNAL_LINK_LIST_BROWSERS_CHANNEL =
+  "desktop:openbot-external-link-list-browsers";
+export const OPENBOT_EXTERNAL_LINK_OPEN_CHANNEL = "desktop:openbot-external-link-open";
+export const OPENBOT_WINDOW_APPEARANCE_GET_CHANNEL = "desktop:openbot-window-appearance-get";
+export const OPENBOT_WINDOW_APPEARANCE_SET_CHANNEL = "desktop:openbot-window-appearance-set";
+export const OPENBOT_NOTIFICATION_SEND_CHANNEL = "desktop:openbot-notification-send";
+export const OPENBOT_NOTIFICATION_TEST_CHANNEL = "desktop:openbot-notification-test";
+export const OPENBOT_NOTIFICATION_CLEAR_HISTORY_CHANNEL =
+  "desktop:openbot-notification-clear-history";
+export const OPENBOT_NOTIFICATION_OPEN_SETTINGS_CHANNEL =
+  "desktop:openbot-notification-open-settings";
+export const OPENBOT_NOTIFICATION_CLICKED_CHANNEL = "desktop:openbot-notification-clicked";
 export const OPENBOT_BACKGROUND_TRAY_GET_CHANNEL = "desktop:openbot-background-tray-get";
 export const OPENBOT_BACKGROUND_TRAY_SET_CHANNEL = "desktop:openbot-background-tray-set";
 export const OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL = "desktop:openbot-background-tray-changed";

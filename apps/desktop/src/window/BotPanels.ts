@@ -8,6 +8,7 @@ import {
   isOpenBotBrowserWindow,
 } from "../openbot/browserWindowController.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
+import { applyMacPanelBehaviors, setX11InputShape } from "./BotPanelLevel.ts";
 import { installComputerUseOverlay } from "./ComputerUseOverlay.ts";
 
 type Prepare = Extract<DesktopBotPanelCommand, { type: "prepare" }>;
@@ -78,20 +79,41 @@ export function botPanelBounds(
   };
 }
 
+const HAPTIC_THROTTLE_MS = 300;
 const ALIGNMENT = `
 ObjC.import("AppKit");
 ObjC.import("Foundation");
+
 const input = $.NSFileHandle.fileHandleWithStandardInput;
 const performer = $.NSHapticFeedbackManager.defaultPerformer;
-function tick() {
-  performer.performFeedbackPatternPerformanceTime($.NSHapticFeedbackPatternAlignment, $.NSHapticFeedbackPerformanceTimeNow);
-}
-while (Number(input.availableData.length) > 0) {
-  tick();
-  $.NSThread.sleepForTimeInterval(0.04);
-  tick();
+let pending = "";
+
+while (true) {
+  const data = input.availableData;
+  if (Number(data.length) === 0) break;
+  pending += ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
+  const commands = pending.split(String.fromCharCode(10));
+  pending = commands.pop();
+  for (const command of commands) {
+    if (command !== "alignment") continue;
+    performer.performFeedbackPatternPerformanceTime(
+      $.NSHapticFeedbackPatternAlignment,
+      $.NSHapticFeedbackPerformanceTimeNow,
+    );
+    $.NSThread.sleepForTimeInterval(0.04);
+    performer.performFeedbackPatternPerformanceTime(
+      $.NSHapticFeedbackPatternAlignment,
+      $.NSHapticFeedbackPerformanceTimeNow,
+    );
+  }
 }
 `;
+
+export const TOGGLEABLE_BOT_PANEL_SURFACES: readonly Prepare["surface"][] = [
+  "island",
+  "dock",
+  "browserDock",
+];
 
 export function installBotPanels(
   main: Electron.BrowserWindow,
@@ -107,11 +129,27 @@ export function installBotPanels(
   let followed: number | undefined;
   let lastHaptic = -Infinity;
   let feedback: NodeChildProcess.ChildProcess | undefined;
-  main.once("closed", () => computerUseOverlay.destroy());
+  function stopHapticProcess() {
+    const child = feedback;
+    feedback = undefined;
+    if (!child) return;
+    try {
+      child.stdin?.end();
+    } catch {}
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    }
+  }
+
+  main.once("closed", () => {
+    stopHapticProcess();
+    computerUseOverlay.destroy();
+  });
 
   function haptic() {
-    if (!mac || performance.now() - lastHaptic < 300) return;
-    lastHaptic = performance.now();
+    if (!mac || performance.now() - lastHaptic < HAPTIC_THROTTLE_MS) return;
     if (!feedback) {
       const child = NodeChildProcess.spawn(
         "/usr/bin/osascript",
@@ -121,14 +159,22 @@ export function installBotPanels(
         },
       );
       feedback = child;
-      const clear = () => {
-        if (feedback == child) feedback = undefined;
+      const clearChild = () => {
+        if (feedback === child) feedback = undefined;
       };
-      child.once("error", clear);
-      child.once("exit", clear);
-      child.stdin.once("error", clear);
+      child.once("error", clearChild);
+      child.once("exit", clearChild);
+      child.stdin?.once("error", clearChild);
     }
-    if (feedback.stdin?.writable) feedback.stdin.write("\n");
+    if (feedback.stdin?.writable && !feedback.stdin.destroyed) {
+      try {
+        if (feedback.stdin.write("alignment\n")) {
+          lastHaptic = performance.now();
+        }
+      } catch {
+        stopHapticProcess();
+      }
+    }
   }
 
   function position(panel: Panel, layout: Layout) {
@@ -147,8 +193,12 @@ export function installBotPanels(
       window.setBounds(bounds, false);
     }
     if (!window.isVisible()) window.showInactive();
-    if (platform == "linux" && (request.surface == "dock" || request.surface == "browserDock"))
-      window.setShape([...layout.regions]);
+    if (platform === "linux" && (request.surface === "dock" || request.surface === "browserDock")) {
+      const shapedByX11 = setX11InputShape(window, layout.regions, display.scaleFactor);
+      if (!shapedByX11) {
+        window.setShape([...layout.regions]);
+      }
+    }
     if (layout.keyboard != panel.layout?.keyboard) {
       if (layout.keyboard) panel.returnFocus = Electron.BrowserWindow.getFocusedWindow();
       const restore = panel.returnFocus;
@@ -312,14 +362,20 @@ export function installBotPanels(
         visibleOnFullScreen: true,
         skipTransformProcessType: true,
       });
+      applyMacPanelBehaviors(window, {
+        preventActivation: true,
+        hideFromSwitchers: true,
+        keepThroughAppHide: true,
+        stationary: true,
+        withoutAnimation: true,
+      });
     } else if (platform == "linux") {
       window.setVisibleOnAllWorkspaces(true);
     }
     window.once("closed", () => {
       live.delete(name);
-      if (![...live.values()].some(({ request }) => request.surface == "island")) {
-        feedback?.stdin?.end();
-        feedback = undefined;
+      if (![...live.values()].some(({ request }) => request.surface === "island")) {
+        stopHapticProcess();
       }
       if (!live.size && !main.isDestroyed())
         holdBackgroundThrottlingOff(main.webContents, "bot-panels", false);
@@ -327,7 +383,17 @@ export function installBotPanels(
     return true;
   }
 
+  function hasLivePanels(
+    surfaces: readonly Prepare["surface"][] = TOGGLEABLE_BOT_PANEL_SURFACES,
+  ): boolean {
+    const allowed = new Set(surfaces);
+    return [...live.values()].some(
+      ({ request, window }) => allowed.has(request.surface) && !window.isDestroyed(),
+    );
+  }
+
   function clear() {
+    stopHapticProcess();
     computerUseOverlay.destroy();
     disposeOpenBotBrowserWindows();
     prepared.clear();
@@ -348,7 +414,7 @@ export function installBotPanels(
     }
   }
 
-  const controller = { displays, command, consume, attach, clear };
+  const controller = { displays, command, consume, attach, clear, hasLivePanels };
   owners.set(main, controller);
   return controller;
 }

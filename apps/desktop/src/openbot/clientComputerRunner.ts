@@ -13,6 +13,13 @@ import type {
   OpenBotClientComputerPlatform,
 } from "@t3tools/contracts";
 
+import {
+  caffeinateDisplayHold,
+  ComputerUseDisplayAwake,
+  powerSaveBlockerDisplayHold,
+  type ReleaseDisplayHold,
+} from "../window/ComputerUseOverlay.ts";
+
 const TEXT_LIMIT_BYTES = 150_000;
 const OUTPUT_HEAD_BYTES = 70_000;
 const OUTPUT_TAIL_BYTES = 70_000;
@@ -71,44 +78,55 @@ export interface ClientComputerRunnerDeps {
   readonly readImageFile?: (filePath: string) => Promise<ClientComputerCapturedImage | null>;
   readonly runAppleScript?: (script: string) => Promise<string>;
   readonly runJxaScript?: (script: string, args?: readonly string[]) => Promise<string>;
+  readonly runPowerShell?: (script: string, args?: readonly string[]) => Promise<string>;
+  readonly runLinuxTool?: (command: string, args: readonly string[]) => Promise<string>;
   readonly getSystemIdleTime?: () => number;
   readonly acquireDisplayAwake?: () => () => void;
 }
 
-const COMPUTER_USE_AWAKE_IDLE_MS = 45_000;
-let activeAwakeBlockerId: number | null = null;
-let awakeReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+let activeTurnCount = 0;
+let displayAwakeController: ComputerUseDisplayAwake | null = null;
 
-async function holdComputerUseDisplayAwake(): Promise<void> {
-  if (awakeReleaseTimer !== null) {
-    clearTimeout(awakeReleaseTimer);
-    awakeReleaseTimer = null;
+function ensureDisplayAwakeController(platform: NodeJS.Platform): ComputerUseDisplayAwake {
+  if (!displayAwakeController) {
+    const hold =
+      platform === "darwin"
+        ? (ended: () => void): ReleaseDisplayHold => {
+            let fallbackRelease: ReleaseDisplayHold | null = null;
+            const releaseCaffeinate = caffeinateDisplayHold(() => {
+              fallbackRelease = powerSaveBlockerDisplayHold()(ended);
+            })(ended);
+            return () => {
+              releaseCaffeinate();
+              fallbackRelease?.();
+            };
+          }
+        : powerSaveBlockerDisplayHold();
+    displayAwakeController = new ComputerUseDisplayAwake({
+      turnRunning: () => activeTurnCount > 0,
+      hold,
+    });
   }
-  const electron = await loadElectronModule();
-  if (!electron?.powerSaveBlocker) return;
-  if (activeAwakeBlockerId === null || !electron.powerSaveBlocker.isStarted(activeAwakeBlockerId)) {
-    activeAwakeBlockerId = electron.powerSaveBlocker.start("prevent-display-sleep");
-  }
-  // oxlint-disable-next-line effecttsgo/global-timers -- Auto-release display sleep blocker after computer-use inactivity.
-  awakeReleaseTimer = setTimeout(() => {
-    awakeReleaseTimer = null;
-    void disposeClientComputerRunner();
-  }, COMPUTER_USE_AWAKE_IDLE_MS);
-  awakeReleaseTimer.unref?.();
+  return displayAwakeController;
+}
+
+function beginComputerUseDisplayAwake(platform: NodeJS.Platform): () => void {
+  activeTurnCount += 1;
+  const controller = ensureDisplayAwakeController(platform);
+  controller.noteToolCall();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeTurnCount = Math.max(0, activeTurnCount - 1);
+    controller.turnEnded();
+  };
 }
 
 export async function disposeClientComputerRunner(): Promise<void> {
-  if (awakeReleaseTimer !== null) {
-    clearTimeout(awakeReleaseTimer);
-    awakeReleaseTimer = null;
-  }
-  if (activeAwakeBlockerId === null) return;
-  const blockerId = activeAwakeBlockerId;
-  activeAwakeBlockerId = null;
-  const electron = await loadElectronModule();
-  if (electron?.powerSaveBlocker?.isStarted(blockerId)) {
-    electron.powerSaveBlocker.stop(blockerId);
-  }
+  activeTurnCount = 0;
+  displayAwakeController?.release();
+  displayAwakeController = null;
 }
 
 const COMPUTER_TOOL_CATALOG = [
@@ -134,17 +152,17 @@ const COMPUTER_TOOL_CATALOG = [
   },
   {
     name: "activate_app",
-    description: "Bring an application to the foreground on macOS.",
+    description: "Bring an application to the foreground.",
     parameters: '{"app": "string"}',
   },
   {
     name: "key_press",
-    description: "Send a keystroke or shortcut via System Events on macOS.",
+    description: "Send a keystroke or shortcut.",
     parameters: '{"key": "string", "modifiers"?: ["command"|"shift"|"option"|"control"]}',
   },
   {
     name: "type_text",
-    description: "Type arbitrary text into the active input on macOS.",
+    description: "Type arbitrary text into the active input.",
     parameters: '{"text": "string"}',
   },
   {
@@ -571,6 +589,363 @@ function runJxaScript(script: string, args: readonly string[] = []): Promise<str
   });
 }
 
+function runPowerShellScript(
+  script: string,
+  args: readonly string[] = [],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<string> {
+  const root = env.SystemRoot?.trim() || env.windir?.trim() || "C:\\Windows";
+  const file = NodePath.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const argEnv: Record<string, string | undefined> = { ...env };
+  args.forEach((value, index) => {
+    argEnv[`OPENBOT_ARG_${index}`] = value;
+  });
+  return new Promise<string>((resolve, reject) => {
+    NodeChildProcess.execFile(
+      file,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      { timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: argEnv },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(stderr.trim() || error.message));
+          return;
+        }
+        resolve(stdout.trim());
+      },
+    );
+  });
+}
+
+function runLinuxCommand(command: string, args: readonly string[]): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    NodeChildProcess.execFile(
+      command,
+      [...args],
+      { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(stderr.trim() || error.message));
+          return;
+        }
+        resolve(stdout.trim());
+      },
+    );
+  });
+}
+
+async function runLinuxWithFallback(
+  runner: (command: string, args: readonly string[]) => Promise<string>,
+  attempts: readonly (readonly [string, readonly string[]])[],
+): Promise<string> {
+  let lastError: unknown = null;
+  for (const [command, args] of attempts) {
+    try {
+      return await runner(command, args);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+function toWindowsSendKeys(key: string, modifiers: readonly string[]): string {
+  const prefix = modifiers
+    .map((mod) => {
+      const lower = mod.toLowerCase();
+      if (lower === "control" || lower === "ctrl" || lower === "command" || lower === "cmd") {
+        return "^";
+      }
+      if (lower === "shift") return "+";
+      if (lower === "alt" || lower === "option") return "%";
+      return "";
+    })
+    .join("");
+  const specialKeys: Record<string, string> = {
+    enter: "{ENTER}",
+    return: "{ENTER}",
+    tab: "{TAB}",
+    escape: "{ESC}",
+    esc: "{ESC}",
+    backspace: "{BACKSPACE}",
+    delete: "{DELETE}",
+    up: "{UP}",
+    down: "{DOWN}",
+    left: "{LEFT}",
+    right: "{RIGHT}",
+    home: "{HOME}",
+    end: "{END}",
+    pageup: "{PGUP}",
+    pagedown: "{PGDN}",
+    space: " ",
+  };
+  const mapped = specialKeys[key.toLowerCase()] ?? escapeSendKeysLiteral(key);
+  return `${prefix}${mapped}`;
+}
+
+function escapeSendKeysLiteral(text: string): string {
+  return text.replace(/[+^%~(){}[\]]/g, (ch) => `{${ch}}`);
+}
+
+function toXdotoolKey(key: string, modifiers: readonly string[]): string {
+  const mods = modifiers
+    .map((mod) => {
+      const lower = mod.toLowerCase();
+      if (lower === "control" || lower === "ctrl") return "ctrl";
+      if (lower === "shift") return "shift";
+      if (lower === "alt" || lower === "option") return "alt";
+      if (lower === "command" || lower === "cmd" || lower === "meta" || lower === "super") {
+        return "super";
+      }
+      return null;
+    })
+    .filter((entry) => entry !== null);
+  const specialKeys: Record<string, string> = {
+    enter: "Return",
+    return: "Return",
+    tab: "Tab",
+    escape: "Escape",
+    esc: "Escape",
+    backspace: "BackSpace",
+    delete: "Delete",
+    up: "Up",
+    down: "Down",
+    left: "Left",
+    right: "Right",
+    home: "Home",
+    end: "End",
+    pageup: "Page_Up",
+    pagedown: "Page_Down",
+    space: "space",
+  };
+  const mappedKey = specialKeys[key.toLowerCase()] ?? key;
+  return [...mods, mappedKey].join("+");
+}
+
+function parseWmctrlWindows(stdout: string, appFilter: string): string {
+  const filter = appFilter.trim().toLowerCase();
+  const out: Array<{
+    app: string;
+    title: string;
+    frontmost: boolean;
+    bounds: { x: number; y: number; width: number; height: number };
+  }> = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // wmctrl -lGp format: <winId> <desktop> <pid> <x> <y> <w> <h> <host> <title...>
+    const match = /^(\S+)\s+(-?\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+\S+\s*(.*)$/.exec(
+      line,
+    );
+    if (!match) continue;
+    const [, , , pidStr, xStr, yStr, wStr, hStr, title = ""] = match;
+    if (filter && !title.toLowerCase().includes(filter)) continue;
+    out.push({
+      app: `pid:${pidStr}`,
+      title: title.trim(),
+      frontmost: out.length === 0,
+      bounds: {
+        x: Number(xStr),
+        y: Number(yStr),
+        width: Number(wStr),
+        height: Number(hStr),
+      },
+    });
+    if (out.length >= 80) break;
+  }
+  return JSON.stringify(out);
+}
+
+const PS_WIN32_MOUSE_TYPE = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class OpenBotWin32 {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+}
+"@
+`;
+
+const PS_ACTIVATE_APP_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
+$target = $env:OPENBOT_ARG_0
+$proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$target*" -or $_.MainWindowTitle -like "*$target*") } | Select-Object -First 1
+if (-not $proc) { throw "Window not found for $target" }
+[OpenBotWin32]::ShowWindow($proc.MainWindowHandle, 9) | Out-Null
+[OpenBotWin32]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
+Write-Output $proc.ProcessName
+`;
+
+const PS_SEND_KEYS_SCRIPT = `
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait($env:OPENBOT_ARG_0)
+`;
+
+const PS_MOUSE_MOVE_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
+[OpenBotWin32]::SetCursorPos([int]$env:OPENBOT_ARG_0, [int]$env:OPENBOT_ARG_1) | Out-Null
+Write-Output ('{"x":' + [int]$env:OPENBOT_ARG_0 + ',"y":' + [int]$env:OPENBOT_ARG_1 + '}')
+`;
+
+const PS_MOUSE_CLICK_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
+$x = [int]$env:OPENBOT_ARG_0
+$y = [int]$env:OPENBOT_ARG_1
+$btn = $env:OPENBOT_ARG_2
+$clicks = [Math]::Max(1, [Math]::Min(3, [int]$env:OPENBOT_ARG_3))
+$down = if ($btn -eq "right") { 0x0008 } elseif ($btn -eq "middle") { 0x0020 } else { 0x0002 }
+$up = if ($btn -eq "right") { 0x0010 } elseif ($btn -eq "middle") { 0x0040 } else { 0x0004 }
+[OpenBotWin32]::SetCursorPos($x, $y) | Out-Null
+for ($i = 0; $i -lt $clicks; $i++) {
+  [OpenBotWin32]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
+  [OpenBotWin32]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 30
+}
+Write-Output (@{ x = $x; y = $y; button = $btn; clicks = $clicks } | ConvertTo-Json -Compress)
+`;
+
+const PS_MOUSE_DRAG_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
+$fx = [int]$env:OPENBOT_ARG_0
+$fy = [int]$env:OPENBOT_ARG_1
+$tx = [int]$env:OPENBOT_ARG_2
+$ty = [int]$env:OPENBOT_ARG_3
+[OpenBotWin32]::SetCursorPos($fx, $fy) | Out-Null
+[OpenBotWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+for ($i = 1; $i -le 8; $i++) {
+  $t = $i / 8.0
+  [OpenBotWin32]::SetCursorPos([int]($fx + ($tx - $fx) * $t), [int]($fy + ($ty - $fy) * $t)) | Out-Null
+  Start-Sleep -Milliseconds 15
+}
+[OpenBotWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+Write-Output (@{ fromX = $fx; fromY = $fy; toX = $tx; toY = $ty } | ConvertTo-Json -Compress)
+`;
+
+const PS_MOUSE_SCROLL_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
+if ($env:OPENBOT_ARG_0 -ne "" -and $env:OPENBOT_ARG_1 -ne "") {
+  [OpenBotWin32]::SetCursorPos([int]$env:OPENBOT_ARG_0, [int]$env:OPENBOT_ARG_1) | Out-Null
+}
+$dy = [int]$env:OPENBOT_ARG_2
+$dx = [int]$env:OPENBOT_ARG_3
+if ($dy -ne 0) { [OpenBotWin32]::mouse_event(0x0800, 0, 0, $dy * 120, [UIntPtr]::Zero) }
+if ($dx -ne 0) { [OpenBotWin32]::mouse_event(0x01000, 0, 0, $dx * 120, [UIntPtr]::Zero) }
+Write-Output (@{ deltaX = $dx; deltaY = $dy } | ConvertTo-Json -Compress)
+`;
+
+const PS_LIST_WINDOWS_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
+$filter = ($env:OPENBOT_ARG_0 ?? "").ToLowerInvariant()
+$fg = [OpenBotWin32]::GetForegroundWindow()
+$out = @()
+foreach ($proc in (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle })) {
+  if ($filter -and -not ($proc.ProcessName.ToLowerInvariant().Contains($filter) -or $proc.MainWindowTitle.ToLowerInvariant().Contains($filter))) { continue }
+  $rect = New-Object OpenBotWin32+RECT
+  $bounds = $null
+  if ([OpenBotWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+    $bounds = @{ x = $rect.Left; y = $rect.Top; width = $rect.Right - $rect.Left; height = $rect.Bottom - $rect.Top }
+  }
+  $out += @{ app = $proc.ProcessName; title = $proc.MainWindowTitle; frontmost = ($proc.MainWindowHandle -eq $fg); bounds = $bounds }
+  if ($out.Count -ge 80) { break }
+}
+ConvertTo-Json -InputObject $out -Compress -Depth 4
+`;
+
+const PS_READ_STRUCTURED_TREE_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$target = $env:OPENBOT_ARG_0
+$query = ($env:OPENBOT_ARG_1 ?? "").ToLowerInvariant()
+$max = [Math]::Max(10, [Math]::Min(300, [int]($env:OPENBOT_ARG_2 ?? 120)))
+$hwnd = [OpenBotWin32]::GetForegroundWindow()
+$appName = $target
+if ($target) {
+  $proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$target*" -or $_.MainWindowTitle -like "*$target*") } | Select-Object -First 1
+  if ($proc) { $hwnd = $proc.MainWindowHandle; $appName = $proc.ProcessName }
+}
+$root = if ($hwnd -ne [IntPtr]::Zero) { [System.Windows.Automation.AutomationElement]::FromHandle($hwnd) } else { $null }
+if (-not $root) { Write-Output '{"app":null,"elements":[]}'; exit 0 }
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$queue = New-Object System.Collections.Generic.Queue[object]
+$queue.Enqueue(@{ node = $root; depth = 0 })
+$elements = @()
+while ($queue.Count -gt 0 -and $elements.Count -lt $max) {
+  $item = $queue.Dequeue()
+  $node = $item.node; $depth = $item.depth
+  if ($depth -gt 6) { continue }
+  $role = $node.Current.ControlType.ProgrammaticName
+  $title = $node.Current.Name
+  $rect = $node.Current.BoundingRectangle
+  $bounds = if (-not $rect.IsEmpty) { @{ x = [int]$rect.X; y = [int]$rect.Y; width = [int]$rect.Width; height = [int]$rect.Height } } else { $null }
+  $hay = "$role $title".ToLowerInvariant()
+  if (-not $query -or $hay.Contains($query)) {
+    $elements += @{ depth = $depth; role = $role; title = $title; description = ""; value = ""; bounds = $bounds }
+  }
+  $child = $walker.GetFirstChild($node)
+  $childCount = 0
+  while ($child -ne $null -and $childCount -lt 40) {
+    $queue.Enqueue(@{ node = $child; depth = $depth + 1 })
+    $child = $walker.GetNextSibling($child)
+    $childCount++
+  }
+}
+ConvertTo-Json -InputObject @{ app = $appName; elements = $elements } -Compress -Depth 5
+`;
+
+const LINUX_ATSPI_TREE_SCRIPT = `
+import json, sys
+try:
+  import pyatspi
+except Exception as exc:
+  sys.stderr.write("pyatspi unavailable: " + str(exc))
+  sys.exit(2)
+target = (sys.argv[1] if len(sys.argv) > 1 else "").strip().lower()
+query = (sys.argv[2] if len(sys.argv) > 2 else "").strip().lower()
+max_el = max(10, min(300, int(sys.argv[3]) if len(sys.argv) > 3 else 120))
+desktop = pyatspi.Registry.getDesktop(0)
+root = None
+app_name = target or None
+for app in desktop:
+  if not app: continue
+  name = str(app.name or "")
+  if target and target in name.lower():
+    root = app; app_name = name; break
+  if not target and root is None:
+    for win in app:
+      try:
+        if win and win.getState().contains(pyatspi.STATE_ACTIVE):
+          root = win; app_name = name; break
+      except Exception:
+        pass
+  if root is not None: break
+if root is None:
+  print(json.dumps({"app": app_name, "elements": []}))
+  sys.exit(0)
+elements = []
+queue = [(root, 0)]
+while queue and len(elements) < max_el:
+  node, depth = queue.pop(0)
+  if depth > 6: continue
+  role = ""; title = ""; desc = ""
+  try: role = str(node.getRoleName() or "")
+  except Exception: pass
+  try: title = str(node.name or "")
+  except Exception: pass
+  try: desc = str(node.description or "")
+  except Exception: pass
+  hay = (role + " " + title + " " + desc).lower()
+  if not query or query in hay:
+    if role or title or desc:
+      elements.append({"depth": depth, "role": role, "title": title, "description": desc, "value": "", "bounds": None})
+  try:
+    for i in range(min(40, node.childCount)):
+      child = node.getChildAtIndex(i)
+      if child: queue.append((child, depth + 1))
+  except Exception:
+    pass
+print(json.dumps({"app": app_name, "elements": elements}))
+`;
+
 function escapeAppleScriptString(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
@@ -764,10 +1139,14 @@ async function runComputerUseAction(
 ): Promise<ClientComputerExecutionResponse> {
   const execAppleScript = deps.runAppleScript ?? runAppleScript;
   const execJxa = deps.runJxaScript ?? runJxaScript;
-  const releaseAwake = deps.acquireDisplayAwake ? deps.acquireDisplayAwake() : null;
-  if (!deps.acquireDisplayAwake) {
-    await holdComputerUseDisplayAwake();
-  }
+  const execPowerShell =
+    deps.runPowerShell ??
+    ((script: string, psArgs?: readonly string[]) =>
+      runPowerShellScript(script, psArgs, deps.env ?? process.env));
+  const execLinux = deps.runLinuxTool ?? runLinuxCommand;
+  const releaseAwake = deps.acquireDisplayAwake
+    ? deps.acquireDisplayAwake()
+    : beginComputerUseDisplayAwake(platform);
 
   try {
     const normalized = tool.trim().toLowerCase();
@@ -837,14 +1216,19 @@ async function runComputerUseAction(
     if (normalized === "activate_app" || normalized === "activateapp") {
       const appName = typeof args.app === "string" ? args.app.trim() : "";
       if (!appName) return fail("failed", "Missing 'app' argument.");
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `activate_app is currently supported on macOS only (platform: ${platform}).`,
-        );
-      }
       try {
-        await execAppleScript(`tell application "${escapeAppleScriptString(appName)}" to activate`);
+        if (platform === "darwin") {
+          await execAppleScript(
+            `tell application "${escapeAppleScriptString(appName)}" to activate`,
+          );
+        } else if (platform === "win32") {
+          await execPowerShell(PS_ACTIVATE_APP_SCRIPT, [appName]);
+        } else {
+          await runLinuxWithFallback(execLinux, [
+            ["wmctrl", ["-a", appName]],
+            ["xdotool", ["search", "--name", appName, "windowactivate"]],
+          ]);
+        }
         return { ok: true, text: `Activated application "${appName}".`, image: null };
       } catch (error) {
         return fail("failed", causeMessage(error));
@@ -854,59 +1238,60 @@ async function runComputerUseAction(
     if (normalized === "key_press" || normalized === "keypress" || normalized === "hotkey") {
       const key = typeof args.key === "string" ? args.key.trim() : "";
       if (!key) return fail("failed", "Missing 'key' argument.");
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `${normalized} requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       const modifiers = Array.isArray(args.modifiers)
         ? args.modifiers.filter((item): item is string => typeof item === "string")
         : [];
-      const mappedModifiers = modifiers
-        .map((mod) => {
-          const lower = mod.toLowerCase();
-          if (lower === "command" || lower === "cmd" || lower === "meta") return "command down";
-          if (lower === "shift") return "shift down";
-          if (lower === "option" || lower === "alt") return "option down";
-          if (lower === "control" || lower === "ctrl") return "control down";
-          return null;
-        })
-        .filter((item) => item !== null);
-      const usingClause =
-        mappedModifiers.length > 0 ? ` using {${mappedModifiers.join(", ")}}` : "";
       try {
-        await execAppleScript(
-          `tell application "System Events" to keystroke "${escapeAppleScriptString(key)}"${usingClause}`,
-        );
+        if (platform === "darwin") {
+          const mappedModifiers = modifiers
+            .map((mod) => {
+              const lower = mod.toLowerCase();
+              if (lower === "command" || lower === "cmd" || lower === "meta") return "command down";
+              if (lower === "shift") return "shift down";
+              if (lower === "option" || lower === "alt") return "option down";
+              if (lower === "control" || lower === "ctrl") return "control down";
+              return null;
+            })
+            .filter((item) => item !== null);
+          const usingClause =
+            mappedModifiers.length > 0 ? ` using {${mappedModifiers.join(", ")}}` : "";
+          await execAppleScript(
+            `tell application "System Events" to keystroke "${escapeAppleScriptString(key)}"${usingClause}`,
+          );
+        } else if (platform === "win32") {
+          await execPowerShell(PS_SEND_KEYS_SCRIPT, [toWindowsSendKeys(key, modifiers)]);
+        } else {
+          const combo = toXdotoolKey(key, modifiers);
+          await runLinuxWithFallback(execLinux, [
+            ["xdotool", ["key", "--clearmodifiers", combo]],
+            ["ydotool", ["key", combo]],
+          ]);
+        }
         return { ok: true, text: `Sent keystroke "${key}".`, image: null };
       } catch (error) {
-        return fail(
-          "failed",
-          `Could not send keystroke (grant Accessibility permission on macOS): ${causeMessage(error)}`,
-        );
+        return fail("failed", `Could not send keystroke: ${causeMessage(error)}`);
       }
     }
 
     if (normalized === "type_text" || normalized === "typetext" || normalized === "type") {
       const text = typeof args.text === "string" ? args.text : "";
       if (!text) return fail("failed", "Missing 'text' argument.");
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `type_text requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       try {
-        await execAppleScript(
-          `tell application "System Events" to keystroke "${escapeAppleScriptString(text)}"`,
-        );
+        if (platform === "darwin") {
+          await execAppleScript(
+            `tell application "System Events" to keystroke "${escapeAppleScriptString(text)}"`,
+          );
+        } else if (platform === "win32") {
+          await execPowerShell(PS_SEND_KEYS_SCRIPT, [escapeSendKeysLiteral(text)]);
+        } else {
+          await runLinuxWithFallback(execLinux, [
+            ["xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", text]],
+            ["ydotool", ["type", "--", text]],
+          ]);
+        }
         return { ok: true, text: `Typed ${text.length} characters.`, image: null };
       } catch (error) {
-        return fail(
-          "failed",
-          `Could not type text (grant Accessibility permission on macOS): ${causeMessage(error)}`,
-        );
+        return fail("failed", `Could not type text: ${causeMessage(error)}`);
       }
     }
 
@@ -914,14 +1299,23 @@ async function runComputerUseAction(
       const x = readFiniteNumber(args.x);
       const y = readFiniteNumber(args.y);
       if (x === null || y === null) return fail("failed", "Missing numeric 'x' and 'y' arguments.");
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `mouse_move requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       try {
-        const result = await execJxa(JXA_MOUSE_MOVE_SCRIPT, [String(x), String(y)]);
+        let result = "";
+        if (platform === "darwin") {
+          result = await execJxa(JXA_MOUSE_MOVE_SCRIPT, [String(x), String(y)]);
+        } else if (platform === "win32") {
+          result = await execPowerShell(PS_MOUSE_MOVE_SCRIPT, [
+            String(Math.round(x)),
+            String(Math.round(y)),
+          ]);
+        } else {
+          const rx = String(Math.round(x));
+          const ry = String(Math.round(y));
+          await runLinuxWithFallback(execLinux, [
+            ["xdotool", ["mousemove", "--sync", rx, ry]],
+            ["ydotool", ["mousemove", "--absolute", "-x", rx, "-y", ry]],
+          ]);
+        }
         return { ok: true, text: result || `Moved mouse to (${x}, ${y}).`, image: null };
       } catch (error) {
         return fail("failed", `Could not move mouse: ${causeMessage(error)}`);
@@ -938,12 +1332,6 @@ async function runComputerUseAction(
       const x = readFiniteNumber(args.x);
       const y = readFiniteNumber(args.y);
       if (x === null || y === null) return fail("failed", "Missing numeric 'x' and 'y' arguments.");
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `mouse_click requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       const button =
         normalized === "right_click"
           ? "right"
@@ -953,12 +1341,34 @@ async function runComputerUseAction(
       const clicks =
         normalized === "double_click" ? 2 : Math.max(1, readFiniteNumber(args.clicks) ?? 1);
       try {
-        const result = await execJxa(JXA_MOUSE_CLICK_SCRIPT, [
-          String(x),
-          String(y),
-          button,
-          String(clicks),
-        ]);
+        let result = "";
+        if (platform === "darwin") {
+          result = await execJxa(JXA_MOUSE_CLICK_SCRIPT, [
+            String(x),
+            String(y),
+            button,
+            String(clicks),
+          ]);
+        } else if (platform === "win32") {
+          result = await execPowerShell(PS_MOUSE_CLICK_SCRIPT, [
+            String(Math.round(x)),
+            String(Math.round(y)),
+            button,
+            String(clicks),
+          ]);
+        } else {
+          const rx = String(Math.round(x));
+          const ry = String(Math.round(y));
+          const xButton = button === "right" ? "3" : button === "middle" ? "2" : "1";
+          const yButton = button === "right" ? "0xC1" : button === "middle" ? "0xC2" : "0xC0";
+          await runLinuxWithFallback(execLinux, [
+            [
+              "xdotool",
+              ["mousemove", "--sync", rx, ry, "click", "--repeat", String(clicks), xButton],
+            ],
+            ["ydotool", ["click", "--repeat", String(clicks), yButton]],
+          ]);
+        }
         return {
           ok: true,
           text: result || `Clicked ${button} button (${clicks}x) at (${x}, ${y}).`,
@@ -977,19 +1387,43 @@ async function runComputerUseAction(
       if (fromX === null || fromY === null || toX === null || toY === null) {
         return fail("failed", "Missing numeric drag coordinates (fromX, fromY, toX, toY).");
       }
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `mouse_drag requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       try {
-        const result = await execJxa(JXA_MOUSE_DRAG_SCRIPT, [
-          String(fromX),
-          String(fromY),
-          String(toX),
-          String(toY),
-        ]);
+        let result = "";
+        if (platform === "darwin") {
+          result = await execJxa(JXA_MOUSE_DRAG_SCRIPT, [
+            String(fromX),
+            String(fromY),
+            String(toX),
+            String(toY),
+          ]);
+        } else if (platform === "win32") {
+          result = await execPowerShell(PS_MOUSE_DRAG_SCRIPT, [
+            String(Math.round(fromX)),
+            String(Math.round(fromY)),
+            String(Math.round(toX)),
+            String(Math.round(toY)),
+          ]);
+        } else {
+          await runLinuxWithFallback(execLinux, [
+            [
+              "xdotool",
+              [
+                "mousemove",
+                "--sync",
+                String(Math.round(fromX)),
+                String(Math.round(fromY)),
+                "mousedown",
+                "1",
+                "mousemove",
+                "--sync",
+                String(Math.round(toX)),
+                String(Math.round(toY)),
+                "mouseup",
+                "1",
+              ],
+            ],
+          ]);
+        }
         return {
           ok: true,
           text: result || `Dragged from (${fromX}, ${fromY}) to (${toX}, ${toY}).`,
@@ -1001,23 +1435,51 @@ async function runComputerUseAction(
     }
 
     if (normalized === "mouse_scroll" || normalized === "mousescroll" || normalized === "scroll") {
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `mouse_scroll requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       const x = readFiniteNumber(args.x);
       const y = readFiniteNumber(args.y);
       const deltaY = readFiniteNumber(args.deltaY ?? args.dy) ?? 0;
       const deltaX = readFiniteNumber(args.deltaX ?? args.dx) ?? 0;
       try {
-        const result = await execJxa(JXA_MOUSE_SCROLL_SCRIPT, [
-          x === null ? "" : String(x),
-          y === null ? "" : String(y),
-          String(deltaY),
-          String(deltaX),
-        ]);
+        let result = "";
+        if (platform === "darwin") {
+          result = await execJxa(JXA_MOUSE_SCROLL_SCRIPT, [
+            x === null ? "" : String(x),
+            y === null ? "" : String(y),
+            String(deltaY),
+            String(deltaX),
+          ]);
+        } else if (platform === "win32") {
+          result = await execPowerShell(PS_MOUSE_SCROLL_SCRIPT, [
+            x === null ? "" : String(Math.round(x)),
+            y === null ? "" : String(Math.round(y)),
+            String(Math.round(deltaY)),
+            String(Math.round(deltaX)),
+          ]);
+        } else {
+          const xdotoolArgs: string[] = [];
+          if (x !== null && y !== null) {
+            xdotoolArgs.push("mousemove", "--sync", String(Math.round(x)), String(Math.round(y)));
+          }
+          if (deltaY !== 0) {
+            xdotoolArgs.push(
+              "click",
+              "--repeat",
+              String(Math.max(1, Math.round(Math.abs(deltaY)))),
+              deltaY > 0 ? "4" : "5",
+            );
+          }
+          if (deltaX !== 0) {
+            xdotoolArgs.push(
+              "click",
+              "--repeat",
+              String(Math.max(1, Math.round(Math.abs(deltaX)))),
+              deltaX > 0 ? "7" : "6",
+            );
+          }
+          if (xdotoolArgs.length > 0) {
+            await runLinuxWithFallback(execLinux, [["xdotool", xdotoolArgs]]);
+          }
+        }
         return {
           ok: true,
           text: result || `Scrolled by (${deltaX}, ${deltaY}).`,
@@ -1029,15 +1491,17 @@ async function runComputerUseAction(
     }
 
     if (normalized === "list_windows" || normalized === "listwindows" || normalized === "windows") {
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `list_windows requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       const appFilter = typeof args.app === "string" ? args.app.trim() : "";
       try {
-        const result = await execJxa(JXA_LIST_WINDOWS_SCRIPT, [appFilter]);
+        let result = "[]";
+        if (platform === "darwin") {
+          result = await execJxa(JXA_LIST_WINDOWS_SCRIPT, [appFilter]);
+        } else if (platform === "win32") {
+          result = await execPowerShell(PS_LIST_WINDOWS_SCRIPT, [appFilter]);
+        } else {
+          const raw = await runLinuxWithFallback(execLinux, [["wmctrl", ["-lGp"]]]);
+          result = parseWmctrlWindows(raw, appFilter);
+        }
         return { ok: true, text: capHeadTailText(result || "[]"), image: null };
       } catch (error) {
         return fail("failed", `Could not list windows: ${causeMessage(error)}`);
@@ -1050,27 +1514,31 @@ async function runComputerUseAction(
       normalized === "accessibility_tree" ||
       normalized === "ui_tree"
     ) {
-      if (platform !== "darwin") {
-        return fail(
-          "failed",
-          `read_structured_tree requires a native desktop automation driver on ${platform}.`,
-        );
-      }
       const app = typeof args.app === "string" ? args.app.trim() : "";
       const query = typeof args.query === "string" ? args.query.trim() : "";
       const maxElements = readFiniteNumber(args.maxElements) ?? 120;
       try {
-        const result = await execJxa(JXA_READ_STRUCTURED_TREE_SCRIPT, [
-          app,
-          query,
-          String(maxElements),
-        ]);
+        let result = "{}";
+        if (platform === "darwin") {
+          result = await execJxa(JXA_READ_STRUCTURED_TREE_SCRIPT, [
+            app,
+            query,
+            String(maxElements),
+          ]);
+        } else if (platform === "win32") {
+          result = await execPowerShell(PS_READ_STRUCTURED_TREE_SCRIPT, [
+            app,
+            query,
+            String(maxElements),
+          ]);
+        } else {
+          result = await runLinuxWithFallback(execLinux, [
+            ["python3", ["-c", LINUX_ATSPI_TREE_SCRIPT, app, query, String(maxElements)]],
+          ]);
+        }
         return { ok: true, text: capHeadTailText(result || "{}"), image: null };
       } catch (error) {
-        return fail(
-          "failed",
-          `Could not read UI tree (grant Accessibility permission on macOS): ${causeMessage(error)}`,
-        );
+        return fail("failed", `Could not read UI tree: ${causeMessage(error)}`);
       }
     }
 

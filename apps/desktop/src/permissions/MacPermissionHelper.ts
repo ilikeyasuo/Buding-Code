@@ -16,6 +16,8 @@ import { MAC_PERMISSION_SETUP_TITLES, type MacPermission } from "./MacPermission
 const permissionGranted = (permission: MacPermission) => {
   if (permission === "screen-recording")
     return Electron.systemPreferences.getMediaAccessStatus("screen") === "granted";
+  if (permission === "microphone")
+    return Electron.systemPreferences.getMediaAccessStatus("microphone") === "granted";
   if (permission === "accessibility")
     return Electron.systemPreferences.isTrustedAccessibilityClient(false);
   return false;

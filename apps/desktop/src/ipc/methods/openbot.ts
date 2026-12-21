@@ -1,4 +1,14 @@
 import {
+  DesktopExternalLinkBrowsersSchema,
+  DesktopExternalLinkPreferenceSchema,
+  DesktopKeepAwakeChangeSchema,
+  DesktopKeepAwakeStateSchema,
+  DesktopLoginItemStateSchema,
+  DesktopNotificationSendInputSchema,
+  DesktopScreenAskDraftSchema,
+  DesktopScreenAskFloatingReplyInputSchema,
+  DesktopScreenAskRepliesUpdateSchema,
+  DesktopWindowAppearanceStateSchema,
   OpenBotClientComputerCommand,
   OpenBotClientComputerDisplay,
   OpenBotClientComputerFailureCode,
@@ -28,11 +38,39 @@ import {
   getClientComputerMachineInfo,
 } from "../../openbot/clientComputerRunner.ts";
 import {
+  forgetRetainedNotifications,
+  openNotificationSettings,
+  sendDesktopNotification,
+  sendTestDesktopNotification,
+} from "../../openbot/desktopNotifications.ts";
+import {
+  getExternalLinkPreferenceCache,
+  listMacBrowsers,
+  openExternalWithPreference,
+  readExternalLinkPreference,
+  setExternalLinkPreferenceCache,
+  writeExternalLinkPreference,
+} from "../../openbot/externalLinkOpener.ts";
+import {
+  applyKeepAwakePreference,
+  disposeKeepAwake,
+  getKeepAwakeState,
+  readKeepAwakePreference,
+  writeKeepAwakePreference,
+} from "../../openbot/keepAwake.ts";
+import { createLoginItem } from "../../openbot/loginItem.ts";
+import {
   captureScreenRegion,
+  clearScreenAskDraft,
+  closeScreenAskFloatingReply,
   disposeScreenAsk,
+  getScreenAskDraft,
   openScreenAskOverlay,
+  publishScreenAskReplies,
+  rememberScreenAskDraft,
   type ScreenAskCapturePayload,
   setScreenAskShortcut,
+  showScreenAskFloatingReply,
 } from "../../openbot/screenAskWindow.ts";
 import {
   applySelectionSpeechShortcut,
@@ -42,6 +80,13 @@ import {
   type SelectionSpeechTriggerPayload,
   writeSelectionSpeechConfig,
 } from "../../openbot/selectionSpeech.ts";
+import {
+  followWindowGlass,
+  getWindowAppearanceState,
+  readWindowAppearancePreference,
+  setWindowAppearanceGlass,
+  writeWindowAppearancePreference,
+} from "../../openbot/windowAppearance.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
@@ -76,6 +121,8 @@ const ScreenAskPayloadSchema = Schema.Struct({
   imageBase64: Schema.String,
   mimeType: Schema.String,
   windowTitle: Schema.NullOr(Schema.String),
+  draft: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  bounds: Schema.optionalKey(Schema.NullOr(ScreenAskBoundsSchema)),
 });
 
 function broadcastScreenAskPayload(
@@ -155,6 +202,288 @@ export const screenAskCaptureRegion = DesktopIpc.makeIpcMethod({
   result: Schema.NullOr(ScreenAskPayloadSchema),
   handler: Effect.fn("desktop.ipc.openbot.screenAskCaptureRegion")(function* (bounds) {
     return yield* Effect.promise(() => captureScreenRegion(bounds));
+  }),
+});
+
+export const screenAskRememberDraft = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SCREEN_ASK_REMEMBER_DRAFT_CHANNEL,
+  payload: DesktopScreenAskDraftSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.screenAskRememberDraft")(function* (draft) {
+    yield* Effect.sync(() => rememberScreenAskDraft(draft));
+  }),
+});
+
+export const screenAskGetDraft = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SCREEN_ASK_GET_DRAFT_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.NullOr(DesktopScreenAskDraftSchema),
+  handler: Effect.fn("desktop.ipc.openbot.screenAskGetDraft")(function* () {
+    return yield* Effect.sync(() => getScreenAskDraft());
+  }),
+});
+
+export const screenAskClearDraft = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SCREEN_ASK_CLEAR_DRAFT_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.screenAskClearDraft")(function* () {
+    yield* Effect.sync(() => clearScreenAskDraft());
+  }),
+});
+
+export const screenAskShowFloatingReply = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SCREEN_ASK_SHOW_FLOATING_REPLY_CHANNEL,
+  payload: DesktopScreenAskFloatingReplyInputSchema,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.screenAskShowFloatingReply")(function* (input) {
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    return yield* Effect.promise(() =>
+      showScreenAskFloatingReply(input, () => {
+        if (targetWindow && !targetWindow.isDestroyed()) {
+          if (targetWindow.isMinimized()) targetWindow.restore();
+          targetWindow.show();
+          targetWindow.focus();
+        }
+      }),
+    );
+  }),
+});
+
+export const screenAskPublishReplies = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SCREEN_ASK_PUBLISH_REPLIES_CHANNEL,
+  payload: DesktopScreenAskRepliesUpdateSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.screenAskPublishReplies")(function* (update) {
+    yield* Effect.sync(() => publishScreenAskReplies(update));
+  }),
+});
+
+export const screenAskCloseFloatingReply = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SCREEN_ASK_CLOSE_FLOATING_REPLY_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.screenAskCloseFloatingReply")(function* () {
+    yield* Effect.sync(() => closeScreenAskFloatingReply());
+  }),
+});
+
+export const loginItemGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_LOGIN_ITEM_GET_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopLoginItemStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.loginItemGet")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const env = yield* HostProcess.Environment;
+    const item = createLoginItem({
+      platform: environment.platform,
+      isPackaged: environment.isPackaged,
+      isDevelopment: environment.isDevelopment,
+      appName: environment.displayName,
+      env,
+    });
+    if (!item) return { supported: false, enabled: false };
+    const enabled = yield* item.read().pipe(Effect.orElseSucceed(() => false));
+    return { supported: true, enabled };
+  }),
+});
+
+export const loginItemSet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_LOGIN_ITEM_SET_CHANNEL,
+  payload: Schema.Boolean,
+  result: DesktopLoginItemStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.loginItemSet")(function* (enabled) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const env = yield* HostProcess.Environment;
+    const item = createLoginItem({
+      platform: environment.platform,
+      isPackaged: environment.isPackaged,
+      isDevelopment: environment.isDevelopment,
+      appName: environment.displayName,
+      env,
+    });
+    if (!item) return { supported: false, enabled: false };
+    yield* item.write(enabled).pipe(Effect.ignore);
+    const current = yield* item.read().pipe(Effect.orElseSucceed(() => enabled));
+    return { supported: true, enabled: current };
+  }),
+});
+
+export const keepAwakeGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_KEEP_AWAKE_GET_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopKeepAwakeStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.keepAwakeGet")(function* () {
+    return yield* Effect.sync(() => getKeepAwakeState());
+  }),
+});
+
+export const keepAwakeSet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_KEEP_AWAKE_SET_CHANNEL,
+  payload: DesktopKeepAwakeChangeSchema,
+  result: DesktopKeepAwakeStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.keepAwakeSet")(function* (change) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const next = applyKeepAwakePreference(change);
+    yield* writeKeepAwakePreference(environment.stateDir, {
+      enabled: next.enabled,
+      onBatteryToo: next.onBatteryToo,
+    });
+    return next;
+  }),
+});
+
+export const externalLinkGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_EXTERNAL_LINK_GET_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopExternalLinkPreferenceSchema,
+  handler: Effect.fn("desktop.ipc.openbot.externalLinkGet")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const saved = yield* readExternalLinkPreference(environment.stateDir);
+    setExternalLinkPreferenceCache(saved);
+    return saved;
+  }),
+});
+
+export const externalLinkSet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_EXTERNAL_LINK_SET_CHANNEL,
+  payload: DesktopExternalLinkPreferenceSchema,
+  result: DesktopExternalLinkPreferenceSchema,
+  handler: Effect.fn("desktop.ipc.openbot.externalLinkSet")(function* (preference) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    setExternalLinkPreferenceCache(preference);
+    yield* writeExternalLinkPreference(environment.stateDir, preference);
+    return preference;
+  }),
+});
+
+export const externalLinkListBrowsers = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_EXTERNAL_LINK_LIST_BROWSERS_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopExternalLinkBrowsersSchema,
+  handler: Effect.fn("desktop.ipc.openbot.externalLinkListBrowsers")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    return yield* listMacBrowsers(environment.platform);
+  }),
+});
+
+export const externalLinkOpen = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_EXTERNAL_LINK_OPEN_CHANNEL,
+  payload: Schema.Struct({
+    url: Schema.String,
+    preferChrome: Schema.optionalKey(Schema.Boolean),
+  }),
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.externalLinkOpen")(function* (input) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    return yield* openExternalWithPreference(input.url, {
+      platform: environment.platform,
+      preference: getExternalLinkPreferenceCache(),
+      ...(input.preferChrome !== undefined ? { preferChrome: input.preferChrome } : {}),
+    });
+  }),
+});
+
+export const windowAppearanceGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_WINDOW_APPEARANCE_GET_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopWindowAppearanceStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.windowAppearanceGet")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    return yield* Effect.sync(() => getWindowAppearanceState(environment.platform));
+  }),
+});
+
+export const windowAppearanceSet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_WINDOW_APPEARANCE_SET_CHANNEL,
+  payload: Schema.Struct({ transparentWindow: Schema.Boolean }),
+  result: DesktopWindowAppearanceStateSchema,
+  handler: Effect.fn("desktop.ipc.openbot.windowAppearanceSet")(function* (input) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const mainWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const next = setWindowAppearanceGlass(
+      input.transparentWindow,
+      environment.platform,
+      mainWindow,
+    );
+    yield* writeWindowAppearancePreference(environment.stateDir, {
+      transparentWindow: next.transparentWindow,
+    });
+    return next;
+  }),
+});
+
+function focusAndRevealMain(targetWindow: Electron.BrowserWindow | null): void {
+  const candidates =
+    targetWindow && !targetWindow.isDestroyed()
+      ? [targetWindow]
+      : Electron.BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+  const main = candidates[0] ?? null;
+  if (!main) return;
+  if (main.isMinimized()) main.restore();
+  main.show();
+  main.focus();
+}
+
+export const notificationSend = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_NOTIFICATION_SEND_CHANNEL,
+  payload: DesktopNotificationSendInputSchema,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.notificationSend")(function* (input) {
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    return yield* Effect.sync(() =>
+      sendDesktopNotification(input, {
+        focusWindow: () => focusAndRevealMain(targetWindow),
+        onClick: (event) => {
+          const candidates =
+            targetWindow && !targetWindow.isDestroyed()
+              ? [targetWindow]
+              : Electron.BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+          const main = candidates[0] ?? null;
+          if (main && !main.webContents.isDestroyed()) {
+            main.webContents.send(IpcChannels.OPENBOT_NOTIFICATION_CLICKED_CHANNEL, event);
+          }
+        },
+      }),
+    );
+  }),
+});
+
+export const notificationSendTest = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_NOTIFICATION_TEST_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.notificationSendTest")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    return yield* Effect.sync(() =>
+      sendTestDesktopNotification(environment.displayName, {
+        focusWindow: () => focusAndRevealMain(targetWindow),
+      }),
+    );
+  }),
+});
+
+export const notificationClearHistory = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_NOTIFICATION_CLEAR_HISTORY_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.notificationClearHistory")(function* () {
+    return yield* Effect.sync(() => forgetRetainedNotifications());
+  }),
+});
+
+export const notificationOpenSettings = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_NOTIFICATION_OPEN_SETTINGS_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.notificationOpenSettings")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    return yield* Effect.promise(() => openNotificationSettings(environment.platform));
   }),
 });
 
@@ -347,8 +676,12 @@ function broadcastBrowserWindowEvent(
 function attachBrowserControllerToMain(
   targetWindow: Electron.BrowserWindow | null,
   platform: NodeJS.Platform,
+  stateDir?: string,
 ) {
   const controller = getOpenBotBrowserWindowController();
+  if (stateDir) {
+    controller.configurePersistence(stateDir);
+  }
   controller.attachMainWindow(targetWindow, platform, (event) => {
     broadcastBrowserWindowEvent(targetWindow, event);
   });
@@ -468,17 +801,35 @@ export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.insta
   function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const platform = yield* HostProcess.Platform;
+    getOpenBotBrowserWindowController().configurePersistence(environment.stateDir);
     const savedSelectionSpeech = yield* readSelectionSpeechConfig(environment.stateDir);
     if (savedSelectionSpeech.enabled && savedSelectionSpeech.accelerator) {
       applySelectionSpeechShortcut(savedSelectionSpeech, platform, (payload) => {
         broadcastSelectionSpeechPayload(null, payload);
       });
     }
+    const savedKeepAwake = yield* readKeepAwakePreference(environment.stateDir);
+    if (savedKeepAwake.enabled || savedKeepAwake.onBatteryToo) {
+      applyKeepAwakePreference(savedKeepAwake);
+    }
+    const savedExternalLink = yield* readExternalLinkPreference(environment.stateDir);
+    setExternalLinkPreferenceCache(savedExternalLink);
+    const savedAppearance = yield* readWindowAppearancePreference(environment.stateDir);
+    if (savedAppearance.transparentWindow && platform === "darwin") {
+      setWindowAppearanceGlass(true, platform, null);
+      if (typeof Electron.app?.on === "function") {
+        Electron.app.on("browser-window-created", (_event, win) => {
+          followWindowGlass(win, platform);
+        });
+      }
+    }
     yield* Effect.sync(() => {
       Electron.app.once("will-quit", () => {
         disposeOpenBotBrowserWindows();
         disposeScreenAsk();
         disposeSelectionSpeech();
+        disposeKeepAwake();
+        forgetRetainedNotifications();
         void disposeClientComputerRunner();
       });
     });

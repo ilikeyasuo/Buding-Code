@@ -13,9 +13,12 @@ import {
   DesktopRemoteDesktopDisplayInventorySchema,
   DesktopRemoteDesktopStreamSourceOptionsSchema,
   DesktopRemoteDesktopStreamSourceSchema,
+  DesktopRemoteDesktopTrayStateSchema,
   DesktopThemeSchema,
   EDITORS,
   EditorId,
+  MacAutomationResultSchema,
+  MacAutomationTargetSchema,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
@@ -23,6 +26,7 @@ import {
   SystemSettingsPaneSchema,
   type DesktopEnvironmentBootstrap,
   type PickedThemeFile,
+  type SystemSettingsPane,
 } from "@t3tools/contracts";
 import { PROJECT_FAVICON_EXTENSIONS } from "@t3tools/shared/projectFavicon";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
@@ -63,10 +67,12 @@ import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
+import { updateActiveBackgroundTrayRemoteControl } from "../../window/BackgroundTray.ts";
 import { botPanelsFor } from "../../window/BotPanels.ts";
 import * as RemoteDesktopCapturer from "../../window/RemoteDesktopCapturer.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
+import { requestMacAutomation as runRequestMacAutomation } from "../../permissions/MacAutomation.ts";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import { safariPermissionCheck } from "../../preview/BrowserImport/SafariPermission.ts";
 import { m } from "../../i18n/messages.ts";
@@ -172,7 +178,6 @@ export const installRelayTelemetryEnabled = Effect.fn("desktop.ipc.window.instal
           ),
       }),
     );
-    yield* installRemoteDesktopCapturerHandlers();
   },
 );
 
@@ -561,6 +566,23 @@ export const writeClipboardPng = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const resolveMacPermissionCheck = Effect.fn("desktop.ipc.window.resolveMacPermissionCheck")(
+  function* (pane: SystemSettingsPane) {
+    switch (pane) {
+      case "screen-recording":
+        return () => Electron.systemPreferences.getMediaAccessStatus("screen") === "granted";
+      case "microphone":
+        return () => Electron.systemPreferences.getMediaAccessStatus("microphone") === "granted";
+      case "accessibility":
+        return () => Electron.systemPreferences.isTrustedAccessibilityClient(false);
+      case "full-disk-access":
+        return yield* safariPermissionCheck;
+      case "automation":
+        return () => false;
+    }
+  },
+);
+
 export const openSystemSettings = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL,
   payload: SystemSettingsPaneSchema,
@@ -571,9 +593,11 @@ export const openSystemSettings = DesktopIpc.makeIpcMethod({
     if (environment.platform !== "darwin") return false;
     const owner = Electron.BrowserWindow.getFocusedWindow();
     const opened = yield* shell.openSystemSettings(pane);
-    if (opened && environment.isPackaged) {
+    const showsDragHelper =
+      pane === "full-disk-access" || pane === "screen-recording" || pane === "accessibility";
+    if (opened && environment.isPackaged && showsDragHelper) {
       const permissions = yield* MacPermissions.MacPermissions;
-      const isGranted = yield* safariPermissionCheck;
+      const isGranted = yield* resolveMacPermissionCheck(pane);
       yield* permissions.showHelper(pane, owner, isGranted);
     }
     return opened;
@@ -819,11 +843,21 @@ export const checkSystemPermission = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL,
   payload: SystemSettingsPaneSchema,
   result: Schema.Boolean,
-  handler: Effect.fn("desktop.ipc.window.checkSystemPermission")(function* () {
+  handler: Effect.fn("desktop.ipc.window.checkSystemPermission")(function* (pane) {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     if (environment.platform !== "darwin") return false;
-    const check = yield* safariPermissionCheck;
-    return yield* Effect.promise(check);
+    const check = yield* resolveMacPermissionCheck(pane);
+    return yield* Effect.promise(() => Promise.resolve(check()));
+  }),
+});
+
+export const requestMacAutomation = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REQUEST_MAC_AUTOMATION_CHANNEL,
+  payload: Schema.Array(MacAutomationTargetSchema),
+  result: Schema.Array(MacAutomationResultSchema),
+  handler: Effect.fn("desktop.ipc.window.requestMacAutomation")(function* (targets) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    return [...(yield* runRequestMacAutomation(environment.platform, targets))];
   }),
 });
 
@@ -834,10 +868,8 @@ export const restartAudioService = DesktopIpc.makeIpcMethod({
   handler: ElectronAudio.restart,
 });
 
-const REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL = "desktop:remote-desktop-get-display-status";
-
-const remoteDesktopListDisplays = DesktopIpc.makeIpcMethod({
-  channel: RemoteDesktopCapturer.REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL,
+export const remoteDesktopListDisplays = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL,
   payload: Schema.Void,
   result: DesktopRemoteDesktopDisplayInventorySchema,
   handler: Effect.fn("desktop.ipc.window.remoteDesktopListDisplays")(() =>
@@ -845,8 +877,8 @@ const remoteDesktopListDisplays = DesktopIpc.makeIpcMethod({
   ),
 });
 
-const remoteDesktopGetDisplayStatus = DesktopIpc.makeIpcMethod({
-  channel: REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL,
+export const remoteDesktopGetDisplayStatus = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL,
   payload: Schema.Void,
   result: DesktopRemoteDesktopCapturerStatusSchema,
   handler: Effect.fn("desktop.ipc.window.remoteDesktopGetDisplayStatus")(() =>
@@ -854,8 +886,8 @@ const remoteDesktopGetDisplayStatus = DesktopIpc.makeIpcMethod({
   ),
 });
 
-const remoteDesktopGetStreamSource = DesktopIpc.makeIpcMethod({
-  channel: RemoteDesktopCapturer.REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
+export const remoteDesktopGetStreamSource = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
   payload: Schema.UndefinedOr(DesktopRemoteDesktopStreamSourceOptionsSchema),
   result: Schema.NullOr(DesktopRemoteDesktopStreamSourceSchema),
   handler: Effect.fn("desktop.ipc.window.remoteDesktopGetStreamSource")((options) =>
@@ -863,8 +895,8 @@ const remoteDesktopGetStreamSource = DesktopIpc.makeIpcMethod({
   ),
 });
 
-const remoteDesktopCaptureDisplayJpeg = DesktopIpc.makeIpcMethod({
-  channel: RemoteDesktopCapturer.REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL,
+export const remoteDesktopCaptureDisplayJpeg = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL,
   payload: Schema.UndefinedOr(DesktopRemoteDesktopCaptureJpegInputSchema),
   result: Schema.NullOr(DesktopRemoteDesktopCapturedJpegFrameSchema),
   handler: Effect.fn("desktop.ipc.window.remoteDesktopCaptureDisplayJpeg")((input) =>
@@ -874,7 +906,20 @@ const remoteDesktopCaptureDisplayJpeg = DesktopIpc.makeIpcMethod({
   ),
 });
 
-const installRemoteDesktopCapturerHandlers = Effect.fn(
+export const remoteDesktopSetActiveSessions = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REMOTE_DESKTOP_SET_ACTIVE_SESSIONS_CHANNEL,
+  payload: DesktopRemoteDesktopTrayStateSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.remoteDesktopSetActiveSessions")(function* (input) {
+    yield* Effect.sync(() => {
+      updateActiveBackgroundTrayRemoteControl({
+        memberNames: input.memberNames,
+      });
+    });
+  }),
+});
+
+export const installRemoteDesktopCapturerHandlers = Effect.fn(
   "desktop.ipc.window.installRemoteDesktopCapturer",
 )(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
@@ -882,4 +927,30 @@ const installRemoteDesktopCapturerHandlers = Effect.fn(
   yield* ipc.handle(remoteDesktopGetDisplayStatus);
   yield* ipc.handle(remoteDesktopGetStreamSource);
   yield* ipc.handle(remoteDesktopCaptureDisplayJpeg);
+  yield* ipc.handle(remoteDesktopSetActiveSessions);
+
+  if (typeof Electron.screen?.on === "function") {
+    const notifyDisplaysChanged = () => {
+      try {
+        for (const win of Electron.BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+            win.webContents.send(IpcChannels.REMOTE_DESKTOP_DISPLAYS_CHANGED_CHANNEL);
+          }
+        }
+      } catch {}
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        Electron.screen.on("display-added", notifyDisplaysChanged);
+        Electron.screen.on("display-removed", notifyDisplaysChanged);
+        Electron.screen.on("display-metrics-changed", notifyDisplaysChanged);
+      }),
+      () =>
+        Effect.sync(() => {
+          Electron.screen.off("display-added", notifyDisplaysChanged);
+          Electron.screen.off("display-removed", notifyDisplaysChanged);
+          Electron.screen.off("display-metrics-changed", notifyDisplaysChanged);
+        }),
+    );
+  }
 });

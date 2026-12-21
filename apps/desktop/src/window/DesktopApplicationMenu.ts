@@ -272,6 +272,16 @@ export const make = Effect.gen(function* () {
         submenu: [
           { role: "about", label: m(msg`About ${{ appName: environment.displayName }}`) },
           {
+            label: m(msg("Stop All Agents")),
+            accelerator: "CommandOrControl+.",
+            click: () =>
+              runMenuEffect(
+                "openbot.stop-all-agents",
+                dispatchMenuAction("openbot.stop-all-agents"),
+              ),
+          },
+          { type: "separator" },
+          {
             label: m(msg("Check for Updates...")),
             click: checkForUpdatesClick,
           },
@@ -384,6 +394,17 @@ export const make = Effect.gen(function* () {
             click: mainContentsClick("toggleDevTools"),
           },
           {
+            label: m(msg("Close Developer Tools")),
+            accelerator: "F12",
+            visible: false,
+            click: () => {
+              Electron.webContents
+                .getAllWebContents()
+                .find((contents) => !contents.isDestroyed() && contents.isDevToolsFocused())
+                ?.closeDevTools();
+            },
+          },
+          {
             label: m(msg("Use Custom Frontend…")),
             click: () => runMenuEffect("use-custom-frontend", chooseFrontend),
           },
@@ -447,23 +468,41 @@ export const make = Effect.gen(function* () {
       {
         label: m(msg({ context: "menu bar title" })`Bots`),
         submenu: [
+          ...(environment.platform === "darwin"
+            ? []
+            : [
+                {
+                  label: m(msg("Stop All Agents")),
+                  accelerator: "CommandOrControl+.",
+                  click: () =>
+                    runMenuEffect(
+                      "openbot.stop-all-agents",
+                      dispatchMenuAction("openbot.stop-all-agents"),
+                    ),
+                },
+                { type: "separator" as const },
+              ]),
           {
             label: m(msg("New Bot…")),
+            accelerator: "CmdOrCtrl+Shift+B",
             click: () => runMenuEffect("openbot.new-bot", dispatchMenuAction("openbot.new-bot")),
           },
           {
             label: m(msg("New Channel…")),
+            accelerator: "CmdOrCtrl+Shift+H",
             click: () =>
               runMenuEffect("openbot.new-channel", dispatchMenuAction("openbot.new-channel")),
           },
           { type: "separator" },
           {
             label: m(msg("Ask Screen")),
+            accelerator: "CmdOrCtrl+Shift+A",
             click: () =>
               runMenuEffect("openbot.screen-ask", dispatchMenuAction("openbot.screen-ask")),
           },
           {
             label: m(msg("Toggle Bot Panels")),
+            accelerator: "CmdOrCtrl+Shift+P",
             click: () =>
               runMenuEffect(
                 "openbot.toggle-bot-panels",
@@ -473,16 +512,19 @@ export const make = Effect.gen(function* () {
           { type: "separator" },
           {
             label: m(msg("Previous Bot or Channel")),
+            accelerator: "Alt+Up",
             click: () =>
               runMenuEffect("openbot.previous-agent", dispatchMenuAction("openbot.previous-agent")),
           },
           {
             label: m(msg("Next Bot or Channel")),
+            accelerator: "Alt+Down",
             click: () =>
               runMenuEffect("openbot.next-agent", dispatchMenuAction("openbot.next-agent")),
           },
           {
             label: m(msg("Start or Stop Dictation")),
+            accelerator: "CmdOrCtrl+Shift+D",
             click: () =>
               runMenuEffect(
                 "openbot.toggle-dictation",

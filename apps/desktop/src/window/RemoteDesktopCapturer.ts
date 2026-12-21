@@ -1,9 +1,12 @@
 import * as DateTime from "effect/DateTime";
 import * as Electron from "electron";
 
-export const REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL = "desktop:remote-desktop-list-displays";
-export const REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL = "desktop:remote-desktop-get-stream-source";
-export const REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL = "desktop:remote-desktop-capture-frame";
+export {
+  REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL,
+  REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL,
+  REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
+  REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL,
+} from "../ipc/channels.ts";
 
 const DEFAULT_WEBRTC_MAX_FPS = 60;
 const DEFAULT_FRAME_MAX_WIDTH = 1280;

@@ -108,11 +108,6 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 // Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
 let cachedLocalEnvironmentEnabled: boolean | undefined;
 
-const REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL = "desktop:remote-desktop-list-displays";
-const REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL = "desktop:remote-desktop-get-display-status";
-const REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL = "desktop:remote-desktop-get-stream-source";
-const REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL = "desktop:remote-desktop-capture-frame";
-
 contextBridge.exposeInMainWorld("desktopBridge", {
   connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
   isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
@@ -180,6 +175,16 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_SET_SHORTCUT_CHANNEL, accelerator),
     captureRegion: (bounds) =>
       ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_CAPTURE_REGION_CHANNEL, bounds),
+    rememberDraft: (draft) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_REMEMBER_DRAFT_CHANNEL, draft),
+    getDraft: () => ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_GET_DRAFT_CHANNEL),
+    clearDraft: () => ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_CLEAR_DRAFT_CHANNEL),
+    showFloatingReply: (input) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_SHOW_FLOATING_REPLY_CHANNEL, input),
+    publishReplies: (update) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_PUBLISH_REPLIES_CHANNEL, update),
+    closeFloatingReply: () =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SCREEN_ASK_CLOSE_FLOATING_REPLY_CHANNEL),
     onTrigger: (listener) => {
       const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
         if (typeof payload !== "object" || payload === null) return;
@@ -187,14 +192,38 @@ contextBridge.exposeInMainWorld("desktopBridge", {
           imageBase64?: unknown;
           mimeType?: unknown;
           windowTitle?: unknown;
+          draft?: unknown;
+          bounds?: unknown;
         };
         if (typeof candidate.imageBase64 !== "string" || typeof candidate.mimeType !== "string") {
           return;
         }
+        const rawBounds = candidate.bounds as
+          | { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
+          | null
+          | undefined;
+        const bounds =
+          rawBounds &&
+          typeof rawBounds === "object" &&
+          typeof rawBounds.x === "number" &&
+          typeof rawBounds.y === "number" &&
+          typeof rawBounds.width === "number" &&
+          typeof rawBounds.height === "number"
+            ? {
+                x: rawBounds.x,
+                y: rawBounds.y,
+                width: rawBounds.width,
+                height: rawBounds.height,
+              }
+            : null;
         listener({
           imageBase64: candidate.imageBase64,
           mimeType: candidate.mimeType,
           windowTitle: typeof candidate.windowTitle === "string" ? candidate.windowTitle : null,
+          ...(candidate.draft !== undefined
+            ? { draft: typeof candidate.draft === "string" ? candidate.draft : null }
+            : {}),
+          ...(bounds ? { bounds } : {}),
         });
       };
       ipcRenderer.on(IpcChannels.OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, wrappedListener);
@@ -341,8 +370,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   readMedia: (url: string) => ipcRenderer.invoke(IpcChannels.READ_MEDIA_CHANNEL, url),
   writeClipboardPng: (png: Uint8Array) =>
     ipcRenderer.invoke(IpcChannels.WRITE_CLIPBOARD_PNG_CHANNEL, png),
-  checkSystemPermission: (pane: string) =>
+  checkSystemPermission: (pane) =>
     ipcRenderer.invoke(IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL, pane),
+  requestMacAutomation: (targets) =>
+    ipcRenderer.invoke(IpcChannels.REQUEST_MAC_AUTOMATION_CHANNEL, [...targets]),
   appleSpeech: {
     supportedLocales: () =>
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_AVAILABLE_CHANNEL, undefined),
@@ -352,11 +383,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TRANSCRIBE_CHANNEL, input),
   },
   remoteDesktopCapturer: {
-    listDisplays: () => ipcRenderer.invoke(REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL),
-    getDisplayStatus: () => ipcRenderer.invoke(REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL),
+    listDisplays: () => ipcRenderer.invoke(IpcChannels.REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL),
+    getDisplayStatus: () =>
+      ipcRenderer.invoke(IpcChannels.REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL),
     getStreamSource: (options) =>
       ipcRenderer.invoke(
-        REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
+        IpcChannels.REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
         options === undefined
           ? undefined
           : {
@@ -367,14 +399,23 @@ contextBridge.exposeInMainWorld("desktopBridge", {
             },
       ),
     captureDisplayJpeg: (displayId, maxWidth, quality) =>
-      ipcRenderer.invoke(REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL, {
+      ipcRenderer.invoke(IpcChannels.REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL, {
         ...(displayId === undefined ? {} : { displayId }),
         ...(maxWidth === undefined ? {} : { maxWidth }),
         ...(quality === undefined ? {} : { quality }),
       }),
+    onDisplaysChanged: (listener) => {
+      const handler = () => listener();
+      ipcRenderer.on(IpcChannels.REMOTE_DESKTOP_DISPLAYS_CHANGED_CHANNEL, handler);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.REMOTE_DESKTOP_DISPLAYS_CHANGED_CHANNEL, handler);
+    },
+    setActiveSessions: (memberNames) =>
+      ipcRenderer.invoke(IpcChannels.REMOTE_DESKTOP_SET_ACTIVE_SESSIONS_CHANNEL, {
+        memberNames: [...memberNames],
+      }),
   },
-  openSystemSettings: (pane: string) =>
-    ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),
+  openSystemSettings: (pane) => ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),
   probeRemoteEditors: () => ipcRenderer.invoke(IpcChannels.PROBE_REMOTE_EDITORS_CHANNEL, undefined),
   pasteAsText: (threadPopoutName) =>
     ipcRenderer.invoke(IpcChannels.PASTE_AS_TEXT_CHANNEL, threadPopoutName),
@@ -725,6 +766,53 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
       ipcRenderer.on(IpcChannels.OPENBOT_SELECTION_SPEECH_TRIGGER_CHANNEL, wrapped);
       return () =>
         ipcRenderer.removeListener(IpcChannels.OPENBOT_SELECTION_SPEECH_TRIGGER_CHANNEL, wrapped);
+    },
+  },
+  requestMacAutomation: (targets: readonly string[]) =>
+    ipcRenderer.invoke(IpcChannels.REQUEST_MAC_AUTOMATION_CHANNEL, [...targets]),
+  loginItem: {
+    get: () => ipcRenderer.invoke(IpcChannels.OPENBOT_LOGIN_ITEM_GET_CHANNEL),
+    set: (enabled: boolean) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_LOGIN_ITEM_SET_CHANNEL, enabled),
+  },
+  keepAwake: {
+    get: () => ipcRenderer.invoke(IpcChannels.OPENBOT_KEEP_AWAKE_GET_CHANNEL),
+    set: (change: { readonly enabled?: boolean; readonly onBatteryToo?: boolean }) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_KEEP_AWAKE_SET_CHANNEL, change),
+  },
+  externalLinks: {
+    getPreference: () => ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_GET_CHANNEL),
+    setPreference: (preference: unknown) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_SET_CHANNEL, preference),
+    listBrowsers: () => ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_LIST_BROWSERS_CHANNEL),
+    open: (url: string, options?: { readonly preferChrome?: boolean }) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_OPEN_CHANNEL, {
+        url,
+        ...(options?.preferChrome !== undefined ? { preferChrome: options.preferChrome } : {}),
+      }),
+  },
+  windowAppearance: {
+    get: () => ipcRenderer.invoke(IpcChannels.OPENBOT_WINDOW_APPEARANCE_GET_CHANNEL),
+    setTransparentWindow: (transparentWindow: boolean) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_WINDOW_APPEARANCE_SET_CHANNEL, {
+        transparentWindow,
+      }),
+  },
+  notifications: {
+    send: (input: unknown) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_SEND_CHANNEL, input),
+    sendTest: () => ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_TEST_CHANNEL),
+    clearHistory: () => ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_CLEAR_HISTORY_CHANNEL),
+    openSettings: () => ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_OPEN_SETTINGS_CHANNEL),
+    onClick: (listener: (event: unknown) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload === "object" && payload !== null) {
+          listener(payload);
+        }
+      };
+      ipcRenderer.on(IpcChannels.OPENBOT_NOTIFICATION_CLICKED_CHANNEL, wrapped);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.OPENBOT_NOTIFICATION_CLICKED_CHANNEL, wrapped);
     },
   },
   browserPip: {

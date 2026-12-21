@@ -433,4 +433,40 @@ describe("DesktopApplicationMenu", () => {
       assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
     }),
   );
+
+  it.effect("exposes Stop All Agents, F12 Close DevTools, and Bots submenu accelerators", () =>
+    Effect.gen(function* () {
+      for (const platform of ["darwin", "linux", "win32"] as const) {
+        const selectedAction = yield* Deferred.make<string>();
+        const applicationMenuTemplate =
+          yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+        yield* configureMenu(selectedAction, applicationMenuTemplate, { platform });
+
+        const items: Electron.MenuItemConstructorOptions[] = [];
+        const collect = (template: readonly Electron.MenuItemConstructorOptions[]) => {
+          for (const item of template) {
+            items.push(item);
+            if (Array.isArray(item.submenu)) collect(item.submenu);
+          }
+        };
+        collect(yield* Deferred.await(applicationMenuTemplate));
+
+        const stopAll = items.find((item) => item.accelerator === "CommandOrControl+.");
+        assert.equal(stopAll?.label, "Stop All Agents", platform);
+
+        const closeDevToolsF12 = items.find((item) => item.accelerator === "F12");
+        assert.equal(closeDevToolsF12?.label, "Close Developer Tools", platform);
+        assert.isFalse(closeDevToolsF12?.visible, platform);
+
+        const newBot = items.find((item) => item.label === "New Bot…");
+        assert.equal(newBot?.accelerator, "CmdOrCtrl+Shift+B", platform);
+
+        const togglePanels = items.find((item) => item.label === "Toggle Bot Panels");
+        assert.equal(togglePanels?.accelerator, "CmdOrCtrl+Shift+P", platform);
+
+        stopAll?.click?.({} as Electron.MenuItem, undefined, {} as KeyboardEvent);
+        assert.equal(yield* Deferred.await(selectedAction), "openbot.stop-all-agents", platform);
+      }
+    }),
+  );
 });

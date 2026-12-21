@@ -1,0 +1,287 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Unit tests exercise temp directories for Linux autostart entries.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import { afterEach, vi } from "vite-plus/test";
+
+import {
+  automationScript,
+  MAC_AUTOMATION_BUNDLE_IDS,
+  requestMacAutomation,
+} from "../permissions/MacAutomation.ts";
+import { buildRemoteControlMenuItems } from "../window/BackgroundTray.ts";
+import { scaleInputShapeRectangles } from "../window/BotPanelLevel.ts";
+import {
+  computeCoveredAreas,
+  ComputerUseDisplayAwake,
+  withoutOverlapRectangles,
+} from "../window/ComputerUseOverlay.ts";
+import { decodeMacBrowsers } from "./externalLinkOpener.ts";
+import { KeepAwake } from "./keepAwake.ts";
+import { createLinuxAutostartLoginItem, isEnabledAutostartEntry } from "./loginItem.ts";
+import {
+  clearScreenAskDraft,
+  computeFloatingReplyBounds,
+  getScreenAskDraft,
+  rememberScreenAskDraft,
+} from "./screenAskWindow.ts";
+import { redactSelectionSecrets } from "./selectionSpeech.ts";
+
+describe("OpenBot desktop shell parity", () => {
+  afterEach(() => {
+    clearScreenAskDraft();
+    vi.useRealTimers();
+  });
+
+  it.effect("requests macOS Automation targets and maps granted/denied/failed statuses", () =>
+    Effect.gen(function* () {
+      const seenScripts: string[] = [];
+      const results = yield* requestMacAutomation(
+        "darwin",
+        ["calendar", "mail", "safari"],
+        async (script) => {
+          seenScripts.push(script);
+          if (script.includes(MAC_AUTOMATION_BUNDLE_IDS.calendar)) {
+            return { error: null, stderr: "" };
+          }
+          if (script.includes(MAC_AUTOMATION_BUNDLE_IDS.mail)) {
+            return { error: new Error("Not authorized"), stderr: "execution error: (-1743)" };
+          }
+          return { error: new Error("timeout"), stderr: "other error" };
+        },
+      );
+      assert.deepEqual(results, [
+        { target: "calendar", status: "granted" },
+        { target: "mail", status: "denied" },
+        { target: "safari", status: "failed" },
+      ]);
+      assert.include(seenScripts[0], automationScript(MAC_AUTOMATION_BUNDLE_IDS.calendar));
+
+      const nonMac = yield* requestMacAutomation("linux", ["notes"]);
+      assert.deepEqual(nonMac, [{ target: "notes", status: "failed" }]);
+    }),
+  );
+
+  it("computes non-overlapping multi-window occlusion areas and turn-scoped display keep-awake", () => {
+    const target = {
+      windowId: 10,
+      bounds: { x: 100, y: 100, width: 400, height: 300 },
+      zIndex: 5,
+    };
+    const visible = [
+      { ...target, pid: 1000, appName: "Safari", title: "Docs" },
+      // Behind target (lower zIndex): must not occlude.
+      {
+        windowId: 11,
+        pid: 1001,
+        appName: "Finder",
+        title: "Desktop",
+        bounds: { x: 120, y: 120, width: 200, height: 200 },
+        zIndex: 2,
+      },
+      // Two overlapping windows above target: merged without overlap.
+      {
+        windowId: 12,
+        pid: 1002,
+        appName: "Terminal",
+        title: "zsh",
+        bounds: { x: 200, y: 150, width: 150, height: 100 },
+        zIndex: 8,
+      },
+      {
+        windowId: 13,
+        pid: 1003,
+        appName: "Notes",
+        title: "Scratch",
+        bounds: { x: 250, y: 180, width: 200, height: 100 },
+        zIndex: 9,
+      },
+    ];
+    const covered = computeCoveredAreas(target, visible, 9999);
+    assert.isAbove(covered.length, 0);
+    // Verify no pair of returned covered rectangles overlap.
+    for (let i = 0; i < covered.length; i++) {
+      for (let j = i + 1; j < covered.length; j++) {
+        const a = covered[i]!;
+        const b = covered[j]!;
+        const overlaps =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        assert.isFalse(overlaps);
+      }
+    }
+    assert.deepEqual(withoutOverlapRectangles([{ x: 0, y: 0, width: 10, height: 10 }]), [
+      { x: 0, y: 0, width: 10, height: 10 },
+    ]);
+
+    let running = true;
+    let holds = 0;
+    let releases = 0;
+    const awake = new ComputerUseDisplayAwake({
+      turnRunning: () => running,
+      hold: () => {
+        holds += 1;
+        return () => {
+          releases += 1;
+        };
+      },
+    });
+    awake.noteToolCall();
+    awake.noteToolCall();
+    assert.equal(holds, 1);
+    assert.isTrue(awake.active);
+    awake.turnEnded();
+    assert.equal(releases, 0);
+    running = false;
+    awake.turnEnded();
+    assert.equal(releases, 1);
+    assert.isFalse(awake.active);
+  });
+
+  it("scales Linux X11 input-shape rectangles by display scale factor", () => {
+    assert.deepEqual(
+      scaleInputShapeRectangles(
+        [
+          { x: 10, y: 20, width: 100, height: 50 },
+          { x: 0, y: 0, width: 0, height: 10 },
+        ],
+        1.5,
+      ),
+      [{ x: 15, y: 30, width: 150, height: 75 }],
+    );
+  });
+
+  it("builds Remote Desktop tray menu items with Stop All action", () => {
+    let stopped = 0;
+    const items = buildRemoteControlMenuItems({
+      memberNames: ["Alice", "Bob"],
+      onStopAll: () => {
+        stopped += 1;
+      },
+    });
+    assert.lengthOf(items, 4);
+    assert.equal(items[0]?.enabled, false);
+    assert.equal(items[2]?.id, "remote-desktop-stop-all");
+    items[2]?.click?.({} as never, undefined, {} as never);
+    assert.equal(stopped, 1);
+    assert.deepEqual(buildRemoteControlMenuItems({ memberNames: [] }), []);
+  });
+
+  it.effect("persists Linux XDG autostart login item desktop entries", () =>
+    Effect.gen(function* () {
+      const configHome = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "bud-autostart-")),
+      );
+      try {
+        const item = createLinuxAutostartLoginItem({
+          configHome,
+          fileName: "bud-code.desktop",
+          appName: "Bud Code",
+          executablePath: "/opt/Bud Code/bud-code",
+        });
+        assert.isFalse(yield* item.read());
+        yield* item.write(true);
+        assert.isTrue(yield* item.read());
+        const desktopPath = NodePath.join(configHome, "autostart", "bud-code.desktop");
+        const content = yield* Effect.promise(() => NodeFSP.readFile(desktopPath, "utf8"));
+        assert.include(content, 'Exec="/opt/Bud Code/bud-code"');
+        assert.isTrue(isEnabledAutostartEntry(content));
+        assert.isFalse(
+          isEnabledAutostartEntry("[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"),
+        );
+        yield* item.write(false);
+        assert.isFalse(yield* item.read());
+      } finally {
+        yield* Effect.promise(() => NodeFSP.rm(configHome, { recursive: true, force: true }));
+      }
+    }),
+  );
+
+  it("enforces KeepAwake AC and battery power policy", () => {
+    let enabled = false;
+    let onBatteryToo = false;
+    let onBattery = false;
+    let started = 0;
+    let stopped = 0;
+    const keepAwake = new KeepAwake({
+      enabled: () => enabled,
+      onBatteryToo: () => onBatteryToo,
+      onBattery: () => onBattery,
+      start: () => ++started,
+      stop: () => {
+        stopped += 1;
+      },
+    });
+
+    enabled = true;
+    keepAwake.sync();
+    assert.isTrue(keepAwake.active);
+    assert.equal(started, 1);
+
+    onBattery = true;
+    keepAwake.sync();
+    assert.isFalse(keepAwake.active);
+    assert.equal(stopped, 1);
+
+    onBatteryToo = true;
+    keepAwake.sync();
+    assert.isTrue(keepAwake.active);
+    assert.equal(started, 2);
+
+    keepAwake.dispose();
+    assert.isFalse(keepAwake.active);
+    assert.equal(stopped, 2);
+  });
+
+  it("decodes macOS browser lists sorted and deduplicated", () => {
+    const result = decodeMacBrowsers({
+      defaultBrowser: { name: "Safari.app", path: "/Applications/Safari.app" },
+      browsers: [
+        { name: "Google Chrome.app", path: "/Applications/Google Chrome.app" },
+        { name: "Arc.app", path: "/Applications/Arc.app" },
+        { name: "Mounted.app", path: "/Volumes/Installer/Mounted.app" },
+      ],
+    });
+    assert.deepEqual(result, {
+      defaultBrowser: { name: "Safari", path: "/Applications/Safari.app" },
+      browsers: [
+        { name: "Arc", path: "/Applications/Arc.app" },
+        { name: "Google Chrome", path: "/Applications/Google Chrome.app" },
+      ],
+    });
+  });
+
+  it("persists Screen Ask drafts for 60s and places floating reply panels beside selection", () => {
+    vi.useFakeTimers();
+    rememberScreenAskDraft({ serverId: "s1", agentId: "a1", text: "Explain this chart" });
+    assert.deepEqual(getScreenAskDraft(), {
+      serverId: "s1",
+      agentId: "a1",
+      text: "Explain this chart",
+    });
+    vi.advanceTimersByTime(60_001);
+    assert.isNull(getScreenAskDraft());
+
+    const panel = computeFloatingReplyBounds(
+      { x: 0, y: 0, width: 1440, height: 900 },
+      { x: 100, y: 120, width: 300, height: 200 },
+    );
+    assert.equal(panel.x, 414);
+    assert.equal(panel.y, 120);
+  });
+
+  it("redacts secrets from selected text before speech", () => {
+    const raw =
+      "Authorization: Bearer abcdef1234567890 and key sk-ant-api03-1234567890abcdef and https://user:supersecret@example.com";
+    const redacted = redactSelectionSecrets(raw);
+    assert.notInclude(redacted, "abcdef1234567890");
+    assert.notInclude(redacted, "sk-ant-api03-1234567890abcdef");
+    assert.notInclude(redacted, "supersecret");
+    assert.include(redacted, "[redacted]");
+  });
+});

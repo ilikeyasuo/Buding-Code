@@ -1,8 +1,17 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Desktop browser window bounds persistence writes JSON to stateDir.
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import { m } from "../i18n/messages.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+import {
+  hidePanelFromWindowSwitchers,
+  keepPanelStationary,
+  keepPanelThroughAppHide,
+} from "../window/BotPanelLevel.ts";
 
 export interface OpenBotBrowserBounds {
   readonly x: number;
@@ -84,6 +93,46 @@ const DETACHED_BROWSER_DEFAULT_HEIGHT = 820;
 const PIP_CHROME_HEIGHT = 40;
 const WINDOW_CHROME_HEIGHT = 48;
 const DARK_WINDOW_BG = "#111415";
+const BROWSER_BOUNDS_STATE_FILE = "openbot-browser-window-bounds.json";
+const BOUNDS_PERSIST_DEBOUNCE_MS = 250;
+
+function isValidBounds(value: unknown): value is OpenBotBrowserBounds {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.x === "number" &&
+    Number.isFinite(candidate.x) &&
+    typeof candidate.y === "number" &&
+    Number.isFinite(candidate.y) &&
+    typeof candidate.width === "number" &&
+    Number.isFinite(candidate.width) &&
+    candidate.width > 0 &&
+    typeof candidate.height === "number" &&
+    Number.isFinite(candidate.height) &&
+    candidate.height > 0
+  );
+}
+
+export interface PersistedBrowserWindowBounds {
+  readonly pipBounds: OpenBotBrowserBounds | null;
+  readonly windowBounds: OpenBotBrowserBounds | null;
+}
+
+export function decodePersistedBrowserWindowBounds(raw: string): PersistedBrowserWindowBounds {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null) {
+      return { pipBounds: null, windowBounds: null };
+    }
+    const record = parsed as Record<string, unknown>;
+    return {
+      pipBounds: isValidBounds(record.pipBounds) ? record.pipBounds : null,
+      windowBounds: isValidBounds(record.windowBounds) ? record.windowBounds : null,
+    };
+  } catch {
+    return { pipBounds: null, windowBounds: null };
+  }
+}
 
 function rectanglesIntersect(left: OpenBotBrowserBounds, right: OpenBotBrowserBounds): boolean {
   return (
@@ -459,6 +508,8 @@ class OpenBotBrowserWindowController {
   #detached: ManagedBrowserSurface | null = null;
   #pipBounds: OpenBotBrowserBounds | null = null;
   #windowBounds: OpenBotBrowserBounds | null = null;
+  #boundsStatePath: string | null = null;
+  #persistTimer: ReturnType<typeof setTimeout> | null = null;
   #state: OpenBotBrowserWindowState = {
     pipOpen: false,
     windowOpen: false,
@@ -477,6 +528,59 @@ class OpenBotBrowserWindowController {
     pipBounds: null,
     windowBounds: null,
   };
+
+  configurePersistence(stateDir: string): void {
+    const nextPath = NodePath.join(stateDir, BROWSER_BOUNDS_STATE_FILE);
+    if (this.#boundsStatePath === nextPath) return;
+    this.#boundsStatePath = nextPath;
+    try {
+      const raw = NodeFS.readFileSync(nextPath, "utf8");
+      const persisted = decodePersistedBrowserWindowBounds(raw);
+      if (persisted.pipBounds && !this.#pipBounds) {
+        this.#pipBounds = persisted.pipBounds;
+      }
+      if (persisted.windowBounds && !this.#windowBounds) {
+        this.#windowBounds = persisted.windowBounds;
+      }
+      this.#state = {
+        ...this.#state,
+        pipBounds: this.#pipBounds,
+        windowBounds: this.#windowBounds,
+      };
+    } catch {
+      // No saved bounds yet or unreadable file; start fresh.
+    }
+  }
+
+  #schedulePersistBounds(): void {
+    if (!this.#boundsStatePath) return;
+    if (this.#persistTimer !== null) {
+      clearTimeout(this.#persistTimer);
+    }
+    // oxlint-disable-next-line effecttsgo/global-timers -- Debounce window move/resize persistence.
+    this.#persistTimer = setTimeout(() => {
+      this.#persistTimer = null;
+      this.#flushPersistBounds();
+    }, BOUNDS_PERSIST_DEBOUNCE_MS);
+    this.#persistTimer.unref?.();
+  }
+
+  #flushPersistBounds(): void {
+    if (this.#persistTimer !== null) {
+      clearTimeout(this.#persistTimer);
+      this.#persistTimer = null;
+    }
+    const targetPath = this.#boundsStatePath;
+    if (!targetPath) return;
+    const payload = `${JSON.stringify({
+      version: 1,
+      pipBounds: this.#pipBounds,
+      windowBounds: this.#windowBounds,
+    })}\n`;
+    void NodeFSP.mkdir(NodePath.dirname(targetPath), { recursive: true })
+      .then(() => NodeFSP.writeFile(targetPath, payload, "utf8"))
+      .catch(() => undefined);
+  }
 
   attachMainWindow(
     mainWindow: Electron.BrowserWindow | null,
@@ -558,26 +662,33 @@ class OpenBotBrowserWindowController {
         visibleOnFullScreen: true,
         skipTransformProcessType: true,
       });
+      hidePanelFromWindowSwitchers(win);
+      keepPanelThroughAppHide(win);
+      keepPanelStationary(win);
     }
 
     const surface = this.#mountSurface("pip", win, partition, PIP_CHROME_HEIGHT);
     this.#pip = surface;
     this.#pipBounds = bounds;
     this.#state = { ...this.#state, pipOpen: true, pipBounds: bounds };
+    this.#schedulePersistBounds();
     this.#syncBackgroundThrottling();
 
     win.on("move", () => {
       if (win.isDestroyed()) return;
       this.#pipBounds = win.getBounds();
       this.#state = { ...this.#state, pipBounds: this.#pipBounds };
+      this.#schedulePersistBounds();
     });
     win.on("resize", () => {
       if (win.isDestroyed()) return;
       this.#pipBounds = win.getBounds();
       this.#state = { ...this.#state, pipBounds: this.#pipBounds };
+      this.#schedulePersistBounds();
       this.#layoutContentView(surface, PIP_CHROME_HEIGHT);
     });
     win.once("closed", () => {
+      this.#flushPersistBounds();
       if (this.#pip !== surface) return;
       this.#pip = null;
       this.#state = { ...this.#state, pipOpen: false };
@@ -671,20 +782,24 @@ class OpenBotBrowserWindowController {
     this.#detached = surface;
     this.#windowBounds = bounds;
     this.#state = { ...this.#state, windowOpen: true, windowBounds: bounds };
+    this.#schedulePersistBounds();
     this.#syncBackgroundThrottling();
 
     win.on("move", () => {
       if (win.isDestroyed()) return;
       this.#windowBounds = win.getNormalBounds();
       this.#state = { ...this.#state, windowBounds: this.#windowBounds };
+      this.#schedulePersistBounds();
     });
     win.on("resize", () => {
       if (win.isDestroyed()) return;
       this.#windowBounds = win.getNormalBounds();
       this.#state = { ...this.#state, windowBounds: this.#windowBounds };
+      this.#schedulePersistBounds();
       this.#layoutContentView(surface, WINDOW_CHROME_HEIGHT);
     });
     win.once("closed", () => {
+      this.#flushPersistBounds();
       if (this.#detached !== surface) return;
       this.#detached = null;
       this.#state = { ...this.#state, windowOpen: false };
@@ -762,6 +877,7 @@ class OpenBotBrowserWindowController {
   }
 
   dispose(): void {
+    this.#flushPersistBounds();
     this.closePip(false);
     this.closeDetachedWindow(false);
   }

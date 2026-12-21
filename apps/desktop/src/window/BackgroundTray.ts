@@ -8,6 +8,7 @@ import type * as Scope from "effect/Scope";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
+import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
@@ -21,18 +22,13 @@ import {
 } from "../ipc/channels.ts";
 import { openScreenAskOverlay } from "../openbot/screenAskWindow.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
+import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 
 const BACKGROUND_TRAY_STATE_FILE = "background-tray.json";
 const COMPUTER_USE_TRAY_LIMIT = 10;
 
-// 16x16 monochrome glyph PNG (template image on macOS) so the tray requires no disk asset.
-const BACKGROUND_TRAY_ICON_DATA_URL =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAVElEQVR42mNgGAUw8B8f/v//Pz51////x6v5////+NRjM+D/f1wa/uNRjy4PN51Y8xH6iTWArAGETiAWwGgAwQMQGwBjAOoBgw4g2gBMD6AcIDQAAwMAV+I9B0m8lZAAAAAASUVORK5CYII=";
-
-// 16x16 monochrome status dot PNG shown while Computer Use is active.
-const COMPUTER_USE_TRAY_ICON_DATA_URL =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWElEQVR42mNgGAUw8B8f/v//Pz51////x6v5////+NRjM+D/f1wa/uNRjy4PN51Y8xH6iTWArAGETiAWwGgAwQMQGwBjAOoBgw4g2gBMD6AcIDQAEwMGGgAABv8s9fL7H0AAAAAASUVORK5CYII=";
+export const REMOTE_DESKTOP_STOP_ALL_MENU_ACTION = "openbot.remote-desktop.stop-all";
 
 const BackgroundTrayPreferenceSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -62,9 +58,15 @@ export interface BackgroundTrayComputerUseState {
   readonly onEmergencyStop?: (agentId?: string) => void;
 }
 
+export interface BackgroundTrayRemoteControlState {
+  readonly memberNames: readonly string[];
+  readonly onStopAll?: () => void;
+}
+
 export interface BackgroundTrayOptions {
   readonly platform: NodeJS.Platform;
   readonly appName: string;
+  readonly appVersion?: string;
   readonly initialKeepRunningInBackground?: boolean;
   readonly initialShowInDock?: boolean;
   readonly icon?: Electron.NativeImage;
@@ -76,6 +78,8 @@ export interface BackgroundTrayOptions {
   readonly onAskScreen: () => void;
   readonly onQuickCapture: () => void;
   readonly onOpenSettings: () => void;
+  readonly onCheckForUpdates?: () => void;
+  readonly onStopAllRemoteDesktop?: () => void;
   readonly onKeepRunningInBackgroundChange?: (enabled: boolean) => void;
   readonly onShowInDockChange?: (enabled: boolean) => void;
   readonly onQuit: () => void;
@@ -87,6 +91,7 @@ export interface BackgroundTrayController {
   readonly getShowInDock: () => boolean;
   readonly setShowInDock: (enabled: boolean, options?: { persist?: boolean }) => void;
   readonly setComputerUseState: (state: BackgroundTrayComputerUseState) => void;
+  readonly setRemoteControlState: (state: BackgroundTrayRemoteControlState) => void;
   readonly attachWindow: (window: Electron.BrowserWindow) => void;
   readonly refresh: () => void;
   readonly destroy: () => void;
@@ -98,6 +103,9 @@ let pendingComputerUseState: BackgroundTrayComputerUseState = {
   targetApp: null,
   sessions: [],
 };
+let pendingRemoteControlState: BackgroundTrayRemoteControlState = {
+  memberNames: [],
+};
 
 export function getActiveBackgroundTray(): BackgroundTrayController | null {
   return activeController;
@@ -106,6 +114,16 @@ export function getActiveBackgroundTray(): BackgroundTrayController | null {
 export function updateActiveBackgroundTrayComputerUse(state: BackgroundTrayComputerUseState): void {
   pendingComputerUseState = state;
   activeController?.setComputerUseState(state);
+}
+
+export function updateActiveBackgroundTrayRemoteControl(
+  state: BackgroundTrayRemoteControlState,
+): void {
+  pendingRemoteControlState = {
+    memberNames: [...state.memberNames],
+    ...(state.onStopAll ? { onStopAll: state.onStopAll } : {}),
+  };
+  activeController?.setRemoteControlState(pendingRemoteControlState);
 }
 
 function broadcastKeepRunningInBackground(enabled: boolean): void {
@@ -146,15 +164,79 @@ function isElectronTraySupported(): boolean {
   }
 }
 
-function createTrayIconFromDataUrl(
+export function resizeTrayIcon(
+  source: Electron.NativeImage,
   platform: NodeJS.Platform,
-  dataUrl: string,
+  options?: { readonly template?: boolean },
 ): Electron.NativeImage {
-  const image = Electron.nativeImage.createFromDataURL(dataUrl);
-  if (platform === "darwin") {
-    image.setTemplateImage(true);
+  const size = platform === "linux" ? 32 : 16;
+  const icon = source.resize({ width: size, height: size, quality: "best" });
+  try {
+    const retina = source.resize({ width: size * 2, height: size * 2, quality: "best" });
+    if (typeof icon.addRepresentation === "function") {
+      icon.addRepresentation({ scaleFactor: 2, buffer: retina.toPNG() });
+    }
+  } catch {
+    // Ignore HiDPI representation failures in mocked test environments.
   }
-  return image;
+  if (platform === "darwin" && options?.template && typeof icon.setTemplateImage === "function") {
+    icon.setTemplateImage(true);
+  }
+  return icon;
+}
+
+function createTemplateStatusIcon(platform: NodeJS.Platform): Electron.NativeImage {
+  if (platform === "darwin" && typeof Electron.nativeImage?.createFromNamedImage === "function") {
+    const symbol = Electron.nativeImage.createFromNamedImage("NSStatusAvailable");
+    if (!symbol.isEmpty()) {
+      return resizeTrayIcon(symbol, platform, { template: false });
+    }
+  }
+  return Electron.nativeImage.createEmpty();
+}
+
+export function loadTrayIconFromAssetPath(
+  assetPath: string | null,
+  platform: NodeJS.Platform,
+): Electron.NativeImage {
+  if (assetPath && typeof Electron.nativeImage?.createFromPath === "function") {
+    try {
+      const loaded = Electron.nativeImage.createFromPath(assetPath);
+      if (!loaded.isEmpty()) {
+        const isTemplate = /template/i.test(assetPath);
+        return resizeTrayIcon(loaded, platform, { template: isTemplate });
+      }
+    } catch {
+      // Fall through to empty icon if asset cannot be decoded.
+    }
+  }
+  return createTemplateStatusIcon(platform);
+}
+
+export function buildRemoteControlMenuItems(
+  remoteControl: BackgroundTrayRemoteControlState,
+  onFallbackStopAll?: () => void,
+): Electron.MenuItemConstructorOptions[] {
+  if (remoteControl.memberNames.length === 0) return [];
+  const stopAll = () => {
+    if (remoteControl.onStopAll) {
+      remoteControl.onStopAll();
+    } else {
+      onFallbackStopAll?.();
+    }
+  };
+  return [
+    ...remoteControl.memberNames.map((name): Electron.MenuItemConstructorOptions => ({
+      label: m(msg`Remote desktop: controlled by ${{ name }}`),
+      enabled: false,
+    })),
+    {
+      id: "remote-desktop-stop-all",
+      label: m(msg("Stop All Remote Desktop")),
+      click: stopAll,
+    },
+    { type: "separator" },
+  ];
 }
 
 function buildComputerUseMenuItems(
@@ -212,6 +294,9 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     active: false,
     targetApp: null,
     sessions: [],
+  };
+  let remoteControl: BackgroundTrayRemoteControlState = {
+    memberNames: [],
   };
   let hiddenInBackground = false;
   let tray: Electron.Tray | null = null;
@@ -276,16 +361,19 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
 
   function shouldShowTray(): boolean {
     if (destroyed || !isElectronTraySupported()) return false;
-    return keepRunningInBackground || hiddenInBackground || computerUse.active;
+    return (
+      keepRunningInBackground ||
+      hiddenInBackground ||
+      computerUse.active ||
+      remoteControl.memberNames.length > 0
+    );
   }
 
   function resolveIcon(): Electron.NativeImage {
-    if (computerUse.active) {
-      return createTrayIconFromDataUrl(options.platform, COMPUTER_USE_TRAY_ICON_DATA_URL);
+    if (options.icon && !options.icon.isEmpty()) {
+      return options.icon;
     }
-    return (
-      options.icon ?? createTrayIconFromDataUrl(options.platform, BACKGROUND_TRAY_ICON_DATA_URL)
-    );
+    return createTemplateStatusIcon(options.platform);
   }
 
   function toggleWindowLabel(): string {
@@ -295,13 +383,23 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
   }
 
   function buildContextMenu(): Electron.Menu {
+    const versionLabel = options.appVersion
+      ? `${options.appName} ${options.appVersion}`
+      : options.appName;
     const template: Electron.MenuItemConstructorOptions[] = [
+      ...buildRemoteControlMenuItems(remoteControl, options.onStopAllRemoteDesktop),
       ...buildComputerUseMenuItems(computerUse),
       {
         id: "toggle-window",
         label: toggleWindowLabel(),
         click: () => options.onToggleWindow(),
       },
+      {
+        id: "app-version",
+        label: versionLabel,
+        enabled: false,
+      },
+      { type: "separator" },
       {
         id: "ask-screen",
         label: m(msg("Ask Screen")),
@@ -317,6 +415,15 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
         label: m(msg("Open Settings")),
         click: () => options.onOpenSettings(),
       },
+      ...(options.onCheckForUpdates
+        ? [
+            {
+              id: "check-for-updates",
+              label: m(msg("Check for Updates...")),
+              click: () => options.onCheckForUpdates?.(),
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         id: "keep-running-in-background",
@@ -388,11 +495,14 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     } else {
       tray.setImage(resolveIcon());
     }
-    const tooltip = computerUse.active
-      ? computerUse.targetApp
-        ? m(msg`Bot controlling ${{ app: computerUse.targetApp }}`)
-        : m(msg("Computer Use active"))
-      : options.appName;
+    const tooltip =
+      remoteControl.memberNames.length > 0
+        ? m(msg("Remote desktop session active"))
+        : computerUse.active
+          ? computerUse.targetApp
+            ? m(msg`Bot controlling ${{ app: computerUse.targetApp }}`)
+            : m(msg("Computer Use active"))
+          : options.appName;
     tray.setToolTip(tooltip);
     tray.setContextMenu(buildContextMenu());
   }
@@ -430,6 +540,14 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
       targetApp: next.targetApp,
       sessions: [...next.sessions],
       ...(next.onEmergencyStop ? { onEmergencyStop: next.onEmergencyStop } : {}),
+    };
+    syncTray();
+  }
+
+  function setRemoteControlState(next: BackgroundTrayRemoteControlState): void {
+    remoteControl = {
+      memberNames: [...next.memberNames],
+      ...(next.onStopAll ? { onStopAll: next.onStopAll } : {}),
     };
     syncTray();
   }
@@ -500,6 +618,7 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     getShowInDock: () => showInDock,
     setShowInDock,
     setComputerUseState,
+    setRemoteControlState,
     attachWindow,
     refresh,
     destroy,
@@ -590,9 +709,24 @@ export const installBackgroundTray: Effect.Effect<
   const snapShot = yield* DesktopSnapShot.DesktopSnapShot;
   const electronApp = yield* ElectronApp.ElectronApp;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const assets = yield* Effect.serviceOption(DesktopAssets.DesktopAssets);
+  const updates = yield* Effect.serviceOption(DesktopUpdates.DesktopUpdates);
   const context = yield* Effect.context<BackgroundTrayRuntimeServices>();
   const runFork = Effect.runForkWith(context);
   const runSync = Effect.runSyncWith(context);
+
+  const trayIconAssetPath = Option.isSome(assets)
+    ? yield* assets.value.resolveResourcePath("trayTemplate.png").pipe(
+        Effect.filterOrElse(Option.isSome, () =>
+          assets.value.iconPaths.pipe(Effect.map((paths) => paths.png)),
+        ),
+        Effect.orElseSucceed(() => Option.none<string>()),
+      )
+    : Option.none<string>();
+  const resolvedTrayIcon = loadTrayIconFromAssetPath(
+    Option.getOrNull(trayIconAssetPath),
+    environment.platform,
+  );
 
   const currentMain = (): Electron.BrowserWindow | null => {
     const main = runSync(electronWindow.main);
@@ -610,6 +744,8 @@ export const installBackgroundTray: Effect.Effect<
   const controller = createBackgroundTray({
     platform: environment.platform,
     appName: environment.displayName,
+    appVersion: environment.appVersion,
+    icon: resolvedTrayIcon,
     initialKeepRunningInBackground: preference.keepRunningInBackground,
     initialShowInDock: preference.showInDock !== false,
     isWindowVisible,
@@ -667,6 +803,23 @@ export const installBackgroundTray: Effect.Effect<
           .pipe(Effect.ignoreCause),
       );
     },
+    onCheckForUpdates: () => {
+      if (Option.isSome(updates)) {
+        runFork(updates.value.check("menu").pipe(Effect.ignoreCause));
+      }
+      runFork(
+        desktopWindow
+          .dispatchMenuAction("open-settings", { reveal: true })
+          .pipe(Effect.ignoreCause),
+      );
+    },
+    onStopAllRemoteDesktop: () => {
+      runFork(
+        desktopWindow
+          .dispatchMenuAction(REMOTE_DESKTOP_STOP_ALL_MENU_ACTION, { reveal: false })
+          .pipe(Effect.ignoreCause),
+      );
+    },
     onKeepRunningInBackgroundChange: (enabled) => {
       runFork(
         writeBackgroundTrayPreference(environment.stateDir, {
@@ -696,6 +849,9 @@ export const installBackgroundTray: Effect.Effect<
   activeController = controller;
   if (pendingComputerUseState.active) {
     controller.setComputerUseState(pendingComputerUseState);
+  }
+  if (pendingRemoteControlState.memberNames.length > 0) {
+    controller.setRemoteControlState(pendingRemoteControlState);
   }
 
   const unsubscribeLocale = onLocaleChange(() => {

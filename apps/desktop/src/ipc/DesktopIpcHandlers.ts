@@ -60,6 +60,8 @@ import {
   restartAudioService,
   openSystemSettings,
   checkSystemPermission,
+  requestMacAutomation,
+  installRemoteDesktopCapturerHandlers,
   pasteAsText,
   probeRemoteEditors,
   revealWindow,
@@ -187,6 +189,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(oidcRefresh);
   yield* ipc.handle(openSystemSettings);
   yield* ipc.handle(checkSystemPermission);
+  yield* ipc.handle(requestMacAutomation);
+  yield* installRemoteDesktopCapturerHandlers();
   yield* ipc.handle(appleSpeechAvailable);
   yield* ipc.handle(appleSpeechPrepare);
   yield* ipc.handle(appleSpeechTranscribe);
@@ -222,6 +226,26 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(OpenBotIpc.screenAskOpenOverlay);
   yield* ipc.handle(OpenBotIpc.screenAskSetShortcut);
   yield* ipc.handle(OpenBotIpc.screenAskCaptureRegion);
+  yield* ipc.handle(OpenBotIpc.screenAskRememberDraft);
+  yield* ipc.handle(OpenBotIpc.screenAskGetDraft);
+  yield* ipc.handle(OpenBotIpc.screenAskClearDraft);
+  yield* ipc.handle(OpenBotIpc.screenAskShowFloatingReply);
+  yield* ipc.handle(OpenBotIpc.screenAskPublishReplies);
+  yield* ipc.handle(OpenBotIpc.screenAskCloseFloatingReply);
+  yield* ipc.handle(OpenBotIpc.loginItemGet);
+  yield* ipc.handle(OpenBotIpc.loginItemSet);
+  yield* ipc.handle(OpenBotIpc.keepAwakeGet);
+  yield* ipc.handle(OpenBotIpc.keepAwakeSet);
+  yield* ipc.handle(OpenBotIpc.externalLinkGet);
+  yield* ipc.handle(OpenBotIpc.externalLinkSet);
+  yield* ipc.handle(OpenBotIpc.externalLinkListBrowsers);
+  yield* ipc.handle(OpenBotIpc.externalLinkOpen);
+  yield* ipc.handle(OpenBotIpc.windowAppearanceGet);
+  yield* ipc.handle(OpenBotIpc.windowAppearanceSet);
+  yield* ipc.handle(OpenBotIpc.notificationSend);
+  yield* ipc.handle(OpenBotIpc.notificationSendTest);
+  yield* ipc.handle(OpenBotIpc.notificationClearHistory);
+  yield* ipc.handle(OpenBotIpc.notificationOpenSettings);
   yield* ipc.handle(OpenBotIpc.backgroundTrayGet);
   yield* ipc.handle(OpenBotIpc.backgroundTraySet);
   yield* ipc.handle(OpenBotIpc.showInDockGet);

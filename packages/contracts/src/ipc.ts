@@ -1134,8 +1134,144 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   pcm: Schema.Uint8Array,
 });
 
-export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
+export const SystemSettingsPaneSchema = Schema.Literals([
+  "full-disk-access",
+  "screen-recording",
+  "accessibility",
+  "microphone",
+  "automation",
+]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
+
+export const MacAutomationTargetSchema = Schema.Literals([
+  "calendar",
+  "contacts",
+  "mail",
+  "notes",
+  "reminders",
+  "messages",
+  "safari",
+]);
+export type MacAutomationTarget = typeof MacAutomationTargetSchema.Type;
+
+export const MacAutomationStatusSchema = Schema.Literals(["granted", "denied", "failed"]);
+export type MacAutomationStatus = typeof MacAutomationStatusSchema.Type;
+
+export const MacAutomationResultSchema = Schema.Struct({
+  target: MacAutomationTargetSchema,
+  status: MacAutomationStatusSchema,
+});
+export type MacAutomationResult = typeof MacAutomationResultSchema.Type;
+
+export const DesktopLoginItemStateSchema = Schema.Struct({
+  supported: Schema.Boolean,
+  enabled: Schema.Boolean,
+});
+export type DesktopLoginItemState = typeof DesktopLoginItemStateSchema.Type;
+
+export const DesktopKeepAwakeStateSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  onBatteryToo: Schema.Boolean,
+  active: Schema.Boolean,
+  onBattery: Schema.Boolean,
+});
+export type DesktopKeepAwakeState = typeof DesktopKeepAwakeStateSchema.Type;
+
+export const DesktopKeepAwakeChangeSchema = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  onBatteryToo: Schema.optionalKey(Schema.Boolean),
+});
+export type DesktopKeepAwakeChange = typeof DesktopKeepAwakeChangeSchema.Type;
+
+export const DesktopExternalLinkTargetSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("default") }),
+  Schema.Struct({ kind: Schema.Literal("app"), path: Schema.String }),
+]);
+export type DesktopExternalLinkTarget = typeof DesktopExternalLinkTargetSchema.Type;
+
+export const DesktopExternalLinkPreferenceSchema = Schema.Struct({
+  target: DesktopExternalLinkTargetSchema,
+});
+export type DesktopExternalLinkPreference = typeof DesktopExternalLinkPreferenceSchema.Type;
+
+export const DesktopExternalLinkBrowserSchema = Schema.Struct({
+  name: Schema.String,
+  path: Schema.String,
+});
+export type DesktopExternalLinkBrowser = typeof DesktopExternalLinkBrowserSchema.Type;
+
+export const DesktopExternalLinkBrowsersSchema = Schema.Struct({
+  defaultBrowser: Schema.NullOr(DesktopExternalLinkBrowserSchema),
+  browsers: Schema.Array(DesktopExternalLinkBrowserSchema),
+});
+export type DesktopExternalLinkBrowsers = typeof DesktopExternalLinkBrowsersSchema.Type;
+
+export const DesktopWindowAppearanceStateSchema = Schema.Struct({
+  transparentWindow: Schema.Boolean,
+  supported: Schema.Boolean,
+});
+export type DesktopWindowAppearanceState = typeof DesktopWindowAppearanceStateSchema.Type;
+
+export const DesktopNotificationSendInputSchema = Schema.Struct({
+  title: Schema.String,
+  body: Schema.String,
+  subtitle: Schema.optionalKey(Schema.String),
+  silent: Schema.optionalKey(Schema.Boolean),
+  tag: Schema.optionalKey(Schema.String),
+  data: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+export type DesktopNotificationSendInput = typeof DesktopNotificationSendInputSchema.Type;
+
+export const DesktopNotificationClickEventSchema = Schema.Struct({
+  title: Schema.String,
+  tag: Schema.NullOr(Schema.String),
+  data: Schema.Record(Schema.String, Schema.String),
+});
+export type DesktopNotificationClickEvent = typeof DesktopNotificationClickEventSchema.Type;
+
+export const DesktopScreenAskDraftSchema = Schema.Struct({
+  serverId: Schema.NullOr(Schema.String),
+  agentId: Schema.NullOr(Schema.String),
+  text: Schema.String,
+});
+export type DesktopScreenAskDraft = typeof DesktopScreenAskDraftSchema.Type;
+
+export const DesktopScreenAskReplyItemSchema = Schema.Struct({
+  id: Schema.String,
+  role: Schema.Literals(["user", "assistant", "system"]),
+  text: Schema.String,
+  createdAt: Schema.optionalKey(Schema.String),
+});
+export type DesktopScreenAskReplyItem = typeof DesktopScreenAskReplyItemSchema.Type;
+
+export const DesktopScreenAskFloatingReplyInputSchema = Schema.Struct({
+  serverId: Schema.String,
+  agentId: Schema.String,
+  messageId: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  selection: Schema.Struct({
+    x: Schema.Number,
+    y: Schema.Number,
+    width: Schema.Number,
+    height: Schema.Number,
+  }),
+});
+export type DesktopScreenAskFloatingReplyInput =
+  typeof DesktopScreenAskFloatingReplyInputSchema.Type;
+
+export const DesktopScreenAskRepliesUpdateSchema = Schema.Struct({
+  serverId: Schema.String,
+  agentId: Schema.String,
+  messageId: Schema.String,
+  status: Schema.Literals(["streaming", "done", "error"]),
+  replies: Schema.Array(DesktopScreenAskReplyItemSchema),
+});
+export type DesktopScreenAskRepliesUpdate = typeof DesktopScreenAskRepliesUpdateSchema.Type;
+
+export const DesktopRemoteDesktopTrayStateSchema = Schema.Struct({
+  memberNames: Schema.Array(Schema.String),
+});
+export type DesktopRemoteDesktopTrayState = typeof DesktopRemoteDesktopTrayStateSchema.Type;
 
 export const DesktopBotDisplay = Schema.Struct({
   /** Electron display id, stable while the screen is connected. */
@@ -1379,11 +1515,24 @@ export interface DesktopBridge {
       readonly mimeType: string;
       readonly windowTitle: string | null;
     } | null>;
+    rememberDraft?: (draft: DesktopScreenAskDraft) => Promise<void>;
+    getDraft?: () => Promise<DesktopScreenAskDraft | null>;
+    clearDraft?: () => Promise<void>;
+    showFloatingReply?: (input: DesktopScreenAskFloatingReplyInput) => Promise<boolean>;
+    publishReplies?: (update: DesktopScreenAskRepliesUpdate) => Promise<void>;
+    closeFloatingReply?: () => Promise<void>;
     onTrigger: (
       listener: (payload: {
         readonly imageBase64: string;
         readonly mimeType: string;
         readonly windowTitle: string | null;
+        readonly draft?: string | null;
+        readonly bounds?: {
+          readonly x: number;
+          readonly y: number;
+          readonly width: number;
+          readonly height: number;
+        } | null;
       }) => void,
     ) => () => void;
   };
@@ -1480,6 +1629,9 @@ export interface DesktopBridge {
   writeClipboardPng: (png: Uint8Array) => Promise<void>;
   openSystemSettings: (pane: SystemSettingsPane) => Promise<boolean>;
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
+  requestMacAutomation?: (
+    targets: readonly MacAutomationTarget[],
+  ) => Promise<readonly MacAutomationResult[]>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;
   /**
    * Pastes the clipboard in the focused page of the main window, or of the thread pop-out
@@ -1540,6 +1692,8 @@ export interface DesktopBridge {
       maxWidth?: number,
       quality?: number,
     ) => Promise<DesktopRemoteDesktopCapturedJpegFrame | null>;
+    onDisplaysChanged?: (listener: () => void) => () => void;
+    setActiveSessions?: (memberNames: readonly string[]) => Promise<void>;
   };
 }
 

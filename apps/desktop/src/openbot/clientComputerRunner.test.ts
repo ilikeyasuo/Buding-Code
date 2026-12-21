@@ -350,4 +350,179 @@ describe("clientComputerRunner", () => {
       expect(catalogRes.text).toContain("list_windows");
     }
   });
+
+  it("executes Windows PowerShell/.NET automation actions without unsupported driver stubs", async () => {
+    const psCalls: Array<{ script: string; args: readonly string[] }> = [];
+    const deps = {
+      platform: "win32" as const,
+      home: tempDir,
+      shell: "powershell.exe",
+      acquireDisplayAwake: () => () => undefined,
+      runPowerShell: async (script: string, args: readonly string[] = []) => {
+        psCalls.push({ script, args });
+        if (script.includes("GetWindowRect")) {
+          return JSON.stringify([
+            { app: "notepad", title: "Notes", frontmost: true, bounds: null },
+          ]);
+        }
+        return JSON.stringify({ ok: true, args });
+      },
+    };
+
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "activate_app", arguments: { app: "notepad" } },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "key_press",
+            arguments: { key: "c", modifiers: ["control"] },
+          },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "type_text", arguments: { text: "hi+1" } },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "mouse_click",
+            arguments: { x: 10, y: 20, button: "right" },
+          },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "mouse_drag",
+            arguments: { fromX: 1, fromY: 2, toX: 30, toY: 40 },
+          },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "mouse_scroll", arguments: { deltaY: -3 } },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "list_windows", arguments: {} },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "read_structured_tree", arguments: { app: "notepad" } },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+
+    expect(psCalls.map((call) => call.args)).toEqual([
+      ["notepad"],
+      ["^c"],
+      ["hi{+}1"],
+      ["10", "20", "right", "1"],
+      ["1", "2", "30", "40"],
+      ["", "", "-3", "0"],
+      [""],
+      ["notepad", "", "120"],
+    ]);
+  });
+
+  it("executes Linux xdotool/wmctrl automation actions without unsupported driver stubs", async () => {
+    const linuxCalls: Array<{ command: string; args: readonly string[] }> = [];
+    const deps = {
+      platform: "linux" as const,
+      home: tempDir,
+      shell: "/bin/sh",
+      acquireDisplayAwake: () => () => undefined,
+      runLinuxTool: async (command: string, args: readonly string[]) => {
+        linuxCalls.push({ command, args });
+        if (command === "wmctrl" && args[0] === "-lGp") {
+          return "0x01000003  0 4321  100 200 800 600 host Firefox Browser\n";
+        }
+        return "";
+      },
+    };
+
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "activate_app", arguments: { app: "Firefox" } },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "key_press",
+            arguments: { key: "enter", modifiers: ["ctrl", "shift"] },
+          },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "mouse_move", arguments: { x: 42, y: 84 } },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    const windowsRes = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "list_windows", arguments: { app: "firefox" } },
+      deps,
+    );
+    expect(windowsRes.ok).toBe(true);
+    if (windowsRes.ok) {
+      expect(JSON.parse(windowsRes.text)).toEqual([
+        {
+          app: "pid:4321",
+          title: "Firefox Browser",
+          frontmost: true,
+          bounds: { x: 100, y: 200, width: 800, height: 600 },
+        },
+      ]);
+    }
+
+    expect(linuxCalls).toEqual([
+      { command: "wmctrl", args: ["-a", "Firefox"] },
+      { command: "xdotool", args: ["key", "--clearmodifiers", "ctrl+shift+Return"] },
+      { command: "xdotool", args: ["mousemove", "--sync", "42", "84"] },
+      { command: "wmctrl", args: ["-lGp"] },
+    ]);
+  });
 });

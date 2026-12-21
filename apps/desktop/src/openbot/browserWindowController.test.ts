@@ -6,6 +6,7 @@ import {
   DETACHED_BROWSER_MIN_HEIGHT,
   DETACHED_BROWSER_MIN_WIDTH,
   constrainBrowserPictureInPictureBounds,
+  decodePersistedBrowserWindowBounds,
   detachedBrowserWindowBounds,
   getOpenBotBrowserWindowController,
   normalizeBrowserNavigationUrl,
@@ -95,5 +96,38 @@ describe("browserWindowController helpers", () => {
 
     controller.updateSessionState({ ...descriptor, title: "Updated Title" });
     expect(emitCount).toBe(2);
+  });
+
+  it("decodes persisted PiP and detached window bounds while ignoring invalid entries", () => {
+    expect(
+      decodePersistedBrowserWindowBounds(
+        JSON.stringify({
+          version: 1,
+          pipBounds: { x: 100, y: 200, width: 420, height: 300 },
+          windowBounds: { x: 50, y: 60, width: 1200, height: 800 },
+        }),
+      ),
+    ).toEqual({
+      pipBounds: { x: 100, y: 200, width: 420, height: 300 },
+      windowBounds: { x: 50, y: 60, width: 1200, height: 800 },
+    });
+
+    expect(
+      decodePersistedBrowserWindowBounds(
+        JSON.stringify({
+          version: 1,
+          pipBounds: { x: 0, y: 0, width: -10, height: 100 },
+          windowBounds: "bad",
+        }),
+      ),
+    ).toEqual({
+      pipBounds: null,
+      windowBounds: null,
+    });
+
+    expect(decodePersistedBrowserWindowBounds("not-json")).toEqual({
+      pipBounds: null,
+      windowBounds: null,
+    });
   });
 });

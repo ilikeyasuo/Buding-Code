@@ -17,6 +17,7 @@ import {
   type ComputerUseTraySession,
   updateActiveBackgroundTrayComputerUse,
 } from "./BackgroundTray.ts";
+import { applyMacPanelBehaviors } from "./BotPanelLevel.ts";
 
 export type { ComputerUseTraySession };
 
@@ -27,6 +28,175 @@ const IDLE_OVERLAY_MS = 60_000;
 const LOAD_RETRY_MS = 5_000;
 const DEFAULT_CORNER_RADIUS = 12;
 const NON_MAC_FALLBACK_INSET = 4;
+const DISPLAY_AWAKE_IDLE_RELEASE_MS = 600_000;
+const CAFFEINATE_PATH = "/usr/bin/caffeinate";
+const DRIVER_OVERLAY_APP = "cua-driver";
+
+export type ReleaseDisplayHold = () => void;
+
+export interface ComputerUseDisplayAwakeOptions {
+  readonly turnRunning: () => boolean;
+  readonly hold: (ended: () => void) => ReleaseDisplayHold;
+  readonly idleReleaseMs?: number;
+}
+
+export function caffeinateDisplayHold(onError?: (error: Error) => void) {
+  return (ended: () => void): ReleaseDisplayHold => {
+    const child = NodeChildProcess.spawn(CAFFEINATE_PATH, ["-d", "-w", String(process.pid)], {
+      stdio: "ignore",
+    });
+    child.once("error", (error) => {
+      onError?.(error);
+      ended();
+    });
+    child.once("exit", ended);
+    child.unref();
+    return () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    };
+  };
+}
+
+export function powerSaveBlockerDisplayHold(): (ended: () => void) => ReleaseDisplayHold {
+  return () => {
+    let blockerId: number | null = null;
+    try {
+      if (typeof Electron.powerSaveBlocker?.start === "function") {
+        blockerId = Electron.powerSaveBlocker.start("prevent-display-sleep");
+      }
+    } catch {
+      blockerId = null;
+    }
+    return () => {
+      if (blockerId === null) return;
+      const id = blockerId;
+      blockerId = null;
+      try {
+        if (Electron.powerSaveBlocker?.isStarted(id)) {
+          Electron.powerSaveBlocker.stop(id);
+        }
+      } catch {}
+    };
+  };
+}
+
+export class ComputerUseDisplayAwake {
+  readonly #options: ComputerUseDisplayAwakeOptions;
+  #releaseHold: ReleaseDisplayHold | null = null;
+  #idleRelease: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(options: ComputerUseDisplayAwakeOptions) {
+    this.#options = options;
+  }
+
+  get active(): boolean {
+    return this.#releaseHold !== null;
+  }
+
+  noteToolCall(): void {
+    if (this.#releaseHold === null) this.#startHold();
+    if (this.#idleRelease) clearTimeout(this.#idleRelease);
+    const delay = this.#options.idleReleaseMs ?? DISPLAY_AWAKE_IDLE_RELEASE_MS;
+    // oxlint-disable-next-line effecttsgo/global-timers -- Turn-scoped safety release timer matching OpenBot.
+    this.#idleRelease = setTimeout(() => this.release(), delay);
+    this.#idleRelease.unref?.();
+  }
+
+  turnEnded(): void {
+    if (!this.#options.turnRunning()) this.release();
+  }
+
+  release(): void {
+    if (this.#idleRelease) {
+      clearTimeout(this.#idleRelease);
+      this.#idleRelease = null;
+    }
+    const releaseHold = this.#releaseHold;
+    if (releaseHold === null) return;
+    this.#releaseHold = null;
+    releaseHold();
+  }
+
+  #startHold(): void {
+    let releaseHold: ReleaseDisplayHold | null = null;
+    releaseHold = this.#options.hold(() => {
+      if (releaseHold !== null && this.#releaseHold === releaseHold) this.#releaseHold = null;
+    });
+    this.#releaseHold = releaseHold;
+  }
+}
+
+export interface VisibleDesktopWindow {
+  readonly windowId: number;
+  readonly pid: number;
+  readonly appName: string;
+  readonly title: string;
+  readonly bounds: Electron.Rectangle;
+  /** Higher zIndex means closer to the user (frontmost has the largest zIndex). */
+  readonly zIndex: number;
+}
+
+function intersectRectangles(
+  left: Electron.Rectangle,
+  right: Electron.Rectangle,
+): Electron.Rectangle | null {
+  const x = Math.max(left.x, right.x);
+  const y = Math.max(left.y, right.y);
+  const width = Math.min(left.x + left.width, right.x + right.width) - x;
+  const height = Math.min(left.y + left.height, right.y + right.height) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
+export function withoutOverlapRectangles(
+  rectangles: readonly Electron.Rectangle[],
+): Electron.Rectangle[] {
+  if (rectangles.length < 2) return [...rectangles];
+  const edges = [
+    ...new Set(rectangles.flatMap((rectangle) => [rectangle.x, rectangle.x + rectangle.width])),
+  ].sort((left, right) => left - right);
+  const parts: Electron.Rectangle[] = [];
+  for (let index = 0; index + 1 < edges.length; index += 1) {
+    const left = edges[index];
+    const right = edges[index + 1];
+    if (left === undefined || right === undefined || right <= left) continue;
+    const spans = rectangles
+      .filter((rectangle) => rectangle.x <= left && rectangle.x + rectangle.width >= right)
+      .map((rectangle) => ({ top: rectangle.y, bottom: rectangle.y + rectangle.height }))
+      .sort((one, other) => one.top - other.top);
+    let open: { top: number; bottom: number } | null = null;
+    for (const span of spans) {
+      if (open && span.top <= open.bottom) {
+        open.bottom = Math.max(open.bottom, span.bottom);
+        continue;
+      }
+      if (open) {
+        parts.push({ x: left, y: open.top, width: right - left, height: open.bottom - open.top });
+      }
+      open = { ...span };
+    }
+    if (open) {
+      parts.push({ x: left, y: open.top, width: right - left, height: open.bottom - open.top });
+    }
+  }
+  return parts;
+}
+
+export function computeCoveredAreas(
+  target: Pick<VisibleDesktopWindow, "windowId" | "bounds" | "zIndex">,
+  visibleWindows: readonly VisibleDesktopWindow[],
+  ownPid = process.pid,
+  ownCoveringWindowIds: ReadonlySet<number> = new Set(),
+): Electron.Rectangle[] {
+  const covers: Electron.Rectangle[] = [];
+  for (const other of visibleWindows) {
+    if (other.windowId === target.windowId || other.zIndex <= target.zIndex) continue;
+    if (other.appName === DRIVER_OVERLAY_APP) continue;
+    if (other.pid === ownPid && !ownCoveringWindowIds.has(other.windowId)) continue;
+    const shared = intersectRectangles(other.bounds, target.bounds);
+    if (shared) covers.push(shared);
+  }
+  return withoutOverlapRectangles(covers);
+}
 
 class HighlightOverlayLoadFailed extends Schema.TaggedError<HighlightOverlayLoadFailed>()(
   "HighlightOverlayLoadFailed",
@@ -529,6 +699,13 @@ function createComputerUseHighlightWindow(
       visibleOnFullScreen: true,
       skipTransformProcessType: true,
     });
+    applyMacPanelBehaviors(window, {
+      preventActivation: true,
+      hideFromSwitchers: true,
+      keepThroughAppHide: true,
+      stationary: true,
+      withoutAnimation: true,
+    });
   } else if (platform === "linux") {
     window.setVisibleOnAllWorkspaces(true);
   }
@@ -538,6 +715,98 @@ function createComputerUseHighlightWindow(
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   return window;
 }
+
+const JXA_VISIBLE_WINDOWS_SCRIPT = `
+ObjC.import("CoreGraphics");
+ObjC.import("Foundation");
+function run() {
+  const list = $.CGWindowListCopyWindowInfo(
+    $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
+    $.kCGNullWindowID
+  );
+  const count = Number($.CFArrayGetCount(list));
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const info = ObjC.castRefToObject($.CFArrayGetValueAtIndex(list, i));
+    const layer = Number(info.objectForKey("kCGWindowLayer") || 0);
+    if (layer !== 0) continue;
+    const alpha = Number(info.objectForKey("kCGWindowAlpha"));
+    if (Number.isFinite(alpha) && alpha <= 0.01) continue;
+    const bounds = info.objectForKey("kCGWindowBounds");
+    if (!bounds) continue;
+    const x = Number(bounds.objectForKey("X") || 0);
+    const y = Number(bounds.objectForKey("Y") || 0);
+    const width = Number(bounds.objectForKey("Width") || 0);
+    const height = Number(bounds.objectForKey("Height") || 0);
+    if (width < 40 || height < 40) continue;
+    const owner = String(ObjC.unwrap(info.objectForKey("kCGWindowOwnerName")) || "");
+    const title = String(ObjC.unwrap(info.objectForKey("kCGWindowName")) || "");
+    const windowId = Number(info.objectForKey("kCGWindowNumber") || 0);
+    const pid = Number(info.objectForKey("kCGWindowOwnerPID") || 0);
+    // CGWindowListCopyWindowInfo returns front-to-back, so invert index for higher = frontmost.
+    out.push({
+      windowId,
+      pid,
+      appName: owner,
+      title,
+      zIndex: count - i,
+      bounds: { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) },
+    });
+  }
+  return JSON.stringify(out);
+}
+`;
+
+const DecodedVisibleWindowsSchema = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      windowId: Schema.Number,
+      pid: Schema.Number,
+      appName: Schema.String,
+      title: Schema.String,
+      zIndex: Schema.Number,
+      bounds: Schema.Struct({
+        x: Schema.Number,
+        y: Schema.Number,
+        width: Schema.Number,
+        height: Schema.Number,
+      }),
+    }),
+  ),
+);
+const decodeVisibleWindows = Schema.decodeUnknownSync(DecodedVisibleWindowsSchema);
+
+const readMacVisibleWindows = (): Effect.Effect<
+  readonly VisibleDesktopWindow[],
+  HighlightTargetReadError
+> =>
+  Effect.callback<readonly VisibleDesktopWindow[], HighlightTargetReadError>((resume) => {
+    const child = NodeChildProcess.execFile(
+      "/usr/bin/osascript",
+      ["-l", "JavaScript", "-e", JXA_VISIBLE_WINDOWS_SCRIPT],
+      { timeout: 2_000, maxBuffer: 256 * 1024 },
+      (error, stdout) => {
+        if (error) {
+          resume(Effect.succeed([]));
+          return;
+        }
+        const trimmed = (stdout ?? "").trim();
+        if (!trimmed) {
+          resume(Effect.succeed([]));
+          return;
+        }
+        try {
+          resume(Effect.succeed(decodeVisibleWindows(trimmed)));
+          return;
+        } catch {
+          resume(Effect.succeed([]));
+        }
+      },
+    );
+    return Effect.sync(() => {
+      child.kill();
+    });
+  });
 
 const JXA_TARGET_WINDOW_BOUNDS_SCRIPT = `
 function run(argv) {
@@ -692,6 +961,32 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
         ];
       }
       if (label && platform === "darwin") {
+        const visibleWindows = yield* readMacVisibleWindows();
+        const lowerLabel = label.toLowerCase();
+        const matchedWindows = visibleWindows.filter(
+          (win) =>
+            win.pid !== process.pid &&
+            (win.appName.toLowerCase() === lowerLabel ||
+              win.appName.toLowerCase().includes(lowerLabel) ||
+              win.title.toLowerCase().includes(lowerLabel)),
+        );
+        if (matchedWindows.length > 0) {
+          const primaryTarget = matchedWindows[0]!;
+          const covered = computeCoveredAreas(primaryTarget, visibleWindows, process.pid);
+          return [
+            {
+              id: `app:${label}:${primaryTarget.windowId}`,
+              target: {
+                windowId: primaryTarget.windowId,
+                title: primaryTarget.title || primaryTarget.appName || label,
+                bounds: primaryTarget.bounds,
+                covered,
+              },
+              cursor,
+              cursorName: activeCursorName,
+            },
+          ];
+        }
         const resolved = yield* readMacAppWindowBounds(label);
         if (resolved) {
           return [
@@ -728,23 +1023,33 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
     }),
   });
 
-  let displaySleepBlockerId: number | null = null;
+  const createDisplayAwakeHold = (): ((ended: () => void) => ReleaseDisplayHold) => {
+    if (platform === "darwin") {
+      return (ended) => {
+        let fallbackRelease: ReleaseDisplayHold | null = null;
+        const releaseCaffeinate = caffeinateDisplayHold(() => {
+          fallbackRelease = powerSaveBlockerDisplayHold()(ended);
+        })(ended);
+        return () => {
+          releaseCaffeinate();
+          fallbackRelease?.();
+        };
+      };
+    }
+    return powerSaveBlockerDisplayHold();
+  };
+
+  const displayAwake = new ComputerUseDisplayAwake({
+    turnRunning: () => current.active,
+    hold: createDisplayAwakeHold(),
+  });
+
   const syncDisplaySleepBlocker = (active: boolean): void => {
     if (active) {
-      if (
-        displaySleepBlockerId === null ||
-        !Electron.powerSaveBlocker.isStarted(displaySleepBlockerId)
-      ) {
-        displaySleepBlockerId = Electron.powerSaveBlocker.start("prevent-display-sleep");
-      }
+      displayAwake.noteToolCall();
       return;
     }
-    if (displaySleepBlockerId !== null) {
-      if (Electron.powerSaveBlocker.isStarted(displaySleepBlockerId)) {
-        Electron.powerSaveBlocker.stop(displaySleepBlockerId);
-      }
-      displaySleepBlockerId = null;
-    }
+    displayAwake.turnEnded();
   };
 
   function handleEmergencyStop(agentId?: string): void {

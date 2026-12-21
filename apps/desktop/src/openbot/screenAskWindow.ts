@@ -1,3 +1,8 @@
+import type {
+  DesktopScreenAskDraft,
+  DesktopScreenAskFloatingReplyInput,
+  DesktopScreenAskRepliesUpdate,
+} from "@t3tools/contracts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
@@ -14,6 +19,8 @@ export interface ScreenAskCapturePayload {
   readonly imageBase64: string;
   readonly mimeType: string;
   readonly windowTitle: string | null;
+  readonly draft?: string | null;
+  readonly bounds?: ScreenAskCaptureBounds | null;
 }
 
 interface ScreenAskWindowCandidate {
@@ -21,10 +28,31 @@ interface ScreenAskWindowCandidate {
   readonly name: string;
 }
 
+interface FrozenDisplayFrame {
+  readonly display: Electron.Display;
+  readonly image: Electron.NativeImage;
+  readonly dataUrl: string;
+  readonly windowTitle: string | null;
+}
+
+interface FloatingReplySession {
+  readonly window: Electron.BrowserWindow;
+  readonly serverId: string;
+  readonly agentId: string;
+  readonly messageId: string;
+}
+
 const MAX_WINDOW_PICKER_ITEMS = 8;
+export const SCREEN_ASK_DRAFT_LIFETIME_MS = 60_000;
+const FLOATING_REPLY_WIDTH = 424;
+const FLOATING_REPLY_HEIGHT = 384;
+const FLOATING_REPLY_GAP = 14;
 
 let registeredAccelerator: string | null = null;
 let overlayWindows: Electron.BrowserWindow[] = [];
+let savedDraft: DesktopScreenAskDraft | null = null;
+let draftExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+let floatingReply: FloatingReplySession | null = null;
 
 function escapeHtml(text: string): string {
   return text
@@ -35,12 +63,76 @@ function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
+function clearDraftExpiryTimer(): void {
+  if (draftExpiryTimer !== null) {
+    clearTimeout(draftExpiryTimer);
+    draftExpiryTimer = null;
+  }
+}
+
+export function rememberScreenAskDraft(
+  draft: DesktopScreenAskDraft,
+  lifetimeMs = SCREEN_ASK_DRAFT_LIFETIME_MS,
+): void {
+  clearDraftExpiryTimer();
+  const text = draft.text.trim();
+  if (!text) {
+    savedDraft = null;
+    return;
+  }
+  savedDraft = {
+    serverId: draft.serverId,
+    agentId: draft.agentId,
+    text,
+  };
+  // oxlint-disable-next-line effecttsgo/global-timers -- 60s Screen Ask draft expiry matching OpenBot.
+  draftExpiryTimer = setTimeout(() => {
+    draftExpiryTimer = null;
+    savedDraft = null;
+  }, lifetimeMs);
+  draftExpiryTimer.unref?.();
+}
+
+export function getScreenAskDraft(): DesktopScreenAskDraft | null {
+  return savedDraft;
+}
+
+export function clearScreenAskDraft(): void {
+  clearDraftExpiryTimer();
+  savedDraft = null;
+}
+
+export function computeFloatingReplyBounds(
+  workArea: ScreenAskCaptureBounds,
+  selection: ScreenAskCaptureBounds,
+  panelSize = { width: FLOATING_REPLY_WIDTH, height: FLOATING_REPLY_HEIGHT },
+): ScreenAskCaptureBounds {
+  const width = Math.min(panelSize.width, Math.max(280, workArea.width - 16));
+  const height = Math.min(panelSize.height, Math.max(220, workArea.height - 16));
+  const rightX = selection.x + selection.width + FLOATING_REPLY_GAP;
+  const leftX = selection.x - width - FLOATING_REPLY_GAP;
+  const x =
+    rightX + width <= workArea.x + workArea.width
+      ? rightX
+      : leftX >= workArea.x
+        ? leftX
+        : Math.max(workArea.x, Math.min(workArea.x + workArea.width - width, selection.x));
+  const y = Math.max(workArea.y, Math.min(workArea.y + workArea.height - height, selection.y));
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
 function buildOverlayHtml(options: {
   readonly hudHint: string;
   readonly fullScreenLabel: string;
   readonly cancelLabel: string;
   readonly windowsLabel: string;
   readonly windows: readonly ScreenAskWindowCandidate[];
+  readonly freezeFrameDataUrl: string | null;
 }): string {
   const windowButtons = options.windows
     .map((entry) => {
@@ -54,6 +146,10 @@ function buildOverlayHtml(options: {
       ? `<div id="window-bar"><span class="bar-label">${escapeHtml(options.windowsLabel)}</span>${windowButtons}</div>`
       : "";
 
+  const freezeBackground = options.freezeFrameDataUrl
+    ? `<img id="freeze" src="${escapeHtml(options.freezeFrameDataUrl)}" alt="" draggable="false" />`
+    : "";
+
   return `<!doctype html>
 <html>
 <head>
@@ -65,11 +161,25 @@ function buildOverlayHtml(options: {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: rgba(15, 23, 42, 0.24);
+    background: ${options.freezeFrameDataUrl ? "#000" : "rgba(15, 23, 42, 0.24)"};
     cursor: crosshair;
     user-select: none;
     -webkit-user-select: none;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  #freeze {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    pointer-events: none;
+  }
+  #scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.2);
+    pointer-events: none;
   }
   #toolbar {
     position: fixed;
@@ -133,10 +243,11 @@ function buildOverlayHtml(options: {
     position: fixed;
     display: none;
     border: 2px solid #38bdf8;
-    background: rgba(56, 189, 248, 0.14);
-    box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.36);
+    background: rgba(56, 189, 248, 0.12);
+    box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.38);
     pointer-events: none;
     box-sizing: border-box;
+    z-index: 5;
   }
   #dims {
     position: absolute;
@@ -152,6 +263,8 @@ function buildOverlayHtml(options: {
 </style>
 </head>
 <body>
+  ${freezeBackground}
+  <div id="scrim"></div>
   <div id="toolbar">
     <div id="hud">
       <span>${escapeHtml(options.hudHint)}</span>
@@ -254,6 +367,76 @@ function buildOverlayHtml(options: {
 </html>`;
 }
 
+function buildFloatingReplyHtml(title: string): string {
+  const closeLabel = m(msg("Close"));
+  const openChatLabel = m(msg("Open Chat"));
+  const waitingLabel = m(msg("Waiting for reply…"));
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="color-scheme" content="dark" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #14171a; color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 13px; display: flex; flex-direction: column;
+  }
+  header {
+    height: 38px; padding: 0 12px; display: flex; align-items: center; gap: 8px;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+    -webkit-app-region: drag;
+  }
+  header .title { flex: 1; font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header button {
+    -webkit-app-region: no-drag;
+    border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06);
+    color: #f8fafc; border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+  }
+  main { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { padding: 8px 10px; border-radius: 8px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { background: rgba(37, 99, 235, 0.22); border: 1px solid rgba(59, 130, 246, 0.35); align-self: flex-end; max-width: 90%; }
+  .msg.assistant { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); }
+  .msg.system { color: #94a3b8; font-size: 12px; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="title">${escapeHtml(title)}</span>
+    <button id="open-chat" type="button">${escapeHtml(openChatLabel)}</button>
+    <button id="close" type="button">${escapeHtml(closeLabel)}</button>
+  </header>
+  <main id="messages"><div class="msg system">${escapeHtml(waitingLabel)}</div></main>
+  <script>
+    document.getElementById("open-chat")?.addEventListener("click", () => { window.location.hash = "#open-chat&t=" + Date.now(); });
+    document.getElementById("close")?.addEventListener("click", () => { window.location.hash = "#close&t=" + Date.now(); });
+    window.__applyScreenAskReplies = function(update) {
+      const container = document.getElementById("messages");
+      if (!container) return;
+      container.textContent = "";
+      const list = Array.isArray(update?.replies) ? update.replies : [];
+      if (list.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "msg system";
+        empty.textContent = ${JSON.stringify(waitingLabel)};
+        container.appendChild(empty);
+        return;
+      }
+      for (const item of list) {
+        const el = document.createElement("div");
+        el.className = "msg " + (item.role || "assistant");
+        el.textContent = String(item.text || "");
+        container.appendChild(el);
+      }
+      container.scrollTop = container.scrollHeight;
+    };
+  </script>
+</body>
+</html>`;
+}
+
 function getTargetDisplay(): Electron.Display {
   try {
     const cursor = Electron.screen.getCursorScreenPoint();
@@ -284,6 +467,75 @@ async function listCapturableWindows(): Promise<readonly ScreenAskWindowCandidat
   }
 }
 
+async function captureFreezeFrames(
+  displays: readonly Electron.Display[],
+): Promise<Map<number, FrozenDisplayFrame>> {
+  const frames = new Map<number, FrozenDisplayFrame>();
+  try {
+    const maxW = Math.max(
+      1,
+      ...displays.map((d) => Math.round(d.size.width * (d.scaleFactor || 1))),
+    );
+    const maxH = Math.max(
+      1,
+      ...displays.map((d) => Math.round(d.size.height * (d.scaleFactor || 1))),
+    );
+    const sources = await Electron.desktopCapturer.getSources({
+      types: ["screen"],
+      thumbnailSize: { width: maxW, height: maxH },
+    });
+    for (const display of displays) {
+      const matched =
+        sources.find((source) => source.display_id === String(display.id)) ??
+        (displays.length === 1 ? sources[0] : null);
+      if (!matched || matched.thumbnail.isEmpty()) continue;
+      const dataUrl = matched.thumbnail.toDataURL();
+      frames.set(display.id, {
+        display,
+        image: matched.thumbnail,
+        dataUrl,
+        windowTitle: matched.name || null,
+      });
+    }
+  } catch {
+    // Fall back to live post-dismissal capture if pre-capture fails.
+  }
+  return frames;
+}
+
+function cropFromFrozenFrame(
+  frame: FrozenDisplayFrame,
+  bounds?: ScreenAskCaptureBounds,
+): ScreenAskCapturePayload | null {
+  let image = frame.image;
+  if (bounds && bounds.width > 0 && bounds.height > 0) {
+    const imgSize = image.getSize();
+    const scaleX = imgSize.width / Math.max(1, frame.display.size.width);
+    const scaleY = imgSize.height / Math.max(1, frame.display.size.height);
+    const cropX = Math.max(0, Math.min(imgSize.width - 1, Math.round(bounds.x * scaleX)));
+    const cropY = Math.max(0, Math.min(imgSize.height - 1, Math.round(bounds.y * scaleY)));
+    const cropW = Math.max(1, Math.min(imgSize.width - cropX, Math.round(bounds.width * scaleX)));
+    const cropH = Math.max(1, Math.min(imgSize.height - cropY, Math.round(bounds.height * scaleY)));
+    image = image.crop({ x: cropX, y: cropY, width: cropW, height: cropH });
+  }
+  const png = image.toPNG();
+  if (png.length === 0) return null;
+  return {
+    imageBase64: png.toString("base64"),
+    mimeType: "image/png",
+    windowTitle: frame.windowTitle,
+    draft: savedDraft?.text ?? null,
+    bounds: bounds
+      ? {
+          x: frame.display.bounds.x + bounds.x,
+          y: frame.display.bounds.y + bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+        }
+      : frame.display.bounds,
+  };
+}
+
 async function captureScreenWindow(sourceId: string): Promise<ScreenAskCapturePayload | null> {
   const sources = await Electron.desktopCapturer.getSources({
     types: ["window"],
@@ -299,6 +551,7 @@ async function captureScreenWindow(sourceId: string): Promise<ScreenAskCapturePa
     imageBase64: png.toString("base64"),
     mimeType: "image/png",
     windowTitle: matched.name || null,
+    draft: savedDraft?.text ?? null,
   };
 }
 
@@ -341,6 +594,15 @@ export async function captureScreenRegion(
     imageBase64: png.toString("base64"),
     mimeType: "image/png",
     windowTitle: matched.name || null,
+    draft: savedDraft?.text ?? null,
+    bounds: bounds
+      ? {
+          x: display.bounds.x + bounds.x,
+          y: display.bounds.y + bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+        }
+      : display.bounds,
   };
 }
 
@@ -384,6 +646,89 @@ function closeScreenAskOverlay(): void {
       win.close();
     }
   }
+}
+
+export function closeScreenAskFloatingReply(): void {
+  const current = floatingReply;
+  floatingReply = null;
+  if (current && !current.window.isDestroyed()) {
+    current.window.destroy();
+  }
+}
+
+export async function showScreenAskFloatingReply(
+  input: DesktopScreenAskFloatingReplyInput,
+  onFocusMainChat?: () => void,
+): Promise<boolean> {
+  closeScreenAskOverlay();
+  closeScreenAskFloatingReply();
+  clearScreenAskDraft();
+
+  const display = Electron.screen.getDisplayMatching(input.selection);
+  const panelBounds = computeFloatingReplyBounds(display.workArea, input.selection);
+  const win = new Electron.BrowserWindow({
+    ...panelBounds,
+    frame: false,
+    resizable: true,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    backgroundColor: "#14171a",
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.setAlwaysOnTop(true, "floating");
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  const session: FloatingReplySession = {
+    window: win,
+    serverId: input.serverId,
+    agentId: input.agentId,
+    messageId: input.messageId,
+  };
+  floatingReply = session;
+  win.once("closed", () => {
+    if (floatingReply === session) floatingReply = null;
+  });
+  win.webContents.on("did-navigate-in-page", (_event, url) => {
+    if (url.includes("#close")) {
+      closeScreenAskFloatingReply();
+    } else if (url.includes("#open-chat")) {
+      onFocusMainChat?.();
+      closeScreenAskFloatingReply();
+    }
+  });
+  const html = buildFloatingReplyHtml(input.title || m(msg("Ask Screen")));
+  await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  if (!win.isDestroyed()) {
+    win.showInactive();
+  }
+  return true;
+}
+
+export function publishScreenAskReplies(update: DesktopScreenAskRepliesUpdate): void {
+  const session = floatingReply;
+  if (
+    !session ||
+    session.window.isDestroyed() ||
+    session.serverId !== update.serverId ||
+    session.agentId !== update.agentId ||
+    session.messageId !== update.messageId
+  ) {
+    return;
+  }
+  void session.window.webContents
+    .executeJavaScript(
+      `window.__applyScreenAskReplies && window.__applyScreenAskReplies(${JSON.stringify(update)})`,
+      false,
+    )
+    .catch(() => undefined);
 }
 
 function parseSelectionHash(hash: string):
@@ -434,27 +779,37 @@ export async function openScreenAskOverlay(
   const allDisplays = Electron.screen.getAllDisplays();
   const focusedDisplay = getTargetDisplay();
   const displays = allDisplays.length > 0 ? allDisplays : [focusedDisplay];
-  const windowCandidates = await listCapturableWindows();
-  const html = buildOverlayHtml({
-    hudHint: m(msg("Drag to select region · Enter for full screen · Esc to cancel")),
-    fullScreenLabel: m(msg("Full screen")),
-    cancelLabel: m(msg("Cancel")),
-    windowsLabel: m(msg("Capture window:")),
-    windows: windowCandidates,
-  });
-  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+
+  // Freeze-frame capture runs BEFORE showing overlay windows so selection operates on the exact screen state.
+  const [frozenFrames, windowCandidates] = await Promise.all([
+    captureFreezeFrames(displays),
+    listCapturableWindows(),
+  ]);
 
   let settled = false;
-  const created: Array<{ win: Electron.BrowserWindow; display: Electron.Display }> = [];
+  const created: Array<{
+    win: Electron.BrowserWindow;
+    display: Electron.Display;
+    dataUrl: string;
+  }> = [];
 
   for (const display of displays) {
+    const frozen = frozenFrames.get(display.id) ?? null;
+    const html = buildOverlayHtml({
+      hudHint: m(msg("Drag to select region · Enter for full screen · Esc to cancel")),
+      fullScreenLabel: m(msg("Full screen")),
+      cancelLabel: m(msg("Cancel")),
+      windowsLabel: m(msg("Capture window:")),
+      windows: windowCandidates,
+      freezeFrameDataUrl: frozen?.dataUrl ?? null,
+    });
     const win = new Electron.BrowserWindow({
       x: display.bounds.x,
       y: display.bounds.y,
       width: display.bounds.width,
       height: display.bounds.height,
       frame: false,
-      transparent: true,
+      transparent: !frozen,
       resizable: false,
       movable: false,
       minimizable: false,
@@ -472,7 +827,11 @@ export async function openScreenAskOverlay(
     });
     win.setAlwaysOnTop(true, "screen-saver");
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    created.push({ win, display });
+    created.push({
+      win,
+      display,
+      dataUrl: `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,
+    });
   }
 
   overlayWindows = created.map((entry) => entry.win);
@@ -492,24 +851,39 @@ export async function openScreenAskOverlay(
       closeScreenAskOverlay();
       if (parsed.kind === "cancel") return;
 
-      // oxlint-disable-next-line effecttsgo/global-timers -- Wait briefly so the compositor clears all overlays before desktopCapturer grabs the screen or window.
-      setTimeout(() => {
-        const task =
-          parsed.kind === "window"
-            ? captureScreenWindow(parsed.sourceId)
-            : captureScreenRegion(parsed.kind === "select" ? parsed.bounds : undefined, display);
-        void task
+      if (parsed.kind === "window") {
+        void captureScreenWindow(parsed.sourceId)
           .then((payload) => {
-            if (payload) {
-              onCaptured(payload);
-            }
+            if (payload) onCaptured(payload);
+          })
+          .catch(() => {});
+        return;
+      }
+
+      const frozen = frozenFrames.get(display.id);
+      if (frozen) {
+        const payload = cropFromFrozenFrame(
+          frozen,
+          parsed.kind === "select" ? parsed.bounds : undefined,
+        );
+        if (payload) {
+          onCaptured(payload);
+          return;
+        }
+      }
+
+      // oxlint-disable-next-line effecttsgo/global-timers -- Fallback wait if freeze-frame pre-capture was unavailable.
+      setTimeout(() => {
+        void captureScreenRegion(parsed.kind === "select" ? parsed.bounds : undefined, display)
+          .then((payload) => {
+            if (payload) onCaptured(payload);
           })
           .catch(() => {});
       }, 90);
     });
   }
 
-  await Promise.all(created.map(({ win }) => win.loadURL(dataUrl)));
+  await Promise.all(created.map(({ win, dataUrl }) => win.loadURL(dataUrl)));
 
   let focusedWin: Electron.BrowserWindow | null = null;
   for (const { win, display } of created) {
@@ -529,5 +903,7 @@ export function disposeScreenAsk(): void {
     } catch {}
     registeredAccelerator = null;
   }
+  clearScreenAskDraft();
   closeScreenAskOverlay();
+  closeScreenAskFloatingReply();
 }

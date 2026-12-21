@@ -12,13 +12,20 @@ import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 import type * as Electron from "electron";
 
-const { focusedWebContents, ownerWindow } = vi.hoisted(() => ({
-  focusedWebContents: vi.fn(),
-  ownerWindow: vi.fn(),
-}));
+const { focusedWebContents, ownerWindow, getMediaAccessStatus, isTrustedAccessibilityClient } =
+  vi.hoisted(() => ({
+    focusedWebContents: vi.fn(),
+    ownerWindow: vi.fn(),
+    getMediaAccessStatus: vi.fn((_mediaType: string) => "denied"),
+    isTrustedAccessibilityClient: vi.fn((_prompt: boolean) => false),
+  }));
 vi.mock("electron", () => ({
   webContents: { getFocusedWebContents: focusedWebContents },
   BrowserWindow: { fromWebContents: ownerWindow },
+  systemPreferences: {
+    getMediaAccessStatus,
+    isTrustedAccessibilityClient,
+  },
 }));
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
@@ -34,6 +41,7 @@ import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
+  checkSystemPermission,
   getLocalEnvironmentBootstraps,
   installRelayTelemetryEnabled,
   pickFolder,
@@ -519,3 +527,48 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.include(editors, "webstorm");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+describe("checkSystemPermission", () => {
+  it.effect("checks each macOS system settings pane using its actual OS permission API", () =>
+    Effect.gen(function* () {
+      getMediaAccessStatus.mockImplementation((mediaType: string) =>
+        mediaType === "screen" ? "granted" : "denied",
+      );
+      isTrustedAccessibilityClient.mockReturnValue(true);
+
+      const darwinLayer = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "darwin",
+      } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
+
+      assert.isTrue(
+        yield* checkSystemPermission
+          .handler("screen-recording")
+          .pipe(Effect.provide(Layer.mergeAll(darwinLayer, NodeServices.layer))),
+      );
+      assert.isFalse(
+        yield* checkSystemPermission
+          .handler("microphone")
+          .pipe(Effect.provide(Layer.mergeAll(darwinLayer, NodeServices.layer))),
+      );
+      assert.isTrue(
+        yield* checkSystemPermission
+          .handler("accessibility")
+          .pipe(Effect.provide(Layer.mergeAll(darwinLayer, NodeServices.layer))),
+      );
+      assert.isFalse(
+        yield* checkSystemPermission
+          .handler("automation")
+          .pipe(Effect.provide(Layer.mergeAll(darwinLayer, NodeServices.layer))),
+      );
+
+      getMediaAccessStatus.mockImplementation((mediaType: string) =>
+        mediaType === "microphone" ? "granted" : "denied",
+      );
+      assert.isTrue(
+        yield* checkSystemPermission
+          .handler("microphone")
+          .pipe(Effect.provide(Layer.mergeAll(darwinLayer, NodeServices.layer))),
+      );
+    }),
+  );
+});
