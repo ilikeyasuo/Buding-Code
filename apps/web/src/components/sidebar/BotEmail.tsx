@@ -382,6 +382,24 @@ interface ComposeAttachmentItem extends OpenBotEmailAttachmentUpload {
   readonly size: number;
 }
 
+interface EmailDraftSlotRecord {
+  readonly id: string;
+  readonly accountId: string;
+  readonly from: string;
+  readonly to: EmailRecipientValue;
+  readonly cc: EmailRecipientValue;
+  readonly bcc: EmailRecipientValue;
+  readonly subject: string;
+  readonly text: string;
+  readonly replyTo: OpenBotEmailMessageRef | null;
+  readonly replyRefs: readonly OpenBotEmailMessageRef[];
+  readonly replyAllCandidates: readonly string[];
+  readonly draftRef: OpenBotEmailMessageRef | null;
+  readonly signature: string;
+  readonly template: OpenBotEmailTemplateStyle | undefined;
+  readonly attachments: readonly ComposeAttachmentItem[];
+}
+
 interface EditableSignatureLink {
   readonly id: string;
   readonly label: string;
@@ -559,8 +577,12 @@ export function BotEmailPanel({
   const [folderRenameValue, setFolderRenameValue] = useState("");
   const [folderIconValue, setFolderIconValue] = useState("");
 
-  // Compose modal state
+  // Compose modal state & multi-draft slots
   const [composing, setComposing] = useState(false);
+  const [draftSlots, setDraftSlots] = useState<readonly EmailDraftSlotRecord[]>([]);
+  const [activeDraftSlotId, setActiveDraftSlotId] = useState<string | null>(null);
+  const [draggingThread, setDraggingThread] = useState<OpenBotEmailThreadSummary | null>(null);
+  const [dropFolderPath, setDropFolderPath] = useState<string | null>(null);
   const [composeAccountId, setComposeAccountId] = useState<string>("");
   const [composeFrom, setComposeFrom] = useState("");
   const [composeTo, setComposeTo] = useState<EmailRecipientValue>(() => createRecipientValue());
@@ -1073,6 +1095,150 @@ export function BotEmailPanel({
     });
   };
 
+  const moveThreadToFolder = async (
+    thread: OpenBotEmailThreadSummary,
+    targetFolderPath: string,
+  ) => {
+    if (!canManage || thread.refs.length === 0) return;
+    if (selectedFolder === targetFolderPath && !filterFlag && !filterTagId) return;
+    setThreads((prev) =>
+      prev.filter((entry) => !(entry.id === thread.id && entry.accountId === thread.accountId)),
+    );
+    if (selectedThread?.id === thread.id && selectedThread?.accountId === thread.accountId) {
+      setSelectedThread(null);
+      setThreadMessages([]);
+      setSuggestions([]);
+    }
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "move",
+          accountId: thread.accountId,
+          refs: [...thread.refs],
+          to: targetFolderPath,
+        },
+      },
+    });
+    if (res._tag === "Success" && res.value._tag === "applied" && res.value.ok) {
+      const folderName =
+        accountFolders.find((folder) => folder.path === targetFolderPath)?.name ?? targetFolderPath;
+      toastManager.add({
+        type: "success",
+        title: gt`Moved thread to ${{ folder: folderName }}`,
+      });
+      return;
+    }
+    toastManager.add({ type: "error", title: gt`Could not move thread to folder.` });
+    void loadCurrentMailbox(selectedFolder, {
+      query: searchQuery.trim() || undefined,
+      flag: filterFlag,
+      tagId: filterTagId,
+    });
+  };
+
+  const snapshotCurrentDraftSlot = (): EmailDraftSlotRecord | null => {
+    if (!activeDraftSlotId) return null;
+    return {
+      id: activeDraftSlotId,
+      accountId: composeAccountId,
+      from: composeFrom,
+      to: composeTo,
+      cc: composeCc,
+      bcc: composeBcc,
+      subject: composeSubject,
+      text: composeText,
+      replyTo: composeReplyTo,
+      replyRefs: composeReplyRefs,
+      replyAllCandidates: composeReplyAllCandidates,
+      draftRef: composeDraftRef,
+      signature: composeSignature,
+      template: composeTemplate,
+      attachments: composeAttachments,
+    };
+  };
+
+  const applyDraftSlot = (slot: EmailDraftSlotRecord) => {
+    setActiveDraftSlotId(slot.id);
+    setComposeAccountId(slot.accountId);
+    setComposeFrom(slot.from);
+    setComposeTo(slot.to);
+    setComposeCc(slot.cc);
+    setComposeBcc(slot.bcc);
+    setComposeSubject(slot.subject);
+    setComposeText(slot.text);
+    setComposeReplyTo(slot.replyTo);
+    setComposeReplyRefs(slot.replyRefs);
+    setComposeReplyAllCandidates(slot.replyAllCandidates);
+    setComposeDraftRef(slot.draftRef);
+    setComposeSignature(slot.signature);
+    setComposeTemplate(slot.template);
+    setComposeAttachments(slot.attachments);
+    setComposeUndoText(null);
+  };
+
+  const switchDraftSlot = (targetSlotId: string) => {
+    if (targetSlotId === activeDraftSlotId) return;
+    const currentSnapshot = snapshotCurrentDraftSlot();
+    const updatedSlots = currentSnapshot
+      ? draftSlots.map((slot) => (slot.id === currentSnapshot.id ? currentSnapshot : slot))
+      : draftSlots;
+    const nextSlot = updatedSlots.find((slot) => slot.id === targetSlotId);
+    if (!nextSlot) return;
+    setDraftSlots(updatedSlots);
+    applyDraftSlot(nextSlot);
+  };
+
+  const createNewDraftSlot = () => {
+    if (!activeAccount) return;
+    const currentSnapshot = snapshotCurrentDraftSlot();
+    const defSigId =
+      snapshot?.templates.defaults.find((d) => d.accountId === activeAccount.id)?.signatureId ?? "";
+    const fresh: EmailDraftSlotRecord = {
+      id: nextClientId(),
+      accountId: activeAccount.id,
+      from: activeAccount.address,
+      to: createRecipientValue(),
+      cc: createRecipientValue(),
+      bcc: createRecipientValue(),
+      subject: "",
+      text: "",
+      replyTo: null,
+      replyRefs: [],
+      replyAllCandidates: [],
+      draftRef: null,
+      signature: defSigId,
+      template: undefined,
+      attachments: [],
+    };
+    setDraftSlots((prev) => [
+      ...(currentSnapshot
+        ? prev.map((slot) => (slot.id === currentSnapshot.id ? currentSnapshot : slot))
+        : prev),
+      fresh,
+    ]);
+    applyDraftSlot(fresh);
+    setComposing(true);
+  };
+
+  const closeDraftSlot = (slotId: string) => {
+    const currentSnapshot = snapshotCurrentDraftSlot();
+    const synced = currentSnapshot
+      ? draftSlots.map((slot) => (slot.id === currentSnapshot.id ? currentSnapshot : slot))
+      : draftSlots;
+    const remaining = synced.filter((slot) => slot.id !== slotId);
+    setDraftSlots(remaining);
+    if (remaining.length === 0) {
+      setActiveDraftSlotId(null);
+      setComposing(false);
+      return;
+    }
+    if (activeDraftSlotId === slotId) {
+      applyDraftSlot(remaining[0]!);
+    }
+  };
+
   const archiveSelectedThread = async () => {
     if (!selectedThread) return;
     const target = selectedThread;
@@ -1291,7 +1457,70 @@ export function BotEmailPanel({
     const defSigId = snapshot?.templates.defaults.find(
       (d) => d.accountId === targetAccount.id,
     )?.signatureId;
-    setComposeSignature(draft ? "" : (defSigId ?? ""));
+    const nextSignature = draft ? "" : (defSigId ?? "");
+    setComposeSignature(nextSignature);
+    const currentSnapshot = snapshotCurrentDraftSlot();
+    const newSlotId = nextClientId();
+    const replySourceMessages =
+      replyTo && opts?.messages && opts.messages.length > 0
+        ? opts.messages
+        : replyTo
+          ? [replyTo]
+          : [];
+    const replyIncoming = [...replySourceMessages].reverse().find((entry) => !entry.outgoing);
+    const replyPrimaryTo = replyTo
+      ? replyIncoming
+        ? replyIncoming.from.address
+        : (replyTo.to[0]?.address ?? replyTo.from.address)
+      : "";
+    const replyCandidates = replyTo
+      ? computeReplyAllCcAddresses(targetAccount, replySourceMessages, [
+          replyPrimaryTo,
+          targetAccount.address,
+        ])
+      : [];
+    const nextSlot: EmailDraftSlotRecord = {
+      id: newSlotId,
+      accountId: targetAccount.id,
+      from: draft?.from.address || targetAccount.address,
+      to: draft
+        ? createRecipientValue(draft.to.map((p) => p.address))
+        : replyTo
+          ? createRecipientValue(replyPrimaryTo ? [replyPrimaryTo] : [])
+          : createRecipientValue(),
+      cc: draft
+        ? createRecipientValue(draft.cc.map((p) => p.address))
+        : createRecipientValue(replyTo && opts?.replyAll ? replyCandidates : []),
+      bcc: createRecipientValue(),
+      subject: draft
+        ? draft.subject
+        : replyTo
+          ? replyTo.subject.toLowerCase().startsWith("re:")
+            ? replyTo.subject
+            : `Re: ${replyTo.subject}`
+          : "",
+      text: draft ? draft.text : (opts?.prefillText ?? ""),
+      replyTo: draft ? null : (replyTo?.ref ?? null),
+      replyRefs: draft
+        ? []
+        : replyTo
+          ? opts?.threadRefs
+            ? [...opts.threadRefs]
+            : [replyTo.ref]
+          : [],
+      replyAllCandidates: draft || !replyTo ? [] : replyCandidates,
+      draftRef: draft ? draft.ref : null,
+      signature: nextSignature,
+      template: undefined,
+      attachments: [],
+    };
+    setDraftSlots((prev) => [
+      ...(currentSnapshot
+        ? prev.map((slot) => (slot.id === currentSnapshot.id ? currentSnapshot : slot))
+        : prev),
+      nextSlot,
+    ]);
+    setActiveDraftSlotId(newSlotId);
     setComposing(true);
   };
 
@@ -1947,23 +2176,45 @@ export function BotEmailPanel({
                   {/* Folders & Tags */}
                   <div className="space-y-2 rounded-lg border border-border p-2">
                     <div className="space-y-0.5">
-                      <Button
-                        size="xs"
-                        variant={
-                          !filterFlag && !filterTagId && selectedFolder === "INBOX"
-                            ? "secondary"
-                            : "ghost"
-                        }
-                        className="w-full justify-start"
-                        onClick={() => {
-                          setFilterFlag(undefined);
-                          setFilterTagId(undefined);
-                          setSelectedFolder("INBOX");
-                          void loadCurrentMailbox("INBOX");
+                      <div
+                        className={`rounded-md ${
+                          dropFolderPath === "INBOX" ? "bg-primary/15 ring-2 ring-primary" : ""
+                        }`}
+                        onDragOver={(event) => {
+                          if (!draggingThread || isAllInboxes) return;
+                          event.preventDefault();
+                          setDropFolderPath("INBOX");
+                        }}
+                        onDragLeave={() => {
+                          if (dropFolderPath === "INBOX") setDropFolderPath(null);
+                        }}
+                        onDrop={(event) => {
+                          if (!draggingThread || isAllInboxes) return;
+                          event.preventDefault();
+                          const moved = draggingThread;
+                          setDraggingThread(null);
+                          setDropFolderPath(null);
+                          void moveThreadToFolder(moved, "INBOX");
                         }}
                       >
-                        {isAllInboxes ? <T>All Inboxes</T> : <T>Inbox</T>}
-                      </Button>
+                        <Button
+                          size="xs"
+                          variant={
+                            !filterFlag && !filterTagId && selectedFolder === "INBOX"
+                              ? "secondary"
+                              : "ghost"
+                          }
+                          className="w-full justify-start"
+                          onClick={() => {
+                            setFilterFlag(undefined);
+                            setFilterTagId(undefined);
+                            setSelectedFolder("INBOX");
+                            void loadCurrentMailbox("INBOX");
+                          }}
+                        >
+                          {isAllInboxes ? <T>All Inboxes</T> : <T>Inbox</T>}
+                        </Button>
+                      </div>
                       <Button
                         size="xs"
                         variant={filterFlag === "unread" ? "secondary" : "ghost"}
@@ -1991,7 +2242,30 @@ export function BotEmailPanel({
                       {accountFolders
                         .filter((f) => f.path !== "INBOX")
                         .map((folder) => (
-                          <div key={folder.path} className="group flex items-center gap-0.5">
+                          <div
+                            key={folder.path}
+                            className={`group flex items-center gap-0.5 rounded-md ${
+                              dropFolderPath === folder.path
+                                ? "bg-primary/15 ring-2 ring-primary"
+                                : ""
+                            }`}
+                            onDragOver={(event) => {
+                              if (!draggingThread || isAllInboxes) return;
+                              event.preventDefault();
+                              setDropFolderPath(folder.path);
+                            }}
+                            onDragLeave={() => {
+                              if (dropFolderPath === folder.path) setDropFolderPath(null);
+                            }}
+                            onDrop={(event) => {
+                              if (!draggingThread || isAllInboxes) return;
+                              event.preventDefault();
+                              const moved = draggingThread;
+                              setDraggingThread(null);
+                              setDropFolderPath(null);
+                              void moveThreadToFolder(moved, folder.path);
+                            }}
+                          >
                             <Button
                               size="xs"
                               variant={
@@ -2159,6 +2433,16 @@ export function BotEmailPanel({
                             <button
                               key={`${thread.accountId}:${thread.id}`}
                               type="button"
+                              draggable={canManage && !isAllInboxes}
+                              onDragStart={(event) => {
+                                event.dataTransfer.setData("text/plain", thread.id);
+                                event.dataTransfer.effectAllowed = "move";
+                                setDraggingThread(thread);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingThread(null);
+                                setDropFolderPath(null);
+                              }}
                               onClick={() => void openThread(thread)}
                               className={`w-full rounded-md border p-2 text-left text-xs transition ${
                                 selectedThread?.id === thread.id &&
@@ -3807,6 +4091,44 @@ export function BotEmailPanel({
                   <T>Compose email</T>
                 )}
               </DialogTitle>
+              <div className="mt-2 flex flex-wrap items-center gap-1">
+                {draftSlots.map((slot, index) => {
+                  const isActive = slot.id === activeDraftSlotId;
+                  const labelText = isActive
+                    ? composeSubject.trim() || gt`Draft ${{ num: String(index + 1) }}`
+                    : slot.subject.trim() || gt`Draft ${{ num: String(index + 1) }}`;
+                  return (
+                    <div
+                      key={slot.id}
+                      className={`inline-flex max-w-44 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs ${
+                        isActive
+                          ? "border-primary bg-secondary text-foreground"
+                          : "border-border bg-muted/40 text-muted-foreground"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className="truncate text-left"
+                        onClick={() => switchDraftSlot(slot.id)}
+                      >
+                        {labelText}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={gt`Close draft ${{ name: labelText }}`}
+                        onClick={() => closeDraftSlot(slot.id)}
+                        className="rounded p-0.5 hover:bg-accent"
+                      >
+                        <XIcon className="size-3" aria-hidden />
+                      </button>
+                    </div>
+                  );
+                })}
+                <Button type="button" size="xs" variant="ghost" onClick={createNewDraftSlot}>
+                  <PlusIcon className="size-3" aria-hidden />
+                  <T>New draft</T>
+                </Button>
+              </div>
             </DialogHeader>
             <DialogPanel>
               <div className="space-y-2.5">

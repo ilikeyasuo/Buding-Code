@@ -29,6 +29,7 @@ import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotEmailConfirmCard } from "../chat/BotEmailConfirmCard";
 import { BotAskUiCard } from "../chat/BotAskUiCard";
+import { BotMobileBridgeCard } from "../chat/BotMobileBridgeCard";
 import { BotNearSignCard } from "../chat/BotNearSignCard";
 import { BotVaultApprovalCard } from "../chat/BotVaultApprovalCard";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
@@ -100,6 +101,7 @@ export function ChannelRequests({
       <BotVaultApprovalCard environmentId={environmentId} />
       <BotNearSignCard environmentId={environmentId} />
       <BotEmailConfirmCard environmentId={environmentId} />
+      <BotMobileBridgeCard environmentId={environmentId} agentIds={members.map((bot) => bot.id)} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}

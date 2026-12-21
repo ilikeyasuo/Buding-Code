@@ -2,7 +2,15 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
-import { useKeepRunningInBackground, useShowInDock } from "../../openbotDesktopBridge";
+import {
+  readOpenBotDesktopBridge,
+  useDesktopExternalLinks,
+  useDesktopKeepAwake,
+  useDesktopLoginItem,
+  useDesktopWindowAppearance,
+  useKeepRunningInBackground,
+  useShowInDock,
+} from "../../openbotDesktopBridge";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -20,6 +28,8 @@ import {
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
   globalIdleCompaction,
+  type MacAutomationResult,
+  type MacAutomationTarget,
   ProviderDriverKind,
   type ProviderInstanceId,
   type SidebarProjectGroupingMode,
@@ -877,6 +887,42 @@ export function GeneralSettingsPanel() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const backgroundTray = useKeepRunningInBackground();
   const showInDock = useShowInDock();
+  const loginItem = useDesktopLoginItem();
+  const keepAwake = useDesktopKeepAwake();
+  const externalLinks = useDesktopExternalLinks();
+  const windowAppearance = useDesktopWindowAppearance();
+  const [macAutomationResults, setMacAutomationResults] = useState<
+    Readonly<Partial<Record<MacAutomationTarget, MacAutomationResult["status"]>>>
+  >({});
+  const [requestingAutomation, setRequestingAutomation] = useState<MacAutomationTarget | null>(
+    null,
+  );
+  const macAutomationFn =
+    readOpenBotDesktopBridge()?.requestMacAutomation ?? window.desktopBridge?.requestMacAutomation;
+  const MAC_AUTOMATION_TARGETS: readonly MacAutomationTarget[] = [
+    "calendar",
+    "contacts",
+    "mail",
+    "notes",
+    "reminders",
+    "messages",
+    "safari",
+  ];
+  const requestAutomationTarget = async (target: MacAutomationTarget) => {
+    if (!macAutomationFn) return;
+    setRequestingAutomation(target);
+    const results = await macAutomationFn([target]).catch(() => []);
+    setRequestingAutomation(null);
+    if (results.length > 0) {
+      setMacAutomationResults((prev) => {
+        const next = { ...prev };
+        for (const item of results) {
+          next[item.target] = item.status;
+        }
+        return next;
+      });
+    }
+  };
   const botPanelsEnvironmentId =
     settingsScope?.environment?.environmentId ?? primaryEnvironmentId ?? undefined;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
@@ -1218,6 +1264,160 @@ export function GeneralSettingsPanel() {
               />
             }
           />
+        ) : null}
+        {loginItem.supported ? (
+          <SettingsRow
+            title={gt`Launch at login`}
+            description={gt`Automatically start the desktop app when you sign in to your computer.`}
+            devicePreference
+            control={
+              <Switch
+                checked={loginItem.enabled}
+                disabled={!loginItem.loaded || loginItem.saving}
+                aria-label={gt`Launch at login`}
+                onCheckedChange={(checked) => {
+                  void loginItem.setEnabled(Boolean(checked));
+                }}
+              />
+            }
+          />
+        ) : null}
+        {keepAwake.supported ? (
+          <>
+            <SettingsRow
+              title={gt`Keep computer awake`}
+              description={gt`Prevent system sleep while plugged in so scheduled routines and bots keep running.`}
+              devicePreference
+              control={
+                <Switch
+                  checked={keepAwake.state.enabled}
+                  disabled={!keepAwake.loaded || keepAwake.saving}
+                  aria-label={gt`Keep computer awake`}
+                  onCheckedChange={(checked) => {
+                    void keepAwake.update({ enabled: Boolean(checked) });
+                  }}
+                />
+              }
+            />
+            {keepAwake.state.enabled ? (
+              <SettingsRow
+                title={gt`Keep awake on battery`}
+                description={gt`Also prevent system sleep when running on battery power.`}
+                devicePreference
+                control={
+                  <Switch
+                    checked={keepAwake.state.onBatteryToo}
+                    disabled={!keepAwake.loaded || keepAwake.saving}
+                    aria-label={gt`Keep awake on battery`}
+                    onCheckedChange={(checked) => {
+                      void keepAwake.update({ onBatteryToo: Boolean(checked) });
+                    }}
+                  />
+                }
+              />
+            ) : null}
+          </>
+        ) : null}
+        {externalLinks.supported ? (
+          <SettingsRow
+            title={gt`Preferred external browser`}
+            description={gt`Choose which browser opens external links from chats and tools.`}
+            devicePreference
+            control={
+              <Select
+                value={
+                  externalLinks.preference.target.kind === "app"
+                    ? externalLinks.preference.target.path
+                    : "__default__"
+                }
+                disabled={!externalLinks.loaded || externalLinks.saving}
+                onValueChange={(value) => {
+                  if (!value || value === "__default__") {
+                    void externalLinks.setPreference({ target: { kind: "default" } });
+                    return;
+                  }
+                  void externalLinks.setPreference({
+                    target: { kind: "app", path: value },
+                  });
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-56"
+                  aria-label={gt`Preferred external browser`}
+                >
+                  <SelectValue>
+                    {externalLinks.preference.target.kind === "app"
+                      ? (externalLinks.browsers.browsers.find(
+                          (browser) =>
+                            externalLinks.preference.target.kind === "app" &&
+                            browser.path === externalLinks.preference.target.path,
+                        )?.name ?? externalLinks.preference.target.path)
+                      : externalLinks.browsers.defaultBrowser
+                        ? gt`System default (${{ name: externalLinks.browsers.defaultBrowser.name }})`
+                        : gt`System default`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="__default__">
+                    {externalLinks.browsers.defaultBrowser
+                      ? gt`System default (${{ name: externalLinks.browsers.defaultBrowser.name }})`
+                      : gt`System default`}
+                  </SelectItem>
+                  {externalLinks.browsers.browsers.map((browser) => (
+                    <SelectItem key={browser.path} value={browser.path}>
+                      {browser.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
+        {windowAppearance.supported ? (
+          <SettingsRow
+            title={gt`macOS vibrancy glass window`}
+            description={gt`Use native translucent window vibrancy on macOS.`}
+            devicePreference
+            control={
+              <Switch
+                checked={windowAppearance.transparentWindow}
+                disabled={!windowAppearance.loaded || windowAppearance.saving}
+                aria-label={gt`macOS vibrancy glass window`}
+                onCheckedChange={(checked) => {
+                  void windowAppearance.setTransparentWindow(Boolean(checked));
+                }}
+              />
+            }
+          />
+        ) : null}
+        {macAutomationFn && isMacPlatform(navigator.platform) ? (
+          <SettingsRow
+            title={gt`macOS Automation permissions`}
+            description={gt`Grant macOS Automation (TCC) access for native Apple app integrations.`}
+            devicePreference
+          >
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {MAC_AUTOMATION_TARGETS.map((target) => {
+                const status = macAutomationResults[target];
+                return (
+                  <Button
+                    key={target}
+                    type="button"
+                    size="xs"
+                    variant={status === "granted" ? "secondary" : "outline"}
+                    disabled={requestingAutomation === target}
+                    onClick={() => void requestAutomationTarget(target)}
+                  >
+                    <span className="capitalize">{target}</span>
+                    {status ? (
+                      <span className="ms-1 text-2xs text-muted-foreground">({status})</span>
+                    ) : null}
+                  </Button>
+                );
+              })}
+            </div>
+          </SettingsRow>
         ) : null}
       </SettingsSection>
 

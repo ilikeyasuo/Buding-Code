@@ -10,6 +10,7 @@ import {
   OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   type OpenBotBot,
   type OpenBotChannelMessage,
+  type OpenBotSkills,
   openBotChannelWorkerIds,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
@@ -23,7 +24,7 @@ import {
   insertOpenBotMention,
   serializeOpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { type M, Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
@@ -32,6 +33,7 @@ import {
   ImageIcon,
   PaperclipIcon,
   PlayIcon,
+  PuzzleIcon,
   RouteIcon,
   UsersIcon,
   XIcon,
@@ -120,12 +122,59 @@ import {
   useChannelDraft,
 } from "./channelDraftStore";
 
-const EMPTY_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
+const EMPTY_OPENBOT_SKILLS_ATOM = Atom.make<AsyncResult.AsyncResult<OpenBotSkills, unknown>>(
+  AsyncResult.initial(),
+);
 
 /** The `@name` being typed right before the caret, if any. */
 function typedMention(text: string, caret: number) {
   const match = /(?:^|\s)@([^\s@]{0,40})$/u.exec(text.slice(0, caret));
   return match ? { query: match[1]!, start: caret - match[1]!.length - 1 } : null;
+}
+
+/** The `/skill` or `/name` token being typed right before the caret, if any. */
+function typedSlashSkill(text: string, caret: number) {
+  const match = /(?:^|\s)\/(?:skill:)?([^\s/]{0,60})$/u.exec(text.slice(0, caret));
+  if (!match) return null;
+  const full = match[0]!;
+  const slashOffset = full.indexOf("/");
+  const start = caret - (full.length - slashOffset);
+  return { query: match[1]!, start };
+}
+
+function collectLiveChannelSkills(
+  botSkills: OpenBotSkills | null,
+  serverConfig: {
+    readonly providers: ReadonlyArray<{ readonly skills: ReadonlyArray<ServerProviderSkill> }>;
+  } | null,
+): ReadonlyArray<ServerProviderSkill> {
+  const byName = new Map<string, ServerProviderSkill>();
+  if (botSkills) {
+    for (const skill of botSkills.skills) {
+      if (skill.installed && !skill.installed.enabled) continue;
+      const name = skill.name.trim();
+      if (!name) continue;
+      byName.set(name.toLowerCase(), {
+        name,
+        displayName: name,
+        ...(skill.description.trim() ? { description: skill.description.trim() } : {}),
+        path: skill.id,
+        enabled: true,
+      });
+    }
+  }
+  if (serverConfig) {
+    for (const provider of serverConfig.providers) {
+      for (const skill of provider.skills) {
+        if (!skill.enabled || skill.userInvocable === false) continue;
+        const key = skill.name.toLowerCase();
+        if (!byName.has(key)) {
+          byName.set(key, skill);
+        }
+      }
+    }
+  }
+  return [...byName.values()];
 }
 
 const EVERYONE = "everyone";
@@ -245,6 +294,20 @@ export function ChannelComposer(props: {
   const composerRichTextEnabled = useClientSettings((settings) => settings.composerRichTextEnabled);
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const skillBotId = props.lead?.id ?? props.members[0]?.id ?? null;
+  const botSkillsResult = useAtomValue(
+    skillBotId
+      ? serverEnvironment.openbotSkillsLive({
+          environmentId: props.environmentId,
+          input: { botId: skillBotId },
+        })
+      : EMPTY_OPENBOT_SKILLS_ATOM,
+  );
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
+  const liveSkills = collectLiveChannelSkills(
+    AsyncResult.getOrElse(botSkillsResult, () => null),
+    serverConfig,
+  );
   const label = props.directTo ? gt`Message ${{ name: props.directTo }}` : gt`Message the channel`;
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -317,7 +380,19 @@ export function ChannelComposer(props: {
           ...props.members.filter((member) => member.name.toLowerCase().includes(needle)),
           ...(props.members.length > 1 && EVERYONE.startsWith(needle) ? [null] : []),
         ];
-  const highlighted = Math.min(active, options.length - 1);
+  const typedSkill = typed === null ? typedSlashSkill(text, caret) : null;
+  const skillNeedle = typedSkill?.query.toLowerCase() ?? "";
+  const skillOptions =
+    typedSkill === null || typedSkill.start === dismissedAt
+      ? []
+      : liveSkills.filter(
+          (skill) =>
+            skill.name.toLowerCase().includes(skillNeedle) ||
+            (skill.displayName?.toLowerCase().includes(skillNeedle) ?? false) ||
+            (skill.description?.toLowerCase().includes(skillNeedle) ?? false),
+        );
+  const activeMenuCount = options.length > 0 ? options.length : skillOptions.length;
+  const highlighted = Math.min(active, Math.max(activeMenuCount - 1, 0));
 
   const choose = (member: OpenBotBot | null) => {
     if (typed === null) return;
@@ -327,6 +402,22 @@ export function ChannelComposer(props: {
     setCaret(at);
     setActive(0);
     inputRef.current?.requestSelectionRange(next.text, { start: at, end: at });
+    requestAnimationFrame(() => inputRef.current?.focusAt(at));
+  };
+
+  const chooseSkill = (skill: ServerProviderSkill) => {
+    if (typedSkill === null) return;
+    const inserted = `/skill:${skill.name} `;
+    const nextText = `${text.slice(0, typedSkill.start)}${inserted}${text.slice(caret)}`;
+    const clamped =
+      nextText.length > OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH
+        ? nextText.slice(0, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH)
+        : nextText;
+    const at = Math.min(typedSkill.start + inserted.length, clamped.length);
+    updateChannelDraft(draftKey, () => ({ body: editOpenBotMentionDraft(body, clamped) }));
+    setCaret(at);
+    setActive(0);
+    inputRef.current?.requestSelectionRange(clamped, { start: at, end: at });
     requestAnimationFrame(() => inputRef.current?.focusAt(at));
   };
 
@@ -508,7 +599,7 @@ export function ChannelComposer(props: {
   const onEditorCommandKeyDown = useStableCallback(
     (key: string, event: KeyboardEvent, isTaskItem = false): boolean => {
       if (event.isComposing || event.keyCode === 229) return false;
-      if (options.length > 0) {
+      if (activeMenuCount > 0) {
         if (
           (key === "ArrowDown" || key === "ArrowUp") &&
           !event.shiftKey &&
@@ -517,7 +608,7 @@ export function ChannelComposer(props: {
           !event.ctrlKey
         ) {
           const step = key === "ArrowDown" ? 1 : -1;
-          setActive((highlighted + step + options.length) % options.length);
+          setActive((highlighted + step + activeMenuCount) % activeMenuCount);
           return true;
         }
         if (
@@ -526,11 +617,16 @@ export function ChannelComposer(props: {
           !event.metaKey &&
           !event.ctrlKey
         ) {
-          choose(options[highlighted] ?? null);
+          if (options.length > 0) {
+            choose(options[highlighted] ?? null);
+          } else {
+            const pickedSkill = skillOptions[highlighted];
+            if (pickedSkill) chooseSkill(pickedSkill);
+          }
           return true;
         }
         if (key === "Escape") {
-          setDismissedAt(typed?.start ?? null);
+          setDismissedAt(typed?.start ?? typedSkill?.start ?? null);
           return true;
         }
       }
@@ -797,6 +893,39 @@ export function ChannelComposer(props: {
               </li>
             ))}
           </ul>
+        ) : skillOptions.length > 0 ? (
+          <ul
+            id={listId}
+            role="listbox"
+            aria-label={gt`Skills`}
+            className="absolute inset-x-2 bottom-full z-10 mb-1 max-h-60 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg/5"
+          >
+            {skillOptions.map((skill, index) => (
+              <li
+                key={skill.name}
+                id={`${listId}-${index}`}
+                role="option"
+                aria-selected={index === highlighted}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  chooseSkill(skill);
+                }}
+                onMouseEnter={() => setActive(index)}
+                className={cn(
+                  "flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-sm",
+                  index === highlighted && "bg-accent text-accent-foreground",
+                )}
+              >
+                <PuzzleIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                <span className="shrink-0 font-mono text-xs">/skill:{skill.name}</span>
+                {skill.description ? (
+                  <span className="min-w-0 truncate text-xs text-muted-foreground">
+                    {skill.description}
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
         ) : null}
         {props.reply ? (
           <div className="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
@@ -854,14 +983,14 @@ export function ChannelComposer(props: {
             placeholder={
               props.lead ? gt`Message ${{ name: props.lead.name }}, or @ a member` : label
             }
-            suggestionListId={options.length > 0 ? listId : undefined}
-            activeSuggestionId={options.length > 0 ? `${listId}-${highlighted}` : undefined}
+            suggestionListId={activeMenuCount > 0 ? listId : undefined}
+            activeSuggestionId={activeMenuCount > 0 ? `${listId}-${highlighted}` : undefined}
             richTextEnabled={composerRichTextEnabled}
             inlineChips="citations-only"
             value={text}
             cursor={caret}
             contextRecords={EMPTY_COMPOSER_CONTEXT_RECORDS}
-            skills={EMPTY_SKILLS}
+            skills={liveSkills}
             onCitationDraftSave={(replacedValue, savedValue) => {
               updateChannelDraft(draftKey, (current) =>
                 current.body.text === replacedValue

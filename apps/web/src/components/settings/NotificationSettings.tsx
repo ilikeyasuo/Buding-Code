@@ -3,7 +3,7 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OpenBotBot, OpenBotChannelSummary } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { BellIcon, BellOffIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, PlusIcon, SendIcon, Trash2Icon, Volume2Icon } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -11,9 +11,11 @@ import {
   channelMuteKey,
   isTimedMuteActive,
   type NotificationMatrixLevel,
+  type NotificationSoundPreset,
   resolveBotIsOtherMember,
   useBotNotificationMatrixStore,
 } from "../../botNotificationMatrixStore";
+import { readOpenBotDesktopNotificationsBridge } from "../../openbotDesktopBridge";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -26,10 +28,12 @@ import {
 import { ChannelAvatar, MemberAvatar } from "../channels/ChannelAvatar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { toastManager } from "../ui/toast";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
@@ -344,6 +348,40 @@ function EnvironmentNotificationMatrix({
   );
 }
 
+function playSoundPresetPreview(preset: NotificationSoundPreset) {
+  if (preset === "silent" || typeof window === "undefined") return;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { readonly webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return;
+  try {
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const now = ctx.currentTime;
+    const freqMap: Readonly<Record<Exclude<NotificationSoundPreset, "silent">, number>> = {
+      default: 660,
+      chime: 880,
+      ping: 1046,
+      subtle: 520,
+    };
+    osc.type = preset === "subtle" ? "sine" : "triangle";
+    osc.frequency.setValueAtTime(freqMap[preset], now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.24);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 350);
+  } catch {
+    // Ignore audio context errors on restricted browsers.
+  }
+}
+
 export function NotificationSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -353,8 +391,86 @@ export function NotificationSettings() {
   const openBotEnvironments = useOpenBotEnvironments();
   const onlyMyAgents = useBotNotificationMatrixStore((state) => state.onlyMyAgents);
   const setOnlyMyAgents = useBotNotificationMatrixStore((state) => state.setOnlyMyAgents);
+  const showMessagePreview = useBotNotificationMatrixStore(
+    (state) => state.showMessagePreview ?? true,
+  );
+  const setShowMessagePreview = useBotNotificationMatrixStore(
+    (state) => state.setShowMessagePreview,
+  );
+  const soundPreset = useBotNotificationMatrixStore((state) => state.soundPreset ?? "default");
+  const setSoundPreset = useBotNotificationMatrixStore((state) => state.setSoundPreset);
+  const customRules = useBotNotificationMatrixStore((state) => state.customRules ?? []);
+  const addCustomRule = useBotNotificationMatrixStore((state) => state.addCustomRule);
+  const removeCustomRule = useBotNotificationMatrixStore((state) => state.removeCustomRule);
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [testingNotification, setTestingNotification] = useState(false);
+  const [newRulePattern, setNewRulePattern] = useState("");
+  const [newRuleLevel, setNewRuleLevel] = useState<NotificationMatrixLevel>("all");
+  const [newRuleSound, setNewRuleSound] = useState(true);
+
+  const soundPresetLabel = (preset: NotificationSoundPreset): string => {
+    switch (preset) {
+      case "default":
+        return gt`Default`;
+      case "chime":
+        return gt`Chime`;
+      case "ping":
+        return gt`Ping`;
+      case "subtle":
+        return gt`Subtle`;
+      case "silent":
+        return gt`Silent`;
+    }
+  };
+
+  const handleTestNotification = async () => {
+    setTestingNotification(true);
+    playSoundPresetPreview(soundPreset);
+    const desktopBridge = readOpenBotDesktopNotificationsBridge();
+    if (desktopBridge) {
+      const sent = await desktopBridge.sendTest().catch(() => false);
+      setTestingNotification(false);
+      toastManager.add({
+        type: sent ? "success" : "info",
+        title: sent ? gt`Test notification sent` : gt`Desktop notification could not be displayed`,
+      });
+      return;
+    }
+
+    if (typeof Notification !== "undefined" && window.isSecureContext) {
+      let permission = Notification.permission;
+      if (permission === "default") {
+        const res = await settlePromise(() => Notification.requestPermission());
+        if (res._tag === "Success") permission = res.value;
+      }
+      if (permission === "granted") {
+        const preview = new Notification(gt`Test notification`, {
+          body: showMessagePreview
+            ? gt`Notifications are working on this device.`
+            : gt`New activity (preview hidden).`,
+          silent: soundPreset === "silent",
+        });
+        void preview;
+        setTestingNotification(false);
+        toastManager.add({ type: "success", title: gt`Test notification sent` });
+        return;
+      }
+    }
+
+    setTestingNotification(false);
+    toastManager.add({
+      type: "info",
+      title: gt`Enable browser or desktop notifications to preview system alerts`,
+    });
+  };
+
+  const handleAddCustomRule = () => {
+    const pattern = newRulePattern.trim();
+    if (!pattern) return;
+    addCustomRule({ pattern, level: newRuleLevel, sound: newRuleSound });
+    setNewRulePattern("");
+  };
 
   return (
     <>
@@ -421,6 +537,159 @@ export function NotificationSettings() {
           </Select>
         }
       />
+      <SettingsRow
+        title={gt`Show message previews`}
+        description={gt`Include message snippets in desktop notification banners. Turn off for private lock-screen alerts.`}
+        devicePreference
+        control={
+          <Switch
+            checked={showMessagePreview}
+            onCheckedChange={(checked) => setShowMessagePreview(Boolean(checked))}
+            aria-label={gt`Show message previews`}
+          />
+        }
+      />
+      <SettingsRow
+        title={gt`Notification sound`}
+        description={gt`Choose the audio cue played when a bot or channel notifies you.`}
+        devicePreference
+        control={
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={soundPreset}
+              onValueChange={(value) => {
+                if (
+                  value === "default" ||
+                  value === "chime" ||
+                  value === "ping" ||
+                  value === "subtle" ||
+                  value === "silent"
+                ) {
+                  setSoundPreset(value);
+                  playSoundPresetPreview(value);
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="w-36" aria-label={gt`Notification sound`}>
+                <SelectValue>{soundPresetLabel(soundPreset)}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {(["default", "chime", "ping", "subtle", "silent"] as const).map((preset) => (
+                  <SelectItem key={preset} value={preset}>
+                    {soundPresetLabel(preset)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={soundPreset === "silent"}
+              onClick={() => playSoundPresetPreview(soundPreset)}
+            >
+              <Volume2Icon className="size-3.5" aria-hidden />
+              <T>Preview</T>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={testingNotification}
+              onClick={() => void handleTestNotification()}
+            >
+              <SendIcon className="size-3.5" aria-hidden />
+              {testingNotification ? <T>Sending…</T> : <T>Test notification</T>}
+            </Button>
+          </div>
+        }
+      />
+      <SettingsRow
+        title={gt`Custom notification rules`}
+        description={gt`Match keywords, @mentions, or topic tags to override notification delivery and sound.`}
+        devicePreference
+      >
+        <div className="space-y-2.5 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-44 flex-1">
+              <Input
+                size="sm"
+                value={newRulePattern}
+                aria-label={gt`Rule keyword or pattern`}
+                placeholder={gt`Keyword or phrase (e.g. urgent, deploy, invoice)`}
+                onChange={(event) => setNewRulePattern(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    handleAddCustomRule();
+                  }
+                }}
+              />
+            </div>
+            <LevelSelector
+              ariaLabel={gt`New rule notification level`}
+              value={newRuleLevel}
+              onChange={setNewRuleLevel}
+            />
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Switch
+                checked={newRuleSound}
+                onCheckedChange={(checked) => setNewRuleSound(Boolean(checked))}
+                aria-label={gt`Play sound for custom rule`}
+              />
+              <T>Sound</T>
+            </label>
+            <Button
+              type="button"
+              size="xs"
+              disabled={!newRulePattern.trim()}
+              onClick={handleAddCustomRule}
+            >
+              <PlusIcon className="size-3" aria-hidden />
+              <T>Add rule</T>
+            </Button>
+          </div>
+          {customRules.length > 0 ? (
+            <ul className="divide-y divide-border/60 rounded-md border border-border/60 bg-background/70">
+              {customRules.map((rule) => (
+                <li
+                  key={rule.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 text-xs"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="truncate font-mono font-medium text-foreground">
+                      {rule.pattern}
+                    </span>
+                    <Badge size="sm" variant="secondary">
+                      {rule.level === "all" ? (
+                        <T>All</T>
+                      ) : rule.level === "needs-me" ? (
+                        <T>Needs me</T>
+                      ) : (
+                        <T>Nothing</T>
+                      )}
+                    </Badge>
+                    {rule.sound ? (
+                      <Badge size="sm" variant="outline">
+                        <T>Sound</T>
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={gt`Delete rule ${{ pattern: rule.pattern }}`}
+                    onClick={() => removeCustomRule(rule.id)}
+                  >
+                    <Trash2Icon className="size-3.5" aria-hidden />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      </SettingsRow>
       {openBotEnvironments.length > 0 ? (
         <>
           <SettingsRow

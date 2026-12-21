@@ -63,6 +63,7 @@ import {
   getScreenAskShortcutPreference,
   openScreenAsk,
   type ScreenAskInitialImage,
+  type ScreenAskSelectionBounds,
   setScreenAskShortcutPreference,
   toggleScreenAsk,
   useScreenAskState,
@@ -416,12 +417,16 @@ function ScreenAskModalContent({
   initialAgentId,
   initialWindowTitle,
   initialImage,
+  initialDraft,
+  selectionBounds,
   onClose,
 }: {
   readonly initialEnvironmentId: EnvironmentId | null;
   readonly initialAgentId: string | null;
   readonly initialWindowTitle: string | null;
   readonly initialImage: ScreenAskInitialImage | null;
+  readonly initialDraft: string | null;
+  readonly selectionBounds: ScreenAskSelectionBounds | null;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -454,7 +459,7 @@ function ScreenAskModalContent({
   const [capturing, setCapturing] = useState(false);
   const [captureNote, setCaptureNote] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [question, setQuestion] = useState("");
+  const [question, setQuestion] = useState(initialDraft ?? "");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sent, setSent] = useState<SentScreenAsk | null>(null);
@@ -550,6 +555,18 @@ function ScreenAskModalContent({
 
   const desktopScreenAsk =
     typeof window !== "undefined" ? window.desktopBridge?.screenAsk : undefined;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Persist Screen Ask draft text in Electron main process so closing/reopening preserves the in-progress prompt.
+  useEffect(() => {
+    if (!desktopScreenAsk?.rememberDraft || sent) return;
+    void desktopScreenAsk
+      .rememberDraft({
+        serverId: envId,
+        agentId: targetBot?.id ?? null,
+        text: question,
+      })
+      .catch(() => undefined);
+  }, [desktopScreenAsk, envId, question, sent, targetBot?.id]);
 
   const captureFromHost = useStableCallback(async (silentUnavailable: boolean) => {
     if (capturing) return;
@@ -876,6 +893,46 @@ function ScreenAskModalContent({
       });
       if (result._tag === "Success" && result.value._tag === "screenAsk" && result.value.accepted) {
         setSending(false);
+        const deliveryId = result.value.deliveryId ?? randomUUID();
+        if (desktopScreenAsk?.clearDraft) {
+          void desktopScreenAsk.clearDraft().catch(() => undefined);
+        }
+        if (desktopScreenAsk?.showFloatingReply) {
+          const bounds = selectionBounds ?? {
+            x: Math.max(40, Math.round(window.screenX + window.outerWidth / 2 - 200)),
+            y: Math.max(40, Math.round(window.screenY + 120)),
+            width: 400,
+            height: 260,
+          };
+          void desktopScreenAsk
+            .showFloatingReply({
+              serverId: envId,
+              agentId: targetBot.id,
+              messageId: deliveryId,
+              title: targetBot.name,
+              selection: bounds,
+            })
+            .then((shown) => {
+              if (!shown || !desktopScreenAsk.publishReplies) return;
+              void desktopScreenAsk
+                .publishReplies({
+                  serverId: envId,
+                  agentId: targetBot.id,
+                  messageId: deliveryId,
+                  status: "streaming",
+                  replies: [
+                    {
+                      id: deliveryId,
+                      role: "user",
+                      text: promptText,
+                      createdAt: new Date(sentAt).toISOString(),
+                    },
+                  ],
+                })
+                .catch(() => undefined);
+            })
+            .catch(() => undefined);
+        }
         setSent({
           environmentId: envId,
           bot: targetBot,
@@ -1477,6 +1534,8 @@ function ScreenAskModal() {
       initialAgentId={screenAsk.agentId}
       initialWindowTitle={screenAsk.windowTitle}
       initialImage={screenAsk.initialImage}
+      initialDraft={screenAsk.initialDraft}
+      selectionBounds={screenAsk.selectionBounds}
       onClose={closeScreenAsk}
     />
   );
@@ -1508,6 +1567,8 @@ export function ScreenAskHost() {
             imageBase64: payload.imageBase64,
             mimeType: payload.mimeType,
           },
+          ...(payload.draft !== undefined ? { initialDraft: payload.draft } : {}),
+          ...(payload.bounds !== undefined ? { selectionBounds: payload.bounds } : {}),
         });
       });
     }

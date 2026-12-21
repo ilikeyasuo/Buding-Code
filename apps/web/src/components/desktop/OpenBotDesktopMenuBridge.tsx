@@ -15,7 +15,11 @@ import {
   type OpenBotWorkspaceModal,
 } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { toastManager } from "../ui/toast";
-import { useDockPreference, useIslandPreference } from "./bots/preferences";
+import {
+  useBrowserDockPreference,
+  useDockPreference,
+  useIslandPreference,
+} from "./bots/preferences";
 import { openScreenAsk } from "./bots/screenAskStore";
 
 const SELECTION_SPEECH_ID = "openbot:selection-speech";
@@ -47,6 +51,7 @@ export function OpenBotDesktopMenuBridge() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [island, updateIsland] = useIslandPreference();
   const [dock, updateDock] = useDockPreference();
+  const [browserDock, updateBrowserDock] = useBrowserDockPreference();
 
   const targetEnvironmentId =
     (primaryEnvironmentId && environments.some((env) => env.environmentId === primaryEnvironmentId)
@@ -76,13 +81,26 @@ export function OpenBotDesktopMenuBridge() {
       return;
     }
     if (action === "openbot.toggle-bot-panels") {
-      const anyVisible = island.enabled || dock.enabled;
+      const anyVisible = island.enabled || dock.enabled || browserDock.browserDockEnabled;
       if (anyVisible) {
         updateIsland({ enabled: false });
         updateDock({ enabled: false });
+        updateBrowserDock({ browserDockEnabled: false });
       } else {
         updateDock({ enabled: true });
       }
+      return;
+    }
+    if (action === "openbot.toggle-browser-dock") {
+      updateBrowserDock({ browserDockEnabled: !browserDock.browserDockEnabled });
+      return;
+    }
+    if (
+      action === "openbot.stop-all-agents" ||
+      action === "openbot.computer-use.emergency-stop" ||
+      action === "openbot.remote-desktop.stop-all"
+    ) {
+      window.dispatchEvent(new CustomEvent("bud:openbot-stop-all-agents"));
       return;
     }
     if (action === "openbot.previous-agent") {
@@ -160,6 +178,16 @@ export function OpenBotDesktopMenuBridge() {
     if (!selectionSpeech) return;
     return selectionSpeech.onTrigger((payload) => {
       void handleSelectionSpeechTrigger(payload);
+    });
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveals the main window when the user clicks an OpenBot native desktop notification.
+  useEffect(() => {
+    const bridge = readOpenBotDesktopBridge();
+    const notifications = bridge?.desktopNotifications ?? bridge?.notifications;
+    if (!notifications?.onClick) return;
+    return notifications.onClick(() => {
+      void window.desktopBridge?.revealWindow?.();
     });
   }, []);
 

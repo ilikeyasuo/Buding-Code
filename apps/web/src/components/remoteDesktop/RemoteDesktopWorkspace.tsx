@@ -8,6 +8,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type {
+  DesktopRemoteDesktopDisplayInfo,
   EnvironmentId,
   RemoteDesktopAction,
   RemoteDesktopActionResult,
@@ -428,6 +429,68 @@ function RemoteDesktopWorkspaceOverlay({
   const [pasteBarOpen, setPasteBarOpen] = useState(false);
   const [pasteDraft, setPasteDraft] = useState("");
   const [sendingPaste, setSendingPaste] = useState(false);
+  const [localDisplays, setLocalDisplays] = useState<readonly DesktopRemoteDesktopDisplayInfo[]>(
+    [],
+  );
+  const [selectedDisplayId, setSelectedDisplayId] = useState<string>("");
+
+  const capturer =
+    typeof window !== "undefined" ? window.desktopBridge?.remoteDesktopCapturer : undefined;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load connected desktop displays from Electron's remoteDesktopCapturer bridge and refresh when monitors change.
+  useEffect(() => {
+    if (!capturer) return;
+    let active = true;
+    const refreshDisplays = () => {
+      void capturer
+        .listDisplays()
+        .then((inventory) => {
+          if (!active) return;
+          setLocalDisplays(inventory.displays);
+          setSelectedDisplayId((current) => {
+            if (current && inventory.displays.some((d) => d.displayId === current)) return current;
+            const primary = inventory.displays.find((d) => d.isPrimary) ?? inventory.displays[0];
+            return primary?.displayId ?? "";
+          });
+        })
+        .catch(() => undefined);
+    };
+    refreshDisplays();
+    const unsub = capturer.onDisplaysChanged?.(refreshDisplays);
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [capturer]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sync active remote desktop sessions to Electron's tray menu via remoteDesktopCapturer.
+  useEffect(() => {
+    if (!capturer?.setActiveSessions) return;
+    const names = (snapshot?.activeSessions ?? []).map(
+      (session) => session.targetCode ?? session.targetDeviceId ?? session.sessionId,
+    );
+    void capturer.setActiveSessions(names).catch(() => undefined);
+  }, [capturer, snapshot?.activeSessions]);
+
+  const handleSelectDisplay = async (nextDisplayId: string) => {
+    setSelectedDisplayId(nextDisplayId);
+    if (!capturer) return;
+    const frame = await capturer.captureDisplayJpeg(nextDisplayId, 1600, 75).catch(() => null);
+    if (frame && activeSessionId) {
+      setSessionState((prev) => ({
+        ...prev,
+        sessionId: activeSessionId,
+        phase: prev.phase === "webrtc" ? "webrtc" : "frame_stream",
+        frameView: {
+          src: `data:${frame.mimeType};base64,${frame.dataBase64}`,
+          width: frame.width,
+          height: frame.height,
+          seq: (prev.frameView?.seq ?? 0) + 1,
+        },
+        errorText: null,
+      }));
+    }
+  };
 
   const isCurrentSessionState = sessionState.sessionId === activeSessionId;
   const streamPhase: StreamPhase = !activeSessionId
@@ -1000,6 +1063,36 @@ function RemoteDesktopWorkspaceOverlay({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+          {localDisplays.length > 1 ? (
+            <Select
+              value={selectedDisplayId}
+              onValueChange={(value) => {
+                if (typeof value === "string" && value.length > 0) {
+                  void handleSelectDisplay(value);
+                }
+              }}
+            >
+              <SelectTrigger size="xs" aria-label={gt`Active display`}>
+                <SelectValue>
+                  {(value: string) => {
+                    const matched = localDisplays.find((d) => d.displayId === value);
+                    if (!matched) return gt`Select display`;
+                    return matched.isPrimary
+                      ? `${matched.name} (${matched.width}×${matched.height})`
+                      : `${matched.name} (${matched.width}×${matched.height})`;
+                  }}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                {localDisplays.map((display) => (
+                  <SelectItem key={display.displayId} value={display.displayId}>
+                    {display.name} · {display.width}×{display.height}
+                    {display.isPrimary ? ` (${gt`Primary`})` : ""}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          ) : null}
           {activeSessionId ? (
             <>
               <Button

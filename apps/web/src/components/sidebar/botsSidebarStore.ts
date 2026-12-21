@@ -14,6 +14,9 @@ export const SidebarFolderSchema = Schema.Struct({
 });
 export type SidebarFolder = typeof SidebarFolderSchema.Type;
 
+export const SidebarChatSortOrderSchema = Schema.Literals(["recent", "unread", "manual"]);
+export type SidebarChatSortOrder = typeof SidebarChatSortOrderSchema.Type;
+
 const PersistedStateSchema = Schema.Struct({
   collapsedFolderKeys: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -27,6 +30,10 @@ const PersistedStateSchema = Schema.Struct({
   ),
   mutedBotKeys: Schema.Array(Schema.String),
   hiddenBotKeys: Schema.Array(Schema.String),
+  chatSortOrder: SidebarChatSortOrderSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("manual" as const)),
+  ),
+  workspaceRailPinned: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 type PersistedState = typeof PersistedStateSchema.Type;
 
@@ -39,6 +46,8 @@ const EMPTY_PERSISTED: PersistedState = {
   folderPinnedKeys: [],
   mutedBotKeys: [],
   hiddenBotKeys: [],
+  chatSortOrder: "manual",
+  workspaceRailPinned: false,
 };
 
 const decodePersisted = Schema.decodeUnknownSync(PersistedStateSchema);
@@ -135,6 +144,8 @@ interface BotsSidebarStoreState extends PersistedState {
   readonly movePin: (key: string, before: string) => void;
   readonly clearLegacyMute: (key: string) => void;
   readonly unhideBot: (key: string) => void;
+  readonly setChatSortOrder: (order: SidebarChatSortOrder) => void;
+  readonly setWorkspaceRailPinned: (pinned: boolean) => void;
 }
 
 function persistPatch(
@@ -153,6 +164,8 @@ function persistPatch(
     folderPinnedKeys: next.folderPinnedKeys,
     mutedBotKeys: next.mutedBotKeys,
     hiddenBotKeys: next.hiddenBotKeys,
+    chatSortOrder: next.chatSortOrder,
+    workspaceRailPinned: next.workspaceRailPinned,
   });
 }
 
@@ -310,6 +323,14 @@ export const useBotsSidebarStore = create<BotsSidebarStoreState>((set, get) => (
     const current = get().hiddenBotKeys;
     if (!current.includes(key)) return;
     persistPatch(set, get, { hiddenBotKeys: current.filter((item) => item !== key) });
+  },
+  setChatSortOrder: (order) => {
+    if (get().chatSortOrder === order) return;
+    persistPatch(set, get, { chatSortOrder: order });
+  },
+  setWorkspaceRailPinned: (pinned) => {
+    if (get().workspaceRailPinned === pinned) return;
+    persistPatch(set, get, { workspaceRailPinned: pinned });
   },
 }));
 

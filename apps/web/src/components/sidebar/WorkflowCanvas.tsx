@@ -43,6 +43,7 @@ import {
   MousePointerIcon,
   PencilIcon,
   PlusIcon,
+  SearchIcon,
   SendIcon,
   StickyNoteIcon,
   Trash2Icon,
@@ -51,12 +52,14 @@ import {
   UnplugIcon,
   WaypointsIcon,
   WebhookIcon,
+  XIcon,
   ZapIcon,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { buildSmoothInkPath, WorkflowMinimap, type CanvasBox } from "./WorkflowMinimap";
 
 const CARD_WIDTH = 202;
@@ -611,6 +614,8 @@ export function WorkflowCanvas({
   const arrow = useId().replaceAll(":", "");
   const canvas = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<Offset>({ x: 26, y: 32, zoom: 1 });
+  const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
+  const [nodeSearchQuery, setNodeSearchQuery] = useState("");
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
     width: 640,
     height: 420,
@@ -1092,6 +1097,11 @@ export function WorkflowCanvas({
             e.target.closest("input,textarea,[contenteditable]")
           )
             return;
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() == "f") {
+            e.preventDefault();
+            setNodeSearchOpen(true);
+            return;
+          }
           if ((e.key == "Backspace" || e.key == "Delete") && !locked) {
             if (activeEdge) {
               e.preventDefault();
@@ -1526,7 +1536,100 @@ export function WorkflowCanvas({
           }));
         }}
       />
+      {nodeSearchOpen ? (
+        <div
+          className="absolute top-3 right-3 z-20 w-72 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <div className="flex items-center gap-1.5">
+            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <Input
+              size="sm"
+              autoFocus
+              value={nodeSearchQuery}
+              aria-label={gt`Find workflow node`}
+              placeholder={gt`Jump to node…`}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  setNodeSearchOpen(false);
+                  setNodeSearchQuery("");
+                }
+              }}
+              onChange={(event) => setNodeSearchQuery(event.target.value)}
+            />
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Close node search`}
+              onClick={() => {
+                setNodeSearchOpen(false);
+                setNodeSearchQuery("");
+              }}
+            >
+              <XIcon className="size-3.5" aria-hidden />
+            </Button>
+          </div>
+          <ul className="mt-1.5 max-h-56 space-y-0.5 overflow-y-auto">
+            {graph.nodes
+              .filter((node) => {
+                const q = nodeSearchQuery.trim().toLowerCase();
+                if (!q) return true;
+                const haystack = [workflowStepName(node, m), nodeSummary(node), node.id]
+                  .filter(Boolean)
+                  .join(" ")
+                  .toLowerCase();
+                return haystack.includes(q);
+              })
+              .map((node) => {
+                const Icon = nodeIcon(node);
+                const subtitle = nodeSummary(node);
+                return (
+                  <li key={node.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const centerX = node.at.x + width(node) / 2;
+                        const centerY = node.at.y + height(node) / 2;
+                        setView((prev) => ({
+                          ...prev,
+                          x: canvasSize.width / 2 - centerX * prev.zoom,
+                          y: canvasSize.height / 2 - centerY * prev.zoom,
+                        }));
+                        setSelected(node.id);
+                        setSelectedIds?.([node.id]);
+                        setNodeSearchOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
+                    >
+                      <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">
+                          {workflowStepName(node, m)}
+                        </span>
+                        {subtitle ? (
+                          <span className="block truncate text-2xs text-muted-foreground">
+                            {subtitle}
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+          </ul>
+        </div>
+      ) : null}
       <div className="absolute bottom-3 left-3 flex max-w-[calc(100%-13rem)] flex-wrap items-center gap-0.5 rounded-lg border bg-background p-1 shadow-sm">
+        <Button
+          size="icon-sm"
+          variant={nodeSearchOpen ? "secondary" : "ghost"}
+          aria-pressed={nodeSearchOpen}
+          aria-label={gt`Search nodes`}
+          onClick={() => setNodeSearchOpen((open) => !open)}
+        >
+          <SearchIcon />
+        </Button>
         <Button
           size="icon-sm"
           variant={inkTool == "select" ? "secondary" : "ghost"}

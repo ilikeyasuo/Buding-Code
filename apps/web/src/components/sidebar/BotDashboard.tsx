@@ -59,13 +59,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
-import { create } from "zustand";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useTheme } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
-import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
+import { type OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -83,58 +82,27 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DashboardCustomWidgetsSection } from "./CustomWidgetCard";
 import { openOpenBotShareCard } from "./OpenBotShareCard";
+import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
 
 export type BotDashboardTab = "cards" | "widgets" | "pages";
 
-interface BotDashboardRequest {
-  readonly open: boolean;
-  readonly tab: BotDashboardTab;
-  readonly session: number;
-}
-
-const useBotDashboardStore = create<BotDashboardRequest>(() => ({
-  open: false,
-  tab: "cards",
-  session: 0,
-}));
-
 export function openBotDashboard(tab: BotDashboardTab = "cards") {
-  useBotDashboardStore.setState((state) => ({
-    open: true,
-    tab,
-    session: state.session + 1,
-  }));
-}
-
-function closeBotDashboard() {
-  useBotDashboardStore.setState((state) => ({ ...state, open: false }));
-}
-
-export function BotDashboardHost() {
-  const { open, tab, session } = useBotDashboardStore();
-  const environments = useOpenBotEnvironments();
-  if (!open || environments.length === 0) return null;
-  return (
-    <BotDashboard
-      key={session}
-      environments={environments}
-      initialTab={tab}
-      close={closeBotDashboard}
-    />
-  );
+  openOpenBotWorkspaceModal("dashboard", { dashboardTab: tab });
 }
 
 export default function BotDashboard({
   environments,
   close,
   initialTab = "cards",
+  initialPageId = null,
 }: {
   environments: readonly OpenBotEnvironment[];
   close: () => void;
   initialTab?: BotDashboardTab;
+  initialPageId?: string | null;
 }) {
   const gt = useGT();
-  const [tab, setTab] = useState<BotDashboardTab>(initialTab);
+  const [tab, setTab] = useState<BotDashboardTab>(initialPageId ? "pages" : initialTab);
 
   return (
     <Dialog
@@ -197,6 +165,7 @@ export default function BotDashboard({
                       key={environment.environmentId}
                       environment={environment}
                       showLabel={environments.length > 1}
+                      initialPageId={initialPageId}
                       close={close}
                     />
                   ))}
@@ -228,6 +197,12 @@ function DashboardGrid({
   );
   const change = useAtomCommand(serverEnvironment.changeOpenBotDashboard);
   const [dragging, setDragging] = useState<string | null>(null);
+  const [resizingCard, setResizingCard] = useState<{
+    readonly cardId: string;
+    readonly cols: number;
+    readonly rows: number;
+  } | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   if (AsyncResult.isFailure(snapshot))
     return <p role="alert">{formatEnvironmentQueryError(snapshot.cause, m)}</p>;
   if (!AsyncResult.isSuccess(snapshot)) return <T>Loading…</T>;
@@ -240,6 +215,54 @@ function DashboardGrid({
     )
       return;
     await change({ environmentId, input });
+  };
+
+  const beginCardResize = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    card: OpenBotDashboardCard,
+  ) => {
+    if (!canEdit) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const gridWidth = gridRef.current?.clientWidth ?? 800;
+    const colUnit = Math.max(120, gridWidth / 4);
+    const rowUnit = 156;
+    let latestCols = card.cols;
+    let latestRows = card.rows;
+    setResizingCard({ cardId: card.id, cols: card.cols, rows: card.rows });
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      const nextCols = Math.min(4, Math.max(1, card.cols + Math.round(dx / colUnit)));
+      const nextRows = Math.min(4, Math.max(1, card.rows + Math.round(dy / rowUnit)));
+      if (nextCols !== latestCols || nextRows !== latestRows) {
+        latestCols = nextCols;
+        latestRows = nextRows;
+        setResizingCard({ cardId: card.id, cols: nextCols, rows: nextRows });
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setResizingCard(null);
+      if (latestCols !== card.cols || latestRows !== card.rows) {
+        void act({
+          type: "resize",
+          cardId: card.id,
+          cols: latestCols,
+          rows: latestRows,
+        });
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
   return (
     <section className="@container">
@@ -267,9 +290,15 @@ function DashboardGrid({
           <T>Ask a bot to add a number, note or chart to your dashboard.</T>
         </p>
       ) : null}
-      <div className="grid auto-rows-[9rem] grid-cols-1 gap-3 @md:grid-cols-2 @3xl:grid-cols-4">
+      <div
+        ref={gridRef}
+        className="grid auto-rows-[9rem] grid-cols-1 gap-3 @md:grid-cols-2 @3xl:grid-cols-4"
+      >
         {cards.map((card) => {
           const bot = bots?.find((bot) => bot.id == card.agentId);
+          const previewSize = resizingCard?.cardId === card.id ? resizingCard : null;
+          const displayCols = previewSize?.cols ?? card.cols;
+          const displayRows = previewSize?.rows ?? card.rows;
           const ask = async () => {
             if (!bot) return;
             const draft = await create(scopeProjectRef(environmentId, bot.projectId), {
@@ -280,12 +309,15 @@ function DashboardGrid({
           return (
             <article
               key={card.id}
-              className="flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 @md:col-span-(--medium) @3xl:col-span-(--wide)"
+              className={cn(
+                "relative flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 @md:col-span-(--medium) @3xl:col-span-(--wide)",
+                previewSize && "ring-2 ring-primary/60",
+              )}
               style={
                 {
-                  gridRow: "span " + card.rows,
-                  "--medium": Math.min(2, card.cols),
-                  "--wide": card.cols,
+                  gridRow: "span " + displayRows,
+                  "--medium": Math.min(2, displayCols),
+                  "--wide": displayCols,
                 } as React.CSSProperties
               }
               onDragOver={(event) => {
@@ -345,9 +377,35 @@ function DashboardGrid({
               <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span className="truncate">{bot?.name}</span>
                 <span className={card.refresh?.failure ? "text-destructive" : undefined}>
-                  {dashboardStatus(card, m, locale)}
+                  {previewSize ? `${displayCols}×${displayRows}` : dashboardStatus(card, m, locale)}
                 </span>
               </div>
+              {canEdit ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={gt`Drag corner to resize ${{ title: card.title }}`}
+                        onPointerDown={(event) => beginCardResize(event, card)}
+                        className="absolute right-1 bottom-1 flex size-4 cursor-nwse-resize items-end justify-end rounded-br text-muted-foreground/50 transition-colors hover:text-foreground"
+                      >
+                        <svg className="size-3" viewBox="0 0 12 12" aria-hidden="true">
+                          <path
+                            d="M4 11L11 4M8 11L11 8"
+                            stroke="currentColor"
+                            strokeWidth="1.4"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                    }
+                  />
+                  <TooltipPopup>
+                    {gt`Drag to resize (${{ cols: displayCols }}×${{ rows: displayRows }})`}
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null}
             </article>
           );
         })}
@@ -626,9 +684,9 @@ function DashboardBody({
     );
   if (body.kind == "text")
     return (
-      <p className="min-h-0 flex-1 overflow-auto text-sm wrap-anywhere whitespace-pre-wrap">
-        {body.text}
-      </p>
+      <div className="min-h-0 flex-1 overflow-auto text-sm">
+        <ChatMarkdown text={body.text} cwd="" />
+      </div>
     );
   if (body.kind == "numbers")
     return (
@@ -2178,10 +2236,12 @@ function formatPageUpdatedAt(iso: string, locale: string): string {
 function DashboardPagesSection({
   environment,
   showLabel,
+  initialPageId = null,
   close,
 }: {
   readonly environment: OpenBotEnvironment;
   readonly showLabel: boolean;
+  readonly initialPageId?: string | null;
   readonly close: () => void;
 }) {
   const { environmentId } = environment;
@@ -2207,7 +2267,7 @@ function DashboardPagesSection({
   const [newTitle, setNewTitle] = useState("");
   const [newBody, setNewBody] = useState("");
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
-  const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
+  const [selectedPageId, setSelectedPageId] = useState<string | null>(initialPageId);
   const [loadedPage, setLoadedPage] = useState<OpenBotDashboardPage | null>(null);
   const [failedReadPageId, setFailedReadPageId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -2215,6 +2275,22 @@ function DashboardPagesSection({
   const [renameTitle, setRenameTitle] = useState("");
   const [annotateMode, setAnnotateMode] = useState(false);
   const [pinnedNotes, setPinnedNotes] = useState<ReadonlyArray<PinnedDashboardNote>>([]);
+  const [spatialPins, setSpatialPins] = useState<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly pageId: string;
+      readonly xPct: number;
+      readonly yPct: number;
+      readonly note: string;
+      readonly resolved: boolean;
+    }>
+  >([]);
+  const [activeSpatialPinId, setActiveSpatialPinId] = useState<string | null>(null);
+  const [draftSpatialCoords, setDraftSpatialCoords] = useState<{
+    readonly xPct: number;
+    readonly yPct: number;
+  } | null>(null);
+  const [draftSpatialText, setDraftSpatialText] = useState("");
   const [pinDraftTarget, setPinDraftTarget] = useState<{
     readonly partId: string;
     readonly label: string;
@@ -3052,7 +3128,36 @@ function DashboardPagesSection({
               srcDoc={activePage.html}
             />
           ) : (
-            <div className="max-h-[34rem] overflow-auto rounded-lg border bg-background p-4">
+            <div
+              className={cn(
+                "relative max-h-[34rem] overflow-auto rounded-lg border bg-background p-4",
+                annotateMode && "cursor-crosshair ring-1 ring-primary/40",
+              )}
+              onClick={(event) => {
+                if (!annotateMode || !selectedSummary) return;
+                const target = event.target as HTMLElement | null;
+                if (target?.closest("[data-spatial-pin]")) return;
+                const rect = event.currentTarget.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return;
+                const xPct = Math.round(
+                  Math.min(96, Math.max(4, ((event.clientX - rect.left) / rect.width) * 100)),
+                );
+                const yPct = Math.round(
+                  Math.min(
+                    96,
+                    Math.max(
+                      4,
+                      ((event.clientY - rect.top + event.currentTarget.scrollTop) /
+                        Math.max(event.currentTarget.scrollHeight, rect.height)) *
+                        100,
+                    ),
+                  ),
+                );
+                setDraftSpatialCoords({ xPct, yPct });
+                setDraftSpatialText("");
+                setActiveSpatialPinId(null);
+              }}
+            >
               {activePage.markdown && activePage.markdown.length > 0 ? (
                 <DashboardRichPageView
                   markdown={activePage.markdown}
@@ -3074,6 +3179,142 @@ function DashboardPagesSection({
                   <T>This page has no content yet.</T>
                 </span>
               )}
+
+              {spatialPins
+                .filter((pin) => pin.pageId === selectedSummary.id)
+                .map((pin, index) => {
+                  const isOpen = activeSpatialPinId === pin.id;
+                  return (
+                    <div
+                      key={pin.id}
+                      data-spatial-pin="true"
+                      className="absolute z-20 -translate-x-1/2 -translate-y-1/2"
+                      style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%` }}
+                    >
+                      <button
+                        type="button"
+                        aria-label={gt`Comment pin #${{ index: String(index + 1) }}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setActiveSpatialPinId(isOpen ? null : pin.id);
+                        }}
+                        className={cn(
+                          "flex size-6 items-center justify-center rounded-full border text-2xs font-semibold shadow-sm transition-transform hover:scale-110",
+                          pin.resolved
+                            ? "border-border bg-muted text-muted-foreground"
+                            : "border-primary bg-primary text-primary-foreground",
+                        )}
+                      >
+                        {index + 1}
+                      </button>
+                      {isOpen ? (
+                        <div className="absolute top-7 left-1/2 z-30 w-56 -translate-x-1/2 rounded-lg border bg-popover p-2.5 text-xs text-popover-foreground shadow-lg">
+                          <p className="whitespace-pre-wrap wrap-anywhere">{pin.note}</p>
+                          <div className="mt-2 flex items-center justify-end gap-1">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() =>
+                                setSpatialPins((current) =>
+                                  current.map((item) =>
+                                    item.id === pin.id
+                                      ? { ...item, resolved: !item.resolved }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            >
+                              {pin.resolved ? <T>Reopen</T> : <T>Resolve</T>}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Delete comment pin`}
+                              onClick={() => {
+                                setSpatialPins((current) =>
+                                  current.filter((item) => item.id !== pin.id),
+                                );
+                                setActiveSpatialPinId(null);
+                              }}
+                            >
+                              <Trash2Icon className="size-3" aria-hidden />
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+
+              {draftSpatialCoords && selectedSummary ? (
+                <form
+                  data-spatial-pin="true"
+                  className="absolute z-30 w-64 -translate-x-1/2 rounded-lg border border-primary bg-popover p-2.5 text-xs shadow-lg"
+                  style={{
+                    left: `${Math.min(82, Math.max(18, draftSpatialCoords.xPct))}%`,
+                    top: `${draftSpatialCoords.yPct}%`,
+                  }}
+                  onClick={(event) => event.stopPropagation()}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const trimmed = draftSpatialText.trim();
+                    if (!trimmed) return;
+                    const pinId = `pin:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`;
+                    setSpatialPins((current) => [
+                      ...current,
+                      {
+                        id: pinId,
+                        pageId: selectedSummary.id,
+                        xPct: draftSpatialCoords.xPct,
+                        yPct: draftSpatialCoords.yPct,
+                        note: trimmed,
+                        resolved: false,
+                      },
+                    ]);
+                    setPinnedNotes((current) => [
+                      ...current,
+                      {
+                        id: pinId,
+                        partId: `spatial:${pinId}`,
+                        label: gt`Pin (${{ x: draftSpatialCoords.xPct }}%, ${{ y: draftSpatialCoords.yPct }}%)`,
+                        context: gt`Spatial pin at (${{ x: draftSpatialCoords.xPct }}%, ${{ y: draftSpatialCoords.yPct }}%) on "${{ title: selectedSummary.title }}"`,
+                        note: trimmed,
+                      },
+                    ]);
+                    setDraftSpatialCoords(null);
+                    setDraftSpatialText("");
+                  }}
+                >
+                  <p className="mb-1.5 font-medium text-foreground">
+                    <T>Add spatial comment pin</T>
+                  </p>
+                  <Input
+                    size="sm"
+                    autoFocus
+                    value={draftSpatialText}
+                    placeholder={gt`Write a comment at this spot…`}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setDraftSpatialCoords(null);
+                    }}
+                    onChange={(event) => setDraftSpatialText(event.target.value)}
+                  />
+                  <div className="mt-2 flex items-center justify-end gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setDraftSpatialCoords(null)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                    <Button type="submit" size="xs" disabled={draftSpatialText.trim().length === 0}>
+                      <T>Drop pin</T>
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
             </div>
           )}
 

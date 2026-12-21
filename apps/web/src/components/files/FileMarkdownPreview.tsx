@@ -21,8 +21,9 @@ export function FileMarkdownPreview(props: {
   readonly cwd: string;
   readonly relativePath: string;
   readonly text: string;
-  readonly threadRef: ScopedThreadRef;
-  readonly workspaceMutationId: string | null;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly environmentId?: ScopedThreadRef["environmentId"] | undefined;
+  readonly workspaceMutationId?: string | null | undefined;
   readonly className?: string;
   readonly extensions?: MarkdownExtensions | undefined;
   readonly onTaskListChange?:
@@ -36,8 +37,11 @@ export function FileMarkdownPreview(props: {
       text={maskMarkdownFrontmatter(props.text)}
       cwd={props.cwd}
       imageBaseDir={imageBaseDir}
-      threadRef={props.threadRef}
-      workspaceMutationId={props.workspaceMutationId}
+      {...(props.threadRef !== undefined ? { threadRef: props.threadRef } : {})}
+      {...(props.environmentId !== undefined ? { environmentId: props.environmentId } : {})}
+      {...(props.workspaceMutationId !== undefined
+        ? { workspaceMutationId: props.workspaceMutationId }
+        : {})}
       className={props.className ?? "mx-auto max-w-4xl px-6 py-5"}
       {...(props.extensions ? { extensions: props.extensions } : {})}
       onTaskListChange={props.onTaskListChange}

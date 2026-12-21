@@ -1,3 +1,15 @@
+import type {
+  DesktopExternalLinkBrowsers,
+  DesktopExternalLinkPreference,
+  DesktopKeepAwakeChange,
+  DesktopKeepAwakeState,
+  DesktopLoginItemState,
+  DesktopNotificationClickEvent,
+  DesktopNotificationSendInput,
+  DesktopWindowAppearanceState,
+  MacAutomationResult,
+  MacAutomationTarget,
+} from "@t3tools/contracts";
 import { useEffect, useState } from "react";
 
 import { useStableCallback } from "./hooks/useStableCallback";
@@ -82,6 +94,14 @@ export interface OpenBotSelectionSpeechTriggerPayload {
   readonly fromFocusedApp: boolean;
 }
 
+export interface OpenBotDesktopNotificationsBridge {
+  readonly send: (input: DesktopNotificationSendInput) => Promise<boolean>;
+  readonly sendTest: () => Promise<boolean>;
+  readonly clearHistory?: () => Promise<void>;
+  readonly openSettings?: () => Promise<boolean>;
+  readonly onClick?: (listener: (event: DesktopNotificationClickEvent) => void) => () => void;
+}
+
 export interface OpenBotDesktopBridge {
   readonly getKeepRunningInBackground: () => Promise<boolean>;
   readonly setKeepRunningInBackground: (enabled: boolean) => Promise<boolean>;
@@ -89,6 +109,33 @@ export interface OpenBotDesktopBridge {
   readonly getShowInDock?: () => Promise<boolean>;
   readonly setShowInDock?: (enabled: boolean) => Promise<boolean>;
   readonly onShowInDockChange?: (listener: (enabled: boolean) => void) => () => void;
+  readonly requestMacAutomation?: (
+    targets: readonly MacAutomationTarget[],
+  ) => Promise<readonly MacAutomationResult[]>;
+  readonly loginItem?: {
+    readonly get: () => Promise<DesktopLoginItemState>;
+    readonly set: (enabled: boolean) => Promise<DesktopLoginItemState>;
+  };
+  readonly keepAwake?: {
+    readonly get: () => Promise<DesktopKeepAwakeState>;
+    readonly set: (change: DesktopKeepAwakeChange) => Promise<DesktopKeepAwakeState>;
+  };
+  readonly externalLinks?: {
+    readonly getPreference: () => Promise<DesktopExternalLinkPreference>;
+    readonly setPreference: (
+      preference: DesktopExternalLinkPreference,
+    ) => Promise<DesktopExternalLinkPreference>;
+    readonly listBrowsers: () => Promise<DesktopExternalLinkBrowsers>;
+    readonly open: (url: string, options?: { readonly preferChrome?: boolean }) => Promise<boolean>;
+  };
+  readonly windowAppearance?: {
+    readonly get: () => Promise<DesktopWindowAppearanceState>;
+    readonly setTransparentWindow: (
+      transparentWindow: boolean,
+    ) => Promise<DesktopWindowAppearanceState>;
+  };
+  readonly notifications?: OpenBotDesktopNotificationsBridge;
+  readonly desktopNotifications?: OpenBotDesktopNotificationsBridge;
   readonly selectionSpeech?: {
     readonly getConfig: () => Promise<OpenBotSelectionSpeechState>;
     readonly setConfig: (
@@ -364,6 +411,210 @@ export function useShowInDock() {
 }
 
 export const DEFAULT_SELECTION_SPEECH_ACCELERATOR = "CommandOrControl+Shift+R";
+
+export function readOpenBotDesktopNotificationsBridge(): OpenBotDesktopNotificationsBridge | null {
+  const bridge = readOpenBotDesktopBridge();
+  if (!bridge) return null;
+  return bridge.desktopNotifications ?? bridge.notifications ?? null;
+}
+
+export function useDesktopLoginItem() {
+  const bridge = readOpenBotDesktopBridge();
+  const api = bridge?.loginItem;
+  const [state, setState] = useState<DesktopLoginItemState>({
+    supported: false,
+    enabled: false,
+  });
+  const [loaded, setLoaded] = useState(!api);
+  const [saving, setSaving] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize launch-at-login state with Electron main process.
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    void api
+      .get()
+      .then((initial) => {
+        if (!active) return;
+        setState(initial);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const setEnabled = async (enabled: boolean) => {
+    if (!api) return;
+    setState((current) => ({ ...current, enabled }));
+    setSaving(true);
+    const settled = await api.set(enabled).catch(() => null);
+    setSaving(false);
+    if (settled) setState(settled);
+  };
+
+  return {
+    supported: Boolean(api) && state.supported,
+    loaded,
+    saving,
+    enabled: state.enabled,
+    setEnabled,
+  } as const;
+}
+
+export function useDesktopKeepAwake() {
+  const bridge = readOpenBotDesktopBridge();
+  const api = bridge?.keepAwake;
+  const [state, setState] = useState<DesktopKeepAwakeState>({
+    enabled: false,
+    onBatteryToo: false,
+    active: false,
+    onBattery: false,
+  });
+  const [loaded, setLoaded] = useState(!api);
+  const [saving, setSaving] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize system keep-awake state with Electron main process.
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    void api
+      .get()
+      .then((initial) => {
+        if (!active) return;
+        setState(initial);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const update = async (change: DesktopKeepAwakeChange) => {
+    if (!api) return;
+    setState((current) => ({
+      ...current,
+      ...(change.enabled !== undefined ? { enabled: change.enabled } : {}),
+      ...(change.onBatteryToo !== undefined ? { onBatteryToo: change.onBatteryToo } : {}),
+    }));
+    setSaving(true);
+    const settled = await api.set(change).catch(() => null);
+    setSaving(false);
+    if (settled) setState(settled);
+  };
+
+  return {
+    supported: Boolean(api),
+    loaded,
+    saving,
+    state,
+    update,
+  } as const;
+}
+
+export function useDesktopExternalLinks() {
+  const bridge = readOpenBotDesktopBridge();
+  const api = bridge?.externalLinks;
+  const [preference, setPreferenceState] = useState<DesktopExternalLinkPreference>({
+    target: { kind: "default" },
+  });
+  const [browsers, setBrowsers] = useState<DesktopExternalLinkBrowsers>({
+    defaultBrowser: null,
+    browsers: [],
+  });
+  const [loaded, setLoaded] = useState(!api);
+  const [saving, setSaving] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize preferred external browser list and selection with Electron main process.
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    void Promise.all([api.getPreference(), api.listBrowsers()])
+      .then(([pref, list]) => {
+        if (!active) return;
+        setPreferenceState(pref);
+        setBrowsers(list);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const setPreference = async (next: DesktopExternalLinkPreference) => {
+    if (!api) return;
+    setPreferenceState(next);
+    setSaving(true);
+    const settled = await api.setPreference(next).catch(() => null);
+    setSaving(false);
+    if (settled) setPreferenceState(settled);
+  };
+
+  return {
+    supported: Boolean(api),
+    loaded,
+    saving,
+    preference,
+    browsers,
+    setPreference,
+  } as const;
+}
+
+export function useDesktopWindowAppearance() {
+  const bridge = readOpenBotDesktopBridge();
+  const api = bridge?.windowAppearance;
+  const [state, setState] = useState<DesktopWindowAppearanceState>({
+    transparentWindow: false,
+    supported: false,
+  });
+  const [loaded, setLoaded] = useState(!api);
+  const [saving, setSaving] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize macOS vibrancy glass window appearance with Electron main process.
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    void api
+      .get()
+      .then((initial) => {
+        if (!active) return;
+        setState(initial);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const setTransparentWindow = async (transparentWindow: boolean) => {
+    if (!api) return;
+    setState((current) => ({ ...current, transparentWindow }));
+    setSaving(true);
+    const settled = await api.setTransparentWindow(transparentWindow).catch(() => null);
+    setSaving(false);
+    if (settled) setState(settled);
+  };
+
+  return {
+    supported: Boolean(api) && state.supported,
+    loaded,
+    saving,
+    transparentWindow: state.transparentWindow,
+    setTransparentWindow,
+  } as const;
+}
 
 export function useSelectionSpeechConfig() {
   const bridge = readOpenBotDesktopBridge();

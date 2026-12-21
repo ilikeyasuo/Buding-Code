@@ -6,6 +6,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { create } from "zustand";
 
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
+import type { BotDashboardTab } from "./BotDashboard";
 import type { BotIntegrationsTab } from "./BotIntegrations";
 import {
   Dialog,
@@ -56,10 +57,13 @@ const VALID_WORKSPACE_MODALS = new Set<OpenBotWorkspaceModal>([
 ]);
 
 const WORKSPACE_TOOL_QUERY_PARAM = "tool";
+const WORKSPACE_ITEM_QUERY_PARAM = "item";
 
 export interface OpenBotWorkspaceModalOptions {
   readonly tab?: "live" | "agent-threads";
+  readonly dashboardTab?: BotDashboardTab;
   readonly taskId?: string | null;
+  readonly itemId?: string | null;
   readonly integrationsTab?: BotIntegrationsTab;
   readonly spreadsheetFile?: OpenBotSpreadsheetFile | null;
   readonly environmentId?: EnvironmentId | null;
@@ -71,12 +75,24 @@ interface OpenBotWorkspaceModalRequest {
   readonly session: number;
 }
 
-function parseWorkspaceToolParam(search: string): OpenBotWorkspaceModal | null {
-  const raw = new URLSearchParams(search).get(WORKSPACE_TOOL_QUERY_PARAM)?.trim();
-  if (!raw) return null;
-  return VALID_WORKSPACE_MODALS.has(raw as OpenBotWorkspaceModal)
-    ? (raw as OpenBotWorkspaceModal)
-    : null;
+function parseWorkspaceLocation(search: string): {
+  readonly modal: OpenBotWorkspaceModal | null;
+  readonly itemId: string | null;
+} {
+  const params = new URLSearchParams(search);
+  const raw = params.get(WORKSPACE_TOOL_QUERY_PARAM)?.trim();
+  if (!raw || !VALID_WORKSPACE_MODALS.has(raw as OpenBotWorkspaceModal)) {
+    return { modal: null, itemId: null };
+  }
+  const rawItem = params.get(WORKSPACE_ITEM_QUERY_PARAM)?.trim();
+  return {
+    modal: raw as OpenBotWorkspaceModal,
+    itemId: rawItem && rawItem.length > 0 ? rawItem : null,
+  };
+}
+
+export function useActiveOpenBotWorkspaceModal(): OpenBotWorkspaceModal | null {
+  return useOpenBotWorkspaceModalStore((state) => state.modal);
 }
 
 const useOpenBotWorkspaceModalStore = create<OpenBotWorkspaceModalRequest>(() => ({
@@ -254,15 +270,27 @@ function MarketplaceModal({
 function buildLocationWithTool(
   location: { readonly pathname: string; readonly search: string; readonly hash: string },
   tool: OpenBotWorkspaceModal | null,
+  itemId: string | null,
 ): string {
   const params = new URLSearchParams(location.search);
   if (tool) {
     params.set(WORKSPACE_TOOL_QUERY_PARAM, tool);
+    if (itemId) {
+      params.set(WORKSPACE_ITEM_QUERY_PARAM, itemId);
+    } else {
+      params.delete(WORKSPACE_ITEM_QUERY_PARAM);
+    }
   } else {
     params.delete(WORKSPACE_TOOL_QUERY_PARAM);
+    params.delete(WORKSPACE_ITEM_QUERY_PARAM);
   }
   const nextSearch = params.toString();
   return `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}${location.hash}`;
+}
+
+function resolveModalItemId(options: OpenBotWorkspaceModalOptions | null): string | null {
+  const raw = options?.itemId ?? options?.taskId ?? null;
+  return raw && raw.trim().length > 0 ? raw.trim() : null;
 }
 
 export function OpenBotWorkspaceModalsHost() {
@@ -270,37 +298,45 @@ export function OpenBotWorkspaceModalsHost() {
   const { modal, options, session } = useOpenBotWorkspaceModalStore();
   const environments = useOpenBotEnvironments();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize ?tool=<modal> URL query param into the workspace modal store on mount and browser history navigation.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize ?tool=<modal>&item=<id> URL query params into the workspace modal store on mount and browser history navigation.
   useEffect(() => {
     const syncFromHistory = () => {
-      const fromUrl = parseWorkspaceToolParam(router.history.location.search);
-      const current = useOpenBotWorkspaceModalStore.getState().modal;
-      if (fromUrl !== current) {
-        useOpenBotWorkspaceModalStore.setState((state) => ({
-          modal: fromUrl,
-          options: fromUrl === current ? state.options : null,
-          session: fromUrl ? state.session + 1 : state.session,
+      const fromUrl = parseWorkspaceLocation(router.history.location.search);
+      const state = useOpenBotWorkspaceModalStore.getState();
+      const currentItemId = resolveModalItemId(state.options);
+      if (fromUrl.modal !== state.modal || fromUrl.itemId !== currentItemId) {
+        useOpenBotWorkspaceModalStore.setState((prev) => ({
+          modal: fromUrl.modal,
+          options: fromUrl.modal
+            ? {
+                ...(fromUrl.modal === prev.modal ? prev.options : {}),
+                ...(fromUrl.itemId ? { itemId: fromUrl.itemId } : {}),
+              }
+            : null,
+          session: fromUrl.modal ? prev.session + 1 : prev.session,
         }));
       }
     };
-    const initialFromUrl = parseWorkspaceToolParam(router.history.location.search);
-    if (initialFromUrl !== null) {
+    const initialFromUrl = parseWorkspaceLocation(router.history.location.search);
+    if (initialFromUrl.modal !== null) {
       syncFromHistory();
     }
     return router.history.subscribe(syncFromHistory);
   }, [router]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reflect active workspace modal in ?tool=<modal> URL query param so refresh and Back/Forward preserve state.
+  const activeItemId = resolveModalItemId(options);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reflect active workspace modal and sub-item in ?tool=<modal>&item=<id> URL query params so refresh and Back/Forward preserve state.
   useEffect(() => {
-    const currentUrlTool = parseWorkspaceToolParam(router.history.location.search);
-    if (currentUrlTool === modal) return;
-    const nextHref = buildLocationWithTool(router.history.location, modal);
-    if (modal !== null && currentUrlTool === null) {
+    const currentUrl = parseWorkspaceLocation(router.history.location.search);
+    if (currentUrl.modal === modal && currentUrl.itemId === (modal ? activeItemId : null)) return;
+    const nextHref = buildLocationWithTool(router.history.location, modal, activeItemId);
+    if (modal !== null && currentUrl.modal === null) {
       router.history.push(nextHref, router.history.location.state);
     } else {
       router.history.replace(nextHref, router.history.location.state);
     }
-  }, [modal, router]);
+  }, [activeItemId, modal, router]);
 
   if (!modal || environments.length === 0) return null;
 
@@ -310,6 +346,8 @@ export function OpenBotWorkspaceModalsHost() {
         <BotDashboard
           key={session}
           environments={environments}
+          initialTab={options?.dashboardTab ?? "cards"}
+          initialPageId={activeItemId}
           close={closeOpenBotWorkspaceModal}
         />
       ) : modal === "tasks" ? (
@@ -318,7 +356,7 @@ export function OpenBotWorkspaceModalsHost() {
           environments={environments}
           close={closeOpenBotWorkspaceModal}
           initialTab={options?.tab}
-          focusTaskId={options?.taskId ?? null}
+          focusTaskId={options?.taskId ?? activeItemId}
         />
       ) : modal === "followUps" ? (
         <BotFollowUps

@@ -635,6 +635,7 @@ function CrmEnvironmentPanel({
               setDialog({ kind: "customer-edit", customerId: customer.id })
             }
             onDeleteCustomer={handleDeleteCustomer}
+            onApplyChange={handleApply}
           />
           {selectedCustomer ? (
             <CrmCustomerDrawer

@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
   ArchiveIcon,
+  ArrowUpDownIcon,
   BellIcon,
   BellOffIcon,
   BotIcon,
@@ -112,6 +113,7 @@ import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 import {
+  type SidebarChatSortOrder,
   type SidebarFolder,
   botItemKey,
   channelItemKey,
@@ -122,8 +124,27 @@ import {
 import { ChannelRow, type ListedChannel, SidebarChannels } from "./SidebarChannels";
 import { ExternalBridgeBadges } from "./ExternalBridgeBadges";
 import { OpenBotSafeModeBanner } from "./OpenBotSafeModeBanner";
-import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
+import {
+  type OpenBotWorkspaceModal,
+  openOpenBotWorkspaceModal,
+  useActiveOpenBotWorkspaceModal,
+} from "./OpenBotWorkspaceModalsHost";
 import { SidebarFolderDialog, type SidebarFolderDialogRequest } from "./SidebarFolderDialog";
+
+export const WORKSPACE_RAIL_ITEMS: ReadonlyArray<{
+  readonly modal: OpenBotWorkspaceModal;
+  readonly shortcutDigit: number;
+}> = [
+  { modal: "dashboard", shortcutDigit: 1 },
+  { modal: "tasks", shortcutDigit: 2 },
+  { modal: "workflows", shortcutDigit: 3 },
+  { modal: "email", shortcutDigit: 4 },
+  { modal: "crm", shortcutDigit: 5 },
+  { modal: "library", shortcutDigit: 6 },
+  { modal: "schedule", shortcutDigit: 7 },
+  { modal: "vault", shortcutDigit: 8 },
+  { modal: "marketplace", shortcutDigit: 9 },
+];
 
 const SidebarSection = Schema.Literals(["code", "bots"]);
 type SidebarSection = typeof SidebarSection.Type;
@@ -433,6 +454,11 @@ export function BotsSidebar() {
   const clearUnreadItems = useBotsSidebarStore((state) => state.clearUnreadItems);
   const pinnedKeys = useBotsSidebarStore((state) => state.pinnedKeys);
   const folderPinnedKeys = useBotsSidebarStore((state) => state.folderPinnedKeys);
+  const chatSortOrder = useBotsSidebarStore((state) => state.chatSortOrder);
+  const setChatSortOrder = useBotsSidebarStore((state) => state.setChatSortOrder);
+  const workspaceRailPinned = useBotsSidebarStore((state) => state.workspaceRailPinned);
+  const setWorkspaceRailPinned = useBotsSidebarStore((state) => state.setWorkspaceRailPinned);
+  const activeWorkspaceModal = useActiveOpenBotWorkspaceModal();
   const registry = useContext(RegistryContext);
   const changePin = useAtomCommand(serverEnvironment.changeOpenBotSidebarPin);
   const movePin = (key: string, before: string) => {
@@ -846,10 +872,38 @@ export function BotsSidebar() {
       if (group) group.push(entry);
       else groups.set(entry.environment, [entry]);
     }
+    const entryUnread = (entry: ListedBot | ListedChannel): boolean =>
+      "bot" in entry
+        ? entry.unread
+        : openBotChannelIsUnread(entry.channel) || unreadKeys.includes(entry.itemKey);
+    const entryActivityMs = (entry: ListedBot | ListedChannel): number => {
+      if ("bot" in entry) {
+        let latest = 0;
+        for (const dm of entry.dms) {
+          const ts = Date.parse(dm.updatedAt || dm.createdAt);
+          if (Number.isFinite(ts) && ts > latest) latest = ts;
+        }
+        return latest;
+      }
+      const raw = entry.channel.lastMessage?.at ?? "";
+      const ts = Date.parse(raw);
+      return Number.isFinite(ts) ? ts : 0;
+    };
     const ids = new Map<OpenBotEnvironment, string[]>();
     for (const [host, group] of groups) {
       const rank = ranks.get(host)!;
-      group.sort((a, b) => rank(chatId(a)) - rank(chatId(b)));
+      group.sort((a, b) => {
+        if (chatSortOrder === "unread") {
+          const unreadDelta = Number(entryUnread(b)) - Number(entryUnread(a));
+          if (unreadDelta !== 0) return unreadDelta;
+          const timeDelta = entryActivityMs(b) - entryActivityMs(a);
+          if (timeDelta !== 0) return timeDelta;
+        } else if (chatSortOrder === "recent") {
+          const timeDelta = entryActivityMs(b) - entryActivityMs(a);
+          if (timeDelta !== 0) return timeDelta;
+        }
+        return rank(chatId(a)) - rank(chatId(b));
+      });
       ids.set(host, group.map(chatId));
     }
     const positions = new Map<OpenBotEnvironment, number>();
@@ -1050,6 +1104,15 @@ export function BotsSidebar() {
                       <T>Marketplace</T>
                     </MenuItem>
                   </MenuGroup>
+                  <MenuSeparator />
+                  <MenuCheckboxItem
+                    checked={workspaceRailPinned}
+                    closeOnClick={false}
+                    onCheckedChange={(checked) => setWorkspaceRailPinned(checked === true)}
+                  >
+                    <PinIcon aria-hidden />
+                    <T>Pin workspace switcher rail</T>
+                  </MenuCheckboxItem>
                 </MenuPopup>
               </Menu>
             ) : null}
@@ -1103,6 +1166,33 @@ export function BotsSidebar() {
                     <T>Channels</T>
                   </MenuRadioItem>
                 </MenuRadioGroup>
+                <MenuSeparator />
+                <MenuSub>
+                  <MenuSubTrigger>
+                    <ArrowUpDownIcon aria-hidden />
+                    <T>Sort order</T>
+                  </MenuSubTrigger>
+                  <MenuSubPopup>
+                    <MenuRadioGroup
+                      value={chatSortOrder}
+                      onValueChange={(value) => {
+                        if (value === "recent" || value === "unread" || value === "manual") {
+                          setChatSortOrder(value as SidebarChatSortOrder);
+                        }
+                      }}
+                    >
+                      <MenuRadioItem value="recent" closeOnClick={false}>
+                        <T>Recent activity</T>
+                      </MenuRadioItem>
+                      <MenuRadioItem value="unread" closeOnClick={false}>
+                        <T>Unread first</T>
+                      </MenuRadioItem>
+                      <MenuRadioItem value="manual" closeOnClick={false}>
+                        <T>Manual order</T>
+                      </MenuRadioItem>
+                    </MenuRadioGroup>
+                  </MenuSubPopup>
+                </MenuSub>
                 <MenuSeparator />
                 <MenuCheckboxItem
                   checked={listFilter.unread}
@@ -1229,6 +1319,66 @@ export function BotsSidebar() {
             </Menu>
           </div>
         </div>
+        {shown.length > 0 && workspaceRailPinned ? (
+          <nav
+            aria-label={gt`Workspace rail`}
+            className="flex flex-wrap items-center gap-0.5 rounded-lg border border-sidebar-border/80 bg-accent/25 p-1"
+          >
+            {WORKSPACE_RAIL_ITEMS.map(({ modal, shortcutDigit }) => {
+              const active = activeWorkspaceModal === modal;
+              const label =
+                modal === "dashboard"
+                  ? gt`Dashboard`
+                  : modal === "tasks"
+                    ? gt`Tasks`
+                    : modal === "workflows"
+                      ? gt`Workflows`
+                      : modal === "email"
+                        ? gt`Email`
+                        : modal === "crm"
+                          ? gt`CRM`
+                          : modal === "library"
+                            ? gt`Library`
+                            : modal === "schedule"
+                              ? gt`Schedule`
+                              : modal === "vault"
+                                ? gt`Vault`
+                                : gt`Marketplace`;
+              const Icon =
+                modal === "dashboard"
+                  ? LayoutDashboardIcon
+                  : modal === "tasks"
+                    ? ListTodoIcon
+                    : modal === "workflows"
+                      ? WorkflowIcon
+                      : modal === "email"
+                        ? MailIcon
+                        : modal === "crm"
+                          ? UsersIcon
+                          : modal === "library"
+                            ? FolderOpenIcon
+                            : modal === "schedule"
+                              ? CalendarDaysIcon
+                              : modal === "vault"
+                                ? KeyRoundIcon
+                                : StoreIcon;
+              return (
+                <Button
+                  key={modal}
+                  type="button"
+                  size="icon-xs"
+                  variant={active ? "secondary" : "ghost"}
+                  aria-label={`${label} (⌘${shortcutDigit})`}
+                  title={`${label} (⌘${shortcutDigit})`}
+                  aria-pressed={active}
+                  onClick={() => openOpenBotWorkspaceModal(modal)}
+                >
+                  <Icon className="size-3.5" aria-hidden />
+                </Button>
+              );
+            })}
+          </nav>
+        ) : null}
         {environments.length > 1 ? (
           <div className="flex flex-wrap gap-1.5">
             <Button

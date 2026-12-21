@@ -17,12 +17,16 @@ import { routineScheduleSummary } from "@t3tools/shared/openbotRoutineSchedule";
 import { AsyncResult } from "effect/reactivity";
 import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
+  AlertTriangleIcon,
   BotIcon,
   CheckIcon,
   CopyIcon,
+  ExternalLinkIcon,
   Link2Icon,
   Link2OffIcon,
+  RefreshCwIcon,
   SearchIcon,
+  ShieldCheckIcon,
   StoreIcon,
   UploadIcon,
 } from "lucide-react";
@@ -49,6 +53,7 @@ import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
@@ -91,6 +96,382 @@ function splitMarketplaceItems(items: ReadonlyArray<MarketItem>, isListingPage: 
 }
 
 type SelectableBot = Pick<OpenBotBot, "id" | "name"> & { readonly title?: string | null };
+
+export interface AgentUpdateChangedSkill {
+  readonly skillId: string;
+  readonly name: string;
+}
+
+export function AgentUpdateDialog({
+  agentName,
+  changed,
+  othersCount,
+  busy = false,
+  onCancel,
+  onConfirm,
+}: {
+  readonly agentName: string;
+  readonly changed: readonly AgentUpdateChangedSkill[];
+  readonly othersCount: number;
+  readonly busy?: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: (replaceSkillIds: readonly string[]) => void | Promise<void>;
+}) {
+  const gt = useGT();
+  const [replaceMap, setReplaceMap] = useState<Readonly<Record<string, boolean>>>({});
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onCancel();
+      }}
+    >
+      <DialogPopup className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            <span className="inline-flex items-center gap-2">
+              <AlertTriangleIcon className="size-4 text-warning" aria-hidden />
+              <T>
+                Update <Var>{agentName}</Var>
+              </T>
+            </span>
+          </DialogTitle>
+          <DialogDescription>
+            {changed.length > 0 ? (
+              <T>
+                Choose whether to keep your customized skills or replace them with the updated
+                versions from the marketplace.
+              </T>
+            ) : (
+              <T>Apply the latest marketplace version to this installed bot.</T>
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="space-y-3">
+            {changed.length > 0 ? (
+              <ul
+                aria-label={gt`Modified skills`}
+                className="max-h-64 divide-y overflow-y-auto rounded-lg border"
+              >
+                {changed.map((skill) => {
+                  const willReplace = replaceMap[skill.skillId] === true;
+                  return (
+                    <li
+                      key={skill.skillId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-foreground">{skill.name}</div>
+                        <div className="text-2xs text-muted-foreground">
+                          {willReplace ? (
+                            <T>Local edits will be replaced</T>
+                          ) : (
+                            <T>Keep local version</T>
+                          )}
+                        </div>
+                      </div>
+                      <ToggleGroup
+                        size="sm"
+                        aria-label={gt`Update choice for ${{ name: skill.name }}`}
+                        value={[willReplace ? "replace" : "keep"]}
+                        onValueChange={(next) => {
+                          const choice = next[0];
+                          if (choice === "keep" || choice === "replace") {
+                            setReplaceMap((prev) => ({
+                              ...prev,
+                              [skill.skillId]: choice === "replace",
+                            }));
+                          }
+                        }}
+                      >
+                        <Toggle value="keep">
+                          <T>Keep</T>
+                        </Toggle>
+                        <Toggle value="replace">
+                          <T>Replace</T>
+                        </Toggle>
+                      </ToggleGroup>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+            {othersCount > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {gt`${plural(
+                  { count: othersCount },
+                  {
+                    one: part`${{ count: othersCount }} unchanged skill will be updated automatically.`,
+                    other: part`${{ count: othersCount }} unchanged skills will be updated automatically.`,
+                  },
+                )}`}
+              </p>
+            ) : null}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
+            <T>Cancel</T>
+          </Button>
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void onConfirm(
+                changed
+                  .filter((skill) => replaceMap[skill.skillId] === true)
+                  .map((skill) => skill.skillId),
+              )
+            }
+          >
+            <RefreshCwIcon className="size-3.5" aria-hidden />
+            {busy ? <T>Updating…</T> : <T>Apply update</T>}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function MarketplaceDetailPane({
+  environmentId,
+  page,
+  bots,
+  busy,
+  onOpenUpdateDialog,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly page: Extract<
+    MarketplaceState["page"],
+    { readonly _tag: "agent" | "template" | "skill" }
+  >;
+  readonly bots: readonly SelectableBot[];
+  readonly busy: boolean;
+  readonly onOpenUpdateDialog?: (() => void) | undefined;
+}) {
+  const gt = useGT();
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  const mcpStateResult = useAtomValue(
+    serverEnvironment.openbotMcpAccess({ environmentId, input: {} }),
+  );
+  const canManageMcp = useAtomValue(
+    serverEnvironment.openbotMcpAccessAction.permissionAtom(environmentId),
+  );
+  const runMcpAction = useAtomCommand(serverEnvironment.openbotMcpAccessAction, {
+    reportFailure: false,
+  });
+  const [togglingBotId, setTogglingBotId] = useState<string | null>(null);
+  const mcpState = AsyncResult.getOrElse(mcpStateResult, () => null);
+  const primaryGrant = mcpState?.grants[0] ?? null;
+
+  const isAgent = page._tag === "agent";
+  const isTemplate = page._tag === "template";
+  const isSkill = page._tag === "skill";
+  const shareUrl = isAgent || isSkill ? page.shareUrl : null;
+  const hasUpdateAvailable =
+    isAgent &&
+    page.installedBotId !== null &&
+    page.installedVersionId !== null &&
+    page.installedVersionId !== page.versionId;
+
+  const toggleBotToolAccess = async (botId: string, enabled: boolean) => {
+    if (!canManageMcp || !primaryGrant) return;
+    const nextAgentIds = enabled
+      ? Array.from(new Set([...primaryGrant.agentIds, botId]))
+      : primaryGrant.agentIds.filter((id) => id !== botId);
+    setTogglingBotId(botId);
+    await runMcpAction({
+      environmentId,
+      input: {
+        _tag: "updateKey",
+        name: primaryGrant.name,
+        agentIds: nextAgentIds,
+        actions: [...primaryGrant.actions],
+        resourceIds: [...primaryGrant.resourceIds],
+      },
+    });
+    setTogglingBotId(null);
+  };
+
+  return (
+    <div className="space-y-3 rounded-lg border border-border/80 bg-muted/15 p-3 text-xs">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-semibold text-foreground">{page.name}</span>
+            {isAgent && page.installedBotId ? (
+              <Badge variant={hasUpdateAvailable ? "warning" : "success"} size="sm">
+                {hasUpdateAvailable ? <T>Update available</T> : <T>Installed</T>}
+              </Badge>
+            ) : null}
+            {isTemplate ? (
+              <Badge variant="outline" size="sm">
+                <T>Template</T>
+              </Badge>
+            ) : null}
+            {isSkill ? (
+              <Badge variant="secondary" size="sm">
+                v{page.version}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="text-muted-foreground wrap-anywhere">
+            <T>
+              By <Var>{page.creatorName}</Var>
+            </T>
+          </p>
+          {page.description ? (
+            <p className="text-foreground/90 whitespace-pre-wrap wrap-anywhere">
+              {page.description}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {shareUrl ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => copyToClipboard(shareUrl)}
+            >
+              {isCopied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+              {isCopied ? <T>Copied link</T> : <T>Copy link</T>}
+            </Button>
+          ) : null}
+          {shareUrl ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                if (window.desktopBridge?.openExternal) {
+                  void window.desktopBridge.openExternal(shareUrl);
+                } else {
+                  window.open(shareUrl, "_blank", "noopener,noreferrer");
+                }
+              }}
+            >
+              <ExternalLinkIcon className="size-3" aria-hidden />
+              <T>Open</T>
+            </Button>
+          ) : null}
+          {isAgent && page.installedBotId && onOpenUpdateDialog ? (
+            <Button
+              type="button"
+              size="xs"
+              variant={hasUpdateAvailable ? "default" : "outline"}
+              disabled={busy}
+              onClick={onOpenUpdateDialog}
+            >
+              <RefreshCwIcon className="size-3" aria-hidden />
+              {hasUpdateAvailable ? <T>Review &amp; update</T> : <T>Check / reinstall update</T>}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {(isAgent || isTemplate) && page.skills.length > 0 ? (
+        <div className="space-y-1.5 border-t border-border/60 pt-2">
+          <div className="font-medium text-foreground">
+            <T>
+              Included skills (<Var>{page.skills.length}</Var>)
+            </T>
+          </div>
+          <div className="space-y-1">
+            {page.skills.map((skill) => (
+              <details
+                key={skill.name}
+                className="rounded-md border border-border/60 bg-background px-2.5 py-1.5"
+              >
+                <summary className="cursor-pointer font-medium text-foreground">
+                  {skill.name}
+                </summary>
+                {skill.markdown ? (
+                  <pre className="mt-1.5 max-h-40 overflow-auto rounded bg-muted/30 p-2 font-mono text-2xs whitespace-pre-wrap break-words">
+                    {skill.markdown}
+                  </pre>
+                ) : null}
+              </details>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {(isAgent || isTemplate) && page.routines.length > 0 ? (
+        <div className="space-y-1.5 border-t border-border/60 pt-2">
+          <div className="font-medium text-foreground">
+            <T>
+              Routines (<Var>{page.routines.length}</Var>)
+            </T>
+          </div>
+          <ul className="space-y-1">
+            {page.routines.map((routine) => (
+              <li
+                key={routine.name}
+                className="space-y-1 rounded-md border border-border/60 bg-background px-2.5 py-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">{routine.name}</span>
+                  <span className="text-2xs text-muted-foreground">
+                    {routineScheduleSummary(routine.schedule)}
+                  </span>
+                </div>
+                {routine.instruction ? (
+                  <p className="text-muted-foreground whitespace-pre-wrap wrap-anywhere">
+                    {routine.instruction}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {isSkill && page.instructions ? (
+        <div className="space-y-1.5 border-t border-border/60 pt-2">
+          <div className="font-medium text-foreground">
+            <T>Skill instructions</T>
+          </div>
+          <pre className="max-h-48 overflow-auto rounded-md border border-border/60 bg-background p-2.5 font-mono text-2xs whitespace-pre-wrap break-words">
+            {page.instructions}
+          </pre>
+        </div>
+      ) : null}
+
+      {bots.length > 0 && primaryGrant ? (
+        <div className="space-y-1.5 border-t border-border/60 pt-2">
+          <div className="flex items-center gap-1.5 font-medium text-foreground">
+            <ShieldCheckIcon className="size-3.5 text-muted-foreground" aria-hidden />
+            <T>Per-agent tool access</T>
+          </div>
+          <div className="grid gap-1.5 sm:grid-cols-2">
+            {bots.map((bot) => {
+              const allowed = primaryGrant.agentIds.includes(bot.id);
+              return (
+                <div
+                  key={bot.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-2.5 py-1.5"
+                >
+                  <span className="truncate font-medium text-foreground">{bot.name}</span>
+                  <Switch
+                    checked={allowed}
+                    disabled={!canManageMcp || togglingBotId === bot.id}
+                    aria-label={gt`Toggle tool access for ${{ bot: bot.name }}`}
+                    onCheckedChange={(checked) =>
+                      void toggleBotToolAccess(bot.id, Boolean(checked))
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function SkillBotPickerDialog({
   skillName,
@@ -280,6 +661,7 @@ export function BotMarketplace(
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const { environmentId } = props;
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
@@ -369,11 +751,44 @@ export function BotMarketplace(
     state?.page._tag === "account" && !state.page.email && state.showSignIn,
   );
   const activeSkillPage = state?.page._tag === "skill" ? state.page : null;
+  const activeAgentPage = state?.page._tag === "agent" ? state.page : null;
+  const activeDetailPage =
+    state &&
+    (state.page._tag === "agent" || state.page._tag === "template" || state.page._tag === "skill")
+      ? state.page
+      : null;
   const showMultiBotSkillInstall = Boolean(
     !props.botId && activeSkillPage && (!props.incoming || availableBots.length > 1),
   );
   const allItems = state ? marketplaceItems(state, props, m) : [];
   const { controls, cards } = splitMarketplaceItems(allItems, isListingPage);
+
+  const applyAgentUpdate = async () => {
+    if (!activeAgentPage || !activeAgentPage.installedBotId) return;
+    setBusy(true);
+    setErrorText(null);
+    const result = await request({
+      environmentId,
+      input: {
+        _tag: "installAgent",
+        listingId: activeAgentPage.id,
+        versionId: activeAgentPage.versionId,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        botId: activeAgentPage.installedBotId,
+        ...(props.modelSelection ? { modelSelection: props.modelSelection } : {}),
+      },
+    });
+    setBusy(false);
+    setUpdateDialogOpen(false);
+    if (result._tag === "Failure") {
+      setErrorText(formatEnvironmentQueryError(result.cause, m));
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Updated ${{ name: activeAgentPage.name }}`,
+    });
+  };
 
   return (
     <section
@@ -435,51 +850,65 @@ export function BotMarketplace(
           ) : null}
           {controls.length > 0 ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              {controls.map((item) => {
-                if (item.kind == "field")
+              {controls
+                .filter((item) => !(activeDetailPage && item.kind === "text"))
+                .map((item) => {
+                  if (item.kind == "field")
+                    return (
+                      <Input
+                        key={item.type}
+                        className="min-w-48 flex-1"
+                        aria-label={item.label}
+                        placeholder={item.label}
+                        value={state.value}
+                        maxLength={item.maxLength}
+                        disabled={busy}
+                        type={
+                          item.type == "code" ? "password" : item.type == "email" ? "email" : "text"
+                        }
+                        autoComplete={item.type == "code" ? "one-time-code" : "off"}
+                        onChange={(event) => setState({ ...state, value: event.target.value })}
+                      />
+                    );
+                  if (item.kind == "text")
+                    return (
+                      <p
+                        key={item.key}
+                        className={
+                          item.strong
+                            ? "w-full text-sm font-medium wrap-anywhere"
+                            : "w-full text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere"
+                        }
+                      >
+                        {item.text}
+                      </p>
+                    );
                   return (
-                    <Input
-                      key={item.type}
-                      className="min-w-48 flex-1"
-                      aria-label={item.label}
-                      placeholder={item.label}
-                      value={state.value}
-                      maxLength={item.maxLength}
-                      disabled={busy}
-                      type={
-                        item.type == "code" ? "password" : item.type == "email" ? "email" : "text"
-                      }
-                      autoComplete={item.type == "code" ? "one-time-code" : "off"}
-                      onChange={(event) => setState({ ...state, value: event.target.value })}
-                    />
-                  );
-                if (item.kind == "text")
-                  return (
-                    <p
+                    <Button
                       key={item.key}
-                      className={
-                        item.strong
-                          ? "w-full text-sm font-medium wrap-anywhere"
-                          : "w-full text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere"
-                      }
+                      type="button"
+                      size="xs"
+                      variant={item.primary ? "default" : "outline"}
+                      disabled={busy || item.disabled}
+                      onClick={() => void run(item.action)}
                     >
-                      {item.text}
-                    </p>
+                      {item.label}
+                    </Button>
                   );
-                return (
-                  <Button
-                    key={item.key}
-                    type="button"
-                    size="xs"
-                    variant={item.primary ? "default" : "outline"}
-                    disabled={busy || item.disabled}
-                    onClick={() => void run(item.action)}
-                  >
-                    {item.label}
-                  </Button>
-                );
-              })}
+                })}
             </div>
+          ) : null}
+
+          {activeDetailPage ? (
+            <MarketplaceDetailPane
+              environmentId={environmentId}
+              page={activeDetailPage}
+              bots={availableBots}
+              busy={busy}
+              onOpenUpdateDialog={
+                activeAgentPage?.installedBotId ? () => setUpdateDialogOpen(true) : undefined
+              }
+            />
           ) : null}
 
           {showMultiBotSkillInstall && activeSkillPage ? (
@@ -550,6 +979,19 @@ export function BotMarketplace(
           installing={busy}
           onInstall={installSkillOnBots}
           onClose={() => setSkillPickerOpen(false)}
+        />
+      ) : null}
+      {updateDialogOpen && activeAgentPage && activeAgentPage.installedBotId ? (
+        <AgentUpdateDialog
+          agentName={activeAgentPage.name}
+          changed={activeAgentPage.skills.map((skill) => ({
+            skillId: skill.name,
+            name: skill.name,
+          }))}
+          othersCount={0}
+          busy={busy}
+          onCancel={() => setUpdateDialogOpen(false)}
+          onConfirm={() => void applyAgentUpdate()}
         />
       ) : null}
     </section>

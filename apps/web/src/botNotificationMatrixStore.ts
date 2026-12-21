@@ -3,6 +3,14 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 export type NotificationMatrixLevel = "all" | "needs-me" | "nothing";
+export type NotificationSoundPreset = "default" | "chime" | "ping" | "subtle" | "silent";
+
+export interface CustomNotificationRule {
+  readonly id: string;
+  readonly pattern: string;
+  readonly level: NotificationMatrixLevel;
+  readonly sound: boolean;
+}
 
 export interface TimedMuteEntry {
   /** Epoch milliseconds when the mute expires, or null for indefinite mute. */
@@ -11,12 +19,19 @@ export interface TimedMuteEntry {
 
 interface BotNotificationMatrixState {
   readonly onlyMyAgents: boolean;
+  readonly showMessagePreview: boolean;
+  readonly soundPreset: NotificationSoundPreset;
+  readonly customRules: ReadonlyArray<CustomNotificationRule>;
   readonly otherAgentKeys: ReadonlyArray<string>;
   readonly myAgentKeys: ReadonlyArray<string>;
   readonly botLevels: Readonly<Record<string, NotificationMatrixLevel>>;
   readonly channelLevels: Readonly<Record<string, NotificationMatrixLevel>>;
   readonly mutedEntries: Readonly<Record<string, TimedMuteEntry>>;
   readonly setOnlyMyAgents: (enabled: boolean) => void;
+  readonly setShowMessagePreview: (enabled: boolean) => void;
+  readonly setSoundPreset: (preset: NotificationSoundPreset) => void;
+  readonly addCustomRule: (rule: Omit<CustomNotificationRule, "id">) => void;
+  readonly removeCustomRule: (id: string) => void;
   readonly setBotOtherMember: (
     environmentId: EnvironmentId,
     botId: string,
@@ -46,12 +61,31 @@ export const useBotNotificationMatrixStore = create<BotNotificationMatrixState>(
   persist(
     (set) => ({
       onlyMyAgents: false,
+      showMessagePreview: true,
+      soundPreset: "default",
+      customRules: [],
       otherAgentKeys: [],
       myAgentKeys: [],
       botLevels: {},
       channelLevels: {},
       mutedEntries: {},
       setOnlyMyAgents: (enabled) => set({ onlyMyAgents: enabled }),
+      setShowMessagePreview: (enabled) => set({ showMessagePreview: enabled }),
+      setSoundPreset: (preset) => set({ soundPreset: preset }),
+      addCustomRule: (rule) =>
+        set((state) => ({
+          customRules: [
+            ...(state.customRules ?? []),
+            {
+              id: `rule:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`,
+              ...rule,
+            },
+          ],
+        })),
+      removeCustomRule: (id) =>
+        set((state) => ({
+          customRules: (state.customRules ?? []).filter((entry) => entry.id !== id),
+        })),
       setBotOtherMember: (environmentId, botId, isOther) =>
         set((state) => {
           const key = botMuteKey(environmentId, botId);

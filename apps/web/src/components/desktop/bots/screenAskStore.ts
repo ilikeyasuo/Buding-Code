@@ -6,11 +6,20 @@ export interface ScreenAskInitialImage {
   readonly mimeType: string;
 }
 
+export interface ScreenAskSelectionBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface ScreenAskOpenOptions {
   readonly environmentId?: EnvironmentId | null;
   readonly agentId?: string | null;
   readonly windowTitle?: string | null;
   readonly initialImage?: ScreenAskInitialImage | null;
+  readonly initialDraft?: string | null;
+  readonly selectionBounds?: ScreenAskSelectionBounds | null;
 }
 
 export interface ScreenAskState {
@@ -20,6 +29,8 @@ export interface ScreenAskState {
   readonly agentId: string | null;
   readonly windowTitle: string | null;
   readonly initialImage: ScreenAskInitialImage | null;
+  readonly initialDraft: string | null;
+  readonly selectionBounds: ScreenAskSelectionBounds | null;
 }
 
 const DEFAULT_DESKTOP_SCREEN_ASK_SHORTCUT = "CommandOrControl+Shift+A";
@@ -51,6 +62,8 @@ const INITIAL_STATE: ScreenAskState = {
   agentId: null,
   windowTitle: null,
   initialImage: null,
+  initialDraft: null,
+  selectionBounds: null,
 };
 
 let state: ScreenAskState = INITIAL_STATE;
@@ -68,6 +81,8 @@ export function openScreenAsk(options?: ScreenAskOpenOptions) {
     agentId: options?.agentId ?? null,
     windowTitle: options?.windowTitle ?? null,
     initialImage: options?.initialImage ?? null,
+    initialDraft: options?.initialDraft ?? null,
+    selectionBounds: options?.selectionBounds ?? null,
   };
   emit();
 }

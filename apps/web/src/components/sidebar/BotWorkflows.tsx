@@ -14,6 +14,7 @@ import {
   GitForkIcon,
   MoreHorizontalIcon,
   PlusIcon,
+  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -32,7 +33,7 @@ import { WorkflowFileMenu } from "./WorkflowFiles";
 import { WorkflowSelect } from "./WorkflowInspector";
 
 export type LocalWorkflow = { draft: WorkflowDraft; dirty: boolean };
-type Selection = { environmentId: EnvironmentId; workflowId: string };
+type Selection = { environmentId: EnvironmentId; workflowId: string; title?: string };
 export default function BotWorkflows({
   environments,
   close,
@@ -42,6 +43,7 @@ export default function BotWorkflows({
 }) {
   const gt = useGT();
   const [open, setOpen] = useState<Selection | null>(null);
+  const [openTabs, setOpenTabs] = useState<readonly Selection[]>([]);
   const [choice, setChoice] = useState<string | null>(null);
   const [local, setLocal] = useState<LocalWorkflow | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,15 +52,65 @@ export default function BotWorkflows({
     : choice == null
       ? environments[0]
       : environments.find((e) => e.environmentId == choice);
-  const leave = async (exit: boolean) => {
+
+  const confirmDiscardIfDirty = async (): Promise<boolean> => {
+    if (!local?.dirty) return true;
+    return Boolean(
+      await requestConfirmDialog(gt`Discard unsaved workflow changes?`, {
+        variant: "destructive",
+      }),
+    );
+  };
+
+  const openWorkflowTab = (environmentId: EnvironmentId, workflowId: string, title?: string) => {
+    setLocal(null);
+    const next: Selection = { environmentId, workflowId, ...(title ? { title } : {}) };
+    setOpen(next);
+    setOpenTabs((current) => {
+      const existing = current.find(
+        (tab) => tab.environmentId === environmentId && tab.workflowId === workflowId,
+      );
+      if (existing) {
+        return title && existing.title !== title
+          ? current.map((tab) =>
+              tab.environmentId === environmentId && tab.workflowId === workflowId ? next : tab,
+            )
+          : current;
+      }
+      return [...current, next];
+    });
+  };
+
+  const switchWorkflowTab = async (tab: Selection) => {
     if (
       busy ||
-      (local?.dirty &&
-        !(await requestConfirmDialog(gt`Discard unsaved workflow changes?`, {
-          variant: "destructive",
-        })))
-    )
+      (open?.environmentId === tab.environmentId && open?.workflowId === tab.workflowId)
+    ) {
       return;
+    }
+    if (!(await confirmDiscardIfDirty())) return;
+    setLocal(null);
+    setOpen(tab);
+  };
+
+  const closeWorkflowTab = async (tab: Selection) => {
+    if (busy) return;
+    const isCurrent =
+      open?.environmentId === tab.environmentId && open?.workflowId === tab.workflowId;
+    if (isCurrent && !(await confirmDiscardIfDirty())) return;
+    const remaining = openTabs.filter(
+      (entry) =>
+        !(entry.environmentId === tab.environmentId && entry.workflowId === tab.workflowId),
+    );
+    setOpenTabs(remaining);
+    if (isCurrent) {
+      setLocal(null);
+      setOpen(remaining.at(-1) ?? null);
+    }
+  };
+
+  const leave = async (exit: boolean) => {
+    if (busy || !(await confirmDiscardIfDirty())) return;
     setLocal(null);
     setOpen(null);
     if (exit) close();
@@ -96,6 +148,64 @@ export default function BotWorkflows({
               ) : null}
             </span>
           </DialogTitle>
+          {openTabs.length > 0 ? (
+            <div
+              role="tablist"
+              aria-label={gt`Open workflows`}
+              className="mt-2 flex flex-wrap items-center gap-1 border-t border-border/60 pt-2"
+            >
+              <Button
+                type="button"
+                size="xs"
+                variant={open === null ? "secondary" : "ghost"}
+                disabled={busy}
+                onClick={() => void leave(false)}
+              >
+                <T>All workflows</T>
+              </Button>
+              {openTabs.map((tab) => {
+                const isActive =
+                  open?.environmentId === tab.environmentId && open?.workflowId === tab.workflowId;
+                const displayTitle = tab.title || tab.workflowId;
+                return (
+                  <div
+                    key={`${tab.environmentId}:${tab.workflowId}`}
+                    className={`inline-flex max-w-52 items-center gap-1 rounded-md border px-2 py-0.5 text-xs ${
+                      isActive
+                        ? "border-primary bg-secondary text-foreground"
+                        : "border-border bg-muted/40 text-muted-foreground"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      disabled={busy}
+                      className="inline-flex min-w-0 items-center gap-1 truncate"
+                      onClick={() => void switchWorkflowTab(tab)}
+                    >
+                      <GitForkIcon className="size-3 shrink-0" aria-hidden />
+                      <span className="truncate">{displayTitle}</span>
+                      {isActive && local?.dirty ? (
+                        <span className="text-primary" aria-hidden>
+                          •
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={gt`Close workflow tab ${{ title: displayTitle }}`}
+                      onClick={() => void closeWorkflowTab(tab)}
+                      className="rounded p-0.5 hover:bg-accent"
+                    >
+                      <XIcon className="size-3" aria-hidden />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
         </DialogHeader>
         <DialogPanel>
           {environment ? (
@@ -103,10 +213,9 @@ export default function BotWorkflows({
               key={environment.environmentId}
               environment={environment}
               workflowId={open?.workflowId ?? null}
-              select={(workflowId) => {
-                setLocal(null);
-                setOpen({ environmentId: environment.environmentId, workflowId });
-              }}
+              select={(workflowId, title) =>
+                openWorkflowTab(environment.environmentId, workflowId, title)
+              }
               local={local}
               update={setLocal}
               busy={busy}
@@ -126,7 +235,7 @@ export default function BotWorkflows({
 type HostProps = {
   environment: OpenBotEnvironment;
   workflowId: string | null;
-  select: (id: string) => void;
+  select: (id: string, title?: string) => void;
   local: LocalWorkflow | null;
   update: (value: LocalWorkflow | null) => void;
   busy: boolean;
@@ -220,7 +329,7 @@ function Catalog({
 }: {
   environmentId: EnvironmentId;
   act: WorkflowCommand;
-  select: (id: string) => void;
+  select: (id: string, title?: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -279,7 +388,7 @@ function Catalog({
         <button
           type="button"
           className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left"
-          onClick={() => select(item.id)}
+          onClick={() => select(item.id, item.title)}
         >
           <GitForkIcon className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1">

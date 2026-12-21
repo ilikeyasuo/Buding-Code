@@ -13,12 +13,20 @@ import {
   BotIcon,
   CalendarClockIcon,
   FileTextIcon,
+  FolderOpenIcon,
   HashIcon,
+  KeyRoundIcon,
+  LayoutDashboardIcon,
   ListTodoIcon,
   LoaderCircleIcon,
+  MailIcon,
   MessageSquareIcon,
   SearchIcon,
+  StoreIcon,
+  UsersIcon,
+  WorkflowIcon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -28,7 +36,11 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useOpenBotMessage } from "../chat/citationProcedure";
-import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
+import { useBotDirectMessages } from "../sidebar/botDirectMessages";
+import {
+  type OpenBotWorkspaceModal,
+  openOpenBotWorkspaceModal,
+} from "../sidebar/OpenBotWorkspaceModalsHost";
 import { requestChannelMessageJump } from "./channelMessageJumpStore";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -131,6 +143,7 @@ export function OpenBotGlobalSearchContent({
   const m = useMessages();
   const navigate = useNavigate();
   const jumpDmMessage = useOpenBotMessage();
+  const botDms = useBotDirectMessages();
   const runSearch = useAtomCommand(serverEnvironment.openbotConversationSearch, {
     reportFailure: false,
   });
@@ -333,6 +346,78 @@ export function OpenBotGlobalSearchContent({
       ? allCombinedHits
       : allCombinedHits.filter((entry) => entry.kind === kindFilter);
 
+  const liveNeedle = query.trim().toLowerCase();
+  const workspaceQuickActions: ReadonlyArray<{
+    readonly modal: OpenBotWorkspaceModal;
+    readonly label: string;
+    readonly keywords: string;
+    readonly icon: typeof LayoutDashboardIcon;
+  }> = [
+    {
+      modal: "dashboard",
+      label: gt`Dashboard`,
+      keywords: "dashboard cards pages widgets",
+      icon: LayoutDashboardIcon,
+    },
+    {
+      modal: "tasks",
+      label: gt`Tasks`,
+      keywords: "tasks threads triage dispatch",
+      icon: ListTodoIcon,
+    },
+    {
+      modal: "schedule",
+      label: gt`Schedule & routines`,
+      keywords: "schedule routines cron calendar",
+      icon: CalendarClockIcon,
+    },
+    {
+      modal: "workflows",
+      label: gt`Workflows`,
+      keywords: "workflows automation canvas nodes",
+      icon: WorkflowIcon,
+    },
+    { modal: "email", label: gt`Email`, keywords: "email inbox mail drafts", icon: MailIcon },
+    { modal: "crm", label: gt`CRM`, keywords: "crm customers payments stripe", icon: UsersIcon },
+    {
+      modal: "library",
+      label: gt`File library`,
+      keywords: "library files folders storage",
+      icon: FolderOpenIcon,
+    },
+    {
+      modal: "vault",
+      label: gt`Vault`,
+      keywords: "vault passwords secrets keys",
+      icon: KeyRoundIcon,
+    },
+    {
+      modal: "marketplace",
+      label: gt`Marketplace`,
+      keywords: "marketplace bots skills templates",
+      icon: StoreIcon,
+    },
+  ];
+  const matchingWorkspaceActions = liveNeedle
+    ? workspaceQuickActions.filter(
+        (action) =>
+          action.label.toLowerCase().includes(liveNeedle) || action.keywords.includes(liveNeedle),
+      )
+    : workspaceQuickActions.slice(0, 6);
+  const matchingDirectBots = activeBots
+    .filter((bot) => {
+      if (effectiveBotId !== "all" && bot.id !== effectiveBotId) return false;
+      if (!liveNeedle) return true;
+      return `${bot.name} ${bot.title}`.toLowerCase().includes(liveNeedle);
+    })
+    .slice(0, 6);
+  const matchingRoutines = (scheduledSnapshot?.tasks ?? [])
+    .filter((task) => {
+      if (!liveNeedle) return true;
+      return `${task.title} ${task.prompt}`.toLowerCase().includes(liveNeedle);
+    })
+    .slice(0, 5);
+
   return (
     <div className="space-y-4">
       <form
@@ -490,8 +575,109 @@ export function OpenBotGlobalSearchContent({
       ) : null}
 
       {!hasSearched ? (
-        <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
-          <T>Enter a keyword to search across channel messages, bot DMs, and task threads.</T>
+        <div className="space-y-3">
+          {matchingWorkspaceActions.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <ZapIcon className="size-3" aria-hidden />
+                <T>Quick workspace actions</T>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {matchingWorkspaceActions.map((action) => {
+                  const Icon = action.icon;
+                  return (
+                    <Button
+                      key={action.modal}
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        close();
+                        openOpenBotWorkspaceModal(action.modal);
+                      }}
+                    >
+                      <Icon className="size-3.5" aria-hidden />
+                      <span>{action.label}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {matchingDirectBots.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <BotIcon className="size-3" aria-hidden />
+                <T>Bots</T>
+              </div>
+              <div className="grid gap-1.5 sm:grid-cols-2">
+                {matchingDirectBots.map((bot) => (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    onClick={() => {
+                      close();
+                      void botDms.open(activeEnv.environmentId, bot);
+                    }}
+                    className="flex items-center gap-2 rounded-lg border border-border bg-background/70 px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent/50"
+                  >
+                    <BotIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-foreground">{bot.name}</span>
+                      {bot.title ? (
+                        <span className="block truncate text-2xs text-muted-foreground">
+                          {bot.title}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {matchingRoutines.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <CalendarClockIcon className="size-3" aria-hidden />
+                <T>Routines</T>
+              </div>
+              <div className="space-y-1">
+                {matchingRoutines.map((task) => (
+                  <button
+                    key={task.id}
+                    type="button"
+                    onClick={() => {
+                      close();
+                      void navigate({
+                        to: "/settings/scheduled-tasks",
+                        search: {
+                          environmentId: activeEnv.environmentId,
+                          taskId: ScheduledTaskId.make(task.id),
+                        },
+                      });
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background/70 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                      {task.title}
+                    </span>
+                    <Badge size="sm" variant={task.enabled ? "success" : "outline"}>
+                      {task.enabled ? <T>Enabled</T> : <T>Paused</T>}
+                    </Badge>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="rounded-lg border border-dashed border-border px-4 py-4 text-center text-xs text-muted-foreground">
+            <T>
+              Press Enter to search across channel messages, bot DMs, task threads, files, and
+              routines.
+            </T>
+          </div>
         </div>
       ) : visibleHits.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">

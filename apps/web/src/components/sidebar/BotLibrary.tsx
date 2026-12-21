@@ -14,6 +14,11 @@ import {
   type OpenBotLibraryStorageBreakdown,
   type OpenBotSpreadsheetFile,
 } from "@t3tools/contracts";
+import {
+  filePreviewKind,
+  officePreviewKind,
+  type OfficePreviewKind,
+} from "@t3tools/shared/filePreview";
 import { AsyncResult } from "effect/reactivity";
 import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -38,13 +43,21 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
+import { resolveAssetUrl } from "../../assets/assetUrls";
 import { requestConfirmDialog } from "../../confirmDialog";
+import { assetEnvironment } from "../../state/assets";
 import type { OpenBotEnvironment } from "../../state/botProjects";
+import { readPreparedConnection } from "../../state/session";
+import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { AudioPreview } from "../files/AudioPreview";
+import { FileMarkdownPreview } from "../files/FileMarkdownPreview";
+import { FileSurfaceLoading } from "../files/fileSurfaceChrome";
+import { downloadMedia } from "../media/mediaContent";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -76,10 +89,14 @@ import { toastManager } from "../ui/toast";
 import { useBotDirectMessages } from "./botDirectMessages";
 import { BotSpreadsheetEditorPanel } from "./BotSpreadsheetEditor";
 
+const PdfViewer = lazy(() => import("../files/PdfViewer"));
+const OfficeViewer = lazy(() => import("../files/OfficeViewer"));
+
 export interface BotLibraryItem {
   readonly id: string;
   readonly name: string;
   readonly path?: string | null;
+  readonly absolutePath?: string | null;
   readonly source?: OpenBotLibraryFileSource;
   readonly mimeType?: string | null;
   readonly sizeBytes: number;
@@ -285,6 +302,31 @@ function classifyFileType(item: BotLibraryItem): Exclude<FileTypeFilter, "all"> 
   return "other";
 }
 
+function parentDirectoryOf(filePath: string): string {
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (slash < 0) return ".";
+  if (slash === 0) return "/";
+  return filePath.slice(0, slash);
+}
+
+function base64ToBlobUrl(content: string, mimeType: string): string {
+  const binary = window.atob(content);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  const blob = new Blob([bytes], { type: mimeType || "application/octet-stream" });
+  return URL.createObjectURL(blob);
+}
+
+interface RichLibraryPreviewState {
+  readonly item: BotLibraryItem;
+  readonly kind: "pdf" | "audio" | "office";
+  readonly officeKind?: OfficePreviewKind;
+  readonly src: string;
+  readonly isBlobUrl: boolean;
+}
+
 function triggerFileDownload(preview: OpenBotLibraryFilePreview) {
   let blob: Blob;
   if (preview.encoding === "base64") {
@@ -344,6 +386,7 @@ function mapSnapshotToPanelData(snapshot: OpenBotLibrarySnapshot): {
     id: entry.id,
     name: entry.name,
     path: entry.relativePath,
+    absolutePath: entry.absolutePath,
     source: entry.source,
     mimeType: entry.mimeType,
     sizeBytes: entry.sizeBytes,
@@ -384,9 +427,18 @@ function ConnectedBotLibraryPanel({
     serverEnvironment.openbotLibraryAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotLibraryAction);
+  const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
+    reportFailure: false,
+    refresh: true,
+  });
   const { open: openBotDm } = useBotDirectMessages();
   const [actionBusy, setActionBusy] = useState(false);
-  const [preview, setPreview] = useState<OpenBotLibraryFilePreview | null>(null);
+  const [preview, setPreview] = useState<{
+    readonly item: BotLibraryItem;
+    readonly data: OpenBotLibraryFilePreview;
+  } | null>(null);
+  const [richPreview, setRichPreview] = useState<RichLibraryPreviewState | null>(null);
+  const [allowLargeOfficePreview, setAllowLargeOfficePreview] = useState(false);
   const [editingSpreadsheet, setEditingSpreadsheet] = useState<{
     readonly name: string;
     readonly file: OpenBotSpreadsheetFile;
@@ -394,6 +446,36 @@ function ConnectedBotLibraryPanel({
   const [refreshedStorage, setRefreshedStorage] = useState<OpenBotLibraryStorageBreakdown | null>(
     null,
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Revoke temporary blob URLs created for library binary previews when replaced or unmounted.
+  useEffect(() => {
+    const blobUrl = richPreview?.isBlobUrl ? richPreview.src : null;
+    return () => {
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [richPreview]);
+
+  const mintLibraryFileUrl = async (
+    item: BotLibraryItem,
+    disposition?: "attachment",
+  ): Promise<string | null> => {
+    if (!item.absolutePath) return null;
+    const httpBaseUrl = readPreparedConnection(environmentId)?.httpBaseUrl;
+    if (!httpBaseUrl) return null;
+    const urlResult = await createAssetUrl({
+      environmentId,
+      input: {
+        resource: {
+          _tag: "draft-workspace-file",
+          cwd: parentDirectoryOf(item.absolutePath),
+          path: item.absolutePath,
+          ...(disposition ? { disposition } : {}),
+        },
+      },
+    });
+    if (urlResult._tag !== "Success") return null;
+    return resolveAssetUrl(httpBaseUrl, urlResult.value.relativeUrl);
+  };
 
   const snapshot = AsyncResult.getOrElse(snapshotResult, () => null);
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
@@ -496,6 +578,20 @@ function ConnectedBotLibraryPanel({
 
   const handleDownloadFile = async (item: BotLibraryItem) => {
     setActionBusy(true);
+    const fullUrl = await mintLibraryFileUrl(item, "attachment");
+    if (fullUrl) {
+      let downloaded = false;
+      try {
+        await downloadMedia(fullUrl, item.name);
+        downloaded = true;
+      } catch {
+        downloaded = false;
+      }
+      if (downloaded) {
+        setActionBusy(false);
+        return;
+      }
+    }
     const result = await runAction({
       environmentId,
       input: {
@@ -559,6 +655,59 @@ function ConnectedBotLibraryPanel({
       setEditingSpreadsheet({ name: item.name, file: spreadsheetFile });
       return;
     }
+
+    const previewKind = filePreviewKind({
+      name: item.name,
+      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+    });
+    const officeKind = officePreviewKind({
+      name: item.name,
+      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+    });
+    if (previewKind === "pdf" || previewKind === "audio" || officeKind !== null) {
+      setActionBusy(true);
+      const assetUrl = await mintLibraryFileUrl(item);
+      if (assetUrl) {
+        setActionBusy(false);
+        setAllowLargeOfficePreview(false);
+        setRichPreview({
+          item,
+          kind: officeKind !== null ? "office" : previewKind === "pdf" ? "pdf" : "audio",
+          ...(officeKind !== null ? { officeKind } : {}),
+          src: assetUrl,
+          isBlobUrl: false,
+        });
+        return;
+      }
+      const fallbackResult = await runAction({
+        environmentId,
+        input: {
+          _tag: "preview",
+          fileId: item.id,
+          maxBytes: OPENBOT_LIBRARY_LIMITS.maxPreviewBytes,
+        },
+      });
+      setActionBusy(false);
+      if (fallbackResult._tag === "Success" && fallbackResult.value._tag === "preview") {
+        const previewData = fallbackResult.value.preview;
+        if (previewData.encoding === "base64" && !previewData.truncated) {
+          setAllowLargeOfficePreview(false);
+          setRichPreview({
+            item,
+            kind: officeKind !== null ? "office" : previewKind === "pdf" ? "pdf" : "audio",
+            ...(officeKind !== null ? { officeKind } : {}),
+            src: base64ToBlobUrl(previewData.content, previewData.mimeType),
+            isBlobUrl: true,
+          });
+          return;
+        }
+        setPreview({ item, data: previewData });
+        return;
+      }
+      showFailureToast(gt`Could not preview file`, fallbackResult);
+      return;
+    }
+
     setActionBusy(true);
     const result = await runAction({
       environmentId,
@@ -566,7 +715,7 @@ function ConnectedBotLibraryPanel({
     });
     setActionBusy(false);
     if (result._tag === "Success" && result.value._tag === "preview") {
-      setPreview(result.value.preview);
+      setPreview({ item, data: result.value.preview });
       return;
     }
     showFailureToast(gt`Could not preview file`, result);
@@ -610,6 +759,59 @@ function ConnectedBotLibraryPanel({
         onOpenFile={overrides.onOpenFile ?? handleOpenFile}
         {...(overrides.onSearch !== undefined ? { onSearch: overrides.onSearch } : {})}
       />
+      {richPreview ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setRichPreview(null);
+          }}
+        >
+          <DialogPopup className="sm:max-w-5xl">
+            <DialogHeader>
+              <DialogTitle>{richPreview.item.name}</DialogTitle>
+              <DialogDescription>
+                {richPreview.item.path ?? richPreview.item.name} ·{" "}
+                {formatBytes(richPreview.item.sizeBytes)}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="flex min-h-[24rem] max-h-[70vh] flex-col overflow-hidden rounded-lg border bg-background">
+                {richPreview.kind === "pdf" ? (
+                  <Suspense fallback={<FileSurfaceLoading />}>
+                    <PdfViewer src={richPreview.src} title={richPreview.item.name} isLocalFile />
+                  </Suspense>
+                ) : richPreview.kind === "office" && richPreview.officeKind ? (
+                  <Suspense fallback={<FileSurfaceLoading />}>
+                    <OfficeViewer
+                      kind={richPreview.officeKind}
+                      src={richPreview.src}
+                      name={richPreview.item.name}
+                      sizeBytes={richPreview.item.sizeBytes}
+                      allowLargeFile={allowLargeOfficePreview}
+                      onLoadAnyway={() => setAllowLargeOfficePreview(true)}
+                    />
+                  </Suspense>
+                ) : (
+                  <AudioPreview src={richPreview.src} name={richPreview.item.name} />
+                )}
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleDownloadFile(richPreview.item)}
+              >
+                <DownloadIcon className="size-3.5" aria-hidden />
+                <T>Download</T>
+              </Button>
+              <Button variant="outline" onClick={() => setRichPreview(null)}>
+                <T>Close</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
       {preview ? (
         <Dialog
           open
@@ -619,24 +821,40 @@ function ConnectedBotLibraryPanel({
         >
           <DialogPopup className="sm:max-w-3xl">
             <DialogHeader>
-              <DialogTitle>{preview.name}</DialogTitle>
+              <DialogTitle>{preview.data.name}</DialogTitle>
               <DialogDescription>
-                {preview.relativePath} · {formatBytes(preview.sizeBytes)}
-                {preview.truncated ? ` (${gt`truncated`})` : ""}
+                {preview.data.relativePath} · {formatBytes(preview.data.sizeBytes)}
+                {preview.data.truncated ? ` (${gt`truncated`})` : ""}
               </DialogDescription>
             </DialogHeader>
             <DialogPanel>
-              {preview.encoding === "base64" && preview.mimeType.startsWith("image/") ? (
+              {preview.data.encoding === "base64" && preview.data.mimeType.startsWith("image/") ? (
                 <div className="flex justify-center rounded-lg border bg-muted/30 p-4">
                   <img
-                    src={`data:${preview.mimeType};base64,${preview.content}`}
-                    alt={preview.name}
+                    src={`data:${preview.data.mimeType};base64,${preview.data.content}`}
+                    alt={preview.data.name}
                     className="max-h-[28rem] max-w-full rounded object-contain"
                   />
                 </div>
-              ) : preview.encoding === "utf8" ? (
+              ) : preview.data.encoding === "utf8" &&
+                filePreviewKind({
+                  name: preview.data.name,
+                  mimeType: preview.data.mimeType,
+                }) === "markdown" ? (
+                <div className="max-h-[28rem] overflow-auto rounded-lg border bg-background">
+                  <FileMarkdownPreview
+                    cwd={
+                      preview.item.absolutePath ? parentDirectoryOf(preview.item.absolutePath) : "."
+                    }
+                    relativePath={preview.data.relativePath}
+                    text={preview.data.content}
+                    environmentId={environmentId}
+                    className="px-5 py-4"
+                  />
+                </div>
+              ) : preview.data.encoding === "utf8" ? (
                 <pre className="max-h-[28rem] overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words">
-                  {preview.content}
+                  {preview.data.content}
                 </pre>
               ) : (
                 <p className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">
@@ -645,7 +863,11 @@ function ConnectedBotLibraryPanel({
               )}
             </DialogPanel>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => triggerFileDownload(preview)}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleDownloadFile(preview.item)}
+              >
                 <DownloadIcon className="size-3.5" aria-hidden />
                 <T>Download</T>
               </Button>

@@ -5,7 +5,10 @@ import {
   ArrowUpDownIcon,
   ArrowUpIcon,
   BotIcon,
+  Columns3Icon,
   DownloadIcon,
+  FilterIcon,
+  LockIcon,
   PencilIcon,
   Trash2Icon,
   XIcon,
@@ -14,13 +17,17 @@ import { useState } from "react";
 
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Checkbox } from "../../ui/checkbox";
 import { Input } from "../../ui/input";
+import { Menu, MenuPopup, MenuTrigger } from "../../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../ui/table";
 import { toastManager } from "../../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 import {
   activePlans,
+  type CrmChange,
+  type CrmPrivateField,
   daysBetween,
   downloadCsv,
   formatCurrencyTotals,
@@ -42,12 +49,62 @@ type CustomerSortKey =
   | "owner"
   | "paid"
   | "open"
+  | "updated"
+  | "phone"
+  | "billingEmail"
+  | "taxId"
+  | "notes";
+
+type CustomerColumnId =
+  | "name"
+  | "contact"
+  | "status"
+  | "plan"
+  | "owner"
+  | "paid"
+  | "open"
+  | "phone"
+  | "billingEmail"
+  | "taxId"
+  | "notes"
   | "updated";
 
 type PaymentFilterValue = "all" | "late" | "week" | "clear" | "never";
 
 const ALL_VALUE = "__all__";
 const UNASSIGNED_VALUE = "__unassigned__";
+
+const DEFAULT_VISIBLE_COLUMNS: ReadonlyArray<CustomerColumnId> = [
+  "name",
+  "contact",
+  "status",
+  "plan",
+  "owner",
+  "paid",
+  "open",
+  "updated",
+];
+
+const ALL_COLUMNS: ReadonlyArray<{
+  readonly id: CustomerColumnId;
+  readonly defaultWidth: number;
+  readonly align?: "right";
+  readonly privateField?: CrmPrivateField;
+  readonly locked?: boolean;
+}> = [
+  { id: "name", defaultWidth: 210, locked: true },
+  { id: "contact", defaultWidth: 185, privateField: "contactEmail" },
+  { id: "status", defaultWidth: 115 },
+  { id: "plan", defaultWidth: 175, privateField: "plans" },
+  { id: "owner", defaultWidth: 120 },
+  { id: "paid", defaultWidth: 105, align: "right", privateField: "amounts" },
+  { id: "open", defaultWidth: 105, align: "right", privateField: "amounts" },
+  { id: "phone", defaultWidth: 140, privateField: "phone" },
+  { id: "billingEmail", defaultWidth: 185, privateField: "billingEmail" },
+  { id: "taxId", defaultWidth: 130, privateField: "taxId" },
+  { id: "notes", defaultWidth: 200, privateField: "notes" },
+  { id: "updated", defaultWidth: 110 },
+];
 
 interface CrmCustomersTableProps {
   readonly overview: OpenBotCrmOverview;
@@ -59,6 +116,7 @@ interface CrmCustomersTableProps {
   readonly onSelectCustomer: (customer: OpenBotCrmCustomer) => void;
   readonly onEditCustomer: (customer: OpenBotCrmCustomer) => void;
   readonly onDeleteCustomer: (customer: OpenBotCrmCustomer) => void;
+  readonly onApplyChange?: (change: CrmChange) => Promise<unknown> | void;
 }
 
 export function CrmCustomersTable({
@@ -71,6 +129,7 @@ export function CrmCustomersTable({
   onSelectCustomer,
   onEditCustomer,
   onDeleteCustomer,
+  onApplyChange,
 }: CrmCustomersTableProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -83,15 +142,101 @@ export function CrmCustomersTable({
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilterValue>("all");
   const [sortKey, setSortKey] = useState<CustomerSortKey>("name");
   const [sortDesc, setSortDesc] = useState(false);
+  const [visibleColumns, setVisibleColumns] =
+    useState<ReadonlyArray<CustomerColumnId>>(DEFAULT_VISIBLE_COLUMNS);
+  const [columnWidths, setColumnWidths] = useState<
+    Readonly<Partial<Record<CustomerColumnId, number>>>
+  >({});
+  const [showColumnFilters, setShowColumnFilters] = useState(false);
+  const [columnFilters, setColumnFilters] = useState<
+    Readonly<Partial<Record<CustomerColumnId, string>>>
+  >({});
 
   const pendingCustomerIds = new Set(
     overview.proposals.map((item) => item.customerId).filter((id): id is string => id !== null),
   );
+  const privateFieldSet = new Set<string>(overview.privateFields);
   const tagMap = new Map(overview.tags.map((tag) => [tag.id, tag.label]));
   const statusIndexMap = new Map(overview.statuses.map((item, idx) => [item.id, idx]));
   const statusMap = new Map(overview.statuses.map((item) => [item.id, item]));
   const botName = (id: string | null) =>
     id ? (bots.find((bot) => bot.id === id)?.name ?? id) : gt`Unassigned`;
+
+  const columnLabel = (id: CustomerColumnId): string => {
+    switch (id) {
+      case "name":
+        return gt`Customer`;
+      case "contact":
+        return gt`Contact`;
+      case "status":
+        return gt`Status`;
+      case "plan":
+        return gt`Plans`;
+      case "owner":
+        return gt`Owner`;
+      case "paid":
+        return gt`Paid`;
+      case "open":
+        return gt`Open`;
+      case "phone":
+        return gt`Phone`;
+      case "billingEmail":
+        return gt`Billing email`;
+      case "taxId":
+        return gt`Tax ID`;
+      case "notes":
+        return gt`Notes`;
+      case "updated":
+        return gt`Updated`;
+    }
+  };
+
+  const toggleColumnVisibility = (id: CustomerColumnId) => {
+    if (id === "name") return;
+    setVisibleColumns((current) =>
+      current.includes(id)
+        ? current.filter((col) => col !== id)
+        : ALL_COLUMNS.map((col) => col.id).filter(
+            (colId) => colId === id || current.includes(colId),
+          ),
+    );
+  };
+
+  const toggleColumnPrivate = (field: CrmPrivateField) => {
+    if (!canManage || !onApplyChange) return;
+    const isCurrentlyPrivate = privateFieldSet.has(field);
+    const kept = overview.privateFields.filter(
+      (entry): entry is CrmPrivateField => entry !== field,
+    );
+    const next = isCurrentlyPrivate ? kept : [...kept, field];
+    void onApplyChange({ kind: "private-fields", fields: next });
+  };
+
+  const beginColumnResize = (
+    event: React.PointerEvent<HTMLDivElement>,
+    columnId: CustomerColumnId,
+    defaultWidth: number,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = columnWidths[columnId] ?? defaultWidth;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const nextWidth = Math.max(80, Math.min(520, startWidth + (moveEvent.clientX - startX)));
+      setColumnWidths((prev) => ({ ...prev, [columnId]: nextWidth }));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
 
   const toggleSort = (key: CustomerSortKey) => {
     if (sortKey === key) {
@@ -113,7 +258,46 @@ export function CrmCustomersTable({
     );
   };
 
+  const columnTextValue = (customer: OpenBotCrmCustomer, col: CustomerColumnId): string => {
+    switch (col) {
+      case "name":
+        return `${customer.name} #${customer.number} ${customer.domain}`;
+      case "contact":
+        return `${customer.contactName} ${customer.contactEmail}`;
+      case "status":
+        return resolveStatusLabel(messages, overview, customer.statusId);
+      case "plan":
+        return activePlans(customer, today)
+          .map((plan) => plan.name)
+          .join(" ");
+      case "owner":
+        return botName(customer.ownerAgentId);
+      case "paid":
+        return customer.paidMinor > 0 ? formatMoney(customer.paidMinor, customer.currency) : "";
+      case "open":
+        return customer.lateMinor > 0
+          ? formatMoney(customer.lateMinor, customer.currency)
+          : customer.openMinor > 0
+            ? formatMoney(customer.openMinor, customer.currency)
+            : "";
+      case "phone":
+        return customer.phone;
+      case "billingEmail":
+        return customer.billingEmail;
+      case "taxId":
+        return customer.taxId;
+      case "notes":
+        return customer.notes;
+      case "updated":
+        return localDateOf(customer.updatedAt);
+    }
+  };
+
   const needle = search.trim().toLowerCase();
+  const activeColumnFilterEntries = Object.entries(columnFilters).filter(
+    ([, val]) => typeof val === "string" && val.trim().length > 0,
+  ) as Array<[CustomerColumnId, string]>;
+
   const filteredCustomers = customers.filter((customer) => {
     if (statusFilter !== ALL_VALUE && customer.statusId !== statusFilter) return false;
     if (tagFilter !== ALL_VALUE && !customer.tagIds.includes(tagFilter)) return false;
@@ -134,6 +318,14 @@ export function CrmCustomersTable({
       return false;
     }
     if (paymentFilter === "never" && customer.lastPaidAt !== null) return false;
+
+    for (const [colId, filterValue] of activeColumnFilterEntries) {
+      if (
+        !columnTextValue(customer, colId).toLowerCase().includes(filterValue.trim().toLowerCase())
+      ) {
+        return false;
+      }
+    }
 
     if (needle.length > 0) {
       const tagText = customer.tagIds.map((id) => tagMap.get(id) ?? "").join(" ");
@@ -182,6 +374,14 @@ export function CrmCustomersTable({
         return sign * (a.paidMinor - b.paidMinor);
       case "open":
         return sign * (a.lateMinor - b.lateMinor || a.openMinor - b.openMinor);
+      case "phone":
+        return sign * a.phone.localeCompare(b.phone);
+      case "billingEmail":
+        return sign * a.billingEmail.localeCompare(b.billingEmail);
+      case "taxId":
+        return sign * a.taxId.localeCompare(b.taxId);
+      case "notes":
+        return sign * a.notes.localeCompare(b.notes);
       case "updated":
         return sign * a.updatedAt.localeCompare(b.updatedAt);
     }
@@ -192,7 +392,8 @@ export function CrmCustomersTable({
     (tagFilter !== ALL_VALUE ? 1 : 0) +
     (ownerFilter !== ALL_VALUE ? 1 : 0) +
     (paymentFilter !== "all" ? 1 : 0) +
-    (needle.length > 0 ? 1 : 0);
+    (needle.length > 0 ? 1 : 0) +
+    activeColumnFilterEntries.length;
 
   const clearFilters = () => {
     setSearch("");
@@ -200,6 +401,7 @@ export function CrmCustomersTable({
     setTagFilter(ALL_VALUE);
     setOwnerFilter(ALL_VALUE);
     setPaymentFilter("all");
+    setColumnFilters({});
   };
 
   const totalActivePlanCount = sortedCustomers.reduce(
@@ -310,6 +512,8 @@ export function CrmCustomersTable({
         return gt`All payment states`;
     }
   };
+
+  const shownColumns = ALL_COLUMNS.filter((col) => visibleColumns.includes(col.id));
 
   return (
     <div className="min-w-0 space-y-3">
@@ -495,6 +699,54 @@ export function CrmCustomersTable({
             </SelectPopup>
           </Select>
         </div>
+        <Button
+          size="xs"
+          variant={
+            showColumnFilters || activeColumnFilterEntries.length > 0 ? "secondary" : "outline"
+          }
+          aria-pressed={showColumnFilters}
+          onClick={() => setShowColumnFilters((open) => !open)}
+        >
+          <FilterIcon className="size-3" aria-hidden />
+          <T>Column filters</T>
+        </Button>
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button size="xs" variant="outline">
+                <Columns3Icon className="size-3" aria-hidden />
+                <T>Columns</T>
+              </Button>
+            }
+          />
+          <MenuPopup align="end" className="w-56">
+            <div className="space-y-1 p-1.5">
+              {ALL_COLUMNS.map((col) => {
+                const checked = visibleColumns.includes(col.id);
+                const isPrivate =
+                  col.privateField !== undefined && privateFieldSet.has(col.privateField);
+                return (
+                  <label
+                    key={col.id}
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-muted/60"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Checkbox
+                        checked={checked}
+                        disabled={col.locked}
+                        onCheckedChange={() => toggleColumnVisibility(col.id)}
+                      />
+                      <span>{columnLabel(col.id)}</span>
+                    </span>
+                    {isPrivate ? (
+                      <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                    ) : null}
+                  </label>
+                );
+              })}
+            </div>
+          </MenuPopup>
+        </Menu>
         {activeFilterCount > 0 ? (
           <Button size="xs" variant="ghost" onClick={clearFilters}>
             <XIcon className="size-3" aria-hidden />
@@ -525,96 +777,107 @@ export function CrmCustomersTable({
           )}
         </div>
       ) : (
-        <div className="max-h-[34rem] overflow-y-auto rounded-lg border">
+        <div className="max-h-[34rem] overflow-auto rounded-lg border">
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("name")}
-                  >
-                    <T>Customer</T>
-                    {renderSortIcon("name")}
-                  </button>
-                </TableHead>
-                <TableHead>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("contact")}
-                  >
-                    <T>Contact</T>
-                    {renderSortIcon("contact")}
-                  </button>
-                </TableHead>
-                <TableHead>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("status")}
-                  >
-                    <T>Status</T>
-                    {renderSortIcon("status")}
-                  </button>
-                </TableHead>
-                <TableHead>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("plan")}
-                  >
-                    <T>Plans</T>
-                    {renderSortIcon("plan")}
-                  </button>
-                </TableHead>
-                <TableHead>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("owner")}
-                  >
-                    <T>Owner</T>
-                    {renderSortIcon("owner")}
-                  </button>
-                </TableHead>
-                <TableHead className="text-right">
-                  <button
-                    type="button"
-                    className="ml-auto inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("paid")}
-                  >
-                    <T>Paid</T>
-                    {renderSortIcon("paid")}
-                  </button>
-                </TableHead>
-                <TableHead className="text-right">
-                  <button
-                    type="button"
-                    className="ml-auto inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("open")}
-                  >
-                    <T>Open</T>
-                    {renderSortIcon("open")}
-                  </button>
-                </TableHead>
-                <TableHead>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 font-medium"
-                    onClick={() => toggleSort("updated")}
-                  >
-                    <T>Updated</T>
-                    {renderSortIcon("updated")}
-                  </button>
-                </TableHead>
-                <TableHead className="text-right">
+                {shownColumns.map((col) => {
+                  const width = columnWidths[col.id] ?? col.defaultWidth;
+                  const isPrivate =
+                    col.privateField !== undefined && privateFieldSet.has(col.privateField);
+                  return (
+                    <TableHead
+                      key={col.id}
+                      style={{ width: `${width}px`, minWidth: `${Math.min(width, 90)}px` }}
+                      className={`relative select-none ${col.align === "right" ? "text-right" : ""}`}
+                    >
+                      <div
+                        className={`flex items-center gap-1 ${col.align === "right" ? "justify-end" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 font-medium"
+                          onClick={() => toggleSort(col.id)}
+                        >
+                          <span>{columnLabel(col.id)}</span>
+                          {renderSortIcon(col.id)}
+                        </button>
+                        {col.privateField ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  disabled={!canManage || !onApplyChange}
+                                  aria-label={
+                                    isPrivate
+                                      ? gt`${{ field: columnLabel(col.id) }} is hidden from bots (click to unlock)`
+                                      : gt`Mark ${{ field: columnLabel(col.id) }} private from bots`
+                                  }
+                                  onClick={() =>
+                                    col.privateField && toggleColumnPrivate(col.privateField)
+                                  }
+                                  className={`inline-flex rounded p-0.5 transition-opacity ${
+                                    isPrivate
+                                      ? "text-warning-foreground opacity-100"
+                                      : "text-muted-foreground/40 opacity-60 hover:opacity-100"
+                                  }`}
+                                >
+                                  <LockIcon className="size-3" aria-hidden />
+                                </button>
+                              }
+                            />
+                            <TooltipPopup>
+                              {isPrivate ? (
+                                <T>Private field (hidden from bots)</T>
+                              ) : (
+                                <T>Visible to allowed bots. Click to mark private.</T>
+                              )}
+                            </TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                      </div>
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={gt`Resize ${{ column: columnLabel(col.id) }} column`}
+                        onPointerDown={(event) =>
+                          beginColumnResize(event, col.id, col.defaultWidth)
+                        }
+                        className="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-primary/40"
+                      />
+                    </TableHead>
+                  );
+                })}
+                <TableHead className="w-20 text-right">
                   <span className="sr-only">
                     <T>Actions</T>
                   </span>
                 </TableHead>
               </TableRow>
+              {showColumnFilters ? (
+                <TableRow>
+                  {shownColumns.map((col) => (
+                    <TableHead key={`filter:${col.id}`}>
+                      <div className="py-1">
+                        <Input
+                          size="sm"
+                          aria-label={gt`Filter ${{ column: columnLabel(col.id) }}`}
+                          placeholder={gt`Filter…`}
+                          value={columnFilters[col.id] ?? ""}
+                          onChange={(event) =>
+                            setColumnFilters((prev) => ({
+                              ...prev,
+                              [col.id]: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                    </TableHead>
+                  ))}
+                  <TableHead />
+                </TableRow>
+              ) : null}
             </TableHeader>
             <TableBody>
               {sortedCustomers.map((customer) => {
@@ -631,104 +894,168 @@ export function CrmCustomersTable({
                     className="cursor-pointer"
                     onClick={() => onSelectCustomer(customer)}
                   >
-                    <TableCell>
-                      <div className="min-w-36 space-y-0.5">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-foreground">{customer.name}</span>
-                          {pendingCustomerIds.has(customer.id) ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <span className="inline-flex text-warning-foreground">
-                                    <BotIcon className="size-3" aria-hidden />
-                                  </span>
-                                }
-                              />
-                              <TooltipPopup>
-                                <T>Pending bot proposal</T>
-                              </TooltipPopup>
-                            </Tooltip>
-                          ) : null}
-                          {customer.source ? (
-                            <Badge variant="outline" size="sm">
-                              {customer.source}
+                    {shownColumns.map((col) => {
+                      if (col.id === "name") {
+                        return (
+                          <TableCell key={col.id}>
+                            <div className="min-w-32 space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-medium text-foreground">{customer.name}</span>
+                                {pendingCustomerIds.has(customer.id) ? (
+                                  <Tooltip>
+                                    <TooltipTrigger
+                                      render={
+                                        <span className="inline-flex text-warning-foreground">
+                                          <BotIcon className="size-3" aria-hidden />
+                                        </span>
+                                      }
+                                    />
+                                    <TooltipPopup>
+                                      <T>Pending bot proposal</T>
+                                    </TooltipPopup>
+                                  </Tooltip>
+                                ) : null}
+                                {customer.source ? (
+                                  <Badge variant="outline" size="sm">
+                                    {customer.source}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1 text-2xs text-muted-foreground">
+                                <span>#{customer.number}</span>
+                                {customer.domain ? <span>· {customer.domain}</span> : null}
+                                {visibleTags.slice(0, 2).map((tagLabel) => (
+                                  <Badge key={tagLabel} variant="secondary" size="sm">
+                                    {tagLabel}
+                                  </Badge>
+                                ))}
+                                {visibleTags.length > 2 ? (
+                                  <span>+{visibleTags.length - 2}</span>
+                                ) : null}
+                              </div>
+                            </div>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "contact") {
+                        return (
+                          <TableCell key={col.id}>
+                            <div className="max-w-44 truncate">
+                              {customer.contactName || customer.contactEmail || ""}
+                            </div>
+                            {customer.contactName && customer.contactEmail ? (
+                              <div className="max-w-44 truncate text-2xs text-muted-foreground">
+                                {customer.contactEmail}
+                              </div>
+                            ) : null}
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "status") {
+                        return (
+                          <TableCell key={col.id}>
+                            <Badge variant={toneToBadgeVariant(status?.tone)} size="sm">
+                              {resolveStatusLabel(messages, overview, customer.statusId)}
                             </Badge>
-                          ) : null}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1 text-2xs text-muted-foreground">
-                          <span>#{customer.number}</span>
-                          {customer.domain ? <span>· {customer.domain}</span> : null}
-                          {visibleTags.slice(0, 2).map((tagLabel) => (
-                            <Badge key={tagLabel} variant="secondary" size="sm">
-                              {tagLabel}
-                            </Badge>
-                          ))}
-                          {visibleTags.length > 2 ? <span>+{visibleTags.length - 2}</span> : null}
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="max-w-44 truncate">
-                        {customer.contactName || customer.contactEmail || "-"}
-                      </div>
-                      {customer.contactName && customer.contactEmail ? (
-                        <div className="max-w-44 truncate text-2xs text-muted-foreground">
-                          {customer.contactEmail}
-                        </div>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={toneToBadgeVariant(status?.tone)} size="sm">
-                        {resolveStatusLabel(messages, overview, customer.statusId)}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      {customerPlans.length === 0 ? (
-                        <span className="text-muted-foreground">-</span>
-                      ) : (
-                        <div className="max-w-44 truncate">
-                          {customerPlans[0]
-                            ? `${customerPlans[0].name} · ${resolvePlanPrice(
-                                messages,
-                                customerPlans[0].amountMinor,
-                                customerPlans[0].every,
-                                customer.currency,
-                              )}`
-                            : null}
-                          {customerPlans.length > 1 ? ` +${customerPlans.length - 1}` : ""}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <span className="text-muted-foreground">
-                        {botName(customer.ownerAgentId)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <span className="font-medium tabular-nums">
-                        {customer.paidMinor > 0
-                          ? formatMoney(customer.paidMinor, customer.currency)
-                          : "-"}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {customer.lateMinor > 0 ? (
-                        <span className="font-medium text-destructive tabular-nums">
-                          {formatMoney(customer.lateMinor, customer.currency)}
-                        </span>
-                      ) : customer.openMinor > 0 ? (
-                        <span className="tabular-nums">
-                          {formatMoney(customer.openMinor, customer.currency)}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <span className="text-muted-foreground tabular-nums">
-                        {formatShortDate(localDateOf(customer.updatedAt))}
-                      </span>
-                    </TableCell>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "plan") {
+                        return (
+                          <TableCell key={col.id}>
+                            {customerPlans.length === 0 ? null : (
+                              <div className="max-w-44 truncate">
+                                {customerPlans[0]
+                                  ? `${customerPlans[0].name} · ${resolvePlanPrice(
+                                      messages,
+                                      customerPlans[0].amountMinor,
+                                      customerPlans[0].every,
+                                      customer.currency,
+                                    )}`
+                                  : null}
+                                {customerPlans.length > 1 ? ` +${customerPlans.length - 1}` : ""}
+                              </div>
+                            )}
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "owner") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="text-muted-foreground">
+                              {botName(customer.ownerAgentId)}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "paid") {
+                        return (
+                          <TableCell key={col.id} className="text-right">
+                            <span className="font-medium tabular-nums">
+                              {customer.paidMinor > 0
+                                ? formatMoney(customer.paidMinor, customer.currency)
+                                : ""}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "open") {
+                        return (
+                          <TableCell key={col.id} className="text-right">
+                            {customer.lateMinor > 0 ? (
+                              <span className="font-medium text-destructive tabular-nums">
+                                {formatMoney(customer.lateMinor, customer.currency)}
+                              </span>
+                            ) : customer.openMinor > 0 ? (
+                              <span className="tabular-nums">
+                                {formatMoney(customer.openMinor, customer.currency)}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "phone") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="truncate text-muted-foreground">{customer.phone}</span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "billingEmail") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="truncate text-muted-foreground">
+                              {customer.billingEmail}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "taxId") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="font-mono text-xs text-muted-foreground">
+                              {customer.taxId}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "notes") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="line-clamp-2 max-w-52 text-xs text-muted-foreground">
+                              {customer.notes}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      return (
+                        <TableCell key={col.id}>
+                          <span className="text-muted-foreground tabular-nums">
+                            {formatShortDate(localDateOf(customer.updatedAt))}
+                          </span>
+                        </TableCell>
+                      );
+                    })}
                     <TableCell className="text-right" onClick={(event) => event.stopPropagation()}>
                       <div className="inline-flex items-center gap-0.5">
                         <Button

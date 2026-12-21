@@ -16,9 +16,12 @@ import {
   CalendarIcon,
   CheckCircle2Icon,
   ExternalLinkIcon,
+  FileSpreadsheetIcon,
+  FileTextIcon,
   HardDriveIcon,
   KeyRoundIcon,
   MailIcon,
+  PresentationIcon,
   RotateCcwIcon,
   SaveIcon,
   ShieldIcon,
@@ -41,6 +44,9 @@ const GOOGLE_APP_LABELS: Readonly<Record<OpenBotGoogleApp, string>> = {
   gmail: msg("Gmail"),
   calendar: msg("Google Calendar"),
   drive: msg("Google Drive"),
+  docs: msg("Google Docs"),
+  sheets: msg("Google Sheets"),
+  slides: msg("Google Slides"),
 };
 
 const PERMISSION_LABELS: Readonly<Record<OpenBotGoogleAppPermission, string>> = {
@@ -53,6 +59,9 @@ const DEFAULT_AGENT_PERMISSIONS: OpenBotGoogleAppsAgentPermissions = {
   gmail: "none",
   calendar: "none",
   drive: "none",
+  docs: "none",
+  sheets: "none",
+  slides: "none",
 };
 
 function isGoogleAppPermission(value: string): value is OpenBotGoogleAppPermission {
@@ -76,6 +85,12 @@ function googleAppIcon(app: OpenBotGoogleApp) {
       return <CalendarIcon className="size-3.5 text-muted-foreground" aria-hidden />;
     case "drive":
       return <HardDriveIcon className="size-3.5 text-muted-foreground" aria-hidden />;
+    case "docs":
+      return <FileTextIcon className="size-3.5 text-muted-foreground" aria-hidden />;
+    case "sheets":
+      return <FileSpreadsheetIcon className="size-3.5 text-muted-foreground" aria-hidden />;
+    case "slides":
+      return <PresentationIcon className="size-3.5 text-muted-foreground" aria-hidden />;
   }
 }
 
@@ -110,7 +125,7 @@ function GoogleAppsUsageMeter({
   const [monthlyLimitDraft, setMonthlyLimitDraft] = useState<string | null>(null);
   const [dailyLimitDraft, setDailyLimitDraft] = useState<string | null>(null);
 
-  const totalCalls = usage.calls.gmail + usage.calls.calendar + usage.calls.drive;
+  const totalCalls = OPENBOT_GOOGLE_APPS.reduce((sum, app) => sum + usage.calls[app], 0);
   const maxAllowanceCalls =
     usage.limitCredits === null
       ? Math.max(usage.freeCalls, totalCalls, 1)
@@ -120,7 +135,7 @@ function GoogleAppsUsageMeter({
     100,
     Math.round((usage.dailyUsed / Math.max(usage.dailyLimit, 1)) * 100),
   );
-  const maxAppCalls = Math.max(1, usage.calls.gmail, usage.calls.calendar, usage.calls.drive);
+  const maxAppCalls = Math.max(1, ...OPENBOT_GOOGLE_APPS.map((app) => usage.calls[app]));
   const limitEnabled = usage.limitCredits !== null;
   const monthlyInputValue = monthlyLimitDraft ?? String(usage.limitCredits ?? 100);
   const dailyInputValue = dailyLimitDraft ?? String(usage.dailyLimit);
@@ -355,9 +370,7 @@ function AgentGoogleAppsPolicyRow({
   readonly agentId: string;
   readonly agentName: string;
   readonly policy: OpenBotGoogleAppsAgentPolicy | undefined;
-  readonly calls:
-    | { readonly gmail: number; readonly calendar: number; readonly drive: number }
-    | undefined;
+  readonly calls: OpenBotGoogleAppsUsage["calls"] | undefined;
   readonly canManage: boolean;
   readonly busy: boolean;
   readonly onSavePolicy: (next: {
@@ -374,7 +387,7 @@ function AgentGoogleAppsPolicyRow({
   const apps = policy?.apps ?? DEFAULT_AGENT_PERMISSIONS;
   const [dailyDraft, setDailyDraft] = useState<string | null>(null);
   const dailyValue = dailyDraft ?? (policy?.dailyLimit == null ? "" : String(policy.dailyLimit));
-  const totalAgentCalls = (calls?.gmail ?? 0) + (calls?.calendar ?? 0) + (calls?.drive ?? 0);
+  const totalAgentCalls = OPENBOT_GOOGLE_APPS.reduce((sum, app) => sum + (calls?.[app] ?? 0), 0);
 
   const commitDailyLimit = async () => {
     const raw = dailyValue.trim();
@@ -504,9 +517,7 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
 
   const [busy, setBusy] = useState(false);
   const [selectedApps, setSelectedApps] = useState<readonly OpenBotGoogleApp[]>([
-    "gmail",
-    "calendar",
-    "drive",
+    ...OPENBOT_GOOGLE_APPS,
   ]);
   const [oauthClientId, setOauthClientId] = useState<string | null>(null);
   const [oauthClientSecret, setOauthClientSecret] = useState("");
@@ -884,7 +895,8 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
           <p className="text-xs text-muted-foreground">
             <T>
               No Google accounts connected yet. Configure your Google OAuth client or paste an
-              access token below to enable Gmail, Calendar, and Drive tools for your bots.
+              access token below to enable Gmail, Calendar, Drive, Docs, Sheets, and Slides tools
+              for your bots.
             </T>
           </p>
         ) : (
@@ -1067,8 +1079,8 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
             </div>
             <p className="text-2xs text-muted-foreground">
               <T>
-                Control Gmail, Google Calendar, and Google Drive access (No access, Read, or Read
-                &amp; write) individually for each bot.
+                Control Gmail, Calendar, Drive, Docs, Sheets, and Slides access (No access, Read, or
+                Read &amp; write) individually for each bot.
               </T>
             </p>
           </div>
