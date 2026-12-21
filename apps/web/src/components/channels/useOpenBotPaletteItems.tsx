@@ -39,9 +39,8 @@ import {
   type CommandPaletteSubmenuItem,
   ITEM_ICON_CLASS,
 } from "../CommandPalette.logic";
-import { openBotDashboard } from "../sidebar/BotDashboard";
 import { openScreenAsk } from "../desktop/bots/screenAskStore";
-import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
+import { openBotDashboard, openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { channelItemKey, useBotsSidebarStore } from "../sidebar/botsSidebarStore";
 import { openChannelDialog } from "./ChannelDialog";

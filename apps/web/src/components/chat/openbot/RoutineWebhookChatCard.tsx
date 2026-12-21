@@ -147,7 +147,13 @@ export function RoutineWebhookChatCard({
     <OpenBotChatCard
       icon={<WebhookIcon className="size-4" />}
       eyebrow={
-        data.action === "updated" ? <T>Webhook routine updated</T> : <T>Webhook routine created</T>
+        data.action === "updated" ? (
+          <T>Webhook routine updated</T>
+        ) : data.action === "created" ? (
+          <T>Webhook routine created</T>
+        ) : (
+          (data.action ?? "")
+        )
       }
       title={routineName}
       subtitle={

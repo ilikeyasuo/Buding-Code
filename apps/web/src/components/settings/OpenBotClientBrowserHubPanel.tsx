@@ -1,25 +1,32 @@
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
+  OpenBotClientBrowserIssuedToken,
   OpenBotClientBrowserSession,
   OpenBotClientBrowserTab,
+  OpenBotClientBrowserTokenRecord,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  CheckIcon,
+  CopyIcon,
   ExternalLinkIcon,
   GlobeIcon,
+  KeyRoundIcon,
   MonitorIcon,
   PlusIcon,
   RefreshCwIcon,
+  Trash2Icon,
   UnplugIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -59,6 +66,74 @@ export function OpenBotClientBrowserHubPanel({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [openUrls, setOpenUrls] = useState<Record<string, string>>({});
   const [navUrls, setNavUrls] = useState<Record<string, string>>({});
+  const [tokens, setTokens] = useState<readonly OpenBotClientBrowserTokenRecord[]>([]);
+  const [tokenLabel, setTokenLabel] = useState("");
+  const [issuedToken, setIssuedToken] = useState<OpenBotClientBrowserIssuedToken | null>(null);
+  const { copyToClipboard: copyToken, isCopied: tokenCopied } = useCopyToClipboard({
+    onCopy: () => toastManager.add({ type: "success", title: gt`Connection token copied` }),
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch issued Chrome extension connection tokens when the panel mounts or environment changes.
+  useEffect(() => {
+    if (!canManage) return;
+    let active = true;
+    void runAction({
+      environmentId,
+      input: { _tag: "listTokens" },
+    }).then((result) => {
+      if (!active) return;
+      if (result._tag === "Success" && result.value._tag === "tokens") {
+        setTokens(result.value.tokens);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [canManage, environmentId, runAction]);
+
+  const handleIssueToken = async () => {
+    if (!canManage || busyKey !== null) return;
+    setBusyKey("issueToken");
+    const trimmedLabel = tokenLabel.trim();
+    const result = await runAction({
+      environmentId,
+      input: {
+        _tag: "issueToken",
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+      },
+    });
+    setBusyKey(null);
+    if (result._tag === "Success" && result.value._tag === "issuedToken") {
+      setIssuedToken(result.value.token);
+      setTokens(result.value.tokens);
+      setTokenLabel("");
+      toastManager.add({ type: "success", title: gt`Connection token generated` });
+    }
+  };
+
+  const handleRevokeToken = async (record: OpenBotClientBrowserTokenRecord) => {
+    if (!canManage || busyKey !== null) return;
+    const confirmed = await Promise.resolve(
+      requestConfirmDialog(
+        gt`Revoke connection token "${{ label: record.label || record.tokenId }}"?`,
+        {
+          variant: "destructive",
+        },
+      ),
+    );
+    if (!confirmed) return;
+    setBusyKey(`revoke:${record.tokenId}`);
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "revokeToken", tokenId: record.tokenId },
+    });
+    setBusyKey(null);
+    if (result._tag === "Success" && result.value._tag === "tokenRevoked") {
+      setTokens(result.value.tokens);
+      setIssuedToken((prev) => (prev?.tokenId === record.tokenId ? null : prev));
+      toastManager.add({ type: "info", title: gt`Connection token revoked` });
+    }
+  };
 
   const snapshot = AsyncResult.getOrElse(snapshotResult, () => null);
   const queryError = AsyncResult.isFailure(snapshotResult)
@@ -73,6 +148,15 @@ export function OpenBotClientBrowserHubPanel({
       environmentId,
       input: { _tag: "list" },
     });
+    if (canManage) {
+      const tokenRes = await runAction({
+        environmentId,
+        input: { _tag: "listTokens" },
+      });
+      if (tokenRes._tag === "Success" && tokenRes.value._tag === "tokens") {
+        setTokens(tokenRes.value.tokens);
+      }
+    }
     setBusyKey(null);
   };
 
@@ -420,6 +504,103 @@ export function OpenBotClientBrowserHubPanel({
           ))}
         </div>
       )}
+      {canManage ? (
+        <div className="space-y-2 rounded-lg border border-border/70 bg-muted/15 p-2.5">
+          <div className="flex items-center gap-1.5 font-medium text-foreground">
+            <KeyRoundIcon className="size-3.5 text-muted-foreground" aria-hidden />
+            <T>Chrome extension connection tokens</T>
+            <Badge size="sm" variant="secondary">
+              {tokens.length}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Input
+              size="sm"
+              className="min-w-0 flex-1"
+              value={tokenLabel}
+              disabled={busyKey !== null}
+              aria-label={gt`Connection token label`}
+              placeholder={gt`Token label (optional, e.g. Work Chrome)`}
+              onChange={(event) => setTokenLabel(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void handleIssueToken();
+                }
+              }}
+            />
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busyKey !== null}
+              onClick={() => void handleIssueToken()}
+            >
+              <PlusIcon className="size-3" aria-hidden />
+              <T>Generate token</T>
+            </Button>
+          </div>
+
+          {issuedToken ? (
+            <div className="space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">
+                  <T>New connection token (shown once)</T>
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => copyToken(issuedToken.token, undefined)}
+                >
+                  {tokenCopied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+                  {tokenCopied ? <T>Copied</T> : <T>Copy token</T>}
+                </Button>
+              </div>
+              <code className="block break-all rounded bg-background/80 px-2 py-1 font-mono text-2xs text-foreground select-all">
+                {issuedToken.token}
+              </code>
+            </div>
+          ) : null}
+
+          {tokens.length > 0 ? (
+            <ul className="divide-y divide-border/50 rounded-md border border-border/60 bg-background/70">
+              {tokens.map((record) => (
+                <li
+                  key={record.tokenId}
+                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-foreground">
+                      {record.label || record.tokenId}
+                    </div>
+                    <div className="font-mono text-2xs text-muted-foreground">
+                      {record.lastUsedAt ? (
+                        <T>
+                          Last used: <Var>{new Date(record.lastUsedAt).toLocaleString()}</Var>
+                        </T>
+                      ) : (
+                        <T>Never used</T>
+                      )}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-destructive"
+                    disabled={busyKey !== null}
+                    aria-label={gt`Revoke token ${{ label: record.label || record.tokenId }}`}
+                    onClick={() => void handleRevokeToken(record)}
+                  >
+                    <Trash2Icon className="size-3" aria-hidden />
+                    <T>Revoke</T>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

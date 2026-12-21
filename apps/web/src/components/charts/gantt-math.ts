@@ -76,7 +76,7 @@ export function ganttAddDays(date: Date, days: number): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 }
 
-export function ganttDayOffset(from: Date, to: Date): number {
+function ganttDayOffset(from: Date, to: Date): number {
   const start = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
   const end = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
   return Math.round((end - start) / DAY_MS);
@@ -87,7 +87,7 @@ export function ganttDayValue(today: Date, date: Date): number {
   return ganttDayOffset(today, date) + seconds / 86_400;
 }
 
-export function ganttIsDateOnly(value: ChartX): boolean {
+function ganttIsDateOnly(value: ChartX): boolean {
   return typeof value === "string" && DATE_ONLY.test(value.trim());
 }
 

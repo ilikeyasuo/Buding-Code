@@ -69,7 +69,8 @@ export function InstructionsChangeActions({
   const [expanded, setExpanded] = useState(true);
 
   const diffLines = previewDiffLines(data.before, data.after);
-  const fileName = data.filePath ?? "AGENTS.md";
+  const fileName = data.filePath ?? "";
+  const fileSuffix = fileName ? ` to ${fileName}` : "";
 
   const runAction = async (kind: "accept" | "reject" | "undo") => {
     if (busy) return;
@@ -91,9 +92,12 @@ export function InstructionsChangeActions({
         });
       } else if (onReply) {
         const sent = await Promise.resolve(
-          onReply(`Approved proposed instructions update to ${fileName}.`),
+          onReply(`Approved proposed instructions update${fileSuffix}.`),
         ).catch(() => false);
         if (!sent) ok = false;
+      } else {
+        ok = false;
+        errMsg = gt`Failed to apply instructions edit.`;
       }
       if (ok) setStatus("applied");
     } else if (kind === "reject") {
@@ -104,9 +108,12 @@ export function InstructionsChangeActions({
         });
       } else if (onReply) {
         const sent = await Promise.resolve(
-          onReply(`Rejected proposed instructions update to ${fileName}.`),
+          onReply(`Rejected proposed instructions update${fileSuffix}.`),
         ).catch(() => false);
         if (!sent) ok = false;
+      } else {
+        ok = false;
+        errMsg = gt`Failed to reject instructions edit.`;
       }
       if (ok) setStatus("rejected");
     } else {
@@ -122,9 +129,12 @@ export function InstructionsChangeActions({
         });
       } else if (onReply) {
         const sent = await Promise.resolve(
-          onReply(`Reverted instructions update to ${fileName}.`),
+          onReply(`Reverted instructions update${fileSuffix}.`),
         ).catch(() => false);
         if (!sent) ok = false;
+      } else {
+        ok = false;
+        errMsg = gt`Failed to undo instructions edit.`;
       }
       if (ok) setStatus("undone");
     }

@@ -77,7 +77,9 @@ export function MediaApprovalCard({ environmentId, data, onReply }: MediaApprova
       ? gt`Image generation approval`
       : data.mediaKind === "video"
         ? gt`Video generation approval`
-        : gt`Media & file confirmation`;
+        : data.mediaKind === "file"
+          ? gt`Media & file confirmation`
+          : (data.mediaKind ?? "");
 
   const icon =
     data.mediaKind === "image" ? (
@@ -124,10 +126,11 @@ export function MediaApprovalCard({ environmentId, data, onReply }: MediaApprova
     }
 
     if (onReply) {
-      const targetLabel = data.fileName ?? data.prompt ?? data.mediaKind;
+      const targetLabel = data.fileName ?? data.prompt ?? data.mediaKind ?? "";
+      const kindPrefix = data.mediaKind ? `${data.mediaKind} ` : "";
       const summary = approved
-        ? `Approved ${data.mediaKind} request (${targetLabel})${selectedModelId ? ` using ${selectedModelId}` : ""}.`
-        : `Denied ${data.mediaKind} request (${targetLabel}).`;
+        ? `Approved ${kindPrefix}request (${targetLabel})${selectedModelId ? ` using ${selectedModelId}` : ""}.`
+        : `Denied ${kindPrefix}request (${targetLabel}).`;
       const ok = await Promise.resolve(onReply(summary)).catch(() => false);
       if (ok) {
         setDecision(approved ? "approved" : "denied");
@@ -168,15 +171,19 @@ export function MediaApprovalCard({ environmentId, data, onReply }: MediaApprova
       title={data.fileName ?? title}
       subtitle={
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <Badge size="sm" variant="secondary">
-            {data.mediaKind === "image" ? (
-              <T>Image</T>
-            ) : data.mediaKind === "video" ? (
-              <T>Video</T>
-            ) : (
-              <T>File</T>
-            )}
-          </Badge>
+          {data.mediaKind ? (
+            <Badge size="sm" variant="secondary">
+              {data.mediaKind === "image" ? (
+                <T>Image</T>
+              ) : data.mediaKind === "video" ? (
+                <T>Video</T>
+              ) : data.mediaKind === "file" ? (
+                <T>File</T>
+              ) : (
+                data.mediaKind
+              )}
+            </Badge>
+          ) : null}
           {data.mimeType ? (
             <Badge size="sm" variant="outline">
               {data.mimeType}

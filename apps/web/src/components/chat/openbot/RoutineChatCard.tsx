@@ -168,7 +168,15 @@ export function RoutineChatCard({ environmentId, data, botId, channelId }: Routi
   return (
     <OpenBotChatCard
       icon={<CalendarClockIcon className="size-4" />}
-      eyebrow={data.action === "updated" ? <T>Routine updated</T> : <T>Routine created</T>}
+      eyebrow={
+        data.action === "updated" ? (
+          <T>Routine updated</T>
+        ) : data.action === "created" ? (
+          <T>Routine created</T>
+        ) : (
+          (data.action ?? "")
+        )
+      }
       title={routineName}
       subtitle={
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">

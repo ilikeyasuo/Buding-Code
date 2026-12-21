@@ -75,7 +75,9 @@ export function SkillSuggestionChatCard({
       ? gt`Update skill`
       : data.action === "install"
         ? gt`Install skill`
-        : gt`Save skill`;
+        : data.action === "create"
+          ? gt`Save skill`
+          : (data.action ?? gt`Save skill`);
 
   const doneLabel =
     data.action === "update" ? gt`Updated` : data.action === "install" ? gt`Installed` : gt`Saved`;
@@ -236,22 +238,28 @@ export function SkillSuggestionChatCard({
       eyebrow={<T>Skill suggestion</T>}
       title={data.skillName}
       subtitle={
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <Badge size="sm" variant="secondary">
-            {data.action === "update" ? (
-              <T>Update</T>
-            ) : data.action === "install" ? (
-              <T>Install</T>
-            ) : (
-              <T>New skill</T>
-            )}
-          </Badge>
-          {data.skillId ? (
-            <span className="truncate font-mono text-2xs text-muted-foreground">
-              {data.skillId}
-            </span>
-          ) : null}
-        </div>
+        data.action || data.skillId ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {data.action ? (
+              <Badge size="sm" variant="secondary">
+                {data.action === "update" ? (
+                  <T>Update</T>
+                ) : data.action === "install" ? (
+                  <T>Install</T>
+                ) : data.action === "create" ? (
+                  <T>New skill</T>
+                ) : (
+                  data.action
+                )}
+              </Badge>
+            ) : null}
+            {data.skillId ? (
+              <span className="truncate font-mono text-2xs text-muted-foreground">
+                {data.skillId}
+              </span>
+            ) : null}
+          </div>
+        ) : undefined
       }
       onOpen={() => void navigate({ to: "/settings/skills" })}
       openLabel={gt`Open skills settings for ${{ name: data.skillName }}`}

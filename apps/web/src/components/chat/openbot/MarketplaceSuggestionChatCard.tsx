@@ -148,8 +148,10 @@ export function MarketplaceSuggestionChatCard({
       <T>Skill</T>
     ) : data.itemKind === "app" ? (
       <T>App</T>
-    ) : (
+    ) : data.itemKind === "plugin" ? (
       <T>Plugin</T>
+    ) : (
+      data.itemKind
     );
 
   const primaryActionLabel = data.itemKind === "app" ? gt`Connect` : gt`Install`;
@@ -168,9 +170,11 @@ export function MarketplaceSuggestionChatCard({
       title={data.name}
       subtitle={
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <Badge size="sm" variant="secondary">
-            {kindBadge}
-          </Badge>
+          {kindBadge ? (
+            <Badge size="sm" variant="secondary">
+              {kindBadge}
+            </Badge>
+          ) : null}
           <span className="truncate font-mono text-2xs text-muted-foreground">{data.appId}</span>
         </div>
       }

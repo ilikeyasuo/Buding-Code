@@ -55,8 +55,12 @@ import {
 } from "../chat/AssistantCitationSource";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
 import { ReadAloudButton } from "../chat/ReadAloudButton";
-import { OpenBotMessageCards } from "../chat/openbot/OpenBotMessageCards";
 import {
+  OpenBotMessageCards,
+  useOpenBotMessageCardHandlers,
+} from "../chat/openbot/OpenBotMessageCards";
+import {
+  extractOpenBotCardsFromToolResults,
   parseOpenBotMessageCards,
   type OpenBotChatCardPayload,
 } from "../chat/openbot/parseOpenBotChatCards";
@@ -83,6 +87,8 @@ export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
   readonly onJumpToMessage?: (messageId: string, fromMessageId?: string) => void;
+  readonly onSendReply?: (text: string, replyToMessageId?: string) => Promise<boolean>;
+  readonly onInsertQuote?: (text: string) => void;
 }
 
 export interface ChannelTimelineProps {
@@ -822,6 +828,14 @@ function MessageRow(props: {
   const time = formatShortTimestamp(message.createdAt, timestampFormat);
   const streaming = message.status === "streaming";
   const parsedCards = !own && !streaming ? parseOpenBotMessageCards(text) : { text, cards: [] };
+  const toolResultCards =
+    !own && !streaming && parsedCards.cards.length === 0
+      ? extractOpenBotCardsFromToolResults([message.text])
+      : [];
+  const trimmedRawText = message.text.trim();
+  const rawWasStructuredCardJson =
+    toolResultCards.length > 0 &&
+    (trimmedRawText.startsWith("{") || trimmedRawText.startsWith("["));
   const htmlAttachmentCards: OpenBotChatCardPayload[] =
     !own && !streaming && message.attachments
       ? message.attachments
@@ -837,16 +851,23 @@ function MessageRow(props: {
             src: attachment.previewUrl!,
           }))
       : [];
-  const allMessageCards =
-    htmlAttachmentCards.length > 0
-      ? [...parsedCards.cards, ...htmlAttachmentCards]
-      : parsedCards.cards;
-  const renderedAgentText = parsedCards.text;
+  const allMessageCards = [...parsedCards.cards, ...toolResultCards, ...htmlAttachmentCards];
+  const renderedAgentText = rawWasStructuredCardJson ? "" : parsedCards.text;
+  const canReply = !props.archived && props.canSend;
+  const handleCardReply =
+    canReply && props.actions.onSendReply
+      ? (replyText: string) => props.actions.onSendReply!(replyText, entry.id)
+      : undefined;
+  const { cardProps, sidePanel } = useOpenBotMessageCardHandlers({
+    environmentId: props.environmentId,
+    botId: entry.author.kind === "agent" ? entry.author.id : null,
+    onReply: handleCardReply,
+    onInsertQuote: canReply ? props.actions.onInsertQuote : undefined,
+  });
   const collapsible =
     entry.author.kind === "agent" && !streaming && isLongChannelMessage(renderedAgentText);
   const isExpanded = expanded || props.forceExpanded === true;
   const collapsed = collapsible && !isExpanded;
-  const canReply = !props.archived && props.canSend;
   const canDelete =
     !props.archived && !streaming && (own || props.canAdmin) && props.canDeleteMessage;
   const canJumpToBotDm = entry.author.kind === "agent" && bot !== undefined;
@@ -1122,8 +1143,10 @@ function MessageRow(props: {
             botId={entry.author.kind === "agent" ? entry.author.id : null}
             agentName={entry.author.kind === "agent" ? entry.author.name : null}
             channelId={entry.channelId}
+            {...cardProps}
           />
         ) : null}
+        {sidePanel}
         {collapsible ? (
           <div className="mt-1">
             <Button

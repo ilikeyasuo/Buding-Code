@@ -34,11 +34,15 @@ import { openBotEnvironmentsAtom } from "../state/botProjects";
 import {
   getBotNotificationLevel,
   getChannelNotificationLevel,
+  getNotificationSoundPreset,
+  getShowMessagePreview,
   isBotOtherMember,
   isBotTimedMuted,
   isChannelTimedMuted,
   isOnlyMyAgentsEnabled,
+  matchCustomNotificationRule,
 } from "../botNotificationMatrixStore";
+import { readOpenBotDesktopNotificationsBridge } from "../openbotDesktopBridge";
 import { useBotsSidebarStore, botItemKey } from "./sidebar/botsSidebarStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
@@ -405,8 +409,18 @@ export function startThreadNotifications(
     readonly title: string;
     readonly description: string;
     readonly m: MessageResolver;
+    readonly matchedRule?: ReturnType<typeof matchCustomNotificationRule>;
   }) => {
     const { environmentId, channelId, kind, status, title, description, m } = input;
+    const matchedRule =
+      input.matchedRule !== undefined
+        ? input.matchedRule
+        : matchCustomNotificationRule(`${title} ${description}`);
+    if (matchedRule) {
+      if (matchedRule.level === "nothing") return;
+      if (matchedRule.level === "needs-me" && kind === "completion") return;
+    }
+
     const active = activeRoute();
     const focusedOnChannel =
       document.visibilityState === "visible" &&
@@ -416,9 +430,16 @@ export function startThreadNotifications(
     if (focusedOnChannel) return;
 
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
-    if (hasNotificationSound(mode)) {
+    const showPreview = getShowMessagePreview();
+    const visibleBody = showPreview ? description : "";
+    const allowSound =
+      getNotificationSoundPreset() !== "silent" &&
+      (matchedRule ? matchedRule.sound : hasNotificationSound(mode));
+    if (allowSound) {
       void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+        matchedRule
+          ? matchedRule.sound
+          : hasNotificationSound(getClientSettings().notificationMode),
       );
     }
     const openChannel = () => {
@@ -439,7 +460,7 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description,
+        ...(visibleBody ? { description: visibleBody } : {}),
         data: {
           hideCopyButton: true,
           leadingIcon: notificationLeadingIcon(kind, status),
@@ -457,17 +478,31 @@ export function startThreadNotifications(
     }
     if (
       !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
+      (document.visibilityState === "visible" && document.hasFocus())
     ) {
       return;
     }
     const windows = isWindowsPlatform(navigator.platform);
     const tag = channelNotificationTag(environmentId, channelId);
+    const desktopBridge = readOpenBotDesktopNotificationsBridge();
+    if (desktopBridge) {
+      void desktopBridge
+        .send({
+          title,
+          body: visibleBody,
+          silent: !allowSound,
+          tag,
+          data: { kind: "channel", environmentId, channelId },
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+      return;
+    }
     try {
       const notification = new Notification(title, {
-        body: description,
+        body: visibleBody,
         tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
         silent: true,
         requireInteraction: kind === "completion" && windows,
@@ -523,17 +558,6 @@ export function startThreadNotifications(
     }
 
     const bot = findBotForProject(environmentId, thread.projectId);
-    if (bot && isBotSilencedForNotification(environmentId, bot, kind, status)) return;
-    if (
-      !inProjectScope(environmentId, thread) ||
-      registry
-        .get(environmentThreadShells.hiddenThreadKeysAtom)
-        .has(threadKey({ environmentId, threadId: thread.id }))
-    ) {
-      return;
-    }
-    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
-    const active = activeRoute();
     const botName = bot?.name?.trim() ? bot.name : null;
     const title = botName
       ? kind === "completion"
@@ -558,9 +582,33 @@ export function startThreadNotifications(
               : status === "request"
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
-    if (hasNotificationSound(mode)) {
+    const matchedRule = matchCustomNotificationRule(`${title} ${thread.title}`);
+    if (matchedRule) {
+      if (matchedRule.level === "nothing") return;
+      if (matchedRule.level === "needs-me" && kind === "completion") return;
+    } else if (bot && isBotSilencedForNotification(environmentId, bot, kind, status)) {
+      return;
+    }
+    if (
+      !inProjectScope(environmentId, thread) ||
+      registry
+        .get(environmentThreadShells.hiddenThreadKeysAtom)
+        .has(threadKey({ environmentId, threadId: thread.id }))
+    ) {
+      return;
+    }
+    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    const active = activeRoute();
+    const showPreview = getShowMessagePreview();
+    const visibleBody = showPreview ? thread.title : "";
+    const allowSound =
+      getNotificationSoundPreset() !== "silent" &&
+      (matchedRule ? matchedRule.sound : hasNotificationSound(mode));
+    if (allowSound) {
       void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+        matchedRule
+          ? matchedRule.sound
+          : hasNotificationSound(getClientSettings().notificationMode),
       );
     }
     const threadRef = { environmentId, threadId: thread.id };
@@ -580,7 +628,7 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        ...(visibleBody ? { description: visibleBody } : {}),
         data: {
           hideCopyButton: true,
           leadingIcon: notificationLeadingIcon(kind, status),
@@ -607,17 +655,31 @@ export function startThreadNotifications(
     }
     if (
       !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
+      (document.visibilityState === "visible" && document.hasFocus())
     ) {
       return;
     }
     const windows = isWindowsPlatform(navigator.platform);
     const tag = threadNotificationTag(environmentId, thread.id);
+    const desktopBridge = readOpenBotDesktopNotificationsBridge();
+    if (desktopBridge) {
+      void desktopBridge
+        .send({
+          title,
+          body: visibleBody,
+          silent: !allowSound,
+          tag,
+          data: { kind: "thread", environmentId, threadId: thread.id },
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+      return;
+    }
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        body: visibleBody,
         // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
         // trackThreadNotification closes the thread's previous one instead.
         tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
@@ -846,28 +908,37 @@ export function startThreadNotifications(
         const lastMessage = channel.lastMessage;
         if (!lastMessage) continue;
         existing.notifiedAt.set(channel.id, lastMessage.at);
-        const channelLevel = getChannelNotificationLevel(environmentId, channel.id);
-        if (
-          isChannelTimedMuted(environmentId, channel.id) ||
-          channelLevel === "nothing" ||
-          channelLevel === "needs-me"
-        ) {
-          continue;
-        }
-        if (lastMessage.author?.kind === "agent") {
-          const authorBot = bots.find((entry) => entry.id === lastMessage.author?.id);
+        const description = expandChatTagReferences(lastMessage.text).trim().slice(0, 140);
+        const matchedRule = matchCustomNotificationRule(
+          `${lastMessage.authorName} #${channel.name} ${description}`,
+        );
+        if (matchedRule) {
+          if (matchedRule.level === "nothing" || matchedRule.level === "needs-me") {
+            continue;
+          }
+        } else {
+          const channelLevel = getChannelNotificationLevel(environmentId, channel.id);
           if (
-            authorBot &&
-            isBotSilencedForNotification(environmentId, authorBot, "completion", "ready")
+            isChannelTimedMuted(environmentId, channel.id) ||
+            channelLevel === "nothing" ||
+            channelLevel === "needs-me"
           ) {
             continue;
+          }
+          if (lastMessage.author?.kind === "agent") {
+            const authorBot = bots.find((entry) => entry.id === lastMessage.author?.id);
+            if (
+              authorBot &&
+              isBotSilencedForNotification(environmentId, authorBot, "completion", "ready")
+            ) {
+              continue;
+            }
           }
         }
         const wasUnread = channel.unreadCount > 0;
         const authorName = lastMessage.authorName;
         const channelName = channel.name;
         const channelId = channel.id;
-        const description = expandChatTagReferences(lastMessage.text).trim().slice(0, 140);
         void getMessages().then((m) => {
           const envState = watchedChannels.get(environmentId);
           if (envState !== existing) return;
@@ -881,6 +952,7 @@ export function startThreadNotifications(
             title: m(msg`${{ author: authorName }} in #${{ channel: channelName }}`),
             description,
             m,
+            matchedRule,
           });
         });
       }

@@ -13,7 +13,7 @@ export const CHART_PALETTE = [
   "#e06c9f",
 ] as const;
 
-export const CHART_OTHER_COLOR = "#8b92a1";
+const CHART_OTHER_COLOR = "#8b92a1";
 export const CHART_POSITIVE_COLOR = "var(--success, #10b981)";
 export const CHART_NEGATIVE_COLOR = "var(--destructive, #ef4444)";
 export const CHART_WARNING_COLOR = "var(--warning, #f59e0b)";
@@ -24,7 +24,7 @@ export function paletteColor(index: number): string {
     : CHART_PALETTE[Math.abs(index) % CHART_PALETTE.length]!;
 }
 
-export function seriesColor(series: Pick<ChartSeries, "color">, index: number): string {
+function seriesColor(series: Pick<ChartSeries, "color">, index: number): string {
   if (series.color) return series.color;
   return index < CHART_PALETTE.length ? CHART_PALETTE[index]! : CHART_OTHER_COLOR;
 }

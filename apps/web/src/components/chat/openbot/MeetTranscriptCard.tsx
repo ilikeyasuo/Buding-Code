@@ -128,7 +128,7 @@ export function MeetTranscriptCard({ data, onOpen, onControl, onReply }: MeetTra
     <OpenBotChatCard
       icon={<AudioLinesIcon className="size-4" />}
       eyebrow={<T>Google Meet</T>}
-      title={data.title ?? gt`Meet transcript`}
+      title={data.title ?? ""}
       subtitle={subtitleParts.length > 0 ? subtitleParts.join(" · ") : undefined}
       onOpen={onOpen}
       openLabel={gt`Open transcript panel`}

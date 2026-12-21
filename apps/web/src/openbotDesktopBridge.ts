@@ -97,7 +97,7 @@ export interface OpenBotSelectionSpeechTriggerPayload {
 export interface OpenBotDesktopNotificationsBridge {
   readonly send: (input: DesktopNotificationSendInput) => Promise<boolean>;
   readonly sendTest: () => Promise<boolean>;
-  readonly clearHistory?: () => Promise<void>;
+  readonly clearHistory?: () => Promise<boolean>;
   readonly openSettings?: () => Promise<boolean>;
   readonly onClick?: (listener: (event: DesktopNotificationClickEvent) => void) => () => void;
 }

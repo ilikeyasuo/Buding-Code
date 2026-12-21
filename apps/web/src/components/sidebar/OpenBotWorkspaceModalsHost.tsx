@@ -6,8 +6,8 @@ import { lazy, Suspense, useEffect } from "react";
 import { create } from "zustand";
 
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
-import type { BotDashboardTab } from "./BotDashboard";
 import type { BotIntegrationsTab } from "./BotIntegrations";
+import { BotMarketplace } from "../settings/BotMarketplace";
 import {
   Dialog,
   DialogDescription,
@@ -16,6 +16,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+
+export type BotDashboardTab = "cards" | "widgets" | "pages";
 
 export type OpenBotWorkspaceModal =
   | "dashboard"
@@ -112,6 +114,10 @@ export function openOpenBotWorkspaceModal(
   }));
 }
 
+export function openBotDashboard(tab: BotDashboardTab = "cards") {
+  openOpenBotWorkspaceModal("dashboard", { dashboardTab: tab });
+}
+
 export function closeOpenBotWorkspaceModal() {
   useOpenBotWorkspaceModalStore.setState((state) => ({ ...state, modal: null, options: null }));
 }
@@ -134,9 +140,6 @@ const BotSharedTables = lazy(() =>
 );
 const BotRoutineFeed = lazy(() =>
   import("../settings/BotRoutineFeed.tsx").then((mod) => ({ default: mod.BotRoutineFeed })),
-);
-const BotMarketplace = lazy(() =>
-  import("../settings/BotMarketplace.tsx").then((mod) => ({ default: mod.BotMarketplace })),
 );
 const BotLibrary = lazy(() => import("./BotLibrary.tsx"));
 
@@ -328,6 +331,11 @@ export function OpenBotWorkspaceModalsHost() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reflect active workspace modal and sub-item in ?tool=<modal>&item=<id> URL query params so refresh and Back/Forward preserve state.
   useEffect(() => {
+    // Guard against stale render closures before Effect 1's initial URL hydration or history sync commits to React state.
+    const live = useOpenBotWorkspaceModalStore.getState();
+    const liveItemId = resolveModalItemId(live.options);
+    if (live.modal !== modal || liveItemId !== activeItemId) return;
+
     const currentUrl = parseWorkspaceLocation(router.history.location.search);
     if (currentUrl.modal === modal && currentUrl.itemId === (modal ? activeItemId : null)) return;
     const nextHref = buildLocationWithTool(router.history.location, modal, activeItemId);

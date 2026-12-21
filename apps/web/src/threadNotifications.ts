@@ -2,6 +2,10 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { msg, type Msg } from "gt-react";
 
+import {
+  getNotificationSoundPreset,
+  type NotificationSoundPreset,
+} from "./botNotificationMatrixStore";
 import completionUrl from "./assets/notification-completion.mp3";
 import inputUrl from "./assets/notification-input.mp3";
 
@@ -122,12 +126,52 @@ export function unlockNotificationAudio() {
   }
 }
 
+const PRESET_TONE_FREQ: Readonly<
+  Record<Exclude<NotificationSoundPreset, "default" | "silent">, number>
+> = {
+  chime: 880,
+  ping: 1046,
+  subtle: 520,
+};
+
+function playSynthesizedPresetTone(
+  context: AudioContext,
+  preset: Exclude<NotificationSoundPreset, "default" | "silent">,
+) {
+  const osc = context.createOscillator();
+  const gain = context.createGain();
+  const now = context.currentTime;
+  osc.type = preset === "subtle" ? "sine" : "triangle";
+  osc.frequency.setValueAtTime(PRESET_TONE_FREQ[preset], now);
+  gain.gain.setValueAtTime(0.001, now);
+  gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+  osc.connect(gain);
+  gain.connect(context.destination);
+  osc.start(now);
+  osc.stop(now + 0.24);
+}
+
 export async function playNotificationSound(
   kind: "completion" | "input",
   shouldPlay: () => boolean,
 ) {
+  const preset = getNotificationSoundPreset();
+  if (preset === "silent") return;
   if (!audioContext || audioContext.state !== "running") return;
   const context = audioContext;
+  if (preset !== "default") {
+    if (!shouldPlay() || context.state !== "running") return;
+    const slotKey = `preset:${preset}:${kind}`;
+    if (context.currentTime < (playingUntil.get(slotKey) ?? 0)) return;
+    try {
+      playSynthesizedPresetTone(context, preset);
+      playingUntil.set(slotKey, context.currentTime + 0.25);
+    } catch {
+      // Ignore Web Audio errors on restricted browsers.
+    }
+    return;
+  }
   const url = kind === "completion" ? completionUrl : inputUrl;
   try {
     const decoded = await loadNotificationBuffer(context, url);

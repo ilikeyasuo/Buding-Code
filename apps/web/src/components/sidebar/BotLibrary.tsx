@@ -309,6 +309,16 @@ function parentDirectoryOf(filePath: string): string {
   return filePath.slice(0, slash);
 }
 
+function rootDirectoryForRelativePath(absolutePath: string, relativePath: string): string {
+  const normalizedAbs = absolutePath.replace(/\\/gu, "/");
+  const normalizedRel = relativePath.replace(/\\/gu, "/").replace(/^\/+/u, "");
+  if (normalizedRel.length > 0 && normalizedAbs.endsWith(`/${normalizedRel}`)) {
+    const rootLength = absolutePath.length - normalizedRel.length - 1;
+    return rootLength > 0 ? absolutePath.slice(0, rootLength) : "/";
+  }
+  return parentDirectoryOf(absolutePath);
+}
+
 function base64ToBlobUrl(content: string, mimeType: string): string {
   const binary = window.atob(content);
   const bytes = new Uint8Array(binary.length);
@@ -648,12 +658,20 @@ function ConnectedBotLibraryPanel({
 
   const handleOpenFile = async (item: BotLibraryItem) => {
     if (item.name.toLowerCase().endsWith(".xlsx") && item.path) {
-      const spreadsheetFile: OpenBotSpreadsheetFile =
-        item.ownerId !== null
-          ? { kind: "workspace", agentId: item.ownerId, path: item.path }
-          : { kind: "shared", path: item.path };
-      setEditingSpreadsheet({ name: item.name, file: spreadsheetFile });
-      return;
+      if (item.ownerId === "shared") {
+        setEditingSpreadsheet({
+          name: item.name,
+          file: { kind: "shared", path: item.path },
+        });
+        return;
+      }
+      if (item.ownerId !== null && botById.has(item.ownerId)) {
+        setEditingSpreadsheet({
+          name: item.name,
+          file: { kind: "workspace", agentId: item.ownerId, path: item.path },
+        });
+        return;
+      }
     }
 
     const previewKind = filePreviewKind({
@@ -844,7 +862,12 @@ function ConnectedBotLibraryPanel({
                 <div className="max-h-[28rem] overflow-auto rounded-lg border bg-background">
                   <FileMarkdownPreview
                     cwd={
-                      preview.item.absolutePath ? parentDirectoryOf(preview.item.absolutePath) : "."
+                      preview.item.absolutePath
+                        ? rootDirectoryForRelativePath(
+                            preview.item.absolutePath,
+                            preview.data.relativePath,
+                          )
+                        : "."
                     }
                     relativePath={preview.data.relativePath}
                     text={preview.data.content}

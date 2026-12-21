@@ -3,7 +3,15 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OpenBotBot, OpenBotChannelSummary } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { BellIcon, BellOffIcon, PlusIcon, SendIcon, Trash2Icon, Volume2Icon } from "lucide-react";
+import {
+  BellIcon,
+  BellOffIcon,
+  ExternalLinkIcon,
+  PlusIcon,
+  SendIcon,
+  Trash2Icon,
+  Volume2Icon,
+} from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -405,9 +413,27 @@ export function NotificationSettings() {
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [testingNotification, setTestingNotification] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
   const [newRulePattern, setNewRulePattern] = useState("");
   const [newRuleLevel, setNewRuleLevel] = useState<NotificationMatrixLevel>("all");
   const [newRuleSound, setNewRuleSound] = useState(true);
+  const desktopNotifications = readOpenBotDesktopNotificationsBridge();
+
+  const handleClearHistory = async () => {
+    if (!desktopNotifications?.clearHistory || clearingHistory) return;
+    setClearingHistory(true);
+    const ok = await desktopNotifications.clearHistory().catch(() => false);
+    setClearingHistory(false);
+    toastManager.add({
+      type: ok ? "success" : "info",
+      title: ok ? gt`Notification history cleared` : gt`Could not clear notification history`,
+    });
+  };
+
+  const handleOpenSystemSettings = async () => {
+    if (!desktopNotifications?.openSettings) return;
+    await desktopNotifications.openSettings().catch(() => false);
+  };
 
   const soundPresetLabel = (preset: NotificationSoundPreset): string => {
     switch (preset) {
@@ -601,6 +627,29 @@ export function NotificationSettings() {
               <SendIcon className="size-3.5" aria-hidden />
               {testingNotification ? <T>Sending…</T> : <T>Test notification</T>}
             </Button>
+            {desktopNotifications?.clearHistory ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={clearingHistory}
+                onClick={() => void handleClearHistory()}
+              >
+                <Trash2Icon className="size-3.5" aria-hidden />
+                <T>Clear history</T>
+              </Button>
+            ) : null}
+            {desktopNotifications?.openSettings ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void handleOpenSystemSettings()}
+              >
+                <ExternalLinkIcon className="size-3.5" aria-hidden />
+                <T>System settings</T>
+              </Button>
+            ) : null}
           </div>
         }
       />

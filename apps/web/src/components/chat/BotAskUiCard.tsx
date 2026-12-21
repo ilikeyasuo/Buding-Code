@@ -43,28 +43,12 @@ export interface BotAskUiScopeFilter {
   readonly agentIds?: ReadonlyArray<string>;
 }
 
-type ExtendedAskUiFieldKind =
-  | OpenBotAskUiField["kind"]
-  | "password"
-  | "textarea"
-  | "date"
-  | "segmented"
-  | "choice"
-  | "quick_replies";
-
-interface ExtendedAskUiField extends Omit<OpenBotAskUiField, "kind"> {
-  readonly kind: ExtendedAskUiFieldKind;
-  readonly secret?: boolean;
-  readonly multiple?: boolean;
-  readonly placeholder?: string;
-}
-
 interface SettledAskUiEntry {
   readonly request: OpenBotAskUiRequest;
-  readonly status: "answered" | "skipped" | "expired" | "closed";
-  readonly actionLabel?: string;
+  readonly status: OpenBotAskUiRequest["status"] | (string & {});
+  readonly actionLabel?: string | undefined;
   readonly values: Readonly<Record<string, string>>;
-  readonly text?: string;
+  readonly text?: string | undefined;
 }
 
 const EMPTY_DRAFT: AskUiDraft = {
@@ -84,24 +68,20 @@ interface RequestAllowanceEntry {
   readonly expiresAt: number;
 }
 
-export function optionLetter(index: number): string {
+function optionLetter(index: number): string {
   return SHORTCUT_ALPHABET[index] ?? String.fromCharCode("A".charCodeAt(0) + index);
 }
 
-export function optionIndexForKey(key: string): number {
+function optionIndexForKey(key: string): number {
   if (!/^[a-z]$/iu.test(key)) return -1;
   return SHORTCUT_ALPHABET.indexOf(key.toUpperCase());
 }
 
-export function isSecretFormField(field: ExtendedAskUiField): boolean {
+function isSecretFormField(field: OpenBotAskUiField): boolean {
   if (field.kind === "password") return true;
   if (field.secret === true) return true;
   if (field.kind !== "text") return false;
   return SECRET_FIELD_HINT_PATTERN.test(field.id) || SECRET_FIELD_HINT_PATTERN.test(field.label);
-}
-
-function asExtendedField(field: OpenBotAskUiField): ExtendedAskUiField {
-  return field as unknown as ExtendedAskUiField;
 }
 
 function parseMultiChoiceValue(raw: string): readonly string[] {
@@ -209,7 +189,7 @@ function activationKey(key: string): boolean {
   return key === " " || key === "Enter";
 }
 
-export function UiHoldButton({
+function UiHoldButton({
   children,
   variant = "destructive",
   describedBy,
@@ -312,8 +292,7 @@ function SettledAskUiSummary({
   readonly onDismiss: () => void;
 }) {
   const gt = useGT();
-  const extendedFields = entry.request.fields.map(asExtendedField);
-  const answerRows = extendedFields.flatMap((field) => {
+  const answerRows = entry.request.fields.flatMap((field) => {
     if (isSecretFormField(field)) {
       return [{ id: field.id, label: field.label || field.id, secret: true, value: "" }];
     }
@@ -340,10 +319,14 @@ function SettledAskUiSummary({
         <XIcon className="size-3" aria-hidden />
         <T>Closed</T>
       </Badge>
-    ) : (
+    ) : entry.status === "skipped" ? (
       <Badge variant="outline" size="sm">
         <XIcon className="size-3" aria-hidden />
         <T>Skipped</T>
+      </Badge>
+    ) : (
+      <Badge variant="outline" size="sm">
+        {entry.status}
       </Badge>
     );
 
@@ -416,7 +399,7 @@ function ChoiceFieldControl({
   onChange,
   onQuickActivate,
 }: {
-  readonly field: ExtendedAskUiField;
+  readonly field: OpenBotAskUiField;
   readonly inputId: string;
   readonly value: string;
   readonly disabled: boolean;
@@ -549,21 +532,39 @@ export function BotAskUiCard({
   const snapshotRequests = AsyncResult.isSuccess(snapshotResult)
     ? snapshotResult.value.pendingRequests
     : [];
+  const snapshotSettled = AsyncResult.isSuccess(snapshotResult)
+    ? (snapshotResult.value.settledRequests ?? [])
+    : [];
 
   const pending = filterAskUiRequests(snapshotRequests, scopeFilter);
 
-  const serverSettled: ReadonlyArray<SettledAskUiEntry> = snapshotRequests
-    .filter((request) => request.status !== "pending" && matchesScope(request, scopeFilter))
+  const serverSettledFromRecords: ReadonlyArray<SettledAskUiEntry> = snapshotSettled
+    .filter((entry) => matchesScope(entry.request, scopeFilter))
+    .map((entry) => ({
+      request: entry.request,
+      status: entry.status,
+      ...(entry.actionLabel !== undefined ? { actionLabel: entry.actionLabel } : {}),
+      values: entry.values ?? {},
+      ...(entry.text !== undefined ? { text: entry.text } : {}),
+    }));
+
+  const settledRecordIds = new Set(
+    serverSettledFromRecords.map((entry) => entry.request.requestId),
+  );
+  const serverSettledFromRequests: ReadonlyArray<SettledAskUiEntry> = snapshotRequests
+    .filter(
+      (request) =>
+        request.status !== "pending" &&
+        matchesScope(request, scopeFilter) &&
+        !settledRecordIds.has(request.requestId),
+    )
     .map((request) => ({
       request,
-      status:
-        request.status === "answered"
-          ? "answered"
-          : request.status === "expired"
-            ? "expired"
-            : "skipped",
+      status: request.status,
       values: {},
     }));
+
+  const serverSettled = [...serverSettledFromRecords, ...serverSettledFromRequests];
 
   const dismissedSet = new Set(dismissedSettledIds);
   const pendingIdSet = new Set(pending.map((request) => request.requestId));
@@ -796,8 +797,7 @@ export function BotAskUiCard({
           const draft = draftFor(req.requestId);
           const busy = submittingId !== null;
           const validationError = validationErrors[req.requestId] ?? null;
-          const extendedFields = req.fields.map(asExtendedField);
-          const asksSecret = extendedFields.some(isSecretFormField);
+          const asksSecret = req.fields.some(isSecretFormField);
           const reqHoldHintId = `${holdHintId}-${req.requestId}`;
           const isConfirmingThis =
             confirmingAction?.requestId === req.requestId ? confirmingAction.action : null;
@@ -900,9 +900,9 @@ export function BotAskUiCard({
                 </ol>
               ) : null}
 
-              {extendedFields.length > 0 ? (
+              {req.fields.length > 0 ? (
                 <div className="flex flex-col gap-2.5">
-                  {extendedFields.map((field) => {
+                  {req.fields.map((field) => {
                     const value = draft.values[field.id] ?? "";
                     const inputId = `ask-ui-${req.requestId}-${field.id}`;
                     const secret = isSecretFormField(field);

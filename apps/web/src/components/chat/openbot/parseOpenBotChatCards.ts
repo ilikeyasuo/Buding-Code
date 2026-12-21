@@ -1,3 +1,5 @@
+import type { OpenBotGoogleApp } from "@t3tools/contracts";
+
 import type { ExtendedChatChartPayload } from "../../charts/ChatChart";
 import type { ComposedKind, ComposedSeries } from "../../charts/ComposedChart";
 import type { RingEntry } from "../../charts/RingChart";
@@ -50,7 +52,7 @@ export type OpenBotChatCardPayload =
 
 export interface OpenBotSkillSuggestionCardData {
   readonly kind: "skill-suggestion";
-  readonly action: "create" | "update" | "install";
+  readonly action?: "create" | "update" | "install" | (string & {}) | undefined;
   readonly skillId?: string;
   readonly versionId?: string;
   readonly version?: number;
@@ -64,7 +66,7 @@ export interface OpenBotSkillSuggestionCardData {
 
 export interface OpenBotMarketplaceSuggestionCardData {
   readonly kind: "marketplace-suggestion";
-  readonly itemKind: "agent" | "skill" | "plugin" | "app";
+  readonly itemKind?: "agent" | "skill" | "plugin" | "app" | (string & {}) | undefined;
   readonly appId: string;
   readonly listingId?: string;
   readonly versionId?: string;
@@ -77,7 +79,7 @@ export interface OpenBotMarketplaceSuggestionCardData {
 
 export interface OpenBotRoutineCardData {
   readonly kind: "routine";
-  readonly action: "created" | "updated";
+  readonly action?: "created" | "updated" | (string & {}) | undefined;
   readonly routineId: string;
   readonly routineName: string;
   readonly scheduleLabel?: string;
@@ -91,7 +93,7 @@ export interface OpenBotRoutineCardData {
 
 export interface OpenBotRoutineWebhookCardData {
   readonly kind: "routine-webhook";
-  readonly action: "created" | "updated";
+  readonly action?: "created" | "updated" | (string & {}) | undefined;
   readonly routineId: string;
   readonly routineName: string;
   readonly url: string | null;
@@ -107,7 +109,7 @@ export interface OpenBotRoutineWebhookCardData {
 
 export interface OpenBotDashboardPageCardData {
   readonly kind: "dashboard-page";
-  readonly action: "created" | "updated" | "shown" | "published";
+  readonly action?: "created" | "updated" | "shown" | "published" | (string & {}) | undefined;
   readonly pageId: string;
   readonly title: string;
   readonly publicUrl?: string | null;
@@ -148,7 +150,7 @@ export interface OpenBotMediaApprovalModelOption {
 export interface OpenBotMediaApprovalCardData {
   readonly kind: "media-approval";
   readonly requestId?: string;
-  readonly mediaKind: "image" | "video" | "file";
+  readonly mediaKind?: "image" | "video" | "file" | (string & {}) | undefined;
   readonly prompt?: string;
   readonly fileName?: string;
   readonly mimeType?: string;
@@ -170,7 +172,7 @@ export interface OpenBotServerInstallCardData {
   readonly name: string | null;
   readonly command?: string;
   readonly url?: string;
-  readonly step?: "waiting" | "starting" | "connected" | "offline" | "expired";
+  readonly step?: "waiting" | "starting" | "connected" | "offline" | "expired" | (string & {});
   readonly expiresAt?: number;
   readonly safetyNotice?: string;
 }
@@ -178,7 +180,7 @@ export interface OpenBotServerInstallCardData {
 export interface OpenBotGoogleAppsStopCardData {
   readonly kind: "google-apps-stop";
   readonly stop: "limit" | "credits";
-  readonly app: "gmail" | "calendar" | "drive";
+  readonly app: OpenBotGoogleApp;
   readonly message?: string;
   readonly resetsAt?: number;
   readonly limitCredits?: number | null;
@@ -566,7 +568,7 @@ export function parseOpenBotChartPayload(raw: unknown): OpenBotChartCardData | n
       unit,
       stacked: false,
       horizontal: false,
-      columns: ["Source", "Target", asNonEmptyString(rec.valueLabel) ?? "Flow"],
+      columns: ["Source", "Target", asNonEmptyString(rec.valueLabel) ?? ""],
       rows,
     };
     return {
@@ -933,14 +935,15 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
   if (kind === "skill-suggestion" || kind === "skill_suggestion") {
     const skillName = asNonEmptyString(record.skillName ?? record.name);
     if (!skillName) return null;
-    const rawAction = asNonEmptyString(record.action)?.toLowerCase();
+    const rawAction = asNonEmptyString(record.action);
+    const normalizedAction = rawAction?.toLowerCase();
     const action =
-      rawAction === "update" ? "update" : rawAction === "install" ? "install" : "create";
-    const question =
-      asNonEmptyString(record.question ?? record.description) ??
-      (action === "update"
-        ? `Update the ${skillName} skill with the latest workflow.`
-        : `Save ${skillName} as a reusable skill.`);
+      normalizedAction === "create" ||
+      normalizedAction === "update" ||
+      normalizedAction === "install"
+        ? normalizedAction
+        : rawAction;
+    const question = asNonEmptyString(record.question ?? record.description) ?? "";
     const skillId = asNonEmptyString(record.skillId);
     const versionId = asNonEmptyString(record.versionId);
     const version = asFiniteNumber(record.version);
@@ -950,7 +953,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const botId = asNonEmptyString(record.botId ?? record.agentId);
     return {
       kind: "skill-suggestion",
-      action,
+      ...(action !== undefined ? { action } : {}),
       skillName,
       question,
       ...(skillId !== undefined ? { skillId } : {}),
@@ -967,14 +970,15 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const appId = asNonEmptyString(record.appId ?? record.slug ?? record.listingId ?? record.id);
     const name = asNonEmptyString(record.name ?? record.title) ?? appId;
     if (!appId || !name) return null;
-    const rawItemKind = asNonEmptyString(record.itemKind ?? record.category)?.toLowerCase();
+    const rawItemKind = asNonEmptyString(record.itemKind ?? record.category);
+    const normalizedItemKind = rawItemKind?.toLowerCase();
     const itemKind =
-      rawItemKind === "agent" ||
-      rawItemKind === "skill" ||
-      rawItemKind === "plugin" ||
-      rawItemKind === "app"
-        ? rawItemKind
-        : "plugin";
+      normalizedItemKind === "agent" ||
+      normalizedItemKind === "skill" ||
+      normalizedItemKind === "plugin" ||
+      normalizedItemKind === "app"
+        ? normalizedItemKind
+        : rawItemKind;
     const listingId = asNonEmptyString(record.listingId);
     const versionId = asNonEmptyString(record.versionId);
     const shareUrl = asNonEmptyString(record.shareUrl ?? record.url);
@@ -983,7 +987,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
       record.iconUrl === null ? null : (asNonEmptyString(record.iconUrl) ?? undefined);
     return {
       kind: "marketplace-suggestion",
-      itemKind,
+      ...(itemKind !== undefined ? { itemKind } : {}),
       appId,
       name,
       description: asNonEmptyString(record.description ?? record.tagline) ?? "",
@@ -999,8 +1003,12 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const routineId = asNonEmptyString(record.routineId ?? record.id);
     const routineName = asNonEmptyString(record.routineName ?? record.name);
     if (!routineId || !routineName) return null;
+    const rawAction = asNonEmptyString(record.action);
+    const normalizedAction = rawAction?.toLowerCase();
     const action =
-      asNonEmptyString(record.action)?.toLowerCase() === "updated" ? "updated" : "created";
+      normalizedAction === "created" || normalizedAction === "updated"
+        ? normalizedAction
+        : rawAction;
     const scheduleLabel = asNonEmptyString(record.scheduleLabel ?? record.schedule);
     const cron = asNonEmptyString(record.cron);
     const timezone = asNonEmptyString(record.timezone);
@@ -1011,7 +1019,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const channelId = asNonEmptyString(record.channelId);
     return {
       kind: "routine",
-      action,
+      ...(action !== undefined ? { action } : {}),
       routineId,
       routineName,
       ...(scheduleLabel !== undefined ? { scheduleLabel } : {}),
@@ -1028,8 +1036,12 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const routineId = asNonEmptyString(record.routineId ?? record.id);
     const routineName = asNonEmptyString(record.routineName ?? record.name);
     if (!routineId || !routineName) return null;
+    const rawAction = asNonEmptyString(record.action);
+    const normalizedAction = rawAction?.toLowerCase();
     const action =
-      asNonEmptyString(record.action)?.toLowerCase() === "updated" ? "updated" : "created";
+      normalizedAction === "created" || normalizedAction === "updated"
+        ? normalizedAction
+        : rawAction;
     const url = asNonEmptyString(record.url ?? record.webhookUrl) ?? null;
     const secret = record.secret === null ? null : (asNonEmptyString(record.secret) ?? undefined);
     const urlToken =
@@ -1043,7 +1055,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const channelId = asNonEmptyString(record.channelId);
     return {
       kind: "routine-webhook",
-      action,
+      ...(action !== undefined ? { action } : {}),
       routineId,
       routineName,
       url,
@@ -1062,11 +1074,15 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const pageId = asNonEmptyString(record.pageId ?? record.id);
     const title = asNonEmptyString(record.title ?? record.name);
     if (!pageId || !title) return null;
-    const rawAction = asNonEmptyString(record.action)?.toLowerCase();
+    const rawAction = asNonEmptyString(record.action);
+    const normalizedAction = rawAction?.toLowerCase();
     const action =
-      rawAction === "updated" || rawAction === "shown" || rawAction === "published"
-        ? rawAction
-        : "created";
+      normalizedAction === "created" ||
+      normalizedAction === "updated" ||
+      normalizedAction === "shown" ||
+      normalizedAction === "published"
+        ? normalizedAction
+        : rawAction;
     const publicUrl =
       record.publicUrl === null
         ? null
@@ -1075,7 +1091,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const agentId = asNonEmptyString(record.agentId ?? record.botId);
     return {
       kind: "dashboard-page",
-      action,
+      ...(action !== undefined ? { action } : {}),
       pageId,
       title,
       ...(publicUrl !== undefined ? { publicUrl } : {}),
@@ -1128,8 +1144,14 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
   }
 
   if (kind === "media-approval" || kind === "media_approval") {
-    const rawMediaKind = asNonEmptyString(record.mediaKind ?? record.mediaType)?.toLowerCase();
-    const mediaKind = rawMediaKind === "image" || rawMediaKind === "video" ? rawMediaKind : "file";
+    const rawMediaKind = asNonEmptyString(record.mediaKind ?? record.mediaType);
+    const normalizedMediaKind = rawMediaKind?.toLowerCase();
+    const mediaKind =
+      normalizedMediaKind === "image" ||
+      normalizedMediaKind === "video" ||
+      normalizedMediaKind === "file"
+        ? normalizedMediaKind
+        : rawMediaKind;
     const prompt = asNonEmptyString(record.prompt);
     const fileName = asNonEmptyString(record.fileName ?? record.name);
     if (!prompt && !fileName) return null;
@@ -1151,7 +1173,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const agentName = asNonEmptyString(record.agentName);
     return {
       kind: "media-approval",
-      mediaKind,
+      ...(mediaKind !== undefined ? { mediaKind } : {}),
       ...(requestId !== undefined ? { requestId } : {}),
       ...(prompt !== undefined ? { prompt } : {}),
       ...(fileName !== undefined ? { fileName } : {}),
@@ -1173,15 +1195,16 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
   if (kind === "server-install" || kind === "server_install") {
     const command = asNonEmptyString(record.command);
     const name = asNonEmptyString(record.name) ?? null;
-    const rawStep = asNonEmptyString(record.step)?.toLowerCase();
+    const rawStep = asNonEmptyString(record.step);
+    const normalizedStep = rawStep?.toLowerCase();
     const step =
-      rawStep === "waiting" ||
-      rawStep === "starting" ||
-      rawStep === "connected" ||
-      rawStep === "offline" ||
-      rawStep === "expired"
-        ? rawStep
-        : undefined;
+      normalizedStep === "waiting" ||
+      normalizedStep === "starting" ||
+      normalizedStep === "connected" ||
+      normalizedStep === "offline" ||
+      normalizedStep === "expired"
+        ? normalizedStep
+        : rawStep;
     if (!command && !name && !step) return null;
     const url = asNonEmptyString(record.url);
     const expiresAt = asFiniteNumber(record.expiresAt);
@@ -1206,7 +1229,15 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     const rawStop = asNonEmptyString(record.stop)?.toLowerCase();
     const stop = rawStop === "credits" ? "credits" : rawStop === "limit" ? "limit" : null;
     const rawApp = asNonEmptyString(record.app)?.toLowerCase();
-    const app = rawApp === "gmail" || rawApp === "calendar" || rawApp === "drive" ? rawApp : null;
+    const app: OpenBotGoogleApp | null =
+      rawApp === "gmail" ||
+      rawApp === "calendar" ||
+      rawApp === "drive" ||
+      rawApp === "docs" ||
+      rawApp === "sheets" ||
+      rawApp === "slides"
+        ? rawApp
+        : null;
     if (!stop || !app) return null;
     const message = asNonEmptyString(record.message);
     const resetsAt = asFiniteNumber(record.resetsAt);

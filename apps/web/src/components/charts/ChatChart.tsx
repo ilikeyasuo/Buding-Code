@@ -109,7 +109,7 @@ function suffixUnit(unit: string): string | undefined {
   return unit;
 }
 
-export function unitFormat(unit: string): ChartValueFormat {
+function unitFormat(unit: string): ChartValueFormat {
   if (unit === "") return defaultFormatValue;
   if (CURRENCY_CODES.has(unit)) {
     const whole = new Intl.NumberFormat(undefined, {
@@ -270,7 +270,7 @@ function gaugeMax(spec: ChatChartSpec): number {
   return Math.max(100, amount(spec.rows[0]?.[0]));
 }
 
-export function ChatChart({ spec, title: titleProp, fit, showExport = false }: ChatChartProps) {
+function ChatChart({ spec, title: titleProp, fit, showExport = false }: ChatChartProps) {
   const title = titleProp ?? spec.title;
   const format = unitFormat(spec.unit);
   const datedRows = chartRows(spec, true);

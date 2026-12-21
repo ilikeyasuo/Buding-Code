@@ -245,7 +245,8 @@ export function BotSpreadsheetEditorPanel({
   const rawCellInput = (row: number, col: number): string => {
     if (!loaded) return "";
     const addr = cellAddressKey(row, col);
-    if (loaded.formulas[addr]) return `=${loaded.formulas[addr]}`;
+    const formula = loaded.formulas[addr];
+    if (formula) return formula.startsWith("=") ? formula : `=${formula}`;
     return loaded.rows[row]?.[col] ?? "";
   };
 
@@ -391,27 +392,36 @@ export function BotSpreadsheetEditorPanel({
 
   const handleInsertColumn = async (atCol: number) => {
     if (!loaded) return;
-    const totalRows = Math.max(1, loaded.rows.length);
-    const totalCols = Math.max(1, loaded.columnCount);
-    const edits: OpenBotSpreadsheetCellEdit[] = [];
-    for (let r = 0; r < totalRows; r += 1) {
-      for (let c = totalCols - 1; c >= atCol; c -= 1) {
-        const value = displayCellInput(r, c);
-        if (value !== "") {
-          edits.push({ row: r, column: c + 1, input: value });
-        }
-      }
-      edits.push({ row: r, column: atCol, input: "" });
-    }
     setBusy(true);
-    const ok = await commitBatchedEdits(loaded.file, loaded.sheet, edits);
+    const result = await runAction({
+      environmentId,
+      input: {
+        _tag: "addColumn",
+        file: loaded.file,
+        sheet: loaded.sheet,
+        values: [],
+        atColumn: atCol,
+      },
+    });
     setBusy(false);
-    if (ok) {
+    if (result._tag === "Success") {
       toastManager.add({
         type: "success",
         title: gt`Inserted column ${{ col: columnLetters(atCol) }}`,
       });
       await loadSheet(loaded.file, loaded.sheet);
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not insert column`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
     }
   };
 
@@ -425,24 +435,35 @@ export function BotSpreadsheetEditorPanel({
       ),
     );
     if (!confirmed) return;
-    const totalRows = Math.max(1, loaded.rows.length);
-    const totalCols = Math.max(1, loaded.columnCount);
-    const edits: OpenBotSpreadsheetCellEdit[] = [];
-    for (let r = 0; r < totalRows; r += 1) {
-      for (let c = colIndex; c < totalCols - 1; c += 1) {
-        edits.push({ row: r, column: c, input: displayCellInput(r, c + 1) });
-      }
-      edits.push({ row: r, column: totalCols - 1, input: "" });
-    }
     setBusy(true);
-    const ok = await commitBatchedEdits(loaded.file, loaded.sheet, edits);
+    const result = await runAction({
+      environmentId,
+      input: {
+        _tag: "deleteColumn",
+        file: loaded.file,
+        sheet: loaded.sheet,
+        column: colIndex,
+      },
+    });
     setBusy(false);
-    if (ok) {
+    if (result._tag === "Success") {
       toastManager.add({
         type: "info",
         title: gt`Deleted column ${{ col: colLabel }}`,
       });
       await loadSheet(loaded.file, loaded.sheet);
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete column`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
     }
   };
 

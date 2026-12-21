@@ -82,13 +82,7 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DashboardCustomWidgetsSection } from "./CustomWidgetCard";
 import { openOpenBotShareCard } from "./OpenBotShareCard";
-import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
-
-export type BotDashboardTab = "cards" | "widgets" | "pages";
-
-export function openBotDashboard(tab: BotDashboardTab = "cards") {
-  openOpenBotWorkspaceModal("dashboard", { dashboardTab: tab });
-}
+import { type BotDashboardTab } from "./OpenBotWorkspaceModalsHost";
 
 export default function BotDashboard({
   environments,

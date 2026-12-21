@@ -1,5 +1,14 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { useGT } from "gt-react";
+import { useState } from "react";
 
+import { readOpenBotDesktopBridge } from "../../../openbotDesktopBridge";
+import { serverEnvironment } from "../../../state/server";
+import { useAtomCommand } from "../../../state/use-atom-command";
+import { openOpenBotWorkspaceModal } from "../../sidebar/OpenBotWorkspaceModalsHost";
+import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../../ui/sheet";
+import { toastManager } from "../../ui/toast";
 import { BrowserSecretCard, type BrowserSecretDecisionPayload } from "./BrowserSecretCard";
 import { ChatChartView } from "./ChatChartView";
 import { ChatVisualReply } from "./ChatVisualReply";
@@ -53,6 +62,318 @@ export interface OpenBotMessageCardsProps {
     | ((action: "reconnect" | "leave", callId?: string) => Promise<void> | void)
     | undefined;
   readonly onTraceSelectSpan?: ((spanId: string) => void) | undefined;
+}
+
+export function useOpenBotMessageCardHandlers({
+  environmentId,
+  botId,
+  onReply,
+  onInsertQuote,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly botId?: string | null | undefined;
+  readonly onReply?: ((replyText: string) => Promise<boolean> | boolean) | undefined;
+  readonly onInsertQuote?: ((text: string) => void) | undefined;
+}) {
+  const gt = useGT();
+  const [sidePanelVisual, setSidePanelVisual] = useState<OpenBotChatVisualCardData | null>(null);
+  const canVault = useAtomValue(serverEnvironment.openbotVaultAction.permissionAtom(environmentId));
+  const runVault = useAtomCommand(serverEnvironment.openbotVaultAction, {
+    reportFailure: false,
+  });
+  const canMobileBridge = useAtomValue(
+    serverEnvironment.openbotMobileBridgeAction.permissionAtom(environmentId),
+  );
+  const runMobileBridge = useAtomCommand(serverEnvironment.openbotMobileBridgeAction, {
+    reportFailure: false,
+  });
+  const canSaveInstructions = useAtomValue(
+    serverEnvironment.saveOpenBotInstructions.permissionAtom(environmentId),
+  );
+  const saveInstructions = useAtomCommand(serverEnvironment.saveOpenBotInstructions, {
+    reportFailure: false,
+  });
+  const canMeet = useAtomValue(serverEnvironment.openbotMeetAction.permissionAtom(environmentId));
+  const runMeet = useAtomCommand(serverEnvironment.openbotMeetAction, {
+    reportFailure: false,
+  });
+
+  const onVisualOpenLink = (url: string) => {
+    const externalLinks = readOpenBotDesktopBridge()?.externalLinks;
+    if (externalLinks) {
+      void externalLinks.open(url).catch(() => undefined);
+      return;
+    }
+    if (window.desktopBridge?.openExternal) {
+      void window.desktopBridge.openExternal(url).catch(() => undefined);
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
+  const onVisualContext = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (onReply) {
+      void Promise.resolve(onReply(trimmed)).catch(() => undefined);
+    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(trimmed).catch(() => undefined);
+      toastManager.add({ type: "info", title: gt`Copied context to clipboard` });
+    }
+  };
+
+  const onVisualQuote = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (onInsertQuote) {
+      onInsertQuote(trimmed);
+      return;
+    }
+    if (onReply) {
+      void Promise.resolve(onReply(`> ${trimmed}`)).catch(() => undefined);
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(trimmed).catch(() => undefined);
+      toastManager.add({ type: "info", title: gt`Copied quote to clipboard` });
+    }
+  };
+
+  const onVisualOpenInSidePanel = (visual: OpenBotChatVisualCardData) => {
+    setSidePanelVisual(visual);
+  };
+
+  const onBrowserSecretRespond = async (input: BrowserSecretDecisionPayload) => {
+    if (input.decision === "submit") {
+      if (!canVault) {
+        throw new Error(gt`Vault credential submission is unavailable on this connection.`);
+      }
+      const res = await runVault({
+        environmentId,
+        input: {
+          _tag: "respondSecretRequest",
+          requestId: input.requestId,
+          approved: true,
+          ...(input.secret !== undefined ? { manualSecret: input.secret } : {}),
+          ...(input.saveToVault ? { saveToVault: true } : {}),
+        },
+      });
+      if (res._tag !== "Success") {
+        throw new Error(gt`Failed to submit browser credential.`);
+      }
+      return;
+    }
+
+    if (input.decision === "cancel") {
+      if (canVault) {
+        const res = await runVault({
+          environmentId,
+          input: {
+            _tag: "respondSecretRequest",
+            requestId: input.requestId,
+            approved: false,
+          },
+        });
+        if (res._tag === "Success") return;
+      }
+      if (onReply) {
+        const sent = await Promise.resolve(
+          onReply(`Cancelled browser credential request ${input.requestId}.`),
+        );
+        if (sent) return;
+      }
+      throw new Error(gt`Failed to cancel browser credential request.`);
+    }
+
+    if (canVault) {
+      await runVault({
+        environmentId,
+        input: {
+          _tag: "dismissSecretRequest",
+          requestId: input.requestId,
+        },
+      });
+    }
+    void readOpenBotDesktopBridge()
+      ?.browserWindow?.focus?.()
+      .catch(() => undefined);
+    if (onReply) {
+      const sent = await Promise.resolve(
+        onReply(`Taking over browser sign-in for request ${input.requestId}.`),
+      );
+      if (sent) return;
+    }
+    if (!canVault) {
+      throw new Error(gt`Failed to request browser takeover.`);
+    }
+  };
+
+  const onHealthDecline = async (requestId?: string) => {
+    if (requestId && canMobileBridge) {
+      const res = await runMobileBridge({
+        environmentId,
+        input: { _tag: "decline", requestId },
+      });
+      if (res._tag === "Success") return;
+      throw new Error(gt`Failed to decline request.`);
+    }
+    if (onReply) {
+      const sent = await Promise.resolve(
+        onReply(`Declined health request${requestId ? ` (${requestId})` : ""}.`),
+      );
+      if (sent) return;
+    }
+    throw new Error(gt`Failed to decline request.`);
+  };
+
+  const onInstructionsAccept = async (data: OpenBotInstructionsChangeCardData) => {
+    const targetBotId = data.agentId ?? botId ?? null;
+    if (targetBotId && canSaveInstructions) {
+      const res = await saveInstructions({
+        environmentId,
+        input: {
+          botId: targetBotId,
+          text: data.after,
+          expected: data.before,
+        },
+      });
+      if (res._tag === "Success") return;
+      throw new Error(gt`Failed to apply instructions edit.`);
+    }
+    if (onReply) {
+      const suffix = data.filePath ? ` to ${data.filePath}` : "";
+      const sent = await Promise.resolve(
+        onReply(`Approved proposed instructions update${suffix}.`),
+      );
+      if (sent) return;
+    }
+    throw new Error(gt`Failed to apply instructions edit.`);
+  };
+
+  const onInstructionsReject = async (data: OpenBotInstructionsChangeCardData) => {
+    if (onReply) {
+      const suffix = data.filePath ? ` to ${data.filePath}` : "";
+      const sent = await Promise.resolve(
+        onReply(`Rejected proposed instructions update${suffix}.`),
+      );
+      if (sent) return;
+    }
+    throw new Error(gt`Failed to reject instructions edit.`);
+  };
+
+  const onInstructionsUndo = async (data: OpenBotInstructionsChangeCardData) => {
+    const targetBotId = data.agentId ?? botId ?? null;
+    if (targetBotId && canSaveInstructions) {
+      const res = await saveInstructions({
+        environmentId,
+        input: {
+          botId: targetBotId,
+          text: data.before,
+          expected: data.after,
+        },
+      });
+      if (res._tag === "Success") return;
+      throw new Error(gt`Failed to undo instructions edit.`);
+    }
+    if (onReply) {
+      const suffix = data.filePath ? ` to ${data.filePath}` : "";
+      const sent = await Promise.resolve(onReply(`Reverted instructions update${suffix}.`));
+      if (sent) return;
+    }
+    throw new Error(gt`Failed to undo instructions edit.`);
+  };
+
+  const onMeetOpen = (callId?: string) => {
+    openOpenBotWorkspaceModal("meet", callId ? { itemId: callId } : undefined);
+  };
+
+  const onMeetControl = async (action: "reconnect" | "leave", callId?: string) => {
+    if (callId && canMeet) {
+      if (action === "leave") {
+        const res = await runMeet({
+          environmentId,
+          input: { _tag: "leave", callId },
+        });
+        if (res._tag === "Success") return;
+      } else {
+        const callRes = await runMeet({
+          environmentId,
+          input: { _tag: "getCall", callId },
+        });
+        if (callRes._tag === "Success" && callRes.value._tag === "call") {
+          const call = callRes.value.call;
+          const joinRes = await runMeet({
+            environmentId,
+            input: {
+              _tag: "join",
+              agentId: call.agentId,
+              codeOrUrl: call.url || call.code,
+              ...(call.threadId ? { threadId: call.threadId } : {}),
+            },
+          });
+          if (joinRes._tag === "Success") return;
+        }
+      }
+    }
+    if (onReply) {
+      await Promise.resolve(
+        onReply(
+          action === "leave"
+            ? `Leave Google Meet call${callId ? ` ${callId}` : ""}.`
+            : `Reconnect to Google Meet call${callId ? ` ${callId}` : ""}.`,
+        ),
+      ).catch(() => undefined);
+      return;
+    }
+    openOpenBotWorkspaceModal("meet", callId ? { itemId: callId } : undefined);
+  };
+
+  const onTraceSelectSpan = (spanId: string) => {
+    void spanId;
+  };
+
+  const sidePanel = sidePanelVisual ? (
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) setSidePanelVisual(null);
+      }}
+    >
+      <SheetPopup side="right" className="w-full sm:max-w-2xl">
+        <SheetHeader>
+          <SheetTitle>{sidePanelVisual.title ?? ""}</SheetTitle>
+        </SheetHeader>
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <ChatVisualReply
+            data={{ ...sidePanelVisual, height: 560 }}
+            onMessage={onReply ? (text) => void onReply(text) : undefined}
+            onContext={onVisualContext}
+            onQuote={onVisualQuote}
+            onOpenLink={onVisualOpenLink}
+          />
+        </div>
+      </SheetPopup>
+    </Sheet>
+  ) : null;
+
+  return {
+    cardProps: {
+      onReply,
+      onVisualContext,
+      onVisualQuote,
+      onVisualOpenLink,
+      onVisualOpenInSidePanel,
+      onBrowserSecretRespond,
+      onHealthDecline,
+      onInstructionsAccept,
+      onInstructionsReject,
+      onInstructionsUndo,
+      onMeetOpen,
+      onMeetControl,
+      onTraceSelectSpan,
+    },
+    sidePanel,
+  } as const;
 }
 
 export function OpenBotMessageCards({

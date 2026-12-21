@@ -19,21 +19,19 @@ import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../
 import { toastManager } from "../../ui/toast";
 import type { OpenBotChatVisualCardData } from "./parseOpenBotChatCards";
 
-export const CHAT_VISUAL_MIN_HEIGHT = 120;
-export const CHAT_VISUAL_MAX_HEIGHT = 680;
-export const CHAT_VISUAL_DEFAULT_HEIGHT = 320;
+const CHAT_VISUAL_MIN_HEIGHT = 120;
+const CHAT_VISUAL_MAX_HEIGHT = 680;
+const CHAT_VISUAL_DEFAULT_HEIGHT = 320;
 
 export const CHAT_VISUAL_SIZE_CHANGED = "ui/notifications/size-changed";
-export const CHAT_VISUAL_HOST_CONTEXT_CHANGED = "ui/notifications/host-context-changed";
+const CHAT_VISUAL_HOST_CONTEXT_CHANGED = "ui/notifications/host-context-changed";
 export const CHAT_VISUAL_OPEN_LINK = "ui/open-link";
-export const CHAT_VISUAL_OPEN_FILE = "openbot/open-file";
+const CHAT_VISUAL_OPEN_FILE = "openbot/open-file";
 export const CHAT_VISUAL_REQUEST_DISPLAY_MODE = "ui/request-display-mode";
 export const CHAT_VISUAL_MESSAGE = "ui/message";
 export const CHAT_VISUAL_UPDATE_MODEL_CONTEXT = "ui/update-model-context";
-export const CHAT_VISUAL_OPEN_IMAGE = "openbot/notifications/open-image";
-export const CHAT_VISUAL_KEY_DOWN = "openbot/notifications/keydown";
 export const CHAT_VISUAL_SELECTION_CHANGED = "openbot/notifications/selection-changed";
-export const CHAT_VISUAL_FOCUSED = "openbot/notifications/focused";
+const CHAT_VISUAL_FOCUSED = "openbot/notifications/focused";
 
 const CONTEXT_LIMIT = 2_000;
 const MESSAGE_LIMIT = 16_000;
@@ -379,6 +377,7 @@ export function ChatVisualReply({
   const [loadFailed, setLoadFailed] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState<string | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const fullscreenFrameRef = useRef<HTMLIFrameElement | null>(null);
 
   const callbacksRef = useRef({
     onMessage,
@@ -393,18 +392,24 @@ export function ChatVisualReply({
     callbacksRef.current = { onMessage, onContext, onQuote, onOpenLink, onOpenFile };
   }, [onMessage, onContext, onQuote, onOpenLink, onOpenFile]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize two-way postMessage bridge events (size, selection, display-mode, actions) from the sandboxed iframe.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize two-way postMessage bridge events (size, selection, display-mode, actions) from the inline or fullscreen sandboxed iframe.
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const frame = frameRef.current;
-      const contentWindow = frame?.contentWindow;
-      if (!contentWindow || event.source !== contentWindow) return;
+      const inlineWindow = frameRef.current?.contentWindow ?? null;
+      const fullscreenWindow = fullscreenFrameRef.current?.contentWindow ?? null;
+      const sourceWindow =
+        event.source && event.source === inlineWindow
+          ? inlineWindow
+          : event.source && event.source === fullscreenWindow
+            ? fullscreenWindow
+            : null;
+      if (!sourceWindow) return;
 
       const parsed = parseChatVisualBridgeMessage(event.data);
       if (!parsed) return;
 
       const reply = (id: number | string, result: Record<string, unknown> | null) => {
-        contentWindow.postMessage(buildBridgeReply(id, result), "*");
+        sourceWindow.postMessage(buildBridgeReply(id, result), "*");
       };
 
       const cbs = callbacksRef.current;
@@ -469,14 +474,16 @@ export function ChatVisualReply({
     return () => window.removeEventListener("message", handleMessage);
   }, []);
 
-  const syncDisplayMode = (nextFullscreen: boolean) => {
-    setFullscreen(nextFullscreen);
-    frameRef.current?.contentWindow?.postMessage(
+  const postDisplayMode = (
+    targetWindow: Window | null | undefined,
+    mode: ChatVisualDisplayMode,
+  ) => {
+    targetWindow?.postMessage(
       {
         jsonrpc: "2.0",
         method: CHAT_VISUAL_HOST_CONTEXT_CHANGED,
         params: {
-          displayMode: nextFullscreen ? "fullscreen" : "inline",
+          displayMode: mode,
           availableDisplayModes: ["inline", "fullscreen"],
         },
       },
@@ -484,11 +491,18 @@ export function ChatVisualReply({
     );
   };
 
+  const syncDisplayMode = (nextFullscreen: boolean) => {
+    setFullscreen(nextFullscreen);
+    const mode: ChatVisualDisplayMode = nextFullscreen ? "fullscreen" : "inline";
+    postDisplayMode(frameRef.current?.contentWindow, mode);
+    postDisplayMode(fullscreenFrameRef.current?.contentWindow, mode);
+  };
+
   const safeSrc = safeIframeSrc(data.src);
   const srcDoc = data.html ? buildVisualSrcDoc(data.html, interactive) : undefined;
   const frameHeight = clampHeight(reportedHeight ?? data.height);
   const sandboxAttr = interactive ? "allow-scripts" : "";
-  const title = data.title ?? gt`Visual preview`;
+  const title = data.title ?? "";
 
   if (failed || loadFailed) {
     return (
@@ -517,7 +531,9 @@ export function ChatVisualReply({
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <EyeIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="truncate text-xs font-medium text-foreground">{title}</span>
+          {title ? (
+            <span className="truncate text-xs font-medium text-foreground">{title}</span>
+          ) : null}
           <Badge size="sm" variant={interactive ? "info" : "secondary"}>
             {interactive ? <T>Interactive</T> : <T>Static preview</T>}
           </Badge>
@@ -629,11 +645,15 @@ export function ChatVisualReply({
             </DialogHeader>
             <DialogPanel>
               <iframe
+                ref={fullscreenFrameRef}
                 title={title}
                 sandbox={sandboxAttr}
                 referrerPolicy="no-referrer"
                 src={srcDoc ? undefined : safeSrc}
                 srcDoc={srcDoc}
+                onLoad={() =>
+                  postDisplayMode(fullscreenFrameRef.current?.contentWindow, "fullscreen")
+                }
                 className="h-[72vh] w-full rounded-lg border border-border/70 bg-background"
               />
             </DialogPanel>

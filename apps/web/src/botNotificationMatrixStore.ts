@@ -216,3 +216,24 @@ export function isBotOtherMember(
     defaultHidden,
   );
 }
+
+export function getShowMessagePreview(): boolean {
+  return useBotNotificationMatrixStore.getState().showMessagePreview ?? true;
+}
+
+export function getNotificationSoundPreset(): NotificationSoundPreset {
+  return useBotNotificationMatrixStore.getState().soundPreset ?? "default";
+}
+
+export function matchCustomNotificationRule(text: string): CustomNotificationRule | null {
+  const rules = useBotNotificationMatrixStore.getState().customRules ?? [];
+  if (rules.length === 0) return null;
+  const haystack = text.toLowerCase();
+  for (const rule of rules) {
+    const needle = rule.pattern.trim().toLowerCase();
+    if (needle.length > 0 && haystack.includes(needle)) {
+      return rule;
+    }
+  }
+  return null;
+}

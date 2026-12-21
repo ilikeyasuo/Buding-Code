@@ -67,7 +67,10 @@ export function BrowserSecretCard({
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const isPassword = data.method === "password";
-  const digits = data.digits ?? 6;
+  const digits =
+    typeof data.digits === "number" && Number.isInteger(data.digits) && data.digits > 0
+      ? data.digits
+      : null;
   const saveBlocked = Boolean(data.vault?.blocked);
 
   const title =
@@ -79,7 +82,7 @@ export function BrowserSecretCard({
           ? gt`Enter verification code`
           : data.method;
 
-  const isValid = isPassword ? value.length > 0 : value.length === digits;
+  const isValid = isPassword || digits === null ? value.length > 0 : value.length === digits;
 
   const vaultSkipNote = data.vaultSkip
     ? (VAULT_SKIP_MESSAGES[data.vaultSkip] ?? data.vaultSkip)
@@ -89,18 +92,27 @@ export function BrowserSecretCard({
     if (pending || settled) return;
     if (decision === "submit" && !isValid) return;
 
+    if (decision === "submit" && !onRespond) {
+      setError(gt`Private credential submission is unavailable in this view.`);
+      return;
+    }
+    if (decision !== "submit" && !onRespond && !onReply) {
+      setError(gt`Unable to send response.`);
+      return;
+    }
+
     setPending(true);
     setError(null);
+    const secretValue = value;
     const payload: BrowserSecretDecisionPayload = {
       requestId: data.requestId,
       ...(data.agentId ? { agentId: data.agentId } : {}),
       decision,
-      ...(decision === "submit" ? { secret: value } : {}),
+      ...(decision === "submit" ? { secret: secretValue } : {}),
       ...(decision === "submit" && data.vault && isPassword && saveToVault && !saveBlocked
         ? { saveToVault: true }
         : {}),
     };
-    setValue("");
 
     let ok = true;
     let errText: string | null = null;
@@ -110,20 +122,24 @@ export function BrowserSecretCard({
         ok = false;
         errText = cause instanceof Error ? cause.message : gt`Failed to submit browser credential.`;
       });
-    } else if (onReply) {
+    } else if (onReply && decision !== "submit") {
       const label =
-        decision === "submit"
-          ? `Submitted browser ${data.method} credential for request ${data.requestId}.`
-          : decision === "takeover"
-            ? `Taking over browser sign-in for request ${data.requestId}.`
-            : `Cancelled browser credential request ${data.requestId}.`;
+        decision === "takeover"
+          ? `Taking over browser sign-in for request ${data.requestId}.`
+          : `Cancelled browser credential request ${data.requestId}.`;
       const sent = await Promise.resolve(onReply(label)).catch(() => false);
       if (!sent) {
         ok = false;
         errText = gt`Unable to send response.`;
       }
+    } else {
+      ok = false;
+      errText = gt`Unable to send response.`;
     }
 
+    if (ok && decision === "submit") {
+      setValue("");
+    }
     setPending(false);
     if (ok) {
       setSettled(decision);
@@ -133,6 +149,7 @@ export function BrowserSecretCard({
   };
 
   const handleOtpDigit = (index: number, raw: string) => {
+    if (digits === null) return;
     const cleaned = raw.replace(/\D/gu, "");
     if (cleaned.length > 1) {
       const next = cleaned.slice(0, digits);
@@ -153,6 +170,7 @@ export function BrowserSecretCard({
   };
 
   const handleOtpKeyDown = (index: number, event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (digits === null) return;
     if (event.key === "Backspace" && !value[index] && index > 0) {
       otpRefs.current[index - 1]?.focus();
     } else if (event.key === "ArrowLeft" && index > 0) {
@@ -224,7 +242,7 @@ export function BrowserSecretCard({
             </label>
           ) : null}
         </div>
-      ) : (
+      ) : digits !== null ? (
         <div className="flex items-center gap-1.5" role="group" aria-label={gt`Verification code`}>
           {Array.from({ length: digits }, (_, index) => (
             <input
@@ -245,6 +263,21 @@ export function BrowserSecretCard({
             />
           ))}
         </div>
+      ) : (
+        <Input
+          type="password"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={64}
+          aria-label={gt`Verification code`}
+          placeholder={gt`Verification code`}
+          value={value}
+          disabled={pending || settled !== null}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setError(null);
+          }}
+        />
       )}
     </form>
   );

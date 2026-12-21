@@ -73,23 +73,13 @@ export function extentDates(values: readonly Date[]): [Date, Date] | [undefined,
   return min && max ? [min, max] : [undefined, undefined];
 }
 
-export function tickIncrement(start: number, stop: number, count: number): number {
+function tickIncrement(start: number, stop: number, count: number): number {
   const step = (stop - start) / Math.max(0, count);
   const power = Math.floor(Math.log(step) / Math.LN10);
   const error = step / 10 ** power;
   return power >= 0
     ? (error >= E10 ? 10 : error >= E5 ? 5 : error >= E2 ? 2 : 1) * 10 ** power
     : -(10 ** -power) / (error >= E10 ? 10 : error >= E5 ? 5 : error >= E2 ? 2 : 1);
-}
-
-export function tickStep(start: number, stop: number, count: number): number {
-  const step0 = Math.abs(stop - start) / Math.max(0, count);
-  let step1 = 10 ** Math.floor(Math.log(step0) / Math.LN10);
-  const error = step0 / step1;
-  if (error >= E10) step1 *= 10;
-  else if (error >= E5) step1 *= 5;
-  else if (error >= E2) step1 *= 2;
-  return stop < start ? -step1 : step1;
 }
 
 export function niceTicks(start: number, stop: number, count: number): number[] {
@@ -122,7 +112,7 @@ export function niceTicks(start: number, stop: number, count: number): number[] 
   return reverse ? result.reverse() : result;
 }
 
-export function niceDomain(low: number, high: number, count: number): readonly [number, number] {
+function niceDomain(low: number, high: number, count: number): readonly [number, number] {
   if (low === high) return [low - 1, high + 1];
   const step = tickIncrement(low, high, Math.max(1, count));
   if (step === 0 || !Number.isFinite(step)) return [low, high];
@@ -363,22 +353,7 @@ export function polar(angle: number, radius: number): Point {
   return { x: Math.sin(angle) * radius, y: -Math.cos(angle) * radius };
 }
 
-export function pointerAngle(dx: number, dy: number): number {
-  const angle = Math.atan2(dx, -dy);
-  return angle < 0 ? angle + TAU : angle;
-}
-
-export function angleFraction(angle: number, start: number, end: number): number | null {
-  const span = end - start;
-  if (span === 0) return null;
-  const direction = Math.sign(span);
-  const offset = ((((angle - start) * direction) % TAU) + TAU) % TAU;
-  const length = Math.abs(span);
-  if (length >= TAU - FULL_TURN_EPSILON) return offset / TAU;
-  return offset <= length ? offset / length : null;
-}
-
-export function isFullTurn(start: number, end: number): boolean {
+function isFullTurn(start: number, end: number): boolean {
   return Math.abs(end - start) >= TAU - FULL_TURN_EPSILON;
 }
 

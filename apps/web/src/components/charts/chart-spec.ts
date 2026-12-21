@@ -8,11 +8,10 @@ import {
   type ExtendedChartType,
 } from "./chart-types";
 
-export const CHAT_CHART_LANGUAGE = "chart";
-export const CHAT_CHART_MAX_SOURCE = 200_000;
-export const CHAT_CHART_MAX_ROWS = 5_000;
-export const CHAT_CHART_MAX_SERIES = 8;
-export const CHAT_CHART_MAX_DAYS = 3_660;
+const CHAT_CHART_MAX_SOURCE = 200_000;
+const CHAT_CHART_MAX_ROWS = 5_000;
+const CHAT_CHART_MAX_SERIES = 8;
+const CHAT_CHART_MAX_DAYS = 3_660;
 
 type ColumnKind = "label" | "number" | "optionalNumber" | "date";
 type ColumnRule = Readonly<{
@@ -86,7 +85,7 @@ export function isChatChartType(value: string): value is ChatChartType {
   return CHAT_CHART_TYPES.some((type) => type === value);
 }
 
-export function isExtendedChartType(value: string): value is ExtendedChartType {
+function isExtendedChartType(value: string): value is ExtendedChartType {
   return EXTENDED_CHART_TYPES.some((type) => type === value);
 }
 
@@ -105,17 +104,8 @@ function fenceWord(language: string | undefined): string {
   return language?.trim().split(/\s+/u)[0]?.toLowerCase() ?? "";
 }
 
-export function chatChartFenceType(language: string | undefined): ChatChartType | undefined {
+function chatChartFenceType(language: string | undefined): ChatChartType | undefined {
   return chatChartTypeNamed(fenceWord(language));
-}
-
-export function isChatChartLanguage(language: string | undefined): boolean {
-  const word = fenceWord(language);
-  return (
-    word === CHAT_CHART_LANGUAGE ||
-    word === "openbot-chart" ||
-    chatChartFenceType(language) !== undefined
-  );
 }
 
 export function canonicalChatChartSource(source: string): string {

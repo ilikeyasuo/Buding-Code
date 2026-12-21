@@ -10,6 +10,7 @@ import { isWebUrl } from "./browser/webUrl";
 import { requestConfirmDialog } from "./confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
+import { readOpenBotDesktopBridge } from "./openbotDesktopBridge";
 
 let cachedApi: LocalApi | undefined;
 
@@ -27,6 +28,14 @@ export function createLocalApi(): LocalApi {
     shell: {
       openExternal: async (url) => {
         const m = await getMessages();
+        const externalLinks = readOpenBotDesktopBridge()?.externalLinks;
+        if (externalLinks) {
+          const opened = await externalLinks.open(url);
+          if (!opened) {
+            throw new Error(m(msg("Unable to open link.")));
+          }
+          return;
+        }
         if (window.desktopBridge) {
           const opened = await window.desktopBridge.openExternal(url);
           if (!opened) {

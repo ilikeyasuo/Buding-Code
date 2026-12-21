@@ -1211,11 +1211,52 @@ function ChannelView(props: {
       jumpToMessage(messageId, undefined, fromMessageId);
     },
   );
+  const handleSendCardReplyStable = useStableCallback(
+    async (text: string, replyToMessageId?: string) => {
+      if (channel.archived || !canSend || !text.trim()) return false;
+      const result = await send({
+        environmentId,
+        input: {
+          channelId: channel.id,
+          text: text.trim(),
+          recipientAgentId: null,
+          replyToMessageId: replyToMessageId ?? null,
+          attachments: [],
+        },
+      });
+      if (result._tag !== "Success") {
+        reportChannelFailure(gt`Could not send the message.`, result);
+        return false;
+      }
+      return true;
+    },
+  );
+  const handleInsertQuoteStable = useStableCallback((quotedText: string) => {
+    if (channel.archived) return;
+    const prefix = `> ${quotedText.replace(/\n/gu, "\n> ")}\n\n`;
+    updateChannelDraft(draftKey, (current) => ({
+      body: {
+        ...current.body,
+        text: `${current.body.text ? `${current.body.text}\n` : ""}${prefix}`.slice(
+          0,
+          OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
+        ),
+      },
+    }));
+    const nextText = readChannelDraft(draftKey).body.text;
+    inputRef.current?.requestSelectionRange(nextText, {
+      start: nextText.length,
+      end: nextText.length,
+    });
+    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+  });
   const handleCollapseMessageStable = useStableCallback(handleCollapseMessage);
   const timelineActions: ChannelTimelineActions = {
     onReply: handleReplyStable,
     onDelete: handleDeleteStable,
     onJumpToMessage: handleJumpToMessageStable,
+    onSendReply: handleSendCardReplyStable,
+    onInsertQuote: handleInsertQuoteStable,
   };
 
   const handleCiteChannelText = (

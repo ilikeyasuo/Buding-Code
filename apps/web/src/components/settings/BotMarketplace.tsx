@@ -14,7 +14,7 @@ import {
   type MarketplaceState,
 } from "@t3tools/shared/openbotMarketplace";
 import { routineScheduleSummary } from "@t3tools/shared/openbotRoutineSchedule";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -33,6 +33,7 @@ import {
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -97,12 +98,16 @@ function splitMarketplaceItems(items: ReadonlyArray<MarketItem>, isListingPage: 
 
 type SelectableBot = Pick<OpenBotBot, "id" | "name"> & { readonly title?: string | null };
 
-export interface AgentUpdateChangedSkill {
+interface AgentUpdateChangedSkill {
   readonly skillId: string;
   readonly name: string;
 }
 
-export function AgentUpdateDialog({
+const EMPTY_INSTALLED_SKILLS_ATOM = Atom.make<null>(null).pipe(
+  Atom.withLabel("openbot-marketplace-empty-skills"),
+);
+
+function AgentUpdateDialog({
   agentName,
   changed,
   othersCount,
@@ -264,7 +269,11 @@ function MarketplaceDetailPane({
   });
   const [togglingBotId, setTogglingBotId] = useState<string | null>(null);
   const mcpState = AsyncResult.getOrElse(mcpStateResult, () => null);
-  const primaryGrant = mcpState?.grants[0] ?? null;
+  const matchedGrant =
+    mcpState?.grants.find(
+      (grant) =>
+        grant.resourceIds.includes(page.id) || grant.name === page.id || grant.name === page.name,
+    ) ?? null;
 
   const isAgent = page._tag === "agent";
   const isTemplate = page._tag === "template";
@@ -277,19 +286,19 @@ function MarketplaceDetailPane({
     page.installedVersionId !== page.versionId;
 
   const toggleBotToolAccess = async (botId: string, enabled: boolean) => {
-    if (!canManageMcp || !primaryGrant) return;
+    if (!canManageMcp || !matchedGrant) return;
     const nextAgentIds = enabled
-      ? Array.from(new Set([...primaryGrant.agentIds, botId]))
-      : primaryGrant.agentIds.filter((id) => id !== botId);
+      ? Array.from(new Set([...matchedGrant.agentIds, botId]))
+      : matchedGrant.agentIds.filter((id) => id !== botId);
     setTogglingBotId(botId);
     await runMcpAction({
       environmentId,
       input: {
         _tag: "updateKey",
-        name: primaryGrant.name,
+        name: matchedGrant.name,
         agentIds: nextAgentIds,
-        actions: [...primaryGrant.actions],
-        resourceIds: [...primaryGrant.resourceIds],
+        actions: [...matchedGrant.actions],
+        resourceIds: [...matchedGrant.resourceIds],
       },
     });
     setTogglingBotId(null);
@@ -346,7 +355,10 @@ function MarketplaceDetailPane({
               size="xs"
               variant="ghost"
               onClick={() => {
-                if (window.desktopBridge?.openExternal) {
+                const externalLinks = readOpenBotDesktopBridge()?.externalLinks;
+                if (externalLinks) {
+                  void externalLinks.open(shareUrl);
+                } else if (window.desktopBridge?.openExternal) {
                   void window.desktopBridge.openExternal(shareUrl);
                 } else {
                   window.open(shareUrl, "_blank", "noopener,noreferrer");
@@ -440,7 +452,7 @@ function MarketplaceDetailPane({
         </div>
       ) : null}
 
-      {bots.length > 0 && primaryGrant ? (
+      {bots.length > 0 && matchedGrant ? (
         <div className="space-y-1.5 border-t border-border/60 pt-2">
           <div className="flex items-center gap-1.5 font-medium text-foreground">
             <ShieldCheckIcon className="size-3.5 text-muted-foreground" aria-hidden />
@@ -448,7 +460,7 @@ function MarketplaceDetailPane({
           </div>
           <div className="grid gap-1.5 sm:grid-cols-2">
             {bots.map((bot) => {
-              const allowed = primaryGrant.agentIds.includes(bot.id);
+              const allowed = matchedGrant.agentIds.includes(bot.id);
               return (
                 <div
                   key={bot.id}
@@ -666,6 +678,23 @@ export function BotMarketplace(
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const request = useAtomCommand(serverEnvironment.openBotMarketplace);
+  const readSkill = useAtomCommand(serverEnvironment.readOpenBotSkill, { reportFailure: false });
+  const changeSkill = useAtomCommand(serverEnvironment.changeOpenBotSkill, {
+    reportFailure: false,
+  });
+  const activeInstalledBotId = state?.page._tag === "agent" ? state.page.installedBotId : null;
+  const installedSkillsResult = useAtomValue(
+    activeInstalledBotId
+      ? serverEnvironment.openbotSkillsLive({
+          environmentId,
+          input: { botId: activeInstalledBotId },
+        })
+      : EMPTY_INSTALLED_SKILLS_ATOM,
+  );
+  const installedSkills =
+    installedSkillsResult && AsyncResult.isSuccess(installedSkillsResult)
+      ? installedSkillsResult.value.skills
+      : [];
   const liveBots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const availableBots: readonly SelectableBot[] =
     props.bots && props.bots.length > 0
@@ -763,10 +792,42 @@ export function BotMarketplace(
   const allItems = state ? marketplaceItems(state, props, m) : [];
   const { controls, cards } = splitMarketplaceItems(allItems, isListingPage);
 
-  const applyAgentUpdate = async () => {
+  const applyAgentUpdate = async (replaceSkillIds: readonly string[]) => {
     if (!activeAgentPage || !activeAgentPage.installedBotId) return;
+    const botId = activeAgentPage.installedBotId;
     setBusy(true);
     setErrorText(null);
+
+    // Snapshot any locally installed skills the user chose to keep so they survive reinstall.
+    const replaceSet = new Set(replaceSkillIds);
+    const preservedSkills: Array<{
+      readonly skillId: string;
+      readonly version: number;
+      readonly description: string;
+      readonly instructions: string;
+    }> = [];
+    for (const marketSkill of activeAgentPage.skills) {
+      const localMatch = installedSkills.find(
+        (entry) => entry.name === marketSkill.name || entry.id === marketSkill.name,
+      );
+      if (!localMatch || replaceSet.has(localMatch.id) || replaceSet.has(marketSkill.name)) {
+        continue;
+      }
+      const latestVersion = localMatch.version;
+      const content = await readSkill({
+        environmentId,
+        input: { skillId: localMatch.id, version: latestVersion },
+      });
+      if (content._tag === "Success") {
+        preservedSkills.push({
+          skillId: localMatch.id,
+          version: latestVersion,
+          description: content.value.description,
+          instructions: content.value.instructions,
+        });
+      }
+    }
+
     const result = await request({
       environmentId,
       input: {
@@ -774,16 +835,35 @@ export function BotMarketplace(
         listingId: activeAgentPage.id,
         versionId: activeAgentPage.versionId,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-        botId: activeAgentPage.installedBotId,
+        botId,
         ...(props.modelSelection ? { modelSelection: props.modelSelection } : {}),
       },
     });
-    setBusy(false);
-    setUpdateDialogOpen(false);
     if (result._tag === "Failure") {
+      setBusy(false);
+      setUpdateDialogOpen(false);
       setErrorText(formatEnvironmentQueryError(result.cause, m));
       return;
     }
+
+    for (const kept of preservedSkills) {
+      await changeSkill({
+        environmentId,
+        input: {
+          botId,
+          change: {
+            _tag: "revise",
+            skillId: kept.skillId,
+            version: kept.version,
+            description: kept.description,
+            instructions: kept.instructions,
+          },
+        },
+      });
+    }
+
+    setBusy(false);
+    setUpdateDialogOpen(false);
     toastManager.add({
       type: "success",
       title: gt`Updated ${{ name: activeAgentPage.name }}`,
@@ -984,14 +1064,19 @@ export function BotMarketplace(
       {updateDialogOpen && activeAgentPage && activeAgentPage.installedBotId ? (
         <AgentUpdateDialog
           agentName={activeAgentPage.name}
-          changed={activeAgentPage.skills.map((skill) => ({
-            skillId: skill.name,
-            name: skill.name,
-          }))}
+          changed={activeAgentPage.skills.map((skill) => {
+            const localMatch = installedSkills.find(
+              (entry) => entry.name === skill.name || entry.id === skill.name,
+            );
+            return {
+              skillId: localMatch?.id ?? skill.name,
+              name: skill.name,
+            };
+          })}
           othersCount={0}
           busy={busy}
           onCancel={() => setUpdateDialogOpen(false)}
-          onConfirm={() => void applyAgentUpdate()}
+          onConfirm={(replaceSkillIds) => void applyAgentUpdate(replaceSkillIds)}
         />
       ) : null}
     </section>

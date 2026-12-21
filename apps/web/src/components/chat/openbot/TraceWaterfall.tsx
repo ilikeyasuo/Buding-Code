@@ -114,11 +114,12 @@ function renderSpanGlyph(span: TraceSpan) {
       return <PuzzleIcon className="size-3.5 shrink-0" aria-hidden />;
     default:
       if (span.kind === "model") return <CpuIcon className="size-3.5 shrink-0" aria-hidden />;
+      if (span.kind === "tool") return <PuzzleIcon className="size-3.5 shrink-0" aria-hidden />;
       if (span.kind === "waiting") return <Clock3Icon className="size-3.5 shrink-0" aria-hidden />;
       if (span.kind === "handoff") {
         return <ArrowLeftRightIcon className="size-3.5 shrink-0" aria-hidden />;
       }
-      return <PuzzleIcon className="size-3.5 shrink-0" aria-hidden />;
+      return null;
   }
 }
 
@@ -182,6 +183,7 @@ export function TraceWaterfall({ data, onSelectSpan }: TraceWaterfallProps) {
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Readonly<Record<string, boolean>>>({});
   const [openErrors, setOpenErrors] = useState<Readonly<Record<string, boolean>>>({});
+  const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [replayOffset, setReplayOffset] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEED_LEVELS)[number]>(1);
@@ -248,7 +250,7 @@ export function TraceWaterfall({ data, onSelectSpan }: TraceWaterfallProps) {
     <OpenBotChatCard
       icon={<WorkflowIcon className="size-4" />}
       eyebrow={<T>Execution trace</T>}
-      title={data.title ?? gt`Step timing waterfall`}
+      title={data.title ?? ""}
       subtitle={`${formatDurationMs(totalDuration)} · ${modelCount} ${gt`model`} · ${toolCount} ${gt`tool`}${totalTokens !== null ? ` · ${totalTokens.toLocaleString()} ${gt`tok`}` : ""}${totalCost !== null ? ` · ${formatUsd(totalCost)}` : ""}`}
       headerActions={
         <div className="flex items-center gap-1">
@@ -352,11 +354,14 @@ export function TraceWaterfall({ data, onSelectSpan }: TraceWaterfallProps) {
               const rightPct = pct(spanEnd);
               const widthPct = Math.max(1.2, rightPct - leftPct);
               const duration = Math.max(0, spanEnd - span.start);
+              const knownKindColor = KIND_BAR_COLOR[span.kind];
               const barColor = span.failed
                 ? "var(--destructive, #ef4444)"
-                : (KIND_BAR_COLOR[span.kind] ?? "#3987e5");
+                : (knownKindColor ?? "var(--muted-foreground)");
+              const glyph = renderSpanGlyph(span);
               const isCollapsed = collapsed[span.id] === true;
               const isErrorOpen = openErrors[span.id] === true;
+              const isSelected = selectedSpanId === span.id;
 
               return (
                 <div key={span.id} className="flex flex-col">
@@ -383,22 +388,28 @@ export function TraceWaterfall({ data, onSelectSpan }: TraceWaterfallProps) {
                       ) : (
                         <span className="w-4 shrink-0" />
                       )}
-                      <span className="text-muted-foreground">{renderSpanGlyph(span)}</span>
+                      {glyph ? <span className="text-muted-foreground">{glyph}</span> : null}
                       <button
                         type="button"
                         className={cn(
                           "min-w-0 flex-1 truncate text-left font-medium text-foreground",
-                          onSelectSpan && "hover:underline",
+                          (onSelectSpan || span.detail || span.error) && "hover:underline",
                         )}
                         onClick={() => {
                           if (span.failed && span.error) {
                             setOpenErrors((prev) => ({ ...prev, [span.id]: !prev[span.id] }));
                           }
+                          setSelectedSpanId((prev) => (prev === span.id ? null : span.id));
                           onSelectSpan?.(span.id);
                         }}
                       >
                         {span.name}
                       </button>
+                      {!knownKindColor ? (
+                        <Badge size="sm" variant="outline">
+                          {span.kind}
+                        </Badge>
+                      ) : null}
                       {span.failed ? (
                         <AlertCircleIcon
                           className="size-3.5 shrink-0 text-destructive"
@@ -422,6 +433,12 @@ export function TraceWaterfall({ data, onSelectSpan }: TraceWaterfallProps) {
                       </span>
                     </div>
                   </div>
+
+                  {isSelected && span.detail ? (
+                    <div className="mx-2.5 mb-1.5 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 font-mono text-2xs text-muted-foreground">
+                      {span.detail}
+                    </div>
+                  ) : null}
 
                   {isErrorOpen && span.error ? (
                     <div

@@ -307,6 +307,33 @@ describe("parseOpenBotMessageCards", () => {
       allowance: 500,
     });
 
+    for (const app of ["docs", "sheets", "slides"] as const) {
+      expect(
+        normalizeOpenBotCardPayload({
+          kind: "google-apps-stop",
+          stop: "limit",
+          app,
+        }),
+      ).toMatchObject({ kind: "google-apps-stop", stop: "limit", app });
+    }
+
+    // Global rule: preserve raw unknown enums and leave missing optional enums unset.
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "skill-suggestion",
+        action: "archive",
+        skillName: "Old Skill",
+        question: "Archive it?",
+      }),
+    ).toMatchObject({ kind: "skill-suggestion", action: "archive" });
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "server-install",
+        name: "edge-2",
+        step: "provisioning",
+      }),
+    ).toMatchObject({ kind: "server-install", name: "edge-2", step: "provisioning" });
+
     expect(
       normalizeOpenBotCardPayload({
         kind: "browser-secret",

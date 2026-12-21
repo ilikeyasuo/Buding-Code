@@ -23,8 +23,12 @@ import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
-import { OpenBotMessageCards } from "./openbot/OpenBotMessageCards";
-import { parseOpenBotMessageCards } from "./openbot/parseOpenBotChatCards";
+import { OpenBotMessageCards, useOpenBotMessageCardHandlers } from "./openbot/OpenBotMessageCards";
+import {
+  extractOpenBotCardsFromToolResults,
+  parseOpenBotMessageCards,
+  type OpenBotChatCardPayload,
+} from "./openbot/parseOpenBotChatCards";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import {
   BotMessageActions,
@@ -38,9 +42,49 @@ import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
-import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import {
+  TimelineRowCtx,
+  TimelineRowActivityCtx,
+  type TimelineRow,
+  type TimelineRowSharedState,
+} from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+function collectAssistantTurnToolCards(
+  threadRef: TimelineRowSharedState["threadRef"],
+  projectedItem: Extract<TimelineRow, { kind: "message" }>["projectedItem"],
+): ReadonlyArray<OpenBotChatCardPayload> {
+  if (!threadRef || !projectedItem) return [];
+  const runId = projectedItem.item.runId;
+  if (runId === null) return [];
+  const items = readThreadTurnItems(threadRef);
+  const runItems = items.filter(
+    (entry) => entry.item.runId === runId && entry.sourceThreadId === projectedItem.sourceThreadId,
+  );
+  const selfIndex = runItems.findIndex((entry) => entry.item.id === projectedItem.item.id);
+  if (selfIndex < 0) return [];
+  let prevAssistantIndex = -1;
+  for (let i = selfIndex - 1; i >= 0; i -= 1) {
+    if (runItems[i]!.item.type === "assistant_message") {
+      prevAssistantIndex = i;
+      break;
+    }
+  }
+  const hasLaterAssistant = runItems
+    .slice(selfIndex + 1)
+    .some((entry) => entry.item.type === "assistant_message");
+  const endIndex = hasLaterAssistant ? selfIndex : runItems.length;
+  const outputs: unknown[] = [];
+  for (let i = prevAssistantIndex + 1; i < endIndex; i += 1) {
+    const candidate = runItems[i]!.item;
+    if (candidate.type === "dynamic_tool" && candidate.output !== undefined) {
+      outputs.push(candidate.output);
+    }
+  }
+  if (outputs.length === 0) return [];
+  return extractOpenBotCardsFromToolResults(outputs);
+}
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const deleted = useIsBotMessageDeleted(row.message.id);
@@ -51,16 +95,6 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.message.streaming ? ctx.threadRef : null,
     row.projectedItem?.item.id,
   );
-  if (deleted) return null;
-  const text = liveText ?? row.message.text;
-  const parsedCards = row.message.streaming ? { text, cards: [] } : parseOpenBotMessageCards(text);
-  const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
-  const emptyResponse =
-    !row.message.streaming &&
-    parsedCards.text.trim().length === 0 &&
-    parsedCards.cards.length === 0;
-  const messageText =
-    emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : parsedCards.text;
   const handleCardReply = ctx.onSendAppMessage
     ? async (replyText: string) => {
         const result = await ctx.onSendAppMessage!(replyText)
@@ -69,6 +103,23 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         return result;
       }
     : undefined;
+  const { cardProps, sidePanel } = useOpenBotMessageCardHandlers({
+    environmentId: ctx.activeThreadEnvironmentId,
+    onReply: handleCardReply,
+  });
+  if (deleted) return null;
+  const text = liveText ?? row.message.text;
+  const parsedCards = row.message.streaming ? { text, cards: [] } : parseOpenBotMessageCards(text);
+  const toolResultCards = row.message.streaming
+    ? []
+    : collectAssistantTurnToolCards(ctx.threadRef, row.projectedItem);
+  const allCards =
+    toolResultCards.length > 0 ? [...parsedCards.cards, ...toolResultCards] : parsedCards.cards;
+  const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
+  const emptyResponse =
+    !row.message.streaming && parsedCards.text.trim().length === 0 && allCards.length === 0;
+  const messageText =
+    emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : parsedCards.text;
 
   return (
     <>
@@ -133,14 +184,15 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               />
             ) : null}
           </AssistantCitationSource>
-          {parsedCards.cards.length > 0 ? (
+          {allCards.length > 0 ? (
             <OpenBotMessageCards
               environmentId={ctx.activeThreadEnvironmentId}
               messageId={row.message.id}
-              cards={parsedCards.cards}
-              onReply={handleCardReply}
+              cards={allCards}
+              {...cardProps}
             />
           ) : null}
+          {sidePanel}
         </div>
         {!row.message.streaming ? (
           <BotMessageReactions id={row.message.id} align="start" className="mt-1.5" />

@@ -311,9 +311,69 @@ function ScreenAskReplyView({
   const activeRun = seat?.threads.find((thread) => thread.id === trackedThreadId)?.source
     .activeRunId;
   const isWorking = Boolean(replyMessage?.streaming || (!replyMessage && activeRun));
+  const desktopScreenAsk =
+    typeof window !== "undefined" ? window.desktopBridge?.screenAsk : undefined;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Push streaming and completed assistant replies into the Electron floating reply window.
+  useEffect(() => {
+    if (!desktopScreenAsk?.publishReplies) return;
+    const messageId = sent.deliveryId ?? trackedThreadId;
+    if (!messageId) return;
+    const replies: Array<{
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly createdAt: string;
+    }> = [
+      {
+        id: messageId,
+        role: "user",
+        text: sent.prompt,
+        createdAt: new Date(sent.sentAt).toISOString(),
+      },
+    ];
+    if (replyMessage && replyMessage.text.trim().length > 0) {
+      replies.push({
+        id: replyMessage.id,
+        role: "assistant",
+        text: replyMessage.text,
+        createdAt: DateTime.formatIso(replyMessage.updatedAt),
+      });
+    }
+    const status = isWorking ? "streaming" : replyMessage ? "done" : "streaming";
+    void desktopScreenAsk
+      .publishReplies({
+        serverId: sent.environmentId,
+        agentId: sent.bot.id,
+        messageId,
+        status,
+        replies,
+      })
+      .catch(() => undefined);
+  }, [
+    desktopScreenAsk,
+    isWorking,
+    replyMessage,
+    sent.bot.id,
+    sent.deliveryId,
+    sent.environmentId,
+    sent.prompt,
+    sent.sentAt,
+    trackedThreadId,
+  ]);
+
+  const closeWithFloatingReply = () => {
+    void desktopScreenAsk?.closeFloatingReply?.().catch(() => undefined);
+    onClose();
+  };
+
+  const askAnotherWithCleanup = () => {
+    void desktopScreenAsk?.closeFloatingReply?.().catch(() => undefined);
+    onAskAnother();
+  };
 
   const openFullChat = () => {
-    onClose();
+    closeWithFloatingReply();
     if (trackedRef && revealThreadPopout(trackedRef)) return;
     void window.desktopBridge?.revealWindow();
     if (trackedRef) {
@@ -394,12 +454,12 @@ function ScreenAskReplyView({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-        <Button type="button" size="sm" variant="ghost" onClick={onAskAnother}>
+        <Button type="button" size="sm" variant="ghost" onClick={askAnotherWithCleanup}>
           <RotateCcwIcon aria-hidden />
           <T>New screen ask</T>
         </Button>
         <div className="flex items-center gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>
+          <Button type="button" size="sm" variant="outline" onClick={closeWithFloatingReply}>
             <T>Done</T>
           </Button>
           <Button type="button" size="sm" variant="default" onClick={openFullChat}>
@@ -555,10 +615,39 @@ function ScreenAskModalContent({
 
   const desktopScreenAsk =
     typeof window !== "undefined" ? window.desktopBridge?.screenAsk : undefined;
+  const draftHydratedRef = useRef(Boolean(initialDraft) || !desktopScreenAsk?.getDraft);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore any persisted Screen Ask draft from Electron main process when opening without an initial draft.
+  useEffect(() => {
+    if (draftHydratedRef.current || !desktopScreenAsk?.getDraft) return;
+    let active = true;
+    void desktopScreenAsk
+      .getDraft()
+      .then((saved) => {
+        if (!active) return;
+        draftHydratedRef.current = true;
+        if (!saved) return;
+        if (saved.text) {
+          setQuestion((current) => (current.length > 0 ? current : saved.text));
+        }
+        if (saved.serverId && !initialEnvironmentId) {
+          setSelectedEnvId((current) => current ?? (saved.serverId as EnvironmentId));
+        }
+        if (saved.agentId && !initialAgentId) {
+          setSelectedBotId((current) => current ?? saved.agentId);
+        }
+      })
+      .catch(() => {
+        if (active) draftHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, [desktopScreenAsk, initialAgentId, initialEnvironmentId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Persist Screen Ask draft text in Electron main process so closing/reopening preserves the in-progress prompt.
   useEffect(() => {
-    if (!desktopScreenAsk?.rememberDraft || sent) return;
+    if (!desktopScreenAsk?.rememberDraft || !draftHydratedRef.current || sent) return;
     void desktopScreenAsk
       .rememberDraft({
         serverId: envId,
@@ -996,13 +1085,14 @@ function ScreenAskModalContent({
 
     const existingThread = selectedSeat?.threads[0] ?? null;
     const threadId = existingThread?.id ?? newThreadId();
+    const sentMessageId = newMessageId();
     const messageText = windowTitle ? `[Screen: ${windowTitle}]\n${promptText}` : promptText;
     const turnResult = await sendTurn({
       environmentId: envId,
       input: {
         threadId,
         message: {
-          messageId: newMessageId(),
+          messageId: sentMessageId,
           role: "user",
           text: messageText,
           attachments: uploadedAttachments,
@@ -1034,6 +1124,45 @@ function ScreenAskModalContent({
       setSendError(gt`Could not send your screen question. Please try again.`);
       return;
     }
+    if (desktopScreenAsk?.clearDraft) {
+      void desktopScreenAsk.clearDraft().catch(() => undefined);
+    }
+    if (desktopScreenAsk?.showFloatingReply) {
+      const bounds = selectionBounds ?? {
+        x: Math.max(40, Math.round(window.screenX + window.outerWidth / 2 - 200)),
+        y: Math.max(40, Math.round(window.screenY + 120)),
+        width: 400,
+        height: 260,
+      };
+      void desktopScreenAsk
+        .showFloatingReply({
+          serverId: envId,
+          agentId: targetBot.id,
+          messageId: sentMessageId,
+          title: targetBot.name,
+          selection: bounds,
+        })
+        .then((shown) => {
+          if (!shown || !desktopScreenAsk.publishReplies) return;
+          void desktopScreenAsk
+            .publishReplies({
+              serverId: envId,
+              agentId: targetBot.id,
+              messageId: sentMessageId,
+              status: "streaming",
+              replies: [
+                {
+                  id: sentMessageId,
+                  role: "user",
+                  text: promptText,
+                  createdAt: new Date(sentAt).toISOString(),
+                },
+              ],
+            })
+            .catch(() => undefined);
+        })
+        .catch(() => undefined);
+    }
     setSent({
       environmentId: envId,
       bot: targetBot,
@@ -1041,7 +1170,7 @@ function ScreenAskModalContent({
       thumbnailUrl: exported?.dataUrl ?? null,
       sentAt,
       threadId,
-      deliveryId: null,
+      deliveryId: sentMessageId,
     });
   };
 
@@ -1072,11 +1201,18 @@ function ScreenAskModalContent({
 
   const shortcutHint = isMacPlatform(navigator.platform) ? "⌘⇧A" : "Ctrl+Shift+A";
 
+  const handleCloseModal = () => {
+    if (sent) {
+      void desktopScreenAsk?.closeFloatingReply?.().catch(() => undefined);
+    }
+    onClose();
+  };
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !sending) onClose();
+        if (!open && !sending) handleCloseModal();
       }}
     >
       <DialogPopup
@@ -1184,7 +1320,7 @@ function ScreenAskModalContent({
             variant="ghost"
             aria-label={gt`Close`}
             disabled={sending}
-            onClick={onClose}
+            onClick={handleCloseModal}
           >
             <XIcon aria-hidden />
           </Button>

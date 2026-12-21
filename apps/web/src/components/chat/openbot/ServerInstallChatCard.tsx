@@ -33,12 +33,11 @@ export function ServerInstallChatCard({ data }: ServerInstallChatCardProps) {
     return () => window.clearTimeout(timer);
   }, [data.expiresAt]);
 
-  const effectiveStep =
-    expired && (!data.step || data.step === "waiting") ? "expired" : (data.step ?? "waiting");
+  const effectiveStep = expired && (!data.step || data.step === "waiting") ? "expired" : data.step;
 
-  const displayName = data.name ?? gt`Remote OpenBot server`;
+  const displayName = data.name ?? "";
 
-  const stepStatus: OpenBotCardStatus =
+  const stepStatus: OpenBotCardStatus | undefined =
     effectiveStep === "connected"
       ? { kind: "done", text: gt`${{ name: displayName }} is connected` }
       : effectiveStep === "starting"
@@ -47,7 +46,11 @@ export function ServerInstallChatCard({ data }: ServerInstallChatCardProps) {
           ? { kind: "error", text: gt`${{ name: displayName }} is offline` }
           : effectiveStep === "expired"
             ? { kind: "error", text: gt`This install command has expired.` }
-            : { kind: "note", text: gt`Waiting for server to connect…` };
+            : effectiveStep === "waiting"
+              ? { kind: "note", text: gt`Waiting for server to connect…` }
+              : effectiveStep
+                ? { kind: "note", text: effectiveStep }
+                : undefined;
 
   const badgeVariant =
     effectiveStep === "connected"
@@ -67,8 +70,10 @@ export function ServerInstallChatCard({ data }: ServerInstallChatCardProps) {
       <T>Offline</T>
     ) : effectiveStep === "expired" ? (
       <T>Expired</T>
-    ) : (
+    ) : effectiveStep === "waiting" ? (
       <T>Waiting</T>
+    ) : (
+      effectiveStep
     );
 
   return (
@@ -77,14 +82,18 @@ export function ServerInstallChatCard({ data }: ServerInstallChatCardProps) {
       eyebrow={<T>Server install</T>}
       title={displayName}
       subtitle={
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <Badge size="sm" variant={badgeVariant}>
-            {badgeLabel}
-          </Badge>
-          {data.url ? (
-            <span className="truncate font-mono text-2xs text-muted-foreground">{data.url}</span>
-          ) : null}
-        </div>
+        effectiveStep || data.url ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {effectiveStep ? (
+              <Badge size="sm" variant={badgeVariant}>
+                {badgeLabel}
+              </Badge>
+            ) : null}
+            {data.url ? (
+              <span className="truncate font-mono text-2xs text-muted-foreground">{data.url}</span>
+            ) : null}
+          </div>
+        ) : undefined
       }
       onOpen={() => void navigate({ to: "/settings/connections" })}
       openLabel={gt`Open server connections`}

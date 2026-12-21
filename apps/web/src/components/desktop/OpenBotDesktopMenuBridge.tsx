@@ -1,3 +1,5 @@
+import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent } from "react";
 
@@ -5,12 +7,16 @@ import { getClientSettings } from "../../hooks/useSettings";
 import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
+import { useQuietThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { openBotDialog } from "../BotDialog";
 import { openChannelDialog } from "../channels/ChannelDialog";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
-import { openBotDashboard } from "../sidebar/BotDashboard";
 import {
+  openBotDashboard,
   openOpenBotWorkspaceModal,
   type OpenBotWorkspaceModal,
 } from "../sidebar/OpenBotWorkspaceModalsHost";
@@ -25,6 +31,7 @@ import { openScreenAsk } from "./bots/screenAskStore";
 const SELECTION_SPEECH_ID = "openbot:selection-speech";
 
 const WORKSPACE_ACTION_PREFIX = "openbot.workspace.";
+const CUA_EMERGENCY_STOP_PREFIX = "openbot.computer-use.emergency-stop:";
 
 const WORKSPACE_TOOLS = new Set<OpenBotWorkspaceModal>([
   "tasks",
@@ -48,10 +55,96 @@ const WORKSPACE_TOOLS = new Set<OpenBotWorkspaceModal>([
 export function OpenBotDesktopMenuBridge() {
   const gt = useGT();
   const environments = useOpenBotEnvironments();
+  const threads = useQuietThreadShells();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [island, updateIsland] = useIslandPreference();
   const [dock, updateDock] = useDockPreference();
   const [browserDock, updateBrowserDock] = useBrowserDockPreference();
+  const runRemoteDesktop = useAtomCommand(serverEnvironment.remoteDesktopAction, {
+    reportFailure: false,
+  });
+  const runComputerUse = useAtomCommand(serverEnvironment.openbotComputerUseAction, {
+    reportFailure: false,
+  });
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
+
+  const stopAllRemoteDesktopSessions = useEffectEvent(async () => {
+    let disconnected = 0;
+    await Promise.all(
+      environments.map(async (env) => {
+        const statusResult = await runRemoteDesktop({
+          environmentId: env.environmentId,
+          input: { _tag: "refreshStatus" },
+        });
+        const sessions =
+          statusResult._tag === "Success" && statusResult.value._tag === "snapshot"
+            ? statusResult.value.snapshot.activeSessions
+            : [];
+        await Promise.all(
+          sessions.map(async (session) => {
+            const res = await runRemoteDesktop({
+              environmentId: env.environmentId,
+              input: { _tag: "disconnectSession", sessionId: session.sessionId },
+            });
+            if (res._tag === "Success") disconnected += 1;
+          }),
+        );
+      }),
+    );
+    void window.desktopBridge?.remoteDesktopCapturer
+      ?.setActiveSessions?.([])
+      .catch(() => undefined);
+    toastManager.add({
+      type: "info",
+      title:
+        disconnected > 0
+          ? gt`Stopped ${{ count: disconnected }} remote desktop sessions`
+          : gt`Stopped all remote desktop sessions`,
+    });
+  });
+
+  const emergencyStopAgentComputerUse = useEffectEvent(async (agentId: string) => {
+    const matchingEnvs = environments.filter((env) => {
+      const bots = AsyncResult.getOrElse(env.bots, () => null)?.bots ?? [];
+      return bots.some((bot) => bot.id === agentId);
+    });
+    const targetEnvs = matchingEnvs.length > 0 ? matchingEnvs : environments;
+    const matchingProjectKeys = new Set<string>();
+    let targetName = agentId;
+    for (const env of matchingEnvs) {
+      const bots = AsyncResult.getOrElse(env.bots, () => null)?.bots ?? [];
+      const bot = bots.find((entry) => entry.id === agentId);
+      if (bot) {
+        targetName = bot.name;
+        matchingProjectKeys.add(`${env.environmentId}:${bot.projectId}`);
+      }
+    }
+    const agentRunningThreads = threads.filter(
+      (thread) =>
+        matchingProjectKeys.has(`${thread.environmentId}:${thread.projectId}`) &&
+        resolveThreadWorkingStartedAt(thread) !== null,
+    );
+    await Promise.all([
+      ...targetEnvs.map((env) =>
+        runComputerUse({
+          environmentId: env.environmentId,
+          input: { _tag: "emergencyStop", stopped: true },
+        }),
+      ),
+      ...agentRunningThreads.map((thread) =>
+        interruptTurn({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id },
+        }),
+      ),
+    ]);
+    toastManager.add({
+      type: "info",
+      title: gt`Emergency stop triggered for ${{ name: targetName }}`,
+    });
+  });
 
   const targetEnvironmentId =
     (primaryEnvironmentId && environments.some((env) => env.environmentId === primaryEnvironmentId)
@@ -95,11 +188,20 @@ export function OpenBotDesktopMenuBridge() {
       updateBrowserDock({ browserDockEnabled: !browserDock.browserDockEnabled });
       return;
     }
-    if (
-      action === "openbot.stop-all-agents" ||
-      action === "openbot.computer-use.emergency-stop" ||
-      action === "openbot.remote-desktop.stop-all"
-    ) {
+    if (action === "openbot.remote-desktop.stop-all") {
+      void stopAllRemoteDesktopSessions();
+      return;
+    }
+    if (action.startsWith(CUA_EMERGENCY_STOP_PREFIX)) {
+      const agentId = action.slice(CUA_EMERGENCY_STOP_PREFIX.length).trim();
+      if (agentId) {
+        void emergencyStopAgentComputerUse(agentId);
+      } else {
+        window.dispatchEvent(new CustomEvent("bud:openbot-stop-all-agents"));
+      }
+      return;
+    }
+    if (action === "openbot.stop-all-agents" || action === "openbot.computer-use.emergency-stop") {
       window.dispatchEvent(new CustomEvent("bud:openbot-stop-all-agents"));
       return;
     }

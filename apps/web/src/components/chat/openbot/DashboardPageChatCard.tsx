@@ -55,8 +55,10 @@ export function DashboardPageChatCard({ environmentId, data }: DashboardPageChat
       <T>Dashboard page updated</T>
     ) : data.action === "shown" ? (
       <T>Dashboard page</T>
-    ) : (
+    ) : data.action === "created" ? (
       <T>Dashboard page created</T>
+    ) : (
+      (data.action ?? "")
     );
 
   const openPublicLink = () => {

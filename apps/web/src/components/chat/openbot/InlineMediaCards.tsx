@@ -35,10 +35,6 @@ export interface OpenBotInlineMediaCardData {
 }
 
 const PLAYBACK_SPEEDS = [1, 1.5, 2, 0.5] as const;
-const DEFAULT_PEAKS = [
-  0.22, 0.45, 0.68, 0.35, 0.82, 0.91, 0.54, 0.38, 0.72, 0.64, 0.48, 0.88, 0.77, 0.42, 0.29, 0.63,
-  0.79, 0.51, 0.36, 0.69, 0.85, 0.58, 0.41, 0.3,
-] as const;
 
 function formatClock(seconds: number): string {
   const whole = Math.max(0, Math.round(seconds));
@@ -58,7 +54,7 @@ function safeMediaUrl(raw: string | undefined): string | undefined {
   }
 }
 
-export function InlineImageCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
+function InlineImageCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
   const gt = useGT();
   const [lightbox, setLightbox] = useState(false);
   const [imgError, setImgError] = useState(false);
@@ -82,9 +78,9 @@ export function InlineImageCard({ data }: { readonly data: OpenBotInlineMediaCar
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="truncate text-xs font-medium text-foreground">
-            {data.title ?? (isGenerating ? gt`Generating image…` : gt`Generated image`)}
-          </span>
+          {data.title ? (
+            <span className="truncate text-xs font-medium text-foreground">{data.title}</span>
+          ) : null}
           {data.status ? (
             <Badge
               size="sm"
@@ -105,7 +101,7 @@ export function InlineImageCard({ data }: { readonly data: OpenBotInlineMediaCar
             <>
               <a
                 href={src}
-                download={data.title ?? "image"}
+                download={data.title ?? true}
                 aria-label={gt`Download image`}
                 className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
               >
@@ -144,7 +140,7 @@ export function InlineImageCard({ data }: { readonly data: OpenBotInlineMediaCar
           >
             <img
               src={src}
-              alt={data.prompt ?? data.title ?? gt`Generated image`}
+              alt={data.prompt ?? data.title ?? ""}
               className="max-h-96 w-full object-contain"
               onLoad={(event) => {
                 const img = event.currentTarget;
@@ -171,12 +167,12 @@ export function InlineImageCard({ data }: { readonly data: OpenBotInlineMediaCar
         <Dialog open onOpenChange={setLightbox}>
           <DialogPopup className="sm:max-w-5xl">
             <DialogHeader>
-              <DialogTitle>{data.title ?? gt`Image preview`}</DialogTitle>
+              <DialogTitle>{data.title ?? ""}</DialogTitle>
             </DialogHeader>
             <DialogPanel>
               <img
                 src={src}
-                alt={data.prompt ?? data.title ?? gt`Generated image`}
+                alt={data.prompt ?? data.title ?? ""}
                 className="max-h-[75vh] w-full rounded-lg object-contain"
               />
             </DialogPanel>
@@ -187,7 +183,7 @@ export function InlineImageCard({ data }: { readonly data: OpenBotInlineMediaCar
   );
 }
 
-export function InlineVideoCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
+function InlineVideoCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
   const gt = useGT();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -223,9 +219,9 @@ export function InlineVideoCard({ data }: { readonly data: OpenBotInlineMediaCar
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <FilmIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="truncate text-xs font-medium text-foreground">
-            {data.title ?? (isGenerating ? gt`Generating video…` : gt`Generated video`)}
-          </span>
+          {data.title ? (
+            <span className="truncate text-xs font-medium text-foreground">{data.title}</span>
+          ) : null}
           {data.status ? (
             <Badge
               size="sm"
@@ -244,7 +240,7 @@ export function InlineVideoCard({ data }: { readonly data: OpenBotInlineMediaCar
         {src && !hasError ? (
           <a
             href={src}
-            download={data.title ?? "video"}
+            download={data.title ?? true}
             aria-label={gt`Download video`}
             className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
           >
@@ -352,7 +348,7 @@ export function InlineVideoCard({ data }: { readonly data: OpenBotInlineMediaCar
   );
 }
 
-export function InlineAudioCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
+function InlineAudioCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
   const gt = useGT();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -361,7 +357,7 @@ export function InlineAudioCard({ data }: { readonly data: OpenBotInlineMediaCar
   const [speed, setSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(1);
 
   const src = safeMediaUrl(data.src);
-  const peaks = data.peaks && data.peaks.length > 0 ? data.peaks : DEFAULT_PEAKS;
+  const peaks = data.peaks && data.peaks.length > 0 ? data.peaks : null;
   const progress = duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0;
 
   const togglePlay = () => {
@@ -411,39 +407,57 @@ export function InlineAudioCard({ data }: { readonly data: OpenBotInlineMediaCar
           {data.title ? (
             <span className="truncate text-xs font-medium text-foreground">{data.title}</span>
           ) : null}
-          <div
-            className="flex h-7 items-center gap-0.5"
-            role="slider"
-            tabIndex={0}
-            aria-label={gt`Audio playback position`}
-            aria-valuemin={0}
-            aria-valuemax={Math.round(duration)}
-            aria-valuenow={Math.round(time)}
-            onClick={(event) => {
-              if (!duration || !audioRef.current) return;
-              const rect = event.currentTarget.getBoundingClientRect();
-              const share = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-              audioRef.current.currentTime = share * duration;
-              setTime(share * duration);
-            }}
-          >
-            {peaks.map((peak, idx) => {
-              const played = (idx + 0.5) / peaks.length <= progress;
-              const heightPct = Math.max(18, Math.min(100, Math.round(peak * 100)));
-              const barKey = `bar-${Math.round((idx / peaks.length) * 1000)}-${peak}`;
-              return (
-                <span
-                  key={barKey}
-                  className={
-                    played
-                      ? "flex-1 rounded-full bg-primary transition-colors"
-                      : "flex-1 rounded-full bg-muted-foreground/30 transition-colors"
-                  }
-                  style={{ height: `${heightPct}%` }}
-                />
-              );
-            })}
-          </div>
+          {peaks ? (
+            <div
+              className="flex h-7 items-center gap-0.5"
+              role="slider"
+              tabIndex={0}
+              aria-label={gt`Audio playback position`}
+              aria-valuemin={0}
+              aria-valuemax={Math.round(duration)}
+              aria-valuenow={Math.round(time)}
+              onClick={(event) => {
+                if (!duration || !audioRef.current) return;
+                const rect = event.currentTarget.getBoundingClientRect();
+                const share = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+                audioRef.current.currentTime = share * duration;
+                setTime(share * duration);
+              }}
+            >
+              {peaks.map((peak, idx) => {
+                const played = (idx + 0.5) / peaks.length <= progress;
+                const heightPct = Math.max(18, Math.min(100, Math.round(peak * 100)));
+                const barKey = `bar-${Math.round((idx / peaks.length) * 1000)}-${peak}`;
+                return (
+                  <span
+                    key={barKey}
+                    className={
+                      played
+                        ? "flex-1 rounded-full bg-primary transition-colors"
+                        : "flex-1 rounded-full bg-muted-foreground/30 transition-colors"
+                    }
+                    style={{ height: `${heightPct}%` }}
+                  />
+                );
+              })}
+            </div>
+          ) : (
+            <input
+              type="range"
+              aria-label={gt`Audio playback position`}
+              min={0}
+              max={duration || 1}
+              step={0.1}
+              value={time}
+              disabled={!src}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                setTime(next);
+                if (audioRef.current) audioRef.current.currentTime = next;
+              }}
+              className="h-1.5 w-full accent-primary"
+            />
+          )}
         </div>
 
         <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
@@ -463,7 +477,7 @@ export function InlineAudioCard({ data }: { readonly data: OpenBotInlineMediaCar
         {src ? (
           <a
             href={src}
-            download={data.title ?? "audio"}
+            download={data.title ?? true}
             aria-label={gt`Download audio`}
             className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
           >
