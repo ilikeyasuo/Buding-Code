@@ -334,7 +334,16 @@ export function BotSpreadsheetEditorPanel({
     setBusy(false);
     if (result._tag === "Success") {
       toastManager.add({ type: "success", title: gt`Row inserted` });
-      await loadSheet(loaded.file, loaded.sheet);
+      await loadSheet(
+        loaded.file,
+        loaded.sheet,
+        result.value._tag === "updated"
+          ? {
+              maxRows: Math.max(loaded.loadedMaxRows, result.value.rowCount),
+              maxColumns: Math.max(loaded.loadedMaxColumns, result.value.columnCount),
+            }
+          : undefined,
+      );
       return;
     }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -409,7 +418,16 @@ export function BotSpreadsheetEditorPanel({
         type: "success",
         title: gt`Inserted column ${{ col: columnLetters(atCol) }}`,
       });
-      await loadSheet(loaded.file, loaded.sheet);
+      await loadSheet(
+        loaded.file,
+        loaded.sheet,
+        result.value._tag === "updated"
+          ? {
+              maxRows: Math.max(loaded.loadedMaxRows, result.value.rowCount),
+              maxColumns: Math.max(loaded.loadedMaxColumns, result.value.columnCount),
+            }
+          : undefined,
+      );
       return;
     }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -657,7 +675,9 @@ export function BotSpreadsheetEditorPanel({
                     disabled={busy}
                     onClick={() =>
                       void handleInsertColumn(
-                        selectedCell ? selectedCell.col + 1 : loaded.columnCount,
+                        selectedCell
+                          ? Math.min(selectedCell.col + 1, loaded.columnCount)
+                          : loaded.columnCount,
                       )
                     }
                   >

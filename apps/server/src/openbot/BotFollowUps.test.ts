@@ -1,11 +1,24 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
+import {
+  ProviderRegistry,
+  layerEmpty as providerRegistryEmpty,
+} from "../provider/ProviderRegistry.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { makeBotFollowUps, type FollowUpSourceMessage } from "./BotFollowUps.ts";
 
 const testLayer = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
@@ -302,6 +315,149 @@ describe("BotFollowUps real review, PR watch polling, assistance accounts, and c
             const afterMerge = followUps.snapshot();
             expect(afterMerge.watches).toHaveLength(0);
             expect(afterMerge.items[0]?.state).toBe("done");
+          } finally {
+            db.close();
+          }
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "resolves real non-'code' bot assistance choices without providerInstances, delivers chat guidance for selected bot, and allows resetting to Automatic",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-followups-choice-" });
+          const db = new OpenBotDatabase(dir);
+          yield* db.initialize();
+          const now = Date.parse("2026-12-20T12:00:00.000Z");
+
+          try {
+            db.connection.exec(
+              `CREATE TABLE IF NOT EXISTS t3_bots (id TEXT PRIMARY KEY, bot_json TEXT NOT NULL)`,
+            );
+            db.connection
+              .prepare("INSERT INTO t3_bots (id, bot_json) VALUES (?, ?)")
+              .run(
+                "bot-scout",
+                JSON.stringify({ id: "bot-scout", name: "Scout", projectId: "proj-scout" }),
+              );
+            db.connection
+              .prepare("INSERT INTO t3_bots (id, bot_json) VALUES (?, ?)")
+              .run(
+                "bot-ops",
+                JSON.stringify({ id: "bot-ops", name: "Ops", projectId: "proj-ops" }),
+              );
+
+            const settings = {
+              ...DEFAULT_SERVER_SETTINGS,
+              providerInstances: {},
+              projectSettingsOverrides: {
+                [ProjectId.make("proj-scout")]: {
+                  defaultModelSelection: {
+                    instanceId: ProviderInstanceId.make("claudeAgent"),
+                    model: "claude-sonnet-4-6",
+                  },
+                },
+              },
+            };
+            const liveProviders: ReadonlyArray<ServerProvider> = [
+              {
+                instanceId: ProviderInstanceId.make("codex"),
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                installed: true,
+                version: "1.0.0",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: "2026-12-20T12:00:00.000Z",
+                models: [
+                  {
+                    slug: "gpt-5.4",
+                    name: "GPT-5.4",
+                    isCustom: false,
+                    isDefault: true,
+                    capabilities: null,
+                  },
+                ],
+                slashCommands: [],
+                skills: [],
+              },
+            ];
+
+            const settingsLayer = ServerSettingsService.layerTest(settings);
+            const providersLayer = Layer.effect(
+              ProviderRegistry,
+              Effect.gen(function* () {
+                const empty = yield* ProviderRegistry;
+                return ProviderRegistry.of({
+                  ...empty,
+                  getProviders: Effect.succeed(liveProviders),
+                  streamChanges: Stream.empty,
+                });
+              }),
+            ).pipe(Layer.provide(providerRegistryEmpty));
+
+            const followUps = yield* makeBotFollowUps(db, {
+              changed: () => {},
+              listAgents: () => [
+                { id: "code", name: "Code" },
+                { id: "bot-scout", name: "Scout" },
+                { id: "bot-ops", name: "Ops" },
+              ],
+              now: () => now,
+            }).pipe(Effect.provide(Layer.mergeAll(settingsLayer, providersLayer)));
+
+            const snap = followUps.snapshot();
+            expect(snap.assistance.choices.map((c) => c.agentId)).toEqual(["bot-scout", "bot-ops"]);
+            expect(snap.assistance.choices.every((c) => c.agentId !== "code")).toBe(true);
+            const scoutChoice = snap.assistance.choices.find((c) => c.agentId === "bot-scout");
+            const opsChoice = snap.assistance.choices.find((c) => c.agentId === "bot-ops");
+            expect(scoutChoice).toMatchObject({
+              agentId: "bot-scout",
+              provider: "claudeAgent",
+              model: "claude-sonnet-4-6",
+            });
+            expect(opsChoice).toMatchObject({
+              agentId: "bot-ops",
+              provider: "codex",
+              model: "gpt-5.4",
+            });
+
+            // Select bot-scout choice and create an offer -> getChatGuidance("bot-scout") includes it
+            yield* followUps.action({
+              _tag: "updateAssistanceSettings",
+              settings: {
+                ...snap.assistance.settings,
+                agentId: scoutChoice!.agentId,
+                selection: scoutChoice!.selection,
+                contact: true,
+              },
+            });
+            yield* followUps.action({
+              _tag: "createAssistanceOffer",
+              kind: "nextStep",
+              message: "Send weekly update?",
+              draft: "Here is the weekly update.",
+            });
+            expect(followUps.getChatGuidance("bot-scout")).toContain("Send weekly update?");
+            expect(followUps.getChatGuidance("bot-ops")).toBeNull();
+
+            // Switching back to Automatic clears both agentId and selection together
+            const beforeReset = followUps.snapshot();
+            yield* followUps.action({
+              _tag: "updateAssistanceSettings",
+              revision: beforeReset.assistance.revision,
+              settings: {
+                ...beforeReset.assistance.settings,
+                agentId: null,
+                selection: null,
+              },
+            });
+            const afterReset = followUps.snapshot();
+            expect(afterReset.assistance.settings.agentId).toBeNull();
+            expect(afterReset.assistance.settings.selection).toBeNull();
           } finally {
             db.close();
           }

@@ -220,4 +220,111 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
         }),
       ).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "persists blank rows and trailing blank columns on empty and populated sheets across reload",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-sheet-blank-" });
+          const xlsxPath = path.join(dir, "empty.xlsx");
+
+          const emptyXml =
+            '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1"/><sheetData/></worksheet>';
+          yield* fs.writeFile(xlsxPath, buildMultiSheetXlsx([{ name: "Sheet1", xml: emptyXml }]));
+
+          const spreadsheet = yield* makeBotSpreadsheet({
+            resolveAgentWorkspace: () => dir,
+            sharedRoot: () => dir,
+          });
+          const file = { kind: "workspace" as const, agentId: "bot-1", path: "empty.xlsx" };
+
+          // 1. Add a blank row to an empty 0x0 sheet -> becomes 1x1 and survives reload
+          const addedFirstRow = yield* spreadsheet.action({
+            _tag: "addRow",
+            file,
+            sheet: "Sheet1",
+            values: [""],
+          });
+          expect(addedFirstRow).toMatchObject({ _tag: "updated", rowCount: 1, columnCount: 1 });
+
+          const afterFirstRow = yield* spreadsheet.action({ _tag: "readSheet", file });
+          expect(afterFirstRow._tag).toBe("sheet");
+          if (afterFirstRow._tag !== "sheet") return;
+          expect(afterFirstRow.rowCount).toBe(1);
+          expect(afterFirstRow.columnCount).toBe(1);
+          expect(afterFirstRow.rows).toEqual([[""]]);
+
+          // 2. Append a trailing blank column at columnCount (1) -> becomes 1x2 and survives reload
+          const addedCol = yield* spreadsheet.action({
+            _tag: "addColumn",
+            file,
+            sheet: "Sheet1",
+            atColumn: 1,
+            values: [],
+          });
+          expect(addedCol).toMatchObject({ _tag: "updated", rowCount: 1, columnCount: 2 });
+
+          const afterCol = yield* spreadsheet.action({ _tag: "readSheet", file });
+          expect(afterCol._tag).toBe("sheet");
+          if (afterCol._tag !== "sheet") return;
+          expect(afterCol.rowCount).toBe(1);
+          expect(afterCol.columnCount).toBe(2);
+          expect(afterCol.rows).toEqual([["", ""]]);
+
+          // 3. Append a blank row with all-empty values -> becomes 2x2 and survives reload
+          const addedSecondRow = yield* spreadsheet.action({
+            _tag: "addRow",
+            file,
+            sheet: "Sheet1",
+            values: ["", ""],
+          });
+          expect(addedSecondRow).toMatchObject({ _tag: "updated", rowCount: 2, columnCount: 2 });
+
+          const afterSecondRow = yield* spreadsheet.action({ _tag: "readSheet", file });
+          expect(afterSecondRow._tag).toBe("sheet");
+          if (afterSecondRow._tag !== "sheet") return;
+          expect(afterSecondRow.rowCount).toBe(2);
+          expect(afterSecondRow.columnCount).toBe(2);
+          expect(afterSecondRow.rows).toEqual([
+            ["", ""],
+            ["", ""],
+          ]);
+
+          // 4. Verify OOXML dimension and self-closing empty cell syntax (<c r="..."/>, no invalid <v></v>)
+          const savedEntries = unzipSync(yield* fs.readFile(xlsxPath));
+          const savedXml = new TextDecoder().decode(savedEntries["xl/worksheets/sheet1.xml"]!);
+          expect(savedXml).toContain('<dimension ref="A1:B2"/>');
+          expect(savedXml).toContain('<c r="A1"/>');
+          expect(savedXml).toContain('<c r="B1"/>');
+          expect(savedXml).not.toContain("<v></v>");
+
+          // 5. Inserting a blank column directly on a brand-new empty sheet creates 1x1
+          const emptyColPath = path.join(dir, "empty-col.xlsx");
+          yield* fs.writeFile(
+            emptyColPath,
+            buildMultiSheetXlsx([{ name: "Sheet1", xml: emptyXml }]),
+          );
+          const emptyColFile = {
+            kind: "workspace" as const,
+            agentId: "bot-1",
+            path: "empty-col.xlsx",
+          };
+          const addedEmptyCol = yield* spreadsheet.action({
+            _tag: "addColumn",
+            file: emptyColFile,
+            sheet: "Sheet1",
+            atColumn: 0,
+            values: [],
+          });
+          expect(addedEmptyCol).toMatchObject({ _tag: "updated", rowCount: 1, columnCount: 1 });
+          const readEmptyCol = yield* spreadsheet.action({ _tag: "readSheet", file: emptyColFile });
+          expect(readEmptyCol._tag).toBe("sheet");
+          if (readEmptyCol._tag !== "sheet") return;
+          expect(readEmptyCol.rows).toEqual([[""]]);
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
 });

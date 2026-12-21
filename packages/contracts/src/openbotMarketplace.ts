@@ -53,6 +53,7 @@ export const OpenBotMarketplaceInput = Schema.Union([
     versionId: id,
     ...install,
     botId: Schema.optional(id),
+    replaceSkillIds: Schema.optional(Schema.Array(id)),
   }),
   Schema.TaggedStruct("template", { link: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)) }),
   Schema.TaggedStruct("installTemplate", { templateId: id, expectedUpdatedAt: id, ...install }),
@@ -83,7 +84,11 @@ const profile = {
   title: Schema.String,
   description: Schema.String,
   skills: Schema.Array(
-    Schema.Struct({ name: Schema.String, markdown: Schema.optional(Schema.String) }),
+    Schema.Struct({
+      skillId: Schema.optional(id),
+      name: Schema.String,
+      markdown: Schema.optional(Schema.String),
+    }),
   ),
   routines: Schema.Array(
     Schema.Struct({
@@ -133,7 +138,11 @@ export const OpenBotMarketplaceResult = Schema.Union([
     installedVersionId: Schema.NullOr(id),
   }),
   Schema.TaggedStruct("template", { ...agent, updatedAt: id }),
-  Schema.TaggedStruct("installed", { botId: id }),
+  Schema.TaggedStruct("installed", {
+    botId: id,
+    updated: Schema.optional(Schema.Boolean),
+    replacedSkillCount: Schema.optional(Schema.Int),
+  }),
   Schema.TaggedStruct("preparedTemplate", {
     ...profile,
     preview: id,

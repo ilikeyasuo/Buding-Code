@@ -1,8 +1,11 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  isProviderAvailable,
   OPENBOT_FOLLOW_UP_TOPICS,
   OPENBOT_LOCAL_MEMBER_ID,
   OpenBotChannelError,
+  ProjectId,
+  resolveProjectProviderInstanceEnabled,
   type OpenBotAssistanceAccountUsage,
   type OpenBotAssistanceChoice,
   type OpenBotAssistanceOffer,
@@ -19,9 +22,13 @@ import {
   type OpenBotFollowUpsAction,
   type OpenBotFollowUpsResult,
   type OpenBotFollowUpsSnapshot,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import type { OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -35,8 +42,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import type { ServerSettings } from "@t3tools/contracts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { routineCipher } from "./routineCipher.ts";
 
@@ -757,6 +764,7 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const textGenerationOpt = yield* Effect.serviceOption(TextGeneration);
   const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+  const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry);
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
   const secretStoreOpt = yield* Effect.serviceOption(ServerSecretStore);
   const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
@@ -839,30 +847,159 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
     }
   }
 
+  let latestProviders: ReadonlyArray<ServerProvider> = [];
+  if (Option.isSome(providerRegistryOpt)) {
+    latestProviders = yield* providerRegistryOpt.value.getProviders.pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ServerProvider>),
+    );
+    if (Option.isSome(scopeOpt)) {
+      yield* providerRegistryOpt.value.streamChanges.pipe(
+        Stream.runForEach((nextProviders) =>
+          Effect.sync(() => {
+            latestProviders = nextProviders;
+            hooks.changed();
+          }),
+        ),
+        Effect.ignore,
+        Effect.forkIn(scopeOpt.value),
+      );
+    }
+  }
+
+  const readBotProjectIds = (): Map<string, string> => {
+    const projectIds = new Map<string, string>();
+    try {
+      const hasBotsTable = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 't3_bots'")
+        .get();
+      if (!hasBotsTable) return projectIds;
+      const rows = db
+        .prepare(
+          "SELECT id, json_extract(bot_json, '$.projectId') AS projectId FROM t3_bots WHERE json_extract(bot_json, '$.removedAt') IS NULL",
+        )
+        .all() as Array<{ readonly id?: unknown; readonly projectId?: unknown }>;
+      for (const row of rows) {
+        if (typeof row.id === "string" && typeof row.projectId === "string" && row.projectId) {
+          projectIds.set(row.id, row.projectId);
+        }
+      }
+    } catch {
+      // Standalone test databases may not create t3_bots.
+    }
+    return projectIds;
+  };
+
+  const resolveDriverForInstance = (instanceId: string): string => {
+    const liveProvider = latestProviders.find((provider) => provider.instanceId === instanceId);
+    if (liveProvider) return liveProvider.driver;
+    if (latestSettings && Object.hasOwn(latestSettings.providerInstances, instanceId)) {
+      const configured = latestSettings.providerInstances[instanceId as ProviderInstanceId];
+      if (configured) return configured.driver;
+    }
+    return instanceId;
+  };
+
+  const resolveProviderDefaultModel = (
+    settings: ServerSettings | null,
+    projectId: ProjectId | null,
+  ): { readonly instanceId: string; readonly provider: string; readonly model: string } | null => {
+    const usable = latestProviders.filter(
+      (provider) =>
+        provider.enabled &&
+        isProviderAvailable(provider) &&
+        (settings === null ||
+          projectId === null ||
+          resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)),
+    );
+    const provider =
+      usable.find((candidate) => candidate.status === "ready") ??
+      usable.find((candidate) => candidate.status !== "error");
+    const model =
+      provider?.models.find((candidate) => candidate.isDefault && !candidate.isCustom) ??
+      provider?.models.find((candidate) => !candidate.isCustom) ??
+      provider?.models[0];
+    return provider && model
+      ? { instanceId: provider.instanceId, provider: provider.driver, model: model.slug }
+      : null;
+  };
+
   const resolveAssistanceChoices = (): OpenBotAssistanceChoice[] => {
     if (hooks.listAssistanceChoices) {
       return [...hooks.listAssistanceChoices()];
     }
-    if (latestSettings === null) {
+    if (latestSettings === null && latestProviders.length === 0) {
       return [];
     }
-    const agents = hooks.listAgents();
-    const defaultAgentId = agents[0]?.id;
-    if (!defaultAgentId) {
+    const realAgents = hooks.listAgents().filter((agent) => agent.id !== "code");
+    if (realAgents.length === 0) {
       return [];
     }
+    const botProjectIds = readBotProjectIds();
+    const enabledInstances = latestSettings
+      ? Object.entries(latestSettings.providerInstances).filter(
+          ([, instance]) => instance.enabled !== false,
+        )
+      : [];
     const built: OpenBotAssistanceChoice[] = [];
-    for (const [instanceId, instance] of Object.entries(latestSettings.providerInstances)) {
-      if (instance.enabled === false) continue;
-      const model = latestSettings.textGenerationModelSelection.model;
+    const seenSelections = new Set<string>();
+    const pushChoice = (agentId: string, instanceId: string, provider: string, model: string) => {
+      const selection = `${agentId}:${instanceId}:${model}`.slice(0, 256);
+      if (!selection || !model || seenSelections.has(selection)) return;
+      seenSelections.add(selection);
       built.push({
-        agentId: defaultAgentId,
-        selection: `${instanceId}:${model}`,
-        provider: instance.driver,
+        agentId,
+        selection,
+        provider,
         model,
         priced: true,
         remainingPercent: null,
       });
+    };
+
+    for (const agent of realAgents) {
+      const rawProjectId = botProjectIds.get(agent.id);
+      const projectId = rawProjectId ? ProjectId.make(rawProjectId) : null;
+      const resolvedSelection =
+        latestSettings !== null
+          ? projectId
+            ? resolveProjectSettings(latestSettings, projectId).settings.defaultModelSelection
+            : latestSettings.defaultModelSelection
+          : null;
+      if (resolvedSelection) {
+        pushChoice(
+          agent.id,
+          resolvedSelection.instanceId,
+          resolveDriverForInstance(resolvedSelection.instanceId),
+          resolvedSelection.model,
+        );
+        continue;
+      }
+      const providerDefault = resolveProviderDefaultModel(latestSettings, projectId);
+      if (providerDefault) {
+        pushChoice(
+          agent.id,
+          providerDefault.instanceId,
+          providerDefault.provider,
+          providerDefault.model,
+        );
+        continue;
+      }
+      if (latestSettings !== null) {
+        if (enabledInstances.length > 0) {
+          const model = latestSettings.textGenerationModelSelection.model;
+          for (const [instanceId, instance] of enabledInstances) {
+            pushChoice(agent.id, instanceId, instance.driver, model);
+          }
+          continue;
+        }
+        const fallback = latestSettings.textGenerationModelSelection;
+        pushChoice(
+          agent.id,
+          fallback.instanceId,
+          resolveDriverForInstance(fallback.instanceId),
+          fallback.model,
+        );
+      }
     }
     return built;
   };

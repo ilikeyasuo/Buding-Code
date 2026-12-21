@@ -1664,12 +1664,20 @@ export function BotFollowUpsPanel({
                   disabled={!canManage || busy}
                   onValueChange={(value) => {
                     if (typeof value !== "string") return;
+                    if (value === NONE_OPTION) {
+                      setAssistDraft({
+                        ...effectiveAssist,
+                        agentId: null,
+                        selection: null,
+                      });
+                      return;
+                    }
                     const chosen = snapshot.assistance.choices.find(
                       (choice) => choice.selection === value,
                     );
                     setAssistDraft({
                       ...effectiveAssist,
-                      selection: value === NONE_OPTION ? null : value,
+                      selection: value,
                       agentId: chosen ? chosen.agentId : effectiveAssist.agentId,
                     });
                   }}
@@ -1681,17 +1689,26 @@ export function BotFollowUpsPanel({
                         const matched = snapshot.assistance.choices.find(
                           (choice) => choice.selection === value,
                         );
-                        return matched ? `${matched.provider} / ${matched.model}` : value;
+                        if (!matched) return value;
+                        const botName = agentNameById.get(matched.agentId);
+                        return botName
+                          ? `${botName} · ${matched.provider} / ${matched.model}`
+                          : `${matched.provider} / ${matched.model}`;
                       }}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     <SelectItem value={NONE_OPTION}>{gt`Automatic`}</SelectItem>
-                    {snapshot.assistance.choices.map((choice) => (
-                      <SelectItem key={choice.selection} value={choice.selection}>
-                        {choice.provider} / {choice.model}
-                      </SelectItem>
-                    ))}
+                    {snapshot.assistance.choices.map((choice) => {
+                      const botName = agentNameById.get(choice.agentId);
+                      return (
+                        <SelectItem key={choice.selection} value={choice.selection}>
+                          {botName
+                            ? `${botName} · ${choice.provider} / ${choice.model}`
+                            : `${choice.provider} / ${choice.model}`}
+                        </SelectItem>
+                      );
+                    })}
                   </SelectPopup>
                 </Select>
               </div>

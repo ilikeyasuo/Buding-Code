@@ -310,6 +310,17 @@ const parseSheetCells = (sheetXml: string, sharedStrings: readonly string[]): Sh
   return rows;
 };
 
+const emptyCell = (): ParsedCell => ({
+  value: "",
+  formula: null,
+  type: "n",
+  style: null,
+  formulaAttrs: null,
+  selfClosingFormula: false,
+  sharedStringIndex: null,
+  rawInlineXml: null,
+});
+
 const cellFromInput = (input: string, existingStyle: string | null = null): ParsedCell | null => {
   if (input === "") return null;
   if (input.startsWith("=")) {
@@ -1639,7 +1650,11 @@ const renderSheetDataXml = (rows: SheetGrid): string => {
       } else if (cell.type === "e") {
         cellParts.push(`<c r="${ref}"${styleAttr} t="e"><v>${xmlEncode(cell.value)}</v></c>`);
       } else if (cell.type === "n") {
-        cellParts.push(`<c r="${ref}"${styleAttr}><v>${xmlEncode(cell.value)}</v></c>`);
+        cellParts.push(
+          cell.value === ""
+            ? `<c r="${ref}"${styleAttr}/>`
+            : `<c r="${ref}"${styleAttr}><v>${xmlEncode(cell.value)}</v></c>`,
+        );
       } else if (cell.type === "b") {
         cellParts.push(
           `<c r="${ref}"${styleAttr} t="b"><v>${cell.value === "TRUE" ? "1" : "0"}</v></c>`,
@@ -1680,11 +1695,34 @@ const computeBounds = (
 
 const updateDimensionTag = (sheetXml: string, rows: SheetGrid): string => {
   const bounds = computeBounds(rows);
-  if (bounds.rowCount === 0 || bounds.columnCount === 0) return sheetXml;
+  if (bounds.rowCount === 0 || bounds.columnCount === 0) {
+    if (/<dimension\b[^>]*\/>/u.test(sheetXml)) {
+      return sheetXml.replace(/<dimension\b[^>]*\/>/u, () => '<dimension ref="A1"/>');
+    }
+    if (/<dimension\b[^>]*>[\s\S]*?<\/dimension>/u.test(sheetXml)) {
+      return sheetXml.replace(
+        /<dimension\b[^>]*>[\s\S]*?<\/dimension>/u,
+        () => '<dimension ref="A1"/>',
+      );
+    }
+    return sheetXml;
+  }
   const endRef = `${columnIndexToLetters(bounds.columnCount - 1)}${bounds.rowCount}`;
   const dimRef = endRef === "A1" ? "A1" : `A1:${endRef}`;
   if (/<dimension\b[^>]*\/>/u.test(sheetXml)) {
     return sheetXml.replace(/<dimension\b[^>]*\/>/u, () => `<dimension ref="${dimRef}"/>`);
+  }
+  if (/<dimension\b[^>]*>[\s\S]*?<\/dimension>/u.test(sheetXml)) {
+    return sheetXml.replace(
+      /<dimension\b[^>]*>[\s\S]*?<\/dimension>/u,
+      () => `<dimension ref="${dimRef}"/>`,
+    );
+  }
+  if (/(<sheetViews\b|<sheetFormatPr\b|<cols\b|<sheetData\b)/u.test(sheetXml)) {
+    return sheetXml.replace(
+      /(<sheetViews\b|<sheetFormatPr\b|<cols\b|<sheetData\b)/u,
+      `<dimension ref="${dimRef}"/>$1`,
+    );
   }
   return sheetXml;
 };
@@ -1925,6 +1963,24 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
             rowMap.set(insertCol, parsed);
           }
         }
+        const provisionalBounds = computeBounds(nextCells);
+        if (provisionalBounds.columnCount <= insertCol) {
+          let firstRow = nextCells.get(0);
+          if (!firstRow) {
+            firstRow = new Map();
+            nextCells.set(0, firstRow);
+          }
+          firstRow.set(insertCol, emptyCell());
+          if (input.values.length > 1 && provisionalBounds.rowCount < input.values.length) {
+            const lastRowIndex = input.values.length - 1;
+            let lastRow = nextCells.get(lastRowIndex);
+            if (!lastRow) {
+              lastRow = new Map();
+              nextCells.set(lastRowIndex, lastRow);
+            }
+            lastRow.set(insertCol, emptyCell());
+          }
+        }
         sheetGrids.set(ref.name, nextCells);
         const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "col", insertCol, 1);
         dirty.add(ref.name);
@@ -2125,7 +2181,13 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
               const parsed = cellFromInput(input.values[c] ?? "");
               if (parsed !== null) inserted.set(c, parsed);
             }
-            if (inserted.size > 0) nextCells.set(insertRow, inserted);
+            if (inserted.size === 0) {
+              inserted.set(0, emptyCell());
+              if (input.values.length > 1) {
+                inserted.set(input.values.length - 1, emptyCell());
+              }
+            }
+            nextCells.set(insertRow, inserted);
             sheetGrids.set(ref.name, nextCells);
             const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "row", insertRow, 1);
             dirty.add(ref.name);

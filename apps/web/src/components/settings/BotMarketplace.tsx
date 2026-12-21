@@ -678,10 +678,6 @@ export function BotMarketplace(
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const request = useAtomCommand(serverEnvironment.openBotMarketplace);
-  const readSkill = useAtomCommand(serverEnvironment.readOpenBotSkill, { reportFailure: false });
-  const changeSkill = useAtomCommand(serverEnvironment.changeOpenBotSkill, {
-    reportFailure: false,
-  });
   const activeInstalledBotId = state?.page._tag === "agent" ? state.page.installedBotId : null;
   const installedSkillsResult = useAtomValue(
     activeInstalledBotId
@@ -798,36 +794,6 @@ export function BotMarketplace(
     setBusy(true);
     setErrorText(null);
 
-    // Snapshot any locally installed skills the user chose to keep so they survive reinstall.
-    const replaceSet = new Set(replaceSkillIds);
-    const preservedSkills: Array<{
-      readonly skillId: string;
-      readonly version: number;
-      readonly description: string;
-      readonly instructions: string;
-    }> = [];
-    for (const marketSkill of activeAgentPage.skills) {
-      const localMatch = installedSkills.find(
-        (entry) => entry.name === marketSkill.name || entry.id === marketSkill.name,
-      );
-      if (!localMatch || replaceSet.has(localMatch.id) || replaceSet.has(marketSkill.name)) {
-        continue;
-      }
-      const latestVersion = localMatch.version;
-      const content = await readSkill({
-        environmentId,
-        input: { skillId: localMatch.id, version: latestVersion },
-      });
-      if (content._tag === "Success") {
-        preservedSkills.push({
-          skillId: localMatch.id,
-          version: latestVersion,
-          description: content.value.description,
-          instructions: content.value.instructions,
-        });
-      }
-    }
-
     const result = await request({
       environmentId,
       input: {
@@ -836,34 +802,38 @@ export function BotMarketplace(
         versionId: activeAgentPage.versionId,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
         botId,
+        ...(replaceSkillIds.length > 0 ? { replaceSkillIds: [...replaceSkillIds] } : {}),
         ...(props.modelSelection ? { modelSelection: props.modelSelection } : {}),
       },
     });
+    setBusy(false);
+    setUpdateDialogOpen(false);
     if (result._tag === "Failure") {
-      setBusy(false);
-      setUpdateDialogOpen(false);
       setErrorText(formatEnvironmentQueryError(result.cause, m));
       return;
     }
 
-    for (const kept of preservedSkills) {
-      await changeSkill({
-        environmentId,
-        input: {
-          botId,
-          change: {
-            _tag: "revise",
-            skillId: kept.skillId,
-            version: kept.version,
-            description: kept.description,
-            instructions: kept.instructions,
-          },
-        },
+    if (result.value._tag === "installed" && result.value.updated === false) {
+      toastManager.add({
+        type: "info",
+        title: gt`Already up to date`,
+        description: activeAgentPage.name,
       });
+      return;
     }
 
-    setBusy(false);
-    setUpdateDialogOpen(false);
+    setState((current) =>
+      current && current.page._tag === "agent" && current.page.id === activeAgentPage.id
+        ? {
+            ...current,
+            page: {
+              ...current.page,
+              installedBotId: botId,
+              installedVersionId: activeAgentPage.versionId,
+            },
+          }
+        : current,
+    );
     toastManager.add({
       type: "success",
       title: gt`Updated ${{ name: activeAgentPage.name }}`,
@@ -1061,24 +1031,35 @@ export function BotMarketplace(
           onClose={() => setSkillPickerOpen(false)}
         />
       ) : null}
-      {updateDialogOpen && activeAgentPage && activeAgentPage.installedBotId ? (
-        <AgentUpdateDialog
-          agentName={activeAgentPage.name}
-          changed={activeAgentPage.skills.map((skill) => {
-            const localMatch = installedSkills.find(
-              (entry) => entry.name === skill.name || entry.id === skill.name,
+      {updateDialogOpen && activeAgentPage && activeAgentPage.installedBotId
+        ? (() => {
+            const changed: AgentUpdateChangedSkill[] = [];
+            for (const skill of activeAgentPage.skills) {
+              const localMatch = installedSkills.find(
+                (entry) =>
+                  (skill.skillId !== undefined && entry.id === skill.skillId) ||
+                  entry.name === skill.name ||
+                  entry.id === skill.name,
+              );
+              if (localMatch?.installed?.state === "modified") {
+                changed.push({
+                  skillId: skill.skillId ?? localMatch.id,
+                  name: skill.name,
+                });
+              }
+            }
+            return (
+              <AgentUpdateDialog
+                agentName={activeAgentPage.name}
+                changed={changed}
+                othersCount={activeAgentPage.skills.length - changed.length}
+                busy={busy}
+                onCancel={() => setUpdateDialogOpen(false)}
+                onConfirm={(replaceSkillIds) => void applyAgentUpdate(replaceSkillIds)}
+              />
             );
-            return {
-              skillId: localMatch?.id ?? skill.name,
-              name: skill.name,
-            };
-          })}
-          othersCount={0}
-          busy={busy}
-          onCancel={() => setUpdateDialogOpen(false)}
-          onConfirm={(replaceSkillIds) => void applyAgentUpdate(replaceSkillIds)}
-        />
-      ) : null}
+          })()
+        : null}
     </section>
   );
 }
@@ -1610,10 +1591,9 @@ function PublishAgentDialogBody({
                           <SelectTrigger size="sm" aria-label={gt`Category`}>
                             <SelectValue>
                               {(value: string) =>
-                                m(
-                                  MARKET_CATEGORY_LABELS[value as MarketCategory] ??
-                                    MARKET_CATEGORY_LABELS.other,
-                                )
+                                Object.hasOwn(MARKET_CATEGORY_LABELS, value)
+                                  ? m(MARKET_CATEGORY_LABELS[value as MarketCategory])
+                                  : value
                               }
                             </SelectValue>
                           </SelectTrigger>

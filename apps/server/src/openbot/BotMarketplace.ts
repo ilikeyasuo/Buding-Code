@@ -159,8 +159,13 @@ export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function
     yield* PubSub.publish(channels.events, { type: "botRoutines", botId });
     return { _tag: "installed", botId } as const;
   });
+  type AgentListingDetail = Effect.Success<ReturnType<typeof catalog.getListing>>;
   // Validate the listing returned to the actual installer, including changes after preview.
-  const pinned = (listingId: string, versionId: string): typeof api => ({
+  const pinned = (
+    listingId: string,
+    versionId: string,
+    onListing?: (detail: AgentListingDetail) => void,
+  ): typeof api => ({
     ...api,
     requestAuthorized: (path, init, decode, timeout) =>
       api.requestAuthorized(path, init, decode, timeout).pipe(
@@ -177,6 +182,13 @@ export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function
             new CentralAuthOperationError({
               cause: new Error("The listing changed. Preview it again before installing."),
             }),
+        ),
+        Effect.tap((detail) =>
+          Effect.sync(() => {
+            if (path.endsWith("/listing") && onListing) {
+              onListing(detail as AgentListingDetail);
+            }
+          }),
         ),
       ),
   });
@@ -243,10 +255,48 @@ export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function
           return skillDetail(yield* market.getBySlug(link.id));
         }
         case "installAgent": {
+          const previousVersionId = input.botId
+            ? (bots.get(input.botId)?.marketplaceSource?.versionId ?? null)
+            : null;
+          const replaceSet = new Set(input.replaceSkillIds ?? []);
+          let listingDetail: AgentListingDetail | null = null;
+          let modifiedSkillIds = new Set<string>();
+          let replacedSkillCount = 0;
+          const installSkills: ConstructorParameters<typeof AgentMarketplaceService>[2] = {
+            listInstalled: (agentId) =>
+              market.listInstalled(agentId).pipe(
+                Effect.map((items) => {
+                  modifiedSkillIds = new Set(
+                    items.filter((item) => item.state === "modified").map((item) => item.skillId),
+                  );
+                  return replaceSet.size === 0
+                    ? items
+                    : items.map((item) =>
+                        item.state === "modified" && replaceSet.has(item.skillId)
+                          ? { ...item, state: "installed" as const }
+                          : item,
+                      );
+                }),
+              ),
+            listPublishable: (agentId) => market.listPublishable(agentId),
+            installVersion: (args) =>
+              market.installVersion(args).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    if (modifiedSkillIds.has(args.skillId) && replaceSet.has(args.skillId)) {
+                      replacedSkillCount += 1;
+                    }
+                  }),
+                ),
+              ),
+            uninstall: (args) => market.uninstall(args),
+          };
           const installer = new AgentMarketplaceService(
-            pinned(input.listingId, input.versionId),
+            pinned(input.listingId, input.versionId, (detail) => {
+              listingDetail = detail;
+            }),
             forInstall(input.modelSelection),
-            market,
+            installSkills,
           );
           const { agent } = yield* installer.install({
             listingId: input.listingId,
@@ -254,6 +304,40 @@ export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function
             receiptId: yield* receiptId,
             ...(input.botId ? { agentId: input.botId } : {}),
           });
+          if (input.botId) {
+            const versionChanged = previousVersionId !== input.versionId;
+            if (!versionChanged && replaceSet.size > 0 && listingDetail !== null) {
+              const currentInstalled = yield* market.listInstalled(agent.id);
+              const currentModified = new Set(
+                currentInstalled
+                  .filter((item) => item.state === "modified")
+                  .map((item) => item.skillId),
+              );
+              const detailSkills: AgentListingDetail["skills"] = (
+                listingDetail as AgentListingDetail
+              ).skills;
+              for (const skill of detailSkills) {
+                if (!currentModified.has(skill.skillId) || !replaceSet.has(skill.skillId)) continue;
+                yield* market.installVersion({
+                  agentId: agent.id,
+                  skillId: skill.skillId,
+                  versionId: skill.versionId,
+                });
+                replacedSkillCount += 1;
+              }
+            }
+            const updated = versionChanged || replacedSkillCount > 0;
+            if (!updated) {
+              return {
+                _tag: "installed" as const,
+                botId: agent.id,
+                updated: false,
+                replacedSkillCount: 0,
+              };
+            }
+            const base = yield* installed(agent.id);
+            return { ...base, updated: true, replacedSkillCount };
+          }
           return yield* installed(agent.id);
         }
         case "template": {
