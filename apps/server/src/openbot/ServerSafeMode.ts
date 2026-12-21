@@ -17,6 +17,18 @@ export class ServerSafeModeUnavailable extends Schema.TaggedError<ServerSafeMode
   }
 }
 
+export class ServerSafeModeRefused extends Schema.TaggedError<ServerSafeModeRefused>()(
+  "ServerSafeModeRefused",
+  {
+    reason: Schema.String,
+    operation: Schema.Literals(["read", "chat", "manage"]),
+  },
+) {
+  override get message(): string {
+    return `Server is in safe mode (${this.reason}); ${this.operation} operations are disabled until safe mode is exited.`;
+  }
+}
+
 export const ServerSafeModeReason = Schema.Struct({
   reason: Schema.String,
   detail: Schema.optionalKey(Schema.String),
@@ -141,6 +153,18 @@ export const makeServerSafeMode = Effect.fn("OpenBot.makeServerSafeMode")(functi
   const isOperationAllowed = (kind: "read" | "chat" | "manage"): boolean =>
     !active || kind === "read";
 
+  const guardOperation = (
+    kind: "read" | "chat" | "manage",
+  ): Effect.Effect<void, ServerSafeModeRefused> =>
+    isOperationAllowed(kind)
+      ? Effect.void
+      : Effect.fail(
+          new ServerSafeModeRefused({
+            reason: reason?.reason ?? "safe_mode",
+            operation: kind,
+          }),
+        );
+
   const subscribe = (listener: (current: ServerSafeModeStatus) => void): (() => void) => {
     listeners.add(listener);
     return () => {
@@ -155,6 +179,7 @@ export const makeServerSafeMode = Effect.fn("OpenBot.makeServerSafeMode")(functi
     status,
     isActive: () => active,
     isOperationAllowed,
+    guardOperation,
     subscribe,
   };
 });

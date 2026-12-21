@@ -1,4 +1,6 @@
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -8,6 +10,22 @@ import * as Semaphore from "effect/Semaphore";
 
 export const AGENT_ACCESS_FILE = "openbot-agent-access-v1.json";
 export const LOCAL_ACCESS_SERVER_ID = "local";
+
+export interface OpenBotViewer {
+  readonly id: string;
+  readonly name: string;
+  readonly admin: boolean;
+}
+
+export const LOCAL_CHANNEL_VIEWER: OpenBotViewer = {
+  id: OPENBOT_LOCAL_MEMBER_ID,
+  name: "You",
+  admin: true,
+};
+
+export const ChannelViewer = Context.Reference<OpenBotViewer>("openbot/ChannelViewer", {
+  defaultValue: () => LOCAL_CHANNEL_VIEWER,
+});
 
 export type AgentAccessLevel = "none" | "chat" | "manage";
 export type AgentAccessLevels = Record<string, AgentAccessLevel>;

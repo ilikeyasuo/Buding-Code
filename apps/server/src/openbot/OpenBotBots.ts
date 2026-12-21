@@ -63,7 +63,12 @@ import { BOT_ESSENTIAL_MEMORY_BUDGET_BYTES } from "./BotMemories.ts";
 import type { Bot, BotProfile } from "./BotRegistry.ts";
 import { copyBotWorkspace, seedBotWorkspace, reviewedBotRules } from "./BotWorkspace.ts";
 import { removePictures, resolvePicture, writePicture } from "./ChannelPictures.ts";
-import { ChannelViewer } from "./OpenBotChannelsApi.ts";
+import {
+  ChannelViewer,
+  LOCAL_ACCESS_SERVER_ID,
+  agentAccessRank,
+  type AgentAccessLevel,
+} from "./AgentAccessStore.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const BOTS_SPACE_ID = ProjectSpaceId.make("openbot-bots");
@@ -401,6 +406,40 @@ const make = Effect.gen(function* () {
     notifications.load().pipe(Effect.mapError(failed("Could not load notification preferences"))),
   );
   const changed = PubSub.publish(channels.events, { type: "bots" }).pipe(Effect.asVoid);
+  const guardSafeMode = (kind: "chat" | "manage" = "manage") =>
+    channels.safeMode
+      .guardOperation(kind)
+      .pipe(Effect.mapError((error) => failure("failed", error.message)));
+  const requireBotAccess = (botId: string, required: Exclude<AgentAccessLevel, "none">) =>
+    ChannelViewer.pipe(
+      Effect.flatMap((viewer) => {
+        if (viewer.admin) return Effect.void;
+        const level = channels.agentAccess.levelForPerson(
+          viewer.id,
+          botId,
+          "chat",
+          LOCAL_ACCESS_SERVER_ID,
+          "member",
+        );
+        return agentAccessRank(level) >= agentAccessRank(required)
+          ? Effect.void
+          : Effect.fail(
+              failure(
+                "failed",
+                required === "manage"
+                  ? "You do not have manage access to this agent."
+                  : "You do not have chat access to this agent.",
+              ),
+            );
+      }),
+    );
+  const requireAdminViewer = (action: string) =>
+    ChannelViewer.pipe(
+      Effect.filterOrFail(
+        (viewer) => viewer.admin,
+        () => failure("failed", `Only administrators can ${action}.`),
+      ),
+    );
   const known = (botId: string) => {
     const bot = bots.get(botId);
     return bot === undefined
@@ -526,14 +565,27 @@ const make = Effect.gen(function* () {
     changes: Stream.unwrap(
       Effect.gen(function* () {
         yield* loadNotifications;
+        const viewer = yield* ChannelViewer;
         const key = yield* notificationKey;
         const subscription = yield* PubSub.subscribe(channels.events);
         const snapshot = () => {
           const levels = notifications.levels(key);
           const current = list();
+          const visibleBots = viewer.admin
+            ? current.bots
+            : current.bots.filter(
+                (bot) =>
+                  channels.agentAccess.levelForPerson(
+                    viewer.id,
+                    bot.id,
+                    "chat",
+                    LOCAL_ACCESS_SERVER_ID,
+                    "member",
+                  ) !== "none",
+              );
           return {
             ...current,
-            bots: current.bots.map((bot) => ({
+            bots: visibleBots.map((bot) => ({
               ...bot,
               notificationLevel: levels.get(bot.id) ?? null,
             })),
@@ -544,7 +596,9 @@ const make = Effect.gen(function* () {
           Stream.fromSubscription(subscription).pipe(
             Stream.filter(
               (event) =>
-                event.type == "bots" || (event.type == "botNotifications" && event.key == key),
+                event.type == "bots" ||
+                event.type == "access" ||
+                (event.type == "botNotifications" && event.key == key),
             ),
             Stream.map(snapshot),
           ),
@@ -552,6 +606,8 @@ const make = Effect.gen(function* () {
       }),
     ),
     create: Effect.fn("OpenBotBots.create")(function* (input) {
+      yield* guardSafeMode("manage");
+      yield* requireAdminViewer("create bots");
       const maxAgents = channels.adminPolicies.policies().maxAgents;
       if (maxAgents !== null && bots.all().length >= maxAgents) {
         return yield* failure(
@@ -709,6 +765,8 @@ const make = Effect.gen(function* () {
       );
     }),
     update: Effect.fn("OpenBotBots.update")(function* (input) {
+      yield* guardSafeMode("manage");
+      yield* requireBotAccess(input.botId, "manage");
       const bot = yield* known(input.botId);
       return yield* withFolder(
         input.sectionId,
@@ -801,6 +859,8 @@ const make = Effect.gen(function* () {
       return bot.hiddenAt == null ? ("all" as const) : ("needs-me" as const);
     }),
     setMuted: Effect.fn("OpenBotBots.setMuted")(function* (botId, muted) {
+      yield* guardSafeMode("chat");
+      yield* requireBotAccess(botId, "chat");
       yield* loadNotifications;
       const bot = yield* known(botId);
       const key = yield* notificationKey;
@@ -812,6 +872,8 @@ const make = Effect.gen(function* () {
       yield* PubSub.publish(channels.events, { type: "botNotifications", key });
     }),
     setHidden: Effect.fn("OpenBotBots.setHidden")(function* (botId, hidden) {
+      yield* guardSafeMode("manage");
+      yield* requireBotAccess(botId, "manage");
       const bot = yield* known(botId);
       if (bot.hiddenAt === undefined || (bot.hiddenAt != null) != hidden) {
         bots.upsert({ ...bot, hiddenAt: hidden ? DateTime.formatIso(yield* DateTime.now) : null });
@@ -820,6 +882,8 @@ const make = Effect.gen(function* () {
       return yield* viewOf(botId);
     }),
     remove: Effect.fn("OpenBotBots.remove")(function* (botId) {
+      yield* guardSafeMode("manage");
+      yield* requireBotAccess(botId, "manage");
       const existing = yield* known(botId);
       yield* channels.dashboard.service
         .removeAgent(botId)
@@ -839,6 +903,8 @@ const make = Effect.gen(function* () {
       yield* changed;
     }),
     restore: Effect.fn("OpenBotBots.restore")(function* (botId) {
+      yield* guardSafeMode("manage");
+      yield* requireBotAccess(botId, "manage");
       const removed = bots.getRemoved(botId);
       if (removed === undefined) {
         return yield* failure("not-found", `No removed bot ${botId}.`);
@@ -866,19 +932,23 @@ const make = Effect.gen(function* () {
       return yield* viewOf(botId);
     }),
     readInstructions: Effect.fn("OpenBotBots.readInstructions")(function* (botId) {
+      yield* requireBotAccess(botId, "chat");
       const bot = yield* known(botId);
       return yield* readAgentInstructionsFile(workspaceOf(bot)).pipe(
         Effect.mapError(instructionsFailure),
       );
     }),
     saveInstructions: Effect.fn("OpenBotBots.saveInstructions")(function* (input) {
+      yield* guardSafeMode("manage");
+      yield* requireBotAccess(input.botId, "manage");
       const bot = yield* known(input.botId);
       return yield* saveAgentInstructionsFile(workspaceOf(bot), input.text, input.expected).pipe(
         Effect.mapError(instructionsFailure),
       );
     }),
     memories: (botId) => {
-      const read = known(botId).pipe(
+      const read = requireBotAccess(botId, "chat").pipe(
+        Effect.andThen(known(botId)),
         Effect.andThen(
           Effect.try({
             try: (): OpenBotBotMemories => {
@@ -910,6 +980,8 @@ const make = Effect.gen(function* () {
       );
     },
     memory: Effect.fn("OpenBotBots.memory")(function* ({ botId, change }) {
+      yield* guardSafeMode("manage");
+      yield* requireBotAccess(botId, "manage");
       yield* known(botId);
       yield* Effect.try({
         try: () => {

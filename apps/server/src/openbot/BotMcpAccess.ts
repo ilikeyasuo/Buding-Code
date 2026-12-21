@@ -28,6 +28,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import packageJson from "../../package.json" with { type: "json" };
 import {
   OPENBOT_MCP_ACCESS_ACTIONS,
   OPENBOT_MCP_ACCESS_GRANT_AGENT_LIMIT,
@@ -200,7 +201,7 @@ export interface OpenBotMcpActionsHostOptions {
 
 const DEFAULT_HOST_UPDATE_STATUS: ReturnType<ReturnType<McpActionHost["update"]>["snapshot"]> = {
   phase: "unsupported",
-  currentVersion: "0.0.0",
+  currentVersion: packageJson.version,
   availableVersion: null,
   progress: null,
   errorCode: null,
@@ -211,7 +212,7 @@ const DEFAULT_HOST_UPDATE_STATUS: ReturnType<ReturnType<McpActionHost["update"]>
 };
 
 const DEFAULT_HOST_RELEASE_STATUS: ReturnType<McpActionHost["release"]["snapshot"]> = {
-  currentVersion: "0.0.0",
+  currentVersion: packageJson.version,
   latestVersion: null,
   phase: "unavailable",
   method: "unavailable",
@@ -331,7 +332,7 @@ export const createOpenBotMcpActionsHost = (
       (() => ({
         snapshot: () => DEFAULT_HOST_UPDATE_STATUS,
         requestWhenIdle: () =>
-          Effect.die(new Error("Server update scheduling is not configured on this host.")),
+          Effect.fail(refused("Server update scheduling is not configured on this host.")),
         cancel: () => DEFAULT_HOST_UPDATE_STATUS,
       })),
     routineAnswer: options?.routines?.routineAnswer ?? (() => null),

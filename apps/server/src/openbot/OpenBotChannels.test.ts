@@ -1295,8 +1295,22 @@ describe("OpenBotChannels", () => {
         expect(joined1).toContain("<rules_for_every_agent>");
         expect(joined1).toContain("<openbot_section_teammates>");
         expect(joined1).toContain("<openbot_saved_logins>");
+        expect(joined1).toContain("list_vault_items");
+        expect(joined1).not.toContain("openbot_browser.list_logins");
         expect(joined1).toContain("iPhone Mirroring");
         expect(joined1).toContain("<openbot_agent_instructions>");
+
+        const nearTurn = buildIncrementalOpenBotTurnContext(undefined, {
+          agent: { id: "bot-design", name: "Dana", title: "Designer", workspacePath: baseDir },
+          vault: {
+            available: false,
+            savedLogins: false,
+            cards: false,
+            contacts: false,
+            near: true,
+          },
+        });
+        expect(nearTurn.blocks.join("\n")).toContain("request_near_payment");
 
         // Unchanged turn 2 emits no redundant AGENTS.md / teammates / savedLogins blocks.
         const turn2 = buildIncrementalOpenBotTurnContext(turn1.nextState, {
@@ -1391,6 +1405,107 @@ describe("OpenBotChannels", () => {
               args: { bank_id: "openbot-agent-bot-design", content: "Always use 8px spacing" },
             },
           ]);
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "persists cache-expiry compaction preferences, runs real expiry timer, resolves real/null windowTokens, and wires server update bindings",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-openbot-cache-expiry-",
+        });
+
+        // 1. Persist cacheExpiry preference to disk, verify real timer triggers compaction,
+        // and verify windowTokens is null (not hardcoded 200_000) when model metadata is absent.
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert({
+            id: "bot-cache",
+            name: "CacheBot",
+            title: "Assistant",
+            avatarUrl: null,
+            avatarHue: null,
+            projectId: "proj-cache",
+            workspacePath: baseDir,
+          });
+
+          const initial = yield* channels.contextAction({
+            _tag: "status",
+            agentId: "bot-cache",
+          });
+          expect(initial.state.windowTokens).toBeNull();
+          expect(initial.cacheExpiryEnabled).toBe(true);
+
+          // Live usage supplies real windowTokens without any hardcoded fallback.
+          channels.recordThreadContextUsage("thread-cache-1", {
+            usedTokens: 42_000,
+            windowTokens: 1_000_000,
+          });
+          const withUsage = yield* channels.contextAction({
+            _tag: "status",
+            agentId: "bot-cache",
+            taskId: "thread-cache-1",
+          });
+          expect(withUsage.state.usedTokens).toBe(42_000);
+          expect(withUsage.state.windowTokens).toBe(1_000_000);
+
+          const compacted: Array<{ threadId: string; key: string }> = [];
+          const compactedDone = yield* Deferred.make<void>();
+          channels.bindContextCompactor((threadId, key) =>
+            Effect.gen(function* () {
+              compacted.push({ threadId, key });
+              yield* Deferred.succeed(compactedDone, undefined);
+            }),
+          );
+          channels.armCacheExpiryCompaction({
+            agentId: "bot-cache",
+            threadId: "thread-cache-1",
+            delayMs: 25,
+          });
+          yield* Deferred.await(compactedDone);
+          yield* Effect.yieldNow;
+          expect(compacted.length).toBe(1);
+          expect(compacted[0]?.threadId).toBe("thread-cache-1");
+          expect(compacted[0]?.key).toContain("cache_expiry");
+
+          const afterTimer = yield* channels.contextAction({
+            _tag: "status",
+            agentId: "bot-cache",
+            taskId: "thread-cache-1",
+          });
+          expect(afterTimer.state.lastCompactionTrigger).toBe("cache_expiry");
+
+          // Persist updated cache-expiry setting across restarts.
+          const saved = yield* channels.contextAction({
+            _tag: "setCacheExpiry",
+            enabled: false,
+            delayMs: 90_000,
+          });
+          expect(saved.cacheExpiryEnabled).toBe(false);
+          expect(saved.cacheExpiryDelayMs).toBe(90_000);
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+        // 2. Reload OpenBotChannels against the same stateDir and confirm preference persisted.
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert({
+            id: "bot-cache",
+            name: "CacheBot",
+            title: "Assistant",
+            avatarUrl: null,
+            avatarHue: null,
+            projectId: "proj-cache",
+            workspacePath: baseDir,
+          });
+          const reloaded = yield* channels.contextAction({
+            _tag: "status",
+            agentId: "bot-cache",
+          });
+          expect(reloaded.cacheExpiryEnabled).toBe(false);
+          expect(reloaded.cacheExpiryDelayMs).toBe(90_000);
         }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

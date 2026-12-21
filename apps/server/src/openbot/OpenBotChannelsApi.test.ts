@@ -2673,4 +2673,152 @@ describe("OpenBotChannelsApi", () => {
         }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "enforces ServerSafeMode across mutating OpenBot RPCs while keeping reads and exitSafeMode allowed, and searches beyond 250 channel messages and 50 archived tasks via SQLite",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+          prefix: "t3-safemode-search-",
+        });
+        yield* Effect.gen(function* () {
+          const api = yield* OpenBotChannelsApi;
+          const channels = yield* OpenBotChannels;
+          const { service } = channels;
+          channels.bots.upsert(designBot);
+
+          const channel = yield* api.save({
+            draft: {
+              name: "deep-history",
+              title: "Deep History",
+              instructions: "",
+              members: [{ agentId: designBot.id }],
+              leadAgentId: designBot.id,
+            },
+          });
+
+          // Seed 270 channel messages; needle is only in message #1 (older than the old 250 cap).
+          const current = service.store.get(channel.id);
+          const messages = Array.from({ length: 270 }, (_, idx) => {
+            const seq = idx + 1;
+            const mm = String(Math.floor(seq / 60)).padStart(2, "0");
+            const ss = String(seq % 60).padStart(2, "0");
+            const createdAt = `2026-01-01T00:${mm}:${ss}.000Z`;
+            return {
+              id: `deep-msg-${seq}`,
+              channelId: channel.id,
+              sequence: seq,
+              author: { kind: "member" as const, id: "local", name: "You" },
+              taskId: null,
+              replyToMessageId: null,
+              superseded: false,
+              message: {
+                id: `deep-msg-${seq}`,
+                author: "user" as const,
+                text: seq === 1 ? "ancient-channel-needle-alpha" : `filler message ${seq}`,
+                status: "completed" as const,
+                createdAt,
+              },
+            };
+          });
+          service.store.update(current, { messages }, "seed-deep-channel");
+
+          // Seed 55 archived agent tasks; needle is only in task #1 (older than the old 50 cap).
+          for (let i = 1; i <= 55; i += 1) {
+            const started = yield* channels.agentTasks.action({
+              _tag: "start",
+              agentId: designBot.id,
+              title: `Archived Task ${i}`,
+              brief: i === 1 ? "ancient-archived-task-needle-omega" : `routine task ${i}`,
+              origin: "user",
+            });
+            if (started._tag === "task") {
+              yield* channels.agentTasks.action({
+                _tag: "close",
+                agentId: designBot.id,
+                taskId: started.task.id,
+              });
+            }
+          }
+
+          const deepChannelHits = yield* api.conversationSearch({
+            query: "ancient-channel-needle-alpha",
+          });
+          expect(deepChannelHits.results).toHaveLength(1);
+          expect(deepChannelHits.results[0]?.kind).toBe("channel");
+          expect(deepChannelHits.results[0]?.messageId).toBe("deep-msg-1");
+
+          const deepTaskHits = yield* api.conversationSearch({
+            query: "ancient-archived-task-needle-omega",
+          });
+          expect(deepTaskHits.results).toHaveLength(1);
+          expect(deepTaskHits.results[0]?.kind).toBe("task");
+          expect(deepTaskHits.results[0]?.conversationTitle).toBe("Archived Task 1");
+
+          // Enter ServerSafeMode: all mutating OpenBot RPCs must be refused, while reads & exitSafeMode stay allowed.
+          yield* api.accessAction({ _tag: "enterSafeMode", reason: "maintenance_audit" });
+          expect(channels.safeMode.isActive()).toBe(true);
+
+          const refusedSave = yield* api
+            .save({
+              draft: {
+                name: "blocked-channel",
+                title: "",
+                instructions: "",
+                members: [{ agentId: designBot.id }],
+                leadAgentId: designBot.id,
+              },
+            })
+            .pipe(Effect.flip);
+          expect(refusedSave.reason).toBe("refused");
+
+          const refusedSend = yield* api
+            .send({
+              channelId: channel.id,
+              text: "blocked message",
+              recipientAgentId: null,
+              replyToMessageId: null,
+              attachments: [],
+            })
+            .pipe(Effect.flip);
+          expect(refusedSend.reason).toBe("refused");
+
+          const refusedAccessSave = yield* api
+            .accessAction({
+              _tag: "saveAccess",
+              revision: 0,
+              everyone: { [designBot.id]: "none" },
+              roles: [],
+            })
+            .pipe(Effect.flip);
+          expect(refusedAccessSave.reason).toBe("refused");
+
+          // Read-only operations remain allowed while safe mode is active.
+          const readWhileSafe = yield* api.conversationSearch({
+            query: "ancient-channel-needle-alpha",
+          });
+          expect(readWhileSafe.results).toHaveLength(1);
+          const statusWhileSafe = yield* api.contextAction({
+            _tag: "status",
+            agentId: designBot.id,
+          });
+          expect(statusWhileSafe.state.agentId).toBe(designBot.id);
+
+          // exitSafeMode remains allowed and restores normal mutations.
+          const exited = yield* api.accessAction({ _tag: "exitSafeMode" });
+          expect(exited.snapshot.safeMode.active).toBe(false);
+
+          const allowedSave = yield* api.save({
+            draft: {
+              name: "restored-channel",
+              title: "",
+              instructions: "",
+              members: [{ agentId: designBot.id }],
+              leadAgentId: designBot.id,
+            },
+          });
+          expect(allowedSave.name).toBe("restored-channel");
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

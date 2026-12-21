@@ -1,8 +1,15 @@
+import {
+  leavesWorkUndone,
+  stoppedBeforeNextStep,
+  type FinishCheckPlan,
+  type FinishCheckStep,
+} from "../openbot/BotApprovalAutomation.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isDelegatedAppThread,
+  isOpenBotWorkThreadId,
   isOrchestrationV2WorkActive,
   CommandId,
   type EventId,
@@ -1872,6 +1879,32 @@ export const layer: Layer.Layer<
         const observedRunTurnSteps = new Set<string>();
         let activeRootProviderTurnId: ProviderTurnId | undefined;
         let maxTurnsLimitTriggered = false;
+        const botDmAgent =
+          openbot._tag === "Some" && !isOpenBotWorkThreadId(input.appThread.id)
+            ? openbot.value.bots.forProject(input.appThread.projectId)
+            : undefined;
+        const botDmContinuationPrefix = "openbot:dm-continuation:";
+        const isBotDmContinuationTurn = input.message.messageId.startsWith(botDmContinuationPrefix);
+        const botDmContinuationOrigin = isBotDmContinuationTurn
+          ? (() => {
+              const rest = input.message.messageId.slice(botDmContinuationPrefix.length);
+              const lastColon = rest.lastIndexOf(":");
+              return lastColon > 0 ? rest.slice(0, lastColon) : input.message.messageId;
+            })()
+          : input.message.messageId;
+        const autoApprovedRuntimeRequestIds = new Set<string>();
+        const autoApprovableRequestKinds = new Set([
+          "command",
+          "file-change",
+          "file-read",
+          "permission",
+        ]);
+        const botDmAssistantTexts = new Map<string, string>();
+        const botDmToolSteps = new Map<string, FinishCheckStep>();
+        let botDmLatestPlan: FinishCheckPlan | null = null;
+        if (openbot._tag === "Some") {
+          openbot.value.cancelCacheExpiryCompaction(input.appThread.id);
+        }
         // Ends once the root turn and the children it drives settle. Background commands such
         // as a dev server keep this consumer alive afterwards and must not pin preview focus.
         const endPreviewActivity = yield* previewAgentActivity.begin(input.run.threadId);
@@ -2200,6 +2233,14 @@ export const layer: Layer.Layer<
             // BackgroundCompactionService starts from committed running-turn usage. A held
             // threshold crossing could otherwise go unseen until the turn has ended.
             const tokenUsage = event.providerTurn.tokenUsage;
+            if (openbot._tag === "Some" && tokenUsage !== undefined) {
+              openbot.value.recordThreadContextUsage(input.appThread.id, {
+                usedTokens: tokenUsage.usedTokens,
+                ...(tokenUsage.maxTokens !== undefined
+                  ? { windowTokens: tokenUsage.maxTokens }
+                  : {}),
+              });
+            }
             let crossesCompactionTrigger = false;
             if (
               input.session.prepareCompaction !== undefined &&
@@ -2298,6 +2339,73 @@ export const layer: Layer.Layer<
           }
           if (
             openbot._tag === "Some" &&
+            botDmAgent !== undefined &&
+            event.type === "runtime_request.updated" &&
+            event.runtimeRequest.status === "pending" &&
+            autoApprovableRequestKinds.has(event.runtimeRequest.kind) &&
+            event.runtimeRequest.responseCapability.type === "live" &&
+            openbot.value.approvalAutomation.autoApproves(botDmAgent.id) &&
+            !autoApprovedRuntimeRequestIds.has(event.runtimeRequest.id)
+          ) {
+            autoApprovedRuntimeRequestIds.add(event.runtimeRequest.id);
+            const requestId = event.runtimeRequest.id;
+            const hooks = openbot.value.botDmOrchestrator();
+            const approveEffect =
+              hooks !== null
+                ? hooks.respondApproval({
+                    threadId: input.appThread.id,
+                    requestId,
+                    decision: "accept",
+                  })
+                : input.session
+                    .respondToRuntimeRequest({
+                      requestId,
+                      decision: "accept",
+                    })
+                    .pipe(Effect.asVoid);
+            yield* approveEffect.pipe(
+              Effect.catchCauseIf(
+                (cause) => !Cause.hasInterruptsOnly(cause),
+                (cause) =>
+                  Effect.logWarning(
+                    "orchestration V2 failed to auto-approve Bot DM runtime request",
+                    { runId: input.run.id, requestId, cause },
+                  ),
+              ),
+              Effect.forkIn(scope),
+            );
+          }
+          if (botDmAgent !== undefined) {
+            if (event.type === "turn_item.updated" && event.turnItem.runId === input.run.id) {
+              if (
+                event.turnItem.type === "assistant_message" &&
+                event.turnItem.phase !== "commentary" &&
+                event.turnItem.text.trim().length > 0
+              ) {
+                botDmAssistantTexts.set(event.turnItem.id, event.turnItem.text);
+              } else if (countedMaxTurnStepTypes.has(event.turnItem.type)) {
+                botDmToolSteps.set(event.turnItem.id, {
+                  kind: "tool",
+                  tool: event.turnItem.type,
+                  failed: event.turnItem.status === "failed",
+                });
+              }
+            } else if (
+              event.type === "plan.updated" &&
+              event.plan.kind === "todo_list" &&
+              event.plan.threadId === input.appThread.id
+            ) {
+              botDmLatestPlan = {
+                explanation: event.plan.explanation ?? null,
+                steps: event.plan.steps.map((step) => ({
+                  text: step.text,
+                  status: step.status === "running" ? "in_progress" : step.status,
+                })),
+              };
+            }
+          }
+          if (
+            openbot._tag === "Some" &&
             !maxTurnsLimitTriggered &&
             event.type === "turn_item.updated" &&
             event.turnItem.runId === input.run.id &&
@@ -2371,6 +2479,100 @@ export const layer: Layer.Layer<
             yield* Ref.set(rootTerminalSeen, true);
             yield* launches.finish(input.attempt.id, event.status === "completed");
             yield* finalizeRootRun(event);
+            if (openbot._tag === "Some" && botDmAgent !== undefined) {
+              const channels = openbot.value;
+              if (event.status !== "completed") {
+                channels.approvalAutomation.continuation.cancel(botDmAgent.id, input.appThread.id);
+              } else {
+                const isEligibleTurn =
+                  (input.message.createdBy === "user" || isBotDmContinuationTurn) &&
+                  !input.message.messageId.startsWith("idle-compact:") &&
+                  !channels.turns.quietTurn(input.run.id);
+                const latestAnswer = [...botDmAssistantTexts.values()].at(-1) ?? "";
+                const hasOpenPlanSteps =
+                  botDmLatestPlan !== null &&
+                  botDmLatestPlan.steps.some((step) => step.status !== "completed");
+                const shouldConsiderContinuation =
+                  isEligibleTurn &&
+                  channels.approvalAutomation.continuation.limit > 0 &&
+                  channels.safeMode.isOperationAllowed("chat") &&
+                  (hasOpenPlanSteps ||
+                    stoppedBeforeNextStep(latestAnswer) ||
+                    leavesWorkUndone(latestAnswer));
+                if (shouldConsiderContinuation) {
+                  const steps = [...botDmToolSteps.values()];
+                  const plan = botDmLatestPlan;
+                  const requestText = input.message.text;
+                  const continuationWork = Effect.gen(function* () {
+                    const decision = channels.approvalAutomation.continuation.consider({
+                      agentId: botDmAgent.id,
+                      taskId: input.appThread.id,
+                      deliveryIds: [input.run.id],
+                      plan,
+                      answer: latestAnswer,
+                      finishCheck: channels.approvalAutomation.finishCheckEnabled()
+                        ? "allowed"
+                        : "no",
+                      worked: steps.length > 0,
+                      origin: botDmContinuationOrigin,
+                    });
+                    let continuationPrompt: string | null = null;
+                    if (decision?.kind === "nextStep" || decision?.kind === "plan") {
+                      continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
+                        botDmAgent.id,
+                        input.appThread.id,
+                        input.run.id,
+                      );
+                    } else if (decision?.kind === "check") {
+                      const checked = yield* channels
+                        .runFinishCheck(botDmAgent.id, {
+                          request: [requestText],
+                          context: [],
+                          steps,
+                          plan,
+                          answer: latestAnswer,
+                          earlierGaps: decision.earlierGaps,
+                          continuations: decision.continuations,
+                        })
+                        .pipe(
+                          Effect.catchCause(() =>
+                            Effect.succeed({ verdict: "done" as const, gap: null }),
+                          ),
+                        );
+                      if (checked.gap !== null) {
+                        const next = channels.approvalAutomation.continuation.afterFinishCheck(
+                          botDmAgent.id,
+                          input.appThread.id,
+                          checked.gap,
+                        );
+                        if (next) {
+                          continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
+                            botDmAgent.id,
+                            input.appThread.id,
+                            input.run.id,
+                          );
+                        }
+                      }
+                    }
+                    if (continuationPrompt !== null) {
+                      const hooks = channels.botDmOrchestrator();
+                      if (hooks !== null) {
+                        yield* hooks.continueTurn({
+                          threadId: input.appThread.id,
+                          text: continuationPrompt,
+                          originMessageId: botDmContinuationOrigin,
+                        });
+                      }
+                    }
+                  }).pipe(Effect.ignore);
+                  yield* Effect.forkIn(continuationWork, scope);
+                }
+                channels.armCacheExpiryCompaction({
+                  agentId: botDmAgent.id,
+                  threadId: input.appThread.id,
+                });
+              }
+            }
           }
           if (event.type === "background_work.updated") {
             if (event.pending) {

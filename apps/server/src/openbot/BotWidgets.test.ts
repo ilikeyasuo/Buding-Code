@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { makeBotWidgets } from "./BotWidgets.ts";
+import { makeBotWidgets, makePlaywrightWidgetPreviewCapture } from "./BotWidgets.ts";
 
 const ONE_PIXEL_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8m0AAAAASUVORK5CYII=";
@@ -201,7 +201,7 @@ describe("BotWidgets", () => {
   );
 
   it.effect(
-    "renders SVG widget previews by default, supports bindCapture, and removes agent widgets",
+    "fails cleanly when capture is unbound, supports bindCapture/bindHtmlPreviewCapture/Playwright capture, and removes agent widgets",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -209,19 +209,86 @@ describe("BotWidgets", () => {
           const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-widgets-cap-" });
           const widgets = yield* makeBotWidgets({ stateDir });
           try {
-            // Default SVG preview capture works out of the box
-            const preview = yield* widgets.runTool(
+            // Without a capture backend, preview reports cleanly instead of returning a wireframe PNG.
+            const unbound = yield* widgets.runTool(
               { action: "preview", design: sampleDesign() },
               { agentId: "bot-alpha", threadId: "thread-3" },
             );
-            expect(preview.success).toBe(true);
-            const imageItems = preview.contentItems.filter((item) => item.type === "inputImage");
+            expect(unbound.success).toBe(false);
+
+            // bindHtmlPreviewCapture returns real PNGs on success and fails cleanly on error.
+            widgets.bindHtmlPreviewCapture(() => Effect.succeed({ png: ONE_PIXEL_PNG_BASE64 }));
+            const htmlPreview = yield* widgets.runTool(
+              { action: "preview", design: sampleDesign() },
+              { agentId: "bot-alpha", threadId: "thread-3" },
+            );
+            expect(htmlPreview.success).toBe(true);
+            const imageItems = htmlPreview.contentItems.filter(
+              (item) => item.type === "inputImage",
+            );
             expect(imageItems).toHaveLength(2);
             for (const item of imageItems) {
               if (item.type === "inputImage") {
-                expect(item.imageUrl.startsWith("data:image/png;base64,")).toBe(true);
+                expect(item.imageUrl).toBe(`data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`);
               }
             }
+
+            widgets.bindHtmlPreviewCapture(() =>
+              Effect.fail({ message: "headless browser unavailable" }),
+            );
+            const failedHtmlPreview = yield* widgets.runTool(
+              { action: "preview", design: sampleDesign() },
+              { agentId: "bot-alpha", threadId: "thread-3" },
+            );
+            expect(failedHtmlPreview.success).toBe(false);
+
+            // makePlaywrightWidgetPreviewCapture renders HTML via Playwright with scripts disabled & network blocked.
+            const capturedContexts: Array<{
+              colorScheme: string | undefined;
+              javaScriptEnabled: boolean | undefined;
+              width: number | undefined;
+            }> = [];
+            let browserClosed = false;
+            const playwrightCapture = makePlaywrightWidgetPreviewCapture({
+              loadPlaywrightModule: () => ({
+                chromium: {
+                  launch: async () =>
+                    ({
+                      newContext: async (opts?: {
+                        viewport?: { width: number };
+                        colorScheme?: string;
+                        javaScriptEnabled?: boolean;
+                      }) => {
+                        capturedContexts.push({
+                          colorScheme: opts?.colorScheme,
+                          javaScriptEnabled: opts?.javaScriptEnabled,
+                          width: opts?.viewport?.width,
+                        });
+                        return {
+                          newPage: async () => ({
+                            route: async () => {},
+                            setContent: async () => {},
+                            screenshot: async () => Buffer.from(ONE_PIXEL_PNG_BASE64, "base64"),
+                          }),
+                          close: async () => {},
+                        };
+                      },
+                      close: async () => {
+                        browserClosed = true;
+                      },
+                    }) as never,
+                } as never,
+              }),
+            });
+            widgets.bindCapture(playwrightCapture);
+            const playwrightPreview = yield* widgets.runTool(
+              { action: "preview", design: sampleDesign() },
+              { agentId: "bot-alpha", threadId: "thread-3" },
+            );
+            expect(playwrightPreview.success).toBe(true);
+            expect(browserClosed).toBe(true);
+            expect(capturedContexts.map((c) => c.colorScheme)).toEqual(["light", "dark"]);
+            expect(capturedContexts.every((c) => c.javaScriptEnabled === false)).toBe(true);
 
             // bindCapture overrides the capture hook cleanly
             const appearances: string[] = [];

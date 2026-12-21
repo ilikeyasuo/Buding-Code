@@ -206,6 +206,11 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import {
+  ChannelViewer,
+  LOCAL_ACCESS_SERVER_ID,
+  agentAccessRank,
+} from "../openbot/AgentAccessStore.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import { withoutLiveVoiceContext } from "../openbot/liveVoicePrompt.ts";
 import { EventSinkV2 } from "./EventSink.ts";
@@ -4746,15 +4751,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (openbot._tag === "Some" && !isOpenBotWorkThreadId(command.threadId)) {
       const bot = openbot.value.bots.forProject(command.projectId);
-      if (
-        bot !== undefined &&
-        openbot.value.adminPolicies.agentOverrides(bot.id).allowNewChat === false
-      ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "New chats are disabled for this agent by host admin policy.",
-        });
+      if (bot !== undefined) {
+        if (command.createdBy === "user") {
+          if (!openbot.value.safeMode.isOperationAllowed("chat")) {
+            const status = openbot.value.safeMode.status();
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Server is in safe mode (${status.reason?.reason ?? "safe_mode"}); chat operations are disabled until safe mode is exited.`,
+            });
+          }
+          const viewer = yield* ChannelViewer;
+          if (!viewer.admin) {
+            const level = openbot.value.agentAccess.levelForPerson(
+              viewer.id,
+              bot.id,
+              "chat",
+              LOCAL_ACCESS_SERVER_ID,
+              "member",
+            );
+            if (agentAccessRank(level) < agentAccessRank("chat")) {
+              return yield* new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: "You do not have chat access to this agent.",
+              });
+            }
+          }
+        }
+        if (openbot.value.adminPolicies.agentOverrides(bot.id).allowNewChat === false) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "New chats are disabled for this agent by host admin policy.",
+          });
+        }
       }
     }
 
@@ -8442,6 +8473,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : undefined,
     );
     const launchNotice = isLaunchCompletion(command);
+    if (
+      openbot._tag === "Some" &&
+      !isOpenBotWorkThreadId(command.threadId) &&
+      command.createdBy === "user" &&
+      command.idleCompaction === undefined
+    ) {
+      const bot = openbot.value.bots.forProject(projection.thread.projectId);
+      if (bot !== undefined) {
+        if (!openbot.value.safeMode.isOperationAllowed("chat")) {
+          const status = openbot.value.safeMode.status();
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Server is in safe mode (${status.reason?.reason ?? "safe_mode"}); chat operations are disabled until safe mode is exited.`,
+          });
+        }
+        const viewer = yield* ChannelViewer;
+        if (!viewer.admin) {
+          const level = openbot.value.agentAccess.levelForPerson(
+            viewer.id,
+            bot.id,
+            "chat",
+            LOCAL_ACCESS_SERVER_ID,
+            "member",
+          );
+          if (agentAccessRank(level) < agentAccessRank("chat")) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "You do not have chat access to this agent.",
+            });
+          }
+        }
+        // A fresh user turn replaces any earlier automatic continuation chain on this DM thread.
+        openbot.value.approvalAutomation.continuation.cancel(bot.id, command.threadId);
+      }
+    }
     let stoppedFollowUp = false;
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
@@ -20462,6 +20530,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.map((stored) => stored.event),
       Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
     );
+
+  if (openbot._tag === "Some") {
+    openbot.value.bindBotDmOrchestrator({
+      respondApproval: ({ threadId, requestId, decision }) =>
+        dispatchWithReceipt({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`openbot:auto-approve:${threadId}:${requestId}`),
+          threadId,
+          requestId,
+          decision,
+        }).pipe(Effect.asVoid, Effect.ignore),
+      continueTurn: Effect.fn("Orchestrator.continueBotDmTurn")(
+        function* ({ threadId, text, originMessageId }) {
+          const nonce = DateTime.toEpochMillis(yield* DateTime.now);
+          const messageId = MessageId.make(`openbot:dm-continuation:${originMessageId}:${nonce}`);
+          yield* dispatchWithReceipt({
+            type: "message.dispatch",
+            commandId: CommandId.make(`openbot:dm-continuation:${threadId}:${nonce}`),
+            threadId,
+            messageId,
+            text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "system",
+            creationSource: "server",
+          });
+        },
+        (effect) => effect.pipe(Effect.asVoid, Effect.ignore),
+      ),
+    });
+  }
 
   return OrchestratorV2.of({
     resumeQueuedRuns,

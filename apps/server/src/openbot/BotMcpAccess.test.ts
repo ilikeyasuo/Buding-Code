@@ -841,4 +841,34 @@ describe("OpenBot MCP Access", () => {
         }),
       ).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "exposes real package version and typed refusal instead of Effect.die for unconfigured admin update",
+    () =>
+      Effect.gen(function* () {
+        const host = createOpenBotMcpActionsHost();
+        const updateSnap = host.update().snapshot();
+        const releaseSnap = host.release.snapshot();
+        expect(updateSnap.currentVersion).not.toBe("0.0.0");
+        expect(releaseSnap.currentVersion).toBe(updateSnap.currentVersion);
+
+        const outcome = yield* (
+          // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Vendor RequestedUpdate.requestWhenIdle returns Effect<HostUpdateStatus, unknown>.
+          host
+            .update()
+            .requestWhenIdle({ id: "member-1", name: "Alice" })
+            .pipe(
+              Effect.map((value) => ({ ok: true as const, value })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            )
+        );
+        expect(outcome.ok).toBe(false);
+        if (!outcome.ok) {
+          expect(outcome.error).toMatchObject({
+            _tag: "OpenBotChannelError",
+            reason: "refused",
+          });
+        }
+      }),
+  );
 });

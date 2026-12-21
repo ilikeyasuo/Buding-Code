@@ -22,11 +22,14 @@ import {
   type EmailErrorCode,
   type MessagingPostFailure,
 } from "@t3tools/openbot-vendor";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Mime from "effect/http/Mime";
@@ -36,15 +39,29 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+const decodeUnknownJsonOption = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeFinishCheckResult = Schema.decodeUnknownEffect(FinishCheckResult);
 import * as Scope from "effect/Scope";
 
+import packageJson from "../../package.json" with { type: "json" };
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as NpmRelease from "../cloud/npmRelease.ts";
+import * as ServerSelfUpdate from "../cloud/selfUpdate.ts";
+import * as ServiceLauncherClient from "../cloud/serviceLauncherClient.ts";
+import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
+import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
+import {
+  BUNDLED_CLAUDE_MODEL_CATALOG,
+  resolveClaudeCatalogContextWindowTokens,
+} from "../provider/ClaudeModelCatalog.ts";
 import {
   ChatAttachmentId,
   isOpenBotWorkThreadId,
@@ -61,6 +78,7 @@ import {
   type OpenBotSideQuestionResult,
   type OpenBotWorkflowGraph,
   ProjectId,
+  type RuntimeRequestId,
   ThreadId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -93,7 +111,7 @@ import { makeBotEmail } from "./BotEmail.ts";
 import { makeBotComputerUse } from "./BotComputerUse.ts";
 import { makeBotExtensions } from "./BotExtensions.ts";
 import { makeBotDashboardPages } from "./BotDashboardPages.ts";
-import { makeBotWidgets } from "./BotWidgets.ts";
+import { makeBotWidgets, makePlaywrightWidgetPreviewCapture } from "./BotWidgets.ts";
 import { makeBotAgentExtras } from "./BotAgentExtras.ts";
 import { makeBotAskUi } from "./BotAskUi.ts";
 import { createOpenBotMcpActionsHost, makeBotMcpAccess } from "./BotMcpAccess.ts";
@@ -162,6 +180,25 @@ import {
   idleDeliveryPort,
   makeChannelHooks,
 } from "./channelHooks.ts";
+
+export interface OpenBotDmOrchestratorHooks {
+  readonly respondApproval: (input: {
+    readonly threadId: ThreadId;
+    readonly requestId: RuntimeRequestId;
+    readonly decision: "accept" | "acceptForSession" | "decline" | "cancel";
+  }) => Effect.Effect<void>;
+  readonly continueTurn: (input: {
+    readonly threadId: ThreadId;
+    readonly text: string;
+    readonly originMessageId: string;
+  }) => Effect.Effect<void>;
+}
+
+export interface OpenBotServerUpdateHooks {
+  readonly selfUpdate?: ServerSelfUpdate.ServerSelfUpdate["Service"] | undefined;
+  readonly npmRelease?: NpmRelease.NpmRelease["Service"] | undefined;
+  readonly launcherManaged?: boolean | undefined;
+}
 
 /** OpenBot's channel layer, vendored as is, on its own database beside T3's state. */
 export class OpenBotChannels extends Context.Service<
@@ -294,6 +331,23 @@ export class OpenBotChannels extends Context.Service<
         readonly reasoningEffort?: string | undefined;
       }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
     }) => void;
+    readonly bindBotDmOrchestrator: (hooks: OpenBotDmOrchestratorHooks) => void;
+    readonly botDmOrchestrator: () => OpenBotDmOrchestratorHooks | null;
+    readonly bindServerUpdate: (hooks: OpenBotServerUpdateHooks) => void;
+    readonly recordThreadContextUsage: (
+      threadId: string,
+      usage: {
+        readonly usedTokens?: number | null | undefined;
+        readonly windowTokens?: number | null | undefined;
+      },
+    ) => void;
+    readonly armCacheExpiryCompaction: (input: {
+      readonly agentId: string;
+      readonly threadId: string;
+      readonly channelId?: string | null | undefined;
+      readonly delayMs?: number | undefined;
+    }) => void;
+    readonly cancelCacheExpiryCompaction: (threadId: string) => void;
     readonly recordTurnCost: (agentId: string, turnId: string, costUsd: number) => void;
     readonly markTurnStarted: (turnId: string) => void;
     readonly markTurnFinished: (turnId: string) => void;
@@ -1345,6 +1399,22 @@ const make = Effect.gen(function* () {
     }),
     (created) => created.close(),
   );
+  const htmlRenderOpt = yield* Effect.serviceOption(HtmlRender.HtmlRender);
+  const previewBrowserOpt = yield* Effect.serviceOption(PreviewBrowser.PreviewBrowser);
+  if (Option.isSome(htmlRenderOpt)) {
+    widgets.bindHtmlPreviewCapture((input) => htmlRenderOpt.value.preview(input));
+  } else {
+    widgets.bindCapture(
+      makePlaywrightWidgetPreviewCapture(
+        Option.isSome(previewBrowserOpt)
+          ? {
+              resolveExecutablePath: () =>
+                previewBrowserOpt.value.installed.pipe(Effect.map(Option.getOrUndefined)),
+            }
+          : undefined,
+      ),
+    );
+  }
   const browserProfiles = yield* makeBotBrowserProfiles(database, () =>
     runSync(PubSub.publish(events, { type: "browserProfiles" })),
   );
@@ -1986,6 +2056,248 @@ const make = Effect.gen(function* () {
     database,
     nextDueAt: workflowScheduleDueAt(adminPolicies.effectiveTimezone),
   });
+  const sqlClientOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const initialSelfUpdateOpt = yield* Effect.serviceOption(ServerSelfUpdate.ServerSelfUpdate);
+  const initialNpmReleaseOpt = yield* Effect.serviceOption(NpmRelease.NpmRelease);
+  const initialLauncherOpt = yield* Effect.serviceOption(
+    ServiceLauncherClient.ServiceLauncherClient,
+  );
+  let boundSelfUpdate: ServerSelfUpdate.ServerSelfUpdate["Service"] | null =
+    Option.getOrNull(initialSelfUpdateOpt);
+  let boundNpmRelease: NpmRelease.NpmRelease["Service"] | null =
+    Option.getOrNull(initialNpmReleaseOpt);
+  let boundLauncherManaged: boolean =
+    Option.isSome(initialLauncherOpt) && initialLauncherOpt.value.managed;
+  let botDmOrchestratorHooks: OpenBotDmOrchestratorHooks | null = null;
+
+  const currentServerVersion = packageJson.version;
+  const serverReleaseMethod = (): "self-update" | "host-manager" | "manual" | "unavailable" => {
+    if (config.mode === "desktop") return "host-manager";
+    if (boundLauncherManaged) return "self-update";
+    if (boundNpmRelease !== null) return "manual";
+    return "unavailable";
+  };
+  const canScheduleRemoteUpdate = () =>
+    boundSelfUpdate !== null && (config.mode === "desktop" || boundLauncherManaged);
+
+  let hostReleaseState: {
+    currentVersion: string;
+    latestVersion: string | null;
+    phase: "idle" | "checking" | "available" | "up-to-date" | "error" | "unavailable";
+    method:
+      | "self-update"
+      | "host-manager"
+      | "hosted"
+      | "system"
+      | "container"
+      | "manual"
+      | "unavailable";
+  } = {
+    currentVersion: currentServerVersion,
+    latestVersion: null,
+    phase: boundNpmRelease !== null ? "idle" : "unavailable",
+    method: serverReleaseMethod(),
+  };
+  let hostUpdatePhase:
+    | "idle"
+    | "checking"
+    | "downloading"
+    | "ready"
+    | "installing"
+    | "up-to-date"
+    | "error"
+    | "unsupported" = canScheduleRemoteUpdate() ? "idle" : "unsupported";
+  let hostUpdateProgress: number | null = null;
+  let hostUpdateErrorCode: "check_failed" | "download_failed" | "install_failed" | null = null;
+  let scheduledUpdateRestart: {
+    requestedBy: string | null;
+    mode: "when-idle";
+    waitingFor: string[];
+  } | null = null;
+  let scheduledUpdateFiber: Fiber.Fiber<void, never> | null = null;
+
+  const hostUpdateSnapshot = () => ({
+    phase: hostUpdatePhase,
+    currentVersion: currentServerVersion,
+    availableVersion:
+      hostReleaseState.phase === "available" ? hostReleaseState.latestVersion : null,
+    progress: hostUpdateProgress,
+    errorCode: hostUpdateErrorCode,
+    remoteUpdates: canScheduleRemoteUpdate() ? ("allowed" as const) : ("disabled" as const),
+    autoDownload: false,
+    autoInstall: false,
+    restart: scheduledUpdateRestart
+      ? {
+          requestedBy: scheduledUpdateRestart.requestedBy,
+          mode: scheduledUpdateRestart.mode,
+          waitingFor: [...scheduledUpdateRestart.waitingFor],
+        }
+      : null,
+  });
+
+  const hostReleaseSnapshot = () => ({
+    currentVersion: hostReleaseState.currentVersion,
+    latestVersion: hostReleaseState.latestVersion,
+    phase: hostReleaseState.phase,
+    method: serverReleaseMethod(),
+  });
+
+  const checkHostRelease = Effect.fn("OpenBot.mcpReleaseCheck")(function* () {
+    const method = serverReleaseMethod();
+    if (boundNpmRelease === null) {
+      hostReleaseState = {
+        currentVersion: currentServerVersion,
+        latestVersion: null,
+        phase: "unavailable",
+        method,
+      };
+      return hostReleaseSnapshot();
+    }
+    hostReleaseState = {
+      ...hostReleaseState,
+      phase: "checking",
+      method,
+    };
+    const channel = cliReleaseChannelOf(currentServerVersion);
+    const spec = channel === "nightly" ? "nightly" : "latest";
+    const fetched = yield* boundNpmRelease.get({ spec }).pipe(Effect.result);
+    if (Result.isFailure(fetched)) {
+      hostReleaseState = {
+        ...hostReleaseState,
+        phase: "error",
+        method,
+      };
+      hostUpdateErrorCode = "check_failed";
+      if (canScheduleRemoteUpdate()) hostUpdatePhase = "error";
+      return hostReleaseSnapshot();
+    }
+    const release = fetched.success;
+    if (release === null) {
+      hostReleaseState = {
+        currentVersion: currentServerVersion,
+        latestVersion: null,
+        phase: "up-to-date",
+        method,
+      };
+      hostUpdateErrorCode = null;
+      if (canScheduleRemoteUpdate()) hostUpdatePhase = "up-to-date";
+      return hostReleaseSnapshot();
+    }
+    const isNewer = compareExactServiceVersions(release.version, currentServerVersion) > 0;
+    hostReleaseState = {
+      currentVersion: currentServerVersion,
+      latestVersion: release.version,
+      phase: isNewer ? "available" : "up-to-date",
+      method,
+    };
+    hostUpdateErrorCode = null;
+    if (canScheduleRemoteUpdate()) {
+      hostUpdatePhase = isNewer ? "ready" : "up-to-date";
+    }
+    return hostReleaseSnapshot();
+  });
+
+  const cancelScheduledHostUpdate = () => {
+    const activeFiber = scheduledUpdateFiber;
+    scheduledUpdateFiber = null;
+    if (activeFiber !== null) {
+      runSync(Effect.forkIn(Fiber.interrupt(activeFiber), scope));
+    }
+    scheduledUpdateRestart = null;
+    if (canScheduleRemoteUpdate()) {
+      hostUpdatePhase = hostReleaseState.phase === "available" ? "ready" : "idle";
+    }
+    return hostUpdateSnapshot();
+  };
+
+  const requestHostUpdateWhenIdle = Effect.fn("OpenBot.mcpUpdateRequestWhenIdle")(
+    function* (member: { readonly id: string; readonly name: string }) {
+      if (!canScheduleRemoteUpdate() || boundSelfUpdate === null) {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: "Server update scheduling is not available on this host.",
+        });
+      }
+      const targetVersion = hostReleaseState.latestVersion;
+      if (hostReleaseState.phase !== "available" || !targetVersion) {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: "No newer server version is available to schedule.",
+        });
+      }
+      const selfUpdate = boundSelfUpdate;
+      const waitingFor = [
+        ...new Set(mailbox.unfinished().map((ctx) => ctx.delivery.recipientAgentId)),
+      ];
+      scheduledUpdateRestart = {
+        requestedBy: member.name || member.id,
+        mode: "when-idle",
+        waitingFor,
+      };
+      const updateJob = Effect.gen(function* () {
+        while (scheduledUpdateRestart !== null) {
+          const busyAgents = [
+            ...new Set(mailbox.unfinished().map((ctx) => ctx.delivery.recipientAgentId)),
+          ];
+          if (busyAgents.length === 0) break;
+          scheduledUpdateRestart = {
+            ...scheduledUpdateRestart,
+            waitingFor: busyAgents,
+          };
+          yield* Effect.sleep("500 millis");
+        }
+        if (scheduledUpdateRestart === null) return;
+        hostUpdatePhase = "downloading";
+        hostUpdateProgress = 0;
+        hostUpdateErrorCode = null;
+        const outcome = yield* selfUpdate
+          .update({ targetVersion }, (stage) =>
+            Effect.sync(() => {
+              if (stage === "downloading") {
+                hostUpdatePhase = "downloading";
+                hostUpdateProgress = 50;
+              } else if (stage === "installing") {
+                hostUpdatePhase = "installing";
+                hostUpdateProgress = 90;
+              }
+            }),
+          )
+          .pipe(Effect.result);
+        scheduledUpdateFiber = null;
+        if (Result.isFailure(outcome)) {
+          hostUpdatePhase = "error";
+          hostUpdateErrorCode = "install_failed";
+          scheduledUpdateRestart = null;
+        } else {
+          hostUpdatePhase = "installing";
+          hostUpdateProgress = 100;
+        }
+      }).pipe(Effect.ignore);
+      scheduledUpdateFiber = yield* Effect.forkIn(updateJob, scope);
+      return hostUpdateSnapshot();
+    },
+  );
+
+  const bindServerUpdate = (hooks: OpenBotServerUpdateHooks): void => {
+    if (hooks.selfUpdate !== undefined) boundSelfUpdate = hooks.selfUpdate;
+    if (hooks.npmRelease !== undefined) boundNpmRelease = hooks.npmRelease;
+    if (hooks.launcherManaged !== undefined) boundLauncherManaged = hooks.launcherManaged;
+    hostReleaseState = {
+      ...hostReleaseState,
+      method: serverReleaseMethod(),
+      ...(hostReleaseState.phase === "unavailable" && boundNpmRelease !== null
+        ? { phase: "idle" as const }
+        : {}),
+    };
+    if (hostUpdatePhase === "unsupported" && canScheduleRemoteUpdate()) {
+      hostUpdatePhase = hostReleaseState.phase === "available" ? "ready" : "idle";
+    }
+  };
+
+  const escapeSqlLike = (value: string): string => value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+
+  const SOFT_DELETED_DM_PLACEHOLDERS = new Set(["[deleted]", "[message deleted]"]);
+
   const mcpActionsHost = createOpenBotMcpActionsHost({
     agents: {
       listAgents: () => bots.list(),
@@ -2123,6 +2435,7 @@ const make = Effect.gen(function* () {
               createdAt: string;
             };
           }> = [];
+          const seenIds = new Set<string>();
           if (needle.length > 0) {
             const targetBots = agentId
               ? (() => {
@@ -2130,8 +2443,65 @@ const make = Effect.gen(function* () {
                   return found ? [found] : [];
                 })()
               : bots.all();
+            const botByProjectId = new Map(targetBots.map((bot) => [bot.projectId, bot] as const));
+            const deletedByBot = new Map<string, ReadonlySet<string>>(
+              targetBots.map((bot) => [bot.id, readDeletedMessageIdsForBot(bot.id)] as const),
+            );
+            if (Option.isSome(sqlClientOpt) && targetBots.length > 0) {
+              const sql = sqlClientOpt.value;
+              const likePattern = `%${escapeSqlLike(needle.toLowerCase())}%`;
+              const projectIdsJson = encodeStringArrayJson(targetBots.map((bot) => bot.projectId));
+              const sqlRows = yield* sql<{
+                readonly messageId: string;
+                readonly runId: string | null;
+                readonly role: string;
+                readonly createdAt: string;
+                readonly text: string | null;
+                readonly projectId: string;
+              }>`
+                SELECT
+                  m.message_id AS messageId,
+                  m.run_id AS runId,
+                  m.role AS role,
+                  m.created_at AS createdAt,
+                  json_extract(m.payload_json, '$.text') AS text,
+                  t.project_id AS projectId
+                FROM orchestration_v2_projection_messages AS m
+                JOIN orchestration_v2_projection_threads AS t ON t.thread_id = m.thread_id
+                WHERE t.project_id IN (SELECT value FROM json_each(${projectIdsJson}))
+                  AND t.deleted_at IS NULL
+                  AND t.thread_id NOT LIKE 'openbot:%'
+                  AND t.thread_id NOT LIKE 'inbox-%'
+                  AND t.thread_id NOT LIKE 'routine-%'
+                  AND COALESCE(json_extract(t.payload_json, '$.lineage.workflowStep'), 0) != 1
+                  AND m.streaming = 0
+                  AND m.role IN ('user', 'assistant')
+                  AND LOWER(COALESCE(json_extract(m.payload_json, '$.text'), '')) LIKE ${likePattern} ESCAPE '\'
+                ORDER BY m.created_at DESC, m.message_id DESC
+              `.pipe(Effect.orElseSucceed(() => []));
+              for (const row of sqlRows) {
+                const bot = botByProjectId.get(row.projectId);
+                if (!bot) continue;
+                if (deletedByBot.get(bot.id)?.has(row.messageId)) continue;
+                const trimmed = (row.text ?? "").trim();
+                if (!trimmed || SOFT_DELETED_DM_PLACEHOLDERS.has(trimmed.toLowerCase())) continue;
+                if (seenIds.has(row.messageId)) continue;
+                seenIds.add(row.messageId);
+                matches.push({
+                  agentId: bot.id,
+                  message: {
+                    id: row.messageId,
+                    ...(row.runId ? { turnId: row.runId } : {}),
+                    author: row.role === "assistant" ? "assistant" : "user",
+                    text: trimmed,
+                    status: "completed",
+                    createdAt: row.createdAt,
+                  },
+                });
+              }
+            }
             for (const bot of targetBots) {
-              const deletedMessageIds = readDeletedMessageIdsForBot(bot.id);
+              const deletedMessageIds = deletedByBot.get(bot.id) ?? new Set<string>();
               const dmHits = yield* delivery
                 .searchBotDms({
                   projectId: bot.projectId,
@@ -2141,6 +2511,8 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(Effect.orElseSucceed(() => []));
               for (const hit of dmHits) {
+                if (seenIds.has(hit.messageId)) continue;
+                seenIds.add(hit.messageId);
                 matches.push({
                   agentId: bot.id,
                   message: {
@@ -2299,6 +2671,13 @@ const make = Effect.gen(function* () {
         }
         return yield* Effect.fail({ cause: new Error(`Unknown team member: ${input.memberId}`) });
       }),
+      update: () => ({
+        snapshot: hostUpdateSnapshot,
+        requestWhenIdle: (member) => requestHostUpdateWhenIdle(member),
+        cancel: cancelScheduledHostUpdate,
+      }),
+      releaseSnapshot: hostReleaseSnapshot,
+      releaseCheck: () => checkHostRelease(),
     },
   });
   const vendorMcpCliPath = yield* Effect.try({
@@ -3146,6 +3525,7 @@ const make = Effect.gen(function* () {
         savedLogins: vaultAvailable && (hasVaultLogins || hasPasswordManager),
         cards: hasVaultCards,
         contacts: hasVaultContacts,
+        near: extensions.snapshot().nearWallet.connected,
       },
       computerUse: {
         enabled: cuaEnabled,
@@ -3257,9 +3637,85 @@ const make = Effect.gen(function* () {
     (created) => created.close(),
   );
 
-  // Context compaction & cache-expiry metadata per thread
+  // Context compaction & cache-expiry metadata per thread (persisted to disk)
+  const CACHE_EXPIRY_PREFERENCE_FILE = path.join(
+    config.stateDir,
+    "openbot-cache-expiry-compaction-v1.json",
+  );
+  const CACHE_EXPIRY_LATE_LIMIT_MS = 60_000;
   let cacheExpiryEnabled = true;
   let cacheExpiryDelayMs = 240_000;
+
+  const loadedCacheExpiryRaw = yield* fs
+    .readFileString(CACHE_EXPIRY_PREFERENCE_FILE)
+    .pipe(Effect.orElseSucceed(() => ""));
+  if (loadedCacheExpiryRaw.trim().length > 0) {
+    const parsedOpt = decodeUnknownJsonOption(loadedCacheExpiryRaw);
+    if (Option.isSome(parsedOpt)) {
+      const parsed = parsedOpt.value;
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        (parsed as Record<string, unknown>).version === 1
+      ) {
+        const record = parsed as Record<string, unknown>;
+        if (typeof record.enabled === "boolean") {
+          cacheExpiryEnabled = record.enabled;
+        }
+        if (
+          typeof record.delayMs === "number" &&
+          Number.isInteger(record.delayMs) &&
+          record.delayMs >= 5_000 &&
+          record.delayMs <= 3_600_000
+        ) {
+          cacheExpiryDelayMs = record.delayMs;
+        }
+      }
+    }
+  }
+
+  const persistCacheExpiryPreference = Effect.fn("OpenBot.persistCacheExpiryPreference")(
+    function* () {
+      const serialized = yield* encodeUnknownJson({
+        version: 1,
+        enabled: cacheExpiryEnabled,
+        delayMs: cacheExpiryDelayMs,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OpenBotChannelError({
+              reason: "failed",
+              message: `Could not encode cache-expiry preference: ${String(cause)}`,
+            }),
+        ),
+      );
+      yield* fs.makeDirectory(config.stateDir, { recursive: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OpenBotChannelError({
+              reason: "failed",
+              message: `Could not create directory for cache-expiry preference: ${String(cause)}`,
+            }),
+        ),
+      );
+      yield* writeFileStringAtomically({
+        filePath: CACHE_EXPIRY_PREFERENCE_FILE,
+        contents: `${serialized}\n`,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(
+          (cause) =>
+            new OpenBotChannelError({
+              reason: "failed",
+              message: `Could not persist cache-expiry preference: ${String(cause)}`,
+            }),
+        ),
+      );
+    },
+  );
+
   const contextMeta = new Map<
     string,
     {
@@ -3269,17 +3725,111 @@ const make = Effect.gen(function* () {
       cacheExpiryAt: string | null;
     }
   >();
+  const threadContextUsage = new Map<
+    string,
+    {
+      usedTokens: number | null;
+      windowTokens: number | null;
+    }
+  >();
+  const armedCacheExpiryTimers = new Map<
+    string,
+    {
+      readonly agentId: string;
+      readonly channelId: string | null;
+      readonly timer: ReturnType<typeof setTimeout>;
+      readonly dueAt: number;
+    }
+  >();
+
+  const cancelCacheExpiryCompaction = (threadId: string): void => {
+    const armed = armedCacheExpiryTimers.get(threadId);
+    if (armed) {
+      clearTimeout(armed.timer);
+      armedCacheExpiryTimers.delete(threadId);
+    }
+    const meta = contextMeta.get(threadId);
+    if (meta && meta.cacheExpiryAt !== null) {
+      contextMeta.set(threadId, { ...meta, cacheExpiryAt: null });
+    }
+  };
+
+  const cancelAllCacheExpiryTimers = (): void => {
+    for (const threadId of armedCacheExpiryTimers.keys()) {
+      cancelCacheExpiryCompaction(threadId);
+    }
+  };
+
+  yield* Effect.addFinalizer(() => Effect.sync(cancelAllCacheExpiryTimers));
+
+  const recordThreadContextUsage = (
+    threadId: string,
+    usage: {
+      readonly usedTokens?: number | null | undefined;
+      readonly windowTokens?: number | null | undefined;
+    },
+  ): void => {
+    if (!threadId) return;
+    const existing = threadContextUsage.get(threadId) ?? {
+      usedTokens: null,
+      windowTokens: null,
+    };
+    threadContextUsage.set(threadId, {
+      usedTokens: usage.usedTokens !== undefined ? usage.usedTokens : existing.usedTokens,
+      windowTokens: usage.windowTokens !== undefined ? usage.windowTokens : existing.windowTokens,
+    });
+  };
+
+  const resolveModelWindowTokens = (agentId: string, threadId: string | null): number | null => {
+    if (threadId !== null) {
+      const direct = threadContextUsage.get(threadId)?.windowTokens;
+      if (typeof direct === "number" && Number.isFinite(direct) && direct > 0) {
+        return Math.round(direct);
+      }
+      const linked = links.get(threadId)?.t3ThreadId;
+      if (linked) {
+        const linkedTokens = threadContextUsage.get(linked)?.windowTokens;
+        if (typeof linkedTokens === "number" && Number.isFinite(linkedTokens) && linkedTokens > 0) {
+          return Math.round(linkedTokens);
+        }
+      }
+    }
+    const bot = bots.profile(agentId);
+    if (!bot?.modelSelection) return null;
+    const catalogTokens = resolveClaudeCatalogContextWindowTokens(
+      BUNDLED_CLAUDE_MODEL_CATALOG,
+      bot.modelSelection,
+    );
+    return typeof catalogTokens === "number" && Number.isFinite(catalogTokens) && catalogTokens > 0
+      ? Math.round(catalogTokens)
+      : null;
+  };
+
+  const resolveUsedTokens = (threadId: string | null): number | null => {
+    if (threadId === null) return null;
+    const direct = threadContextUsage.get(threadId)?.usedTokens;
+    if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) {
+      return Math.round(direct);
+    }
+    const linked = links.get(threadId)?.t3ThreadId;
+    if (linked) {
+      const linkedTokens = threadContextUsage.get(linked)?.usedTokens;
+      if (typeof linkedTokens === "number" && Number.isFinite(linkedTokens) && linkedTokens >= 0) {
+        return Math.round(linkedTokens);
+      }
+    }
+    const chars = delivery.contextCharacters(threadId);
+    return chars > 0 ? Math.max(0, Math.round(chars / 4)) : null;
+  };
 
   const buildContextState = (agentId: string, threadId: string | null): OpenBotContextState => {
     const key = threadId ?? `agent:${agentId}`;
     const meta = contextMeta.get(key);
-    const chars = threadId ? delivery.contextCharacters(threadId) : 0;
-    const estimatedUsedTokens = chars > 0 ? Math.max(0, Math.round(chars / 4)) : null;
     return {
       agentId,
       threadId,
-      usedTokens: estimatedUsedTokens,
-      windowTokens: 200_000,
+      usedTokens: resolveUsedTokens(threadId),
+      windowTokens: resolveModelWindowTokens(agentId, threadId),
       autoCompactAt: 0.8,
       cacheExpiryAt: meta?.cacheExpiryAt ?? null,
       lastCompactedAt: meta?.lastCompactedAt ?? null,
@@ -3288,12 +3838,97 @@ const make = Effect.gen(function* () {
     };
   };
 
+  const fireCacheExpiryCompaction = (
+    agentId: string,
+    threadId: string,
+    channelId: string | null,
+    dueAt: number,
+  ): void => {
+    armedCacheExpiryTimers.delete(threadId);
+    if (!cacheExpiryEnabled) return;
+    // oxlint-disable-next-line effecttsgo/global-date -- Timer callback checks wall-clock lateness outside an Effect fiber.
+    if (Date.now() - dueAt > CACHE_EXPIRY_LATE_LIMIT_MS) return;
+    const isBusy =
+      (channelId ? delivery.busy(agentId, channelId) : false) ||
+      mailbox
+        .unfinished()
+        .some(
+          (ctx) =>
+            ctx.delivery.recipientAgentId === agentId &&
+            (ctx.delivery.status === "running" || ctx.delivery.status === "starting"),
+        );
+    if (isBusy) return;
+    const targetThreadId = links.get(threadId)?.t3ThreadId ?? threadId;
+    const runEffect = Effect.gen(function* () {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      if (contextCompactor) {
+        yield* contextCompactor(targetThreadId, `idle-compact:cache_expiry:${nowIso}`).pipe(
+          Effect.ignore,
+        );
+      }
+      clearThreadDeliveredContext(threadId);
+      if (targetThreadId !== threadId) {
+        clearThreadDeliveredContext(targetThreadId);
+      }
+      limits.resetContextCharacters(threadId);
+      const prevUsage = threadContextUsage.get(threadId);
+      if (prevUsage) {
+        threadContextUsage.set(threadId, { ...prevUsage, usedTokens: 0 });
+      }
+      contextMeta.set(threadId, {
+        lastCompactedAt: nowIso,
+        lastCompactionTrigger: "cache_expiry",
+        compactionStatus: "completed",
+        cacheExpiryAt: null,
+      });
+    }).pipe(Effect.ignore);
+    runSync(Effect.forkIn(runEffect, scope));
+  };
+
+  const armCacheExpiryCompaction = (input: {
+    readonly agentId: string;
+    readonly threadId: string;
+    readonly channelId?: string | null | undefined;
+    readonly delayMs?: number | undefined;
+  }): void => {
+    cancelCacheExpiryCompaction(input.threadId);
+    if (!cacheExpiryEnabled || !input.threadId) return;
+    const effectiveDelayMs = Math.max(10, Math.round(input.delayMs ?? cacheExpiryDelayMs));
+    // oxlint-disable-next-line effecttsgo/global-date -- Computing wall-clock due timestamp for setTimeout.
+    const dueAt = Date.now() + effectiveDelayMs;
+    const expiryIso = DateTime.formatIso(
+      DateTime.addDuration(DateTime.nowUnsafe(), `${effectiveDelayMs} millis`),
+    );
+    const existing = contextMeta.get(input.threadId);
+    contextMeta.set(input.threadId, {
+      lastCompactedAt: existing?.lastCompactedAt ?? null,
+      lastCompactionTrigger: existing?.lastCompactionTrigger ?? null,
+      compactionStatus: existing?.compactionStatus ?? "idle",
+      cacheExpiryAt: expiryIso,
+    });
+    // oxlint-disable-next-line effecttsgo/global-timers -- Idle cache-expiry timer matches upstream CacheExpiryCompaction.
+    const timer = setTimeout(() => {
+      fireCacheExpiryCompaction(input.agentId, input.threadId, input.channelId ?? null, dueAt);
+    }, effectiveDelayMs);
+    timer.unref?.();
+    armedCacheExpiryTimers.set(input.threadId, {
+      agentId: input.agentId,
+      channelId: input.channelId ?? null,
+      timer,
+      dueAt,
+    });
+  };
+
   const contextAction = Effect.fn("OpenBot.contextAction")(function* (
     input: OpenBotContextAction,
   ): Effect.fn.Return<OpenBotContextResult, OpenBotChannelError> {
     if (input._tag === "setCacheExpiry") {
       cacheExpiryEnabled = input.enabled;
       if (input.delayMs !== undefined) cacheExpiryDelayMs = input.delayMs;
+      if (!cacheExpiryEnabled) {
+        cancelAllCacheExpiryTimers();
+      }
+      yield* persistCacheExpiryPreference();
       return {
         state: buildContextState("code", null),
         cacheExpiryEnabled,
@@ -3341,11 +3976,13 @@ const make = Effect.gen(function* () {
         });
       }
       if (resolvedThreadId) {
+        cancelCacheExpiryCompaction(resolvedThreadId);
         clearThreadDeliveredContext(resolvedThreadId);
         const linked = links.get(resolvedThreadId);
         if (linked) clearThreadDeliveredContext(linked.t3ThreadId);
         yield* delivery.forgetThread(resolvedThreadId, true).pipe(Effect.ignore);
         limits.resetContextCharacters(resolvedThreadId);
+        threadContextUsage.delete(resolvedThreadId);
       }
       contextMeta.set(metaKey, {
         lastCompactedAt: null,
@@ -3371,6 +4008,7 @@ const make = Effect.gen(function* () {
     const trigger: OpenBotContextState["lastCompactionTrigger"] =
       input.reason === "cacheExpiry" ? "cache_expiry" : "manual";
     if (resolvedThreadId) {
+      cancelCacheExpiryCompaction(resolvedThreadId);
       const targetThreadId = links.get(resolvedThreadId)?.t3ThreadId ?? resolvedThreadId;
       if (contextCompactor) {
         yield* contextCompactor(targetThreadId, `idle-compact:${trigger}:${nowIso}`).pipe(
@@ -3383,17 +4021,19 @@ const make = Effect.gen(function* () {
       }
       limits.resetContextCharacters(resolvedThreadId);
     }
-    const expiryIso = cacheExpiryEnabled
-      ? DateTime.formatIso(
-          DateTime.addDuration(yield* DateTime.now, `${cacheExpiryDelayMs} millis`),
-        )
-      : null;
     contextMeta.set(metaKey, {
       lastCompactedAt: nowIso,
       lastCompactionTrigger: trigger,
       compactionStatus: "completed",
-      cacheExpiryAt: expiryIso,
+      cacheExpiryAt: null,
     });
+    if (cacheExpiryEnabled && resolvedThreadId) {
+      armCacheExpiryCompaction({
+        agentId: input.agentId,
+        threadId: resolvedThreadId,
+        channelId: input.channelId ?? null,
+      });
+    }
     return {
       state: buildContextState(input.agentId, resolvedThreadId),
       cacheExpiryEnabled,
@@ -3673,6 +4313,14 @@ const make = Effect.gen(function* () {
     bindMcpBotMutator: (mutator) => {
       mcpBotMutator = mutator;
     },
+    bindBotDmOrchestrator: (hooks) => {
+      botDmOrchestratorHooks = hooks;
+    },
+    botDmOrchestrator: () => botDmOrchestratorHooks,
+    bindServerUpdate,
+    recordThreadContextUsage,
+    armCacheExpiryCompaction,
+    cancelCacheExpiryCompaction,
     recordTurnCost,
     markTurnStarted,
     markTurnFinished,
@@ -3716,6 +4364,10 @@ const make = Effect.gen(function* () {
           outcome,
           outcome === "failed" ? (text ?? "Task failed.") : null,
         );
+        const taskThreadId = agentTasks.get(linkedTaskId)?.threadId;
+        if (outcome === "completed" && taskThreadId) {
+          armCacheExpiryCompaction({ agentId, threadId: taskThreadId });
+        }
       }
       notifyMcpAgentEvent();
     },

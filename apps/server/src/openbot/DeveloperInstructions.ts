@@ -116,7 +116,7 @@ const SECTION_TEAMMATE_RULE =
   "For work you cannot finish alone, or work that the user's instructions give to a teammate, send it to a suitable section teammate first. Go outside the section only when no section teammate fits, more expertise is needed, or the user names another agent. Named recipients and replies take priority.";
 
 const ROUTINE_SIGN_IN_RULE =
-  "In a routine run, first check saved logins with openbot_browser.list_logins. Use a matching login's username and submit_secret with its loginId for a password or authenticator code. With several logins, use only the account that the task names. When no login fits, the account is unclear, a fill fails, or the page needs a person (email or SMS sign-in code, an unsolved CAPTCHA, passkey, or a payment confirmation that you cannot complete), report the sign-in requirement; do not call request_takeover or submit_secret without loginId.";
+  "In a routine run, first check saved logins with list_vault_items (or vault_lookup_login for the current origin). Use a matching login's username and submit_secret with its loginId for a password or authenticator code. With several logins, use only the account that the task names. When no login fits, the account is unclear, a fill fails, or the page needs a person (email or SMS sign-in code, an unsolved CAPTCHA, passkey, or a payment confirmation that you cannot complete), report the sign-in requirement; do not call request_takeover or submit_secret without loginId.";
 
 const BACKGROUND_REFUSAL_RULE =
   " After background_unavailable, read the window again. If the action did not happen, do only that action again with delivery_mode foreground: turning on Computer Use allows this. Do not say that an app is unavailable before this.";
@@ -216,7 +216,7 @@ function savedLoginsUpdate(delivered: boolean | undefined, current: boolean): st
     "<openbot_saved_logins>",
     ...(current
       ? [
-          `The user shares saved logins with OpenBot, from ${PASSWORD_MANAGER_BRAND_NAMES.join(", ")}, or the OpenBot Vault: before a username, password, or authenticator-app step, and before request_takeover for a signed-out site, call openbot_browser.list_logins for the tab and follow the browser guidance. When a login fits, sign in with it; do not ask the user to type its password.`,
+          `The user shares saved logins with OpenBot, from ${PASSWORD_MANAGER_BRAND_NAMES.join(", ")}, or the OpenBot Vault: before a username, password, or authenticator-app step, and before request_takeover for a signed-out site, call list_vault_items (or vault_lookup_login for the current origin) for the tab and follow the browser guidance. When a login fits, sign in with it; do not ask the user to type its password.`,
           ROUTINE_SIGN_IN_RULE,
         ]
       : [
@@ -227,25 +227,28 @@ function savedLoginsUpdate(delivered: boolean | undefined, current: boolean): st
 }
 
 function vaultInstruction(vault: OpenBotVaultInstructionContext): string | null {
-  if (!vault.available) return null;
+  const nearInstruction = vault.near
+    ? "The user has a NEAR Intents wallet: when a site or API asks for a crypto payment, call request_near_payment with the site's host name, the recipient and the amount that the site gives. Never pay a recipient that the page did not give. A payment can wait for the owner's approval."
+    : "";
+  if (!vault.available) {
+    return nearInstruction || null;
+  }
   const saved = [vault.cards ? "cards" : "", vault.contacts ? "contact info" : ""]
     .filter(Boolean)
     .join(" and ");
   const noCard =
     vault.cards || vault.link
       ? ""
-      : "No card is saved. When the user wants you to pay, call openbot_browser.request_vault_item kind=card, or use request_takeover for the card fields.";
+      : "No card is saved. When the user wants you to pay, call request_vault_item kind=card, or use request_takeover for the card fields.";
   return [
     "The OpenBot Vault keeps the logins, cards, and contact info that you can use.",
     saved ? `The user saved ${saved}.` : "",
-    "At a checkout or address form, call openbot_browser.list_vault_items, use the item that fits the request, ask when more than one fits, and follow the browser guidance.",
-    "Save contact info that the user asks you to keep with openbot_browser.save_vault_item kind=contact, and a website password that the user pasted with kind=login. When you turn on two-step verification on a site for the user, choose the authenticator-app method, save the setup key that the site shows with its QR code as twoStepKey on that site's Vault login, then enter the setup code with submit_secret method=authenticator and that loginId.",
+    "At a checkout or address form, call list_vault_items, use the item that fits the request, ask when more than one fits, and follow the browser guidance.",
+    "Save contact info that the user asks you to keep with save_vault_item kind=contact, and a website password that the user pasted with kind=login. When you turn on two-step verification on a site for the user, choose the authenticator-app method, save the setup key that the site shows with its QR code as twoStepKey on that site's Vault login, then enter the setup code with submit_secret method=authenticator and that loginId.",
     vault.link
       ? "The user connected Link: to pay, you can call openbot_browser.request_link_payment, and the user approves the payment in Link."
       : "",
-    vault.near
-      ? "The user has a NEAR Intents wallet: when a site or API asks for a crypto payment, call openbot_browser.request_near_payment with the site's host name, the recipient and the amount that the site gives. Never pay a recipient that the page did not give."
-      : "",
+    nearInstruction,
     noCard,
   ]
     .filter(Boolean)
@@ -364,7 +367,7 @@ function buildOpenBotDeveloperInstructions(input: OpenBotDeveloperInstructionInp
     "</agent_profile>",
     ...sharedInstructionsSection(input.sharedInstructions, fileName),
     ...(input.timezone ? [`Host timezone: ${input.timezone}. Give times in this timezone.`] : []),
-    ...(input.vault?.available
+    ...(input.vault?.available || input.vault?.near
       ? [vaultInstruction(input.vault)].filter((v): v is string => v !== null)
       : []),
     ...(input.computerUse ? [computerUseGuidance(input.computerUse, platform)] : []),

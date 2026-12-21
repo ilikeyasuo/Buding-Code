@@ -1393,4 +1393,85 @@ describe("OpenBotBots", () => {
       }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("enforces ServerSafeMode and AgentAccessStore RBAC on bot operations", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-rbac-safemode-" });
+      const projects = fakeProjects();
+      yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const channels = yield* OpenBotChannels;
+        const created = yield* bots.create({ name: "SecBot", title: "Security" });
+
+        // ServerSafeMode blocks mutating bot RPCs while allowing reads.
+        yield* channels.safeMode.enter({ reason: "safe_mode_check" });
+        const safeErr = yield* bots
+          .update({ botId: created.id, title: "Blocked" })
+          .pipe(Effect.flip);
+        expect(safeErr._tag).toBe("OpenBotBotError");
+        expect(safeErr.message).toContain("safe mode");
+        const readDuringSafe = yield* bots.readInstructions(created.id);
+        expect(readDuringSafe.exists).toBe(true);
+        yield* channels.safeMode.exit();
+
+        // AgentAccessStore RBAC: none -> blocked from read & write; chat -> read ok, manage blocked; manage -> update ok.
+        const memberNone = { id: "member-none", name: "NoAccess", admin: false };
+        const memberChat = { id: "member-chat", name: "ChatOnly", admin: false };
+        const memberMgr = { id: "member-mgr", name: "Manager", admin: false };
+        const shown = new Set([created.id]);
+        yield* channels.agentAccess.set(
+          "local",
+          {
+            revision: 0,
+            everyone: { [created.id]: "none" },
+            roles: [
+              {
+                id: "role-chat",
+                name: "Chatters",
+                memberIds: [memberChat.id],
+                agents: { [created.id]: "chat" },
+              },
+              {
+                id: "role-mgr",
+                name: "Managers",
+                memberIds: [memberMgr.id],
+                agents: { [created.id]: "manage" },
+              },
+            ],
+          },
+          shown,
+          shown,
+          "owner",
+        );
+
+        const noneRead = yield* bots
+          .readInstructions(created.id)
+          .pipe(Effect.provideService(ChannelViewer, memberNone), Effect.flip);
+        expect(noneRead.message).toContain("chat access");
+
+        const noneList = Option.getOrThrow(
+          yield* Stream.runHead(
+            bots.changes.pipe(Stream.provideService(ChannelViewer, memberNone)),
+          ),
+        );
+        expect(noneList.bots.map((b) => b.id)).not.toContain(created.id);
+
+        const chatRead = yield* bots
+          .readInstructions(created.id)
+          .pipe(Effect.provideService(ChannelViewer, memberChat));
+        expect(chatRead.exists).toBe(true);
+
+        const chatUpdate = yield* bots
+          .update({ botId: created.id, title: "Nope" })
+          .pipe(Effect.provideService(ChannelViewer, memberChat), Effect.flip);
+        expect(chatUpdate.message).toContain("manage access");
+
+        const mgrUpdate = yield* bots
+          .update({ botId: created.id, title: "Updated by Manager" })
+          .pipe(Effect.provideService(ChannelViewer, memberMgr));
+        expect(mgrUpdate.title).toBe("Updated by Manager");
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
