@@ -75,6 +75,7 @@ export function BotMobileBridgeCard({
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedbackById, setFeedbackById] = useState<Readonly<Record<string, RequestFeedback>>>({});
+  const [allowanceRevision, setAllowanceRevision] = useState(0);
   const autoTriedRef = useRef(new Set<string>());
 
   const locationAvailable = isNativeLocationAvailable();
@@ -141,7 +142,8 @@ export function BotMobileBridgeCard({
           location: reading.location,
         });
         if (ok && mode === "always") {
-          setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "location", true);
+          await setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "location", true);
+          setAllowanceRevision((rev) => rev + 1);
         }
         return;
       }
@@ -195,7 +197,8 @@ export function BotMobileBridgeCard({
           ...(outcome.noData.length > 0 ? { noData: [...outcome.noData] } : {}),
         });
         if (ok && mode === "always") {
-          setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "health_read", true);
+          await setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "health_read", true);
+          setAllowanceRevision((rev) => rev + 1);
         }
         return;
       }
@@ -236,7 +239,8 @@ export function BotMobileBridgeCard({
           savedCount: outcome.savedCount,
         });
         if (ok && mode === "always") {
-          setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "health_write", true);
+          await setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "health_write", true);
+          setAllowanceRevision((rev) => rev + 1);
         }
         if (ok && outcome.deniedCount > 0 && mayAsk) {
           Alert.alert(
@@ -387,7 +391,9 @@ export function BotMobileBridgeCard({
         const isThisBusy = busyId === req.requestId;
         const capable = req.kind === "location" ? locationAvailable : healthAvailable;
         const feedback = feedbackById[req.requestId] ?? null;
-        const alwaysAllowed = isDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind);
+        const alwaysAllowed =
+          allowanceRevision >= 0 &&
+          isDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind);
 
         return (
           <View key={req.requestId} className="gap-2 border-t border-border pt-2">
@@ -473,9 +479,18 @@ export function BotMobileBridgeCard({
                   tone="text"
                   disabled={busy}
                   label={m(msg("Ask every time"))}
-                  onPress={() =>
-                    setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind, false)
-                  }
+                  onPress={() => {
+                    const pendingReset = setDeviceBridgeAlwaysAllowed(
+                      environmentId,
+                      req.agentId,
+                      req.kind,
+                      false,
+                    );
+                    setAllowanceRevision((rev) => rev + 1);
+                    void pendingReset.then(() => {
+                      setAllowanceRevision((rev) => rev + 1);
+                    });
+                  }}
                 />
               ) : null}
               <Button

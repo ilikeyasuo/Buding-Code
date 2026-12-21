@@ -37,6 +37,10 @@ final class HybridModalScreen: HybridModalScreenSpec {
     }
   }
 
+  var dismissible = true {
+    didSet { container.dismissible = dismissible }
+  }
+
   private var needsSheetUpdate = false
 
   override init() throws {
@@ -94,6 +98,9 @@ private final class ModalScreenController: UIViewController, UIAdaptivePresentat
   private let content: UIViewController
   var presentation = "formSheet"
   var detentFractions: [Double] = []
+  var dismissible = true {
+    didSet { isModalInPresentation = !dismissible }
+  }
   var onDismiss: (any Callback<(), Void>)?
   /// False once JS dismisses it, so a presentation still waiting for the presenter never runs.
   var wantsPresented = false
@@ -132,6 +139,7 @@ private final class ModalScreenController: UIViewController, UIAdaptivePresentat
     case "pageSheet": modalPresentationStyle = .pageSheet
     default: modalPresentationStyle = .formSheet
     }
+    isModalInPresentation = !dismissible
     presentationController?.delegate = self
     updateSheet()
     installCloseButton()
@@ -154,7 +162,7 @@ private final class ModalScreenController: UIViewController, UIAdaptivePresentat
   /// unless it set its own leading item. Inspector sheets (`inspectorSheet`) supply their own
   /// trailing close button via NavigationBar, matching apps/mobile's WorkspaceInspectorSheet.
   func installCloseButton() {
-    guard presentation != "inspectorSheet" else { return }
+    guard dismissible, presentation != "inspectorSheet" else { return }
     guard let navigation = Self.firstNavigationController(in: content) else { return }
     if let coordinator = navigation.transitionCoordinator {
       coordinator.animate(alongsideTransition: nil) { [weak self] _ in

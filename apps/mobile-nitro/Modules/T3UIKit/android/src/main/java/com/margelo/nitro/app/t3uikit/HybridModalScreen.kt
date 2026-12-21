@@ -1,5 +1,7 @@
 package com.margelo.nitro.app.t3uikit
 
+import android.app.Activity
+import android.app.Application
 import android.app.Dialog
 import android.content.DialogInterface
 import android.os.Bundle
@@ -16,6 +18,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnNextLayout
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentContainerView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -43,10 +48,20 @@ private constructor(
   override val viewController: HybridViewControllerSpec = contentController
   override var presentation: String = "formSheet"
   override var detents: DoubleArray = DoubleArray(0)
+  override var dismissible: Boolean = true
+    set(value) {
+      field = value
+      mainHandler.post { applyDismissible(dialogFragment, value) }
+    }
 
   private var onDismiss: Callback<() -> Unit>? = null
   private var dialogFragment: DialogFragment? = null
   private var wantsPresented = false
+  private var pendingPresent = false
+  private var observedLifecycle: Lifecycle? = null
+  private var lifecycleObserver: LifecycleEventObserver? = null
+  private var registeredApplication: Application? = null
+  private var activityCallbacks: Application.ActivityLifecycleCallbacks? = null
 
   override fun setOnDismiss(listener: Callback<() -> Unit>?) {
     onDismiss = listener
@@ -55,6 +70,7 @@ private constructor(
   override fun dismiss() {
     wantsPresented = false
     mainHandler.post {
+      clearPendingPresent()
       val current = dialogFragment ?: return@post
       dialogFragment = null
       if (current.isAdded) current.dismissAllowingStateLoss()
@@ -77,17 +93,90 @@ private constructor(
     contentController.rootState.removeChild(child)
   }
 
+  private fun applyDismissible(fragment: DialogFragment?, allowed: Boolean) {
+    fragment ?: return
+    fragment.isCancelable = allowed
+    fragment.dialog?.setCancelable(allowed)
+    fragment.dialog?.setCanceledOnTouchOutside(allowed)
+    if (fragment is SheetModalFragment) {
+      (fragment.dialog as? BottomSheetDialog)?.behavior?.isHideable = allowed
+    }
+  }
+
+  private fun schedulePendingPresent(lifecycleOwner: LifecycleOwner?) {
+    pendingPresent = true
+    val lifecycle = lifecycleOwner?.lifecycle
+    if (lifecycle != null && observedLifecycle !== lifecycle) {
+      lifecycleObserver?.let { observedLifecycle?.removeObserver(it) }
+      val observer = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_RESUME) {
+          mainHandler.post { retryPendingPresent() }
+        }
+      }
+      observedLifecycle = lifecycle
+      lifecycleObserver = observer
+      lifecycle.addObserver(observer)
+    }
+    if (activityCallbacks == null) {
+      val app = AndroidHost.context.applicationContext as? Application ?: return
+      val callbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityResumed(activity: Activity) {
+          mainHandler.post { retryPendingPresent() }
+        }
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+      }
+      registeredApplication = app
+      activityCallbacks = callbacks
+      app.registerActivityLifecycleCallbacks(callbacks)
+    }
+  }
+
+  private fun clearPendingPresent() {
+    pendingPresent = false
+    lifecycleObserver?.let { observedLifecycle?.removeObserver(it) }
+    observedLifecycle = null
+    lifecycleObserver = null
+    activityCallbacks?.let { registeredApplication?.unregisterActivityLifecycleCallbacks(it) }
+    registeredApplication = null
+    activityCallbacks = null
+  }
+
+  private fun retryPendingPresent() {
+    if (!pendingPresent || !wantsPresented || dialogFragment != null) {
+      clearPendingPresent()
+      return
+    }
+    presentIfNeeded()
+  }
+
   private fun presentIfNeeded() {
-    if (!wantsPresented || dialogFragment != null) return
-    val activity = runCatching { AndroidHost.activity }.getOrNull() ?: return
+    if (!wantsPresented || dialogFragment != null) {
+      clearPendingPresent()
+      return
+    }
+    val activity = runCatching { AndroidHost.activity }.getOrNull()
+    if (activity == null) {
+      schedulePendingPresent(null)
+      return
+    }
     val manager = activity.supportFragmentManager
-    if (manager.isStateSaved) return
+    if (manager.isStateSaved || activity.isFinishing || activity.isDestroyed) {
+      schedulePendingPresent(activity)
+      return
+    }
+    clearPendingPresent()
     val fragment: DialogFragment =
       if (presentation == "fullScreenModal") {
         FullScreenModalFragment().apply { owner = this@HybridModalScreen }
       } else {
         SheetModalFragment().apply { owner = this@HybridModalScreen }
       }
+    fragment.isCancelable = dismissible
     dialogFragment = fragment
     fragment.showNow(manager, null)
   }
@@ -96,6 +185,7 @@ private constructor(
     if (dialogFragment !== closed) return
     dialogFragment = null
     wantsPresented = false
+    clearPendingPresent()
     onDismiss?.callAndForget()
   }
 
@@ -182,6 +272,10 @@ class SheetModalFragment : BottomSheetDialogFragment() {
     super.onStart()
     val modal = owner ?: return
     val sheetDialog = dialog as? BottomSheetDialog ?: return
+    isCancelable = modal.dismissible
+    sheetDialog.setCancelable(modal.dismissible)
+    sheetDialog.setCanceledOnTouchOutside(modal.dismissible)
+    sheetDialog.behavior.isHideable = modal.dismissible
     val sheet = sheetDialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet) ?: return
     // Material keeps an expanded sheet below the status bar, so heights are fractions of the space
     // under it; measured from the whole window, the sheet's bottom would hang off the screen.
@@ -220,12 +314,25 @@ class FullScreenModalFragment : DialogFragment() {
   private lateinit var contentContainer: FragmentContainerView
 
   override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+    val allowed = owner?.dismissible ?: true
+    isCancelable = allowed
     // A navigation stack inside the modal takes Back from the dialog's dispatcher, which a plain
     // Dialog does not have.
     return ComponentDialog(
       requireContext(),
       android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen,
-    )
+    ).apply {
+      setCancelable(allowed)
+      setCanceledOnTouchOutside(allowed)
+    }
+  }
+
+  override fun onStart() {
+    super.onStart()
+    val allowed = owner?.dismissible ?: true
+    isCancelable = allowed
+    dialog?.setCancelable(allowed)
+    dialog?.setCanceledOnTouchOutside(allowed)
   }
 
   override fun onCreateView(

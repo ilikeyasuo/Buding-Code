@@ -23,24 +23,25 @@ const OPENBOT_ENTRY_KIND_ORDER: Readonly<Record<OpenBotWidgetSnapshotEntry["kind
   bot: 2,
 };
 
-const OPENBOT_WIDGET_ACCENT_HEX: Readonly<Record<string, string>> = {
-  blue: "#0284C7",
-  green: "#059669",
-  orange: "#D97706",
-  amber: "#D97706",
-  red: "#DC2626",
-  purple: "#7C3AED",
-  indigo: "#4F46E5",
-  pink: "#DB2777",
-  teal: "#0D9488",
-  gray: "#6B7280",
-};
+const OPENBOT_WIDGET_NAMED_ACCENTS = new Set([
+  "blue",
+  "green",
+  "orange",
+  "amber",
+  "red",
+  "purple",
+  "indigo",
+  "pink",
+  "teal",
+  "gray",
+]);
 
-function resolveOpenBotWidgetAccentHex(accent: string | undefined): string | undefined {
+function normalizeOpenBotWidgetAccent(accent: string | undefined): string | undefined {
   if (!accent) return undefined;
   const trimmed = accent.trim();
   if (/^#[0-9a-fA-F]{6}$/u.test(trimmed)) return trimmed;
-  return OPENBOT_WIDGET_ACCENT_HEX[trimmed.toLowerCase()];
+  const lower = trimmed.toLowerCase();
+  return OPENBOT_WIDGET_NAMED_ACCENTS.has(lower) ? lower : undefined;
 }
 
 /** Converts OpenBot snapshot entries into serializable widget props prioritized by custom widgets, channels, then bots. */
@@ -57,7 +58,7 @@ export function toAgentActivityOpenBotEntries(
     })
     .slice(0, limit)
     .map((entry) => {
-      const accent = resolveOpenBotWidgetAccentHex(entry.accent);
+      const accent = normalizeOpenBotWidgetAccent(entry.accent);
       return {
         key: entry.key,
         kind: entry.kind,
@@ -129,7 +130,7 @@ export function buildOpenBotWidgetEntries(input: {
   const entries: OpenBotWidgetSnapshotEntry[] = [];
 
   for (const widget of input.customWidgets) {
-    const accent = resolveOpenBotWidgetAccentHex(widget.accent);
+    const accent = normalizeOpenBotWidgetAccent(widget.accent);
     entries.push({
       key: `${input.environmentId}/openbot:${widget.id}`,
       kind: "custom",

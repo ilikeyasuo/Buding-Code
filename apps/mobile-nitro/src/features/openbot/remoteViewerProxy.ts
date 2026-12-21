@@ -4,6 +4,13 @@ import * as Result from "effect/Result";
 import { t3Platform } from "../../platform/native.ts";
 
 const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const MAX_PENDING_WS_FRAMES = 64;
+const MAX_PENDING_WS_BYTES = 2 * 1024 * 1024;
+const textEncoder = new TextEncoder();
+
+function frameByteLength(frame: string | ArrayBuffer): number {
+  return typeof frame === "string" ? textEncoder.encode(frame).byteLength : frame.byteLength;
+}
 
 function generateProxyToken(length = 32): string {
   const bytes = new Uint8Array(t3Platform().randomBytes(length));
@@ -46,6 +53,7 @@ export async function startLoopbackViewerProxy(
     {
       readonly ws: WebSocket;
       readonly pendingFrames: Array<string | ArrayBuffer>;
+      pendingBytes: number;
     }
   >();
   let stopped = false;
@@ -118,17 +126,25 @@ export async function startLoopbackViewerProxy(
     try {
       const ws = new WebSocket(wsUrl.toString());
       ws.binaryType = "arraybuffer";
-      const entry = { ws, pendingFrames: [] as Array<string | ArrayBuffer> };
+      const entry = {
+        ws,
+        pendingFrames: [] as Array<string | ArrayBuffer>,
+        pendingBytes: 0,
+      };
       sockets.set(socketId, entry);
       ws.onopen = () => {
         if (stopped || sockets.get(socketId) !== entry) return;
         while (entry.pendingFrames.length > 0 && ws.readyState === WebSocket.OPEN) {
           const frame = entry.pendingFrames.shift()!;
+          entry.pendingBytes = Math.max(0, entry.pendingBytes - frameByteLength(frame));
           ws.send(frame);
+        }
+        if (entry.pendingFrames.length === 0) {
+          entry.pendingBytes = 0;
         }
       };
       ws.onmessage = (event) => {
-        if (stopped) return;
+        if (stopped || sockets.get(socketId) !== entry) return;
         if (typeof event.data === "string") {
           platform.sendRemoteViewerProxySocket(socketId, event.data, undefined);
         } else if (event.data instanceof ArrayBuffer) {
@@ -140,14 +156,18 @@ export async function startLoopbackViewerProxy(
         }
       };
       ws.onclose = (event) => {
+        if (sockets.get(socketId) !== entry) return;
         entry.pendingFrames.length = 0;
+        entry.pendingBytes = 0;
         sockets.delete(socketId);
         if (!stopped) {
           platform.closeRemoteViewerProxySocket(socketId, event.code || 1000, event.reason || "");
         }
       };
       ws.onerror = () => {
+        if (sockets.get(socketId) !== entry) return;
         entry.pendingFrames.length = 0;
+        entry.pendingBytes = 0;
         sockets.delete(socketId);
         if (!stopped) {
           platform.closeRemoteViewerProxySocket(socketId, 1011, "Upstream socket error");
@@ -179,7 +199,32 @@ export async function startLoopbackViewerProxy(
     if (entry.ws.readyState === WebSocket.OPEN) {
       entry.ws.send(frame);
     } else if (entry.ws.readyState === WebSocket.CONNECTING) {
+      const bytes = frameByteLength(frame);
+      if (
+        entry.pendingFrames.length >= MAX_PENDING_WS_FRAMES ||
+        entry.pendingBytes + bytes > MAX_PENDING_WS_BYTES
+      ) {
+        entry.pendingFrames.length = 0;
+        entry.pendingBytes = 0;
+        sockets.delete(payload.socketId);
+        try {
+          entry.ws.close(1000, "Pending WebSocket frame buffer exceeded");
+        } catch {
+          try {
+            entry.ws.close();
+          } catch {}
+        }
+        if (!stopped) {
+          platform.closeRemoteViewerProxySocket(
+            payload.socketId,
+            1009,
+            "Pending WebSocket frame buffer exceeded",
+          );
+        }
+        return;
+      }
       entry.pendingFrames.push(frame);
+      entry.pendingBytes += bytes;
     }
   };
 
@@ -193,6 +238,7 @@ export async function startLoopbackViewerProxy(
     sockets.delete(payload.socketId);
     if (!entry) return;
     entry.pendingFrames.length = 0;
+    entry.pendingBytes = 0;
     if (entry.ws.readyState === WebSocket.OPEN || entry.ws.readyState === WebSocket.CONNECTING) {
       try {
         entry.ws.close(payload.code ?? 1000, payload.reason ?? "");
@@ -235,6 +281,7 @@ export async function startLoopbackViewerProxy(
     platform.setRemoteViewerProxyEventListener(undefined);
     for (const entry of sockets.values()) {
       entry.pendingFrames.length = 0;
+      entry.pendingBytes = 0;
       try {
         entry.ws.close(1001, "Proxy stopped");
       } catch {}

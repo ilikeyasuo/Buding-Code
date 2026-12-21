@@ -459,13 +459,27 @@ enum T3HealthBridge {
         "error": "Invalid or missing startDate/endDate in health read options.",
       ])
     }
-    guard let groupBy = json["groupBy"] as? String,
-      groupBy == "day" || groupBy == "week" || groupBy == "total"
-    else {
-      return T3LocationBridge.jsonString([
-        "ok": false,
-        "error": "Invalid or missing groupBy in health read options (expected day, week, or total).",
-      ])
+    let groupBy: String
+    if let rawGroupBy = json["groupBy"], !(rawGroupBy is NSNull) {
+      guard let rawGroupByString = rawGroupBy as? String else {
+        return T3LocationBridge.jsonString([
+          "ok": false,
+          "error": "Invalid groupBy in health read options (expected day, week, or total).",
+        ])
+      }
+      let trimmedGroupBy = rawGroupByString.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmedGroupBy.isEmpty {
+        groupBy = "day"
+      } else if trimmedGroupBy == "day" || trimmedGroupBy == "week" || trimmedGroupBy == "total" {
+        groupBy = trimmedGroupBy
+      } else {
+        return T3LocationBridge.jsonString([
+          "ok": false,
+          "error": "Invalid groupBy '\(trimmedGroupBy)' in health read options (expected day, week, or total).",
+        ])
+      }
+    } else {
+      groupBy = "day"
     }
     let store = HKHealthStore()
     let readSet = T3HealthCatalog.readTypes(types)
@@ -654,6 +668,26 @@ enum T3HealthBridge {
       ])
     }
 
+    for sample in samples {
+      if let rawEnd = sample["endDate"], !(rawEnd is NSNull) {
+        guard let rawEndString = rawEnd as? String else {
+          return T3LocationBridge.jsonString([
+            "ok": false,
+            "savedCount": 0,
+            "error": "Invalid endDate in health write sample.",
+          ])
+        }
+        let trimmedEnd = rawEndString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedEnd.isEmpty, T3HealthCatalog.parseDate(trimmedEnd) == nil {
+          return T3LocationBridge.jsonString([
+            "ok": false,
+            "savedCount": 0,
+            "error": "Invalid endDate '\(trimmedEnd)' in health write sample.",
+          ])
+        }
+      }
+    }
+
     let store = HKHealthStore()
     do {
       try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -679,7 +713,32 @@ enum T3HealthBridge {
         results.append("failed")
         continue
       }
-      let end = T3HealthCatalog.parseDate(sample["endDate"] as? String) ?? start
+      let end: Date
+      if let rawEnd = sample["endDate"], !(rawEnd is NSNull) {
+        guard let rawEndString = rawEnd as? String else {
+          return T3LocationBridge.jsonString([
+            "ok": false,
+            "savedCount": savedCount,
+            "results": results + ["failed"],
+            "error": "Invalid endDate in health write sample.",
+          ])
+        }
+        let trimmedEnd = rawEndString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedEnd.isEmpty {
+          end = start
+        } else if let parsedEnd = T3HealthCatalog.parseDate(trimmedEnd) {
+          end = parsedEnd
+        } else {
+          return T3LocationBridge.jsonString([
+            "ok": false,
+            "savedCount": savedCount,
+            "results": results + ["failed"],
+            "error": "Invalid endDate '\(trimmedEnd)' in health write sample.",
+          ])
+        }
+      } else {
+        end = start
+      }
       guard end >= start else {
         results.append("failed")
         continue

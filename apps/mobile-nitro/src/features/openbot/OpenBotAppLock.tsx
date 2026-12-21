@@ -121,6 +121,7 @@ function OpenBotAppLockOverlay() {
       key={presentNonce}
       presentation="fullScreenModal"
       detents={[]}
+      dismissible={false}
       onDismiss={() => {
         if (isOpenBotScopeLocked(appAtomRegistry.get(openbotAppLockAtom), "app")) {
           setPresentNonce((nonce) => nonce + 1);

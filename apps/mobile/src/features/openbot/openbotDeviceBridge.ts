@@ -72,32 +72,41 @@ function alwaysAllowKey(
   return `${ALWAYS_ALLOW_PREFIX}${safe}`.slice(0, 120);
 }
 
+const alwaysAllowCache = new Map<string, boolean>();
+
 export function isDeviceBridgeAlwaysAllowed(
   environmentId: string,
   agentId: string,
   capability: DeviceBridgeCapability,
 ): boolean {
+  const key = alwaysAllowKey(environmentId, agentId, capability);
+  const cached = alwaysAllowCache.get(key);
+  if (cached !== undefined) return cached;
   try {
-    return (
-      SecureStore.getItem(alwaysAllowKey(environmentId, agentId, capability), STORE_OPTIONS) === "1"
-    );
+    const allowed = SecureStore.getItem(key, STORE_OPTIONS) === "1";
+    alwaysAllowCache.set(key, allowed);
+    return allowed;
   } catch {
     return false;
   }
 }
 
-export function setDeviceBridgeAlwaysAllowed(
+export async function setDeviceBridgeAlwaysAllowed(
   environmentId: string,
   agentId: string,
   capability: DeviceBridgeCapability,
   allowed: boolean,
-): void {
+): Promise<void> {
+  const key = alwaysAllowKey(environmentId, agentId, capability);
+  alwaysAllowCache.set(key, allowed);
   try {
-    const key = alwaysAllowKey(environmentId, agentId, capability);
     if (allowed) {
       SecureStore.setItem(key, "1", STORE_OPTIONS);
     } else {
-      void SecureStore.deleteItemAsync(key, STORE_OPTIONS);
+      await SecureStore.deleteItemAsync(key, STORE_OPTIONS);
+      if (alwaysAllowCache.get(key) === true) {
+        SecureStore.setItem(key, "1", STORE_OPTIONS);
+      }
     }
   } catch {}
 }
