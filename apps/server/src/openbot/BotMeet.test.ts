@@ -199,4 +199,50 @@ describe("BotMeet real browser driver, audio transcription, captions, and teardo
       }),
     ).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect("transcribes PCM audio after late bindTranscribe registration", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-meet-bind-" });
+        const ready = yield* Deferred.make<void>();
+        let capturedCallbacks: BotMeetDriverCallbacks | null = null;
+        const fakeDriver: BotMeetBrowserDriver = {
+          join: (_request, callbacks) =>
+            Effect.sync(() => {
+              capturedCallbacks = callbacks;
+              Deferred.doneUnsafe(ready, Exit.void);
+              return { close: () => Effect.void };
+            }),
+        };
+
+        const meet = yield* makeBotMeet(dir, () => {}, { driver: fakeDriver });
+        meet.bindTranscribe((pcm16) =>
+          Effect.succeed(`Late-bound speech (${pcm16.byteLength} bytes)`),
+        );
+
+        const joined = yield* meet.action({
+          _tag: "join",
+          agentId: "bot-1",
+          codeOrUrl: "abc-defg-hij",
+        });
+        expect(joined._tag).toBe("call");
+        if (joined._tag !== "call") return;
+        const callId = joined.call.id;
+
+        yield* Deferred.await(ready);
+        yield* capturedCallbacks!.onAudioSegment({
+          pcm16: new Uint8Array([1, 2, 3, 4]),
+          speaker: "Dana",
+        });
+        const got = yield* meet.action({ _tag: "getCall", callId });
+        expect(got._tag).toBe("call");
+        if (got._tag === "call") {
+          expect(got.call.transcript).toHaveLength(1);
+          expect(got.call.transcript[0]?.speaker).toBe("Dana");
+          expect(got.call.transcript[0]?.text).toBe("Late-bound speech (4 bytes)");
+        }
+      }),
+    ).pipe(Effect.provide(testLayer)),
+  );
 });

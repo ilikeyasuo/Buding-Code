@@ -1359,9 +1359,21 @@ const AcknowledgeRequestTool = Tool.make("openbot_acknowledge_request", {
   .annotate(Tool.Idempotent, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const AskUiFieldKindInput = Schema.Literals([
+  "text",
+  "select",
+  "password",
+  "textarea",
+  "date",
+  "segmented",
+  "choice",
+  "quick_replies",
+]);
+
 const AskUiFieldInput = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  kind: Schema.optional(AskUiFieldKindInput),
   options: Schema.optional(
     Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))).check(
       Schema.isMinLength(1),
@@ -1369,6 +1381,9 @@ const AskUiFieldInput = Schema.Struct({
     ),
   ),
   required: Schema.optional(Schema.Boolean),
+  secret: Schema.optional(Schema.Boolean),
+  multiple: Schema.optional(Schema.Boolean),
+  placeholder: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
 });
 
 const AskUiActionInput = Schema.Struct({
@@ -1403,9 +1418,12 @@ const AskUiTool = Tool.make("openbot_ask_ui", {
       Schema.Struct({
         id: Schema.String,
         label: Schema.String,
-        kind: Schema.Literals(["select", "text"]),
+        kind: AskUiFieldKindInput,
         options: Schema.optional(Schema.Array(Schema.String)),
         required: Schema.Boolean,
+        secret: Schema.optional(Schema.Boolean),
+        multiple: Schema.optional(Schema.Boolean),
+        placeholder: Schema.optional(Schema.String),
       }),
     ),
   }),
@@ -2248,9 +2266,12 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         const fields: Array<{
           readonly id: string;
           readonly label: string;
-          readonly kind: "select" | "text";
+          readonly kind: typeof AskUiFieldKindInput.Type;
           readonly options?: ReadonlyArray<string>;
           readonly required: boolean;
+          readonly secret?: boolean;
+          readonly multiple?: boolean;
+          readonly placeholder?: string;
         }> = [];
 
         for (const field of input.fields ?? []) {
@@ -2261,9 +2282,12 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
           fields.push({
             id: field.id,
             label: field.label,
-            kind: field.options !== undefined ? "select" : "text",
+            kind: field.kind ?? (field.options !== undefined ? "select" : "text"),
             ...(field.options !== undefined ? { options: [...field.options] } : {}),
             required: field.required ?? false,
+            ...(field.secret !== undefined ? { secret: field.secret } : {}),
+            ...(field.multiple !== undefined ? { multiple: field.multiple } : {}),
+            ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
           });
         }
 

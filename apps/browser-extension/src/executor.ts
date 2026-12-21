@@ -217,7 +217,7 @@ export function installExecutor(): void {
 function dialogOpened(tabId: number, params: DynamicRecord): void {
   if (dialogs.has(tabId)) return;
   const dialog: OpenDialog = {
-    type: isString(params.type) ? params.type : "page",
+    type: isString(params.type) ? params.type : "",
     message: isString(params.message) ? params.message.slice(0, DIALOG_TEXT) : "",
     openedAt: Date.now(),
   };

@@ -58,7 +58,6 @@ import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
-import { registerBrowserProfileProxyResolver } from "../preview/ServerBrowserContexts.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeCatalogContextWindowTokens,
@@ -1422,29 +1421,6 @@ const make = Effect.gen(function* () {
   const browserProfiles = yield* makeBotBrowserProfiles(database, () =>
     runSync(PubSub.publish(events, { type: "browserProfiles" })),
   );
-  const unregisterOpenBotProfileProxyResolver = registerBrowserProfileProxyResolver(
-    async (rawProfileId) => {
-      const trimmed = rawProfileId.trim();
-      if (!trimmed) return null;
-      const partitionPrefix = "persist:openbot-browser-profile-";
-      const normalized = trimmed.startsWith(partitionPrefix)
-        ? trimmed.slice(partitionPrefix.length)
-        : trimmed;
-      const matched = browserProfiles.findProfileByNameOrId(normalized);
-      const targetProfileId =
-        matched?.id ??
-        (normalized.startsWith("agent-")
-          ? browserProfiles.resolveForAgent(normalized.slice("agent-".length)).profileId
-          : null);
-      if (!targetProfileId) return null;
-      return await runPromise(
-        browserProfiles
-          .resolvePlaywrightProxy(targetProfileId)
-          .pipe(Effect.orElseSucceed(() => null)),
-      );
-    },
-  );
-  yield* Effect.addFinalizer(() => Effect.sync(unregisterOpenBotProfileProxyResolver));
   const agentExtras = yield* Effect.acquireRelease(
     makeBotAgentExtras({
       stateDir: config.stateDir,
@@ -2503,13 +2479,14 @@ const make = Effect.gen(function* () {
                   AND COALESCE(json_extract(t.payload_json, '$.lineage.workflowStep'), 0) != 1
                   AND m.streaming = 0
                   AND m.role IN ('user', 'assistant')
-                  AND LOWER(COALESCE(json_extract(m.payload_json, '$.text'), '')) LIKE ${likePattern} ESCAPE '\'
+                  AND LOWER(COALESCE(json_extract(m.payload_json, '$.text'), '')) LIKE ${likePattern} ESCAPE ${"\\"}
                 ORDER BY m.created_at DESC, m.message_id DESC
               `.pipe(Effect.orElseSucceed(() => []));
               for (const row of sqlRows) {
                 const bot = botByProjectId.get(row.projectId);
                 if (!bot) continue;
                 if (deletedByBot.get(bot.id)?.has(row.messageId)) continue;
+                if (row.role !== "assistant" && row.role !== "user") continue;
                 const trimmed = (row.text ?? "").trim();
                 if (!trimmed || SOFT_DELETED_DM_PLACEHOLDERS.has(trimmed.toLowerCase())) continue;
                 if (seenIds.has(row.messageId)) continue;
@@ -2519,7 +2496,7 @@ const make = Effect.gen(function* () {
                   message: {
                     id: row.messageId,
                     ...(row.runId ? { turnId: row.runId } : {}),
-                    author: row.role === "assistant" ? "assistant" : "user",
+                    author: row.role,
                     text: trimmed,
                     status: "completed",
                     createdAt: row.createdAt,
@@ -3510,14 +3487,218 @@ const make = Effect.gen(function* () {
     { onAudit: auditAdmin },
   );
   googleAppsHandle = googleApps;
+  const latestBotThreadId = new Map<string, string>();
   const followUps = yield* makeBotFollowUps(database, {
     changed: () => runSync(PubSub.publish(events, { type: "followUps" })),
     listAgents: () => [
-      { id: "code", name: "Code" },
-      ...bots.all().map((bot) => ({ id: bot.id, name: bot.name })),
+      { id: "code", name: "Code", threadId: latestBotThreadId.get("code") ?? null },
+      ...bots.all().map((bot) => ({
+        id: bot.id,
+        name: bot.name,
+        threadId: latestBotThreadId.get(bot.id) ?? null,
+      })),
     ],
     listMailboxes: () => email.service.followUpMailboxes() ?? [],
     githubAvailable: () => github.snapshot().connected,
+    listRecentMessages: Effect.fn("OpenBot.followUpsListRecentMessages")(function* (
+      agentIds: readonly string[],
+    ) {
+      const allowed = new Set(agentIds);
+      if (allowed.size === 0) return [];
+      const cutoffIso = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { days: 7 }));
+      const collected: Array<{
+        readonly agentId: string;
+        readonly messageId: string | null;
+        readonly text: string;
+        readonly at: string;
+        readonly source: "chat";
+      }> = [];
+      const seen = new Set<string>();
+
+      // 1. Recent user DM messages from T3 SQLite across allowed bots.
+      const targetBots = bots.all().filter((bot) => allowed.has(bot.id));
+      if (Option.isSome(sqlClientOpt) && targetBots.length > 0) {
+        const sql = sqlClientOpt.value;
+        const botByProjectId = new Map(targetBots.map((bot) => [bot.projectId, bot] as const));
+        const deletedByBot = new Map(
+          targetBots.map((bot) => [bot.id, readDeletedMessageIdsForBot(bot.id)] as const),
+        );
+        const projectIdsJson = encodeStringArrayJson(targetBots.map((bot) => bot.projectId));
+        const dmRows = yield* sql<{
+          readonly messageId: string;
+          readonly threadId: string;
+          readonly createdAt: string;
+          readonly text: string | null;
+          readonly projectId: string;
+        }>`
+          SELECT
+            m.message_id AS messageId,
+            m.thread_id AS threadId,
+            m.created_at AS createdAt,
+            json_extract(m.payload_json, '$.text') AS text,
+            t.project_id AS projectId
+          FROM orchestration_v2_projection_messages AS m
+          JOIN orchestration_v2_projection_threads AS t ON t.thread_id = m.thread_id
+          WHERE t.project_id IN (SELECT value FROM json_each(${projectIdsJson}))
+            AND t.deleted_at IS NULL
+            AND t.thread_id NOT LIKE 'openbot:%'
+            AND t.thread_id NOT LIKE 'inbox-%'
+            AND t.thread_id NOT LIKE 'routine-%'
+            AND COALESCE(json_extract(t.payload_json, '$.lineage.workflowStep'), 0) != 1
+            AND m.streaming = 0
+            AND m.role = 'user'
+            AND m.created_at >= ${cutoffIso}
+          ORDER BY m.created_at DESC, m.message_id DESC
+          LIMIT 50
+        `.pipe(Effect.orElseSucceed(() => []));
+        for (const row of dmRows) {
+          const bot = botByProjectId.get(row.projectId);
+          if (!bot) continue;
+          if (!latestBotThreadId.has(bot.id)) {
+            latestBotThreadId.set(bot.id, row.threadId);
+          }
+          if (deletedByBot.get(bot.id)?.has(row.messageId)) continue;
+          const text = (row.text ?? "").trim();
+          if (!text || SOFT_DELETED_DM_PLACEHOLDERS.has(text.toLowerCase())) continue;
+          const key = `dm:${bot.id}:${row.messageId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          collected.push({
+            agentId: bot.id,
+            messageId: row.messageId,
+            text,
+            at: row.createdAt,
+            source: "chat",
+          });
+        }
+      }
+
+      // 2. Recent human channel messages from OpenBot SQLite for channels including allowed bots.
+      const channelRows = yield* Effect.try({
+        try: () =>
+          database.connection
+            .prepare(
+              `SELECT m.channel_id, m.message_id, m.message_json, c.channel_json
+               FROM projection_channel_messages AS m
+               JOIN projection_channels AS c ON c.channel_id = m.channel_id
+               WHERE COALESCE(json_extract(m.message_json, '$.message.status'), '') != 'streaming'
+                 AND COALESCE(json_extract(m.message_json, '$.message.itemType'), '') NOT IN ('plan', 'subagents', 'commentary', 'channel-change')
+                 AND COALESCE(json_extract(m.message_json, '$.message.createdAt'), '') >= ?
+               ORDER BY json_extract(m.message_json, '$.message.createdAt') DESC, m.sequence DESC
+               LIMIT 50`,
+            )
+            .all(cutoffIso) as Array<{
+            readonly channel_id: string;
+            readonly message_id: string;
+            readonly message_json: string;
+            readonly channel_json: string;
+          }>,
+        catch: () =>
+          new OpenBotChannelError({
+            reason: "failed",
+            message: "Could not read recent channel messages.",
+          }),
+      }).pipe(Effect.orElseSucceed(() => []));
+      for (const row of channelRows) {
+        const parsedChannelOpt = decodeUnknownJsonOption(row.channel_json);
+        const parsedMsgOpt = decodeUnknownJsonOption(row.message_json);
+        if (
+          Option.isNone(parsedChannelOpt) ||
+          Option.isNone(parsedMsgOpt) ||
+          typeof parsedChannelOpt.value !== "object" ||
+          parsedChannelOpt.value === null ||
+          typeof parsedMsgOpt.value !== "object" ||
+          parsedMsgOpt.value === null
+        ) {
+          continue;
+        }
+        const ch = parsedChannelOpt.value as { members?: Array<{ agentId?: unknown }> };
+        const memberAgentIds = Array.isArray(ch.members)
+          ? ch.members
+              .map((m) => (typeof m?.agentId === "string" ? m.agentId : ""))
+              .filter((id) => id.length > 0 && allowed.has(id))
+          : [];
+        const targetAgentId = memberAgentIds[0];
+        if (!targetAgentId) continue;
+        const entry = parsedMsgOpt.value as {
+          id?: unknown;
+          author?: { kind?: unknown };
+          message?: { text?: unknown; createdAt?: unknown };
+        };
+        if (entry.author?.kind === "agent") continue;
+        const text = typeof entry.message?.text === "string" ? entry.message.text.trim() : "";
+        const at = typeof entry.message?.createdAt === "string" ? entry.message.createdAt : "";
+        if (!text || !at) continue;
+        const messageId = typeof entry.id === "string" ? entry.id : row.message_id;
+        const key = `ch:${row.channel_id}:${messageId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        collected.push({
+          agentId: targetAgentId,
+          messageId,
+          text,
+          at,
+          source: "chat",
+        });
+      }
+
+      // 3. Fallback to in-memory/database snapshots for any tracked active threads.
+      for (const agentId of allowed) {
+        const threadId = latestBotThreadId.get(agentId) ?? null;
+        if (!threadId) continue;
+        const snap = database.readConversation(agentId, threadId);
+        for (const msg of snap.messages.slice(-30)) {
+          if (msg.author !== "user" || msg.status !== "completed" || !msg.text.trim()) continue;
+          if (msg.createdAt < cutoffIso) continue;
+          const key = `dm:${agentId}:${msg.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          collected.push({
+            agentId,
+            messageId: msg.id,
+            text: msg.text.trim(),
+            at: msg.createdAt,
+            source: "chat",
+          });
+        }
+      }
+
+      return collected;
+    }),
+    readRecentEmails: Effect.fn("OpenBot.followUpsReadRecentEmails")(function* (
+      mailboxId: string,
+      agentId: string,
+    ) {
+      const overview = yield* email.service.overview().pipe(Effect.orElseSucceed(() => null));
+      const inboxFolder =
+        overview?.folders.find(
+          (folder) => folder.accountId === mailboxId && folder.role === "inbox",
+        )?.path ?? "INBOX";
+      const page = yield* email.service
+        .list({ accountId: mailboxId, folderPath: inboxFolder })
+        .pipe(Effect.orElseSucceed(() => ({ threads: [], next: null })));
+      const cutoffIso = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { days: 7 }));
+      return page.threads
+        .filter((thread) => !thread.at || thread.at >= cutoffIso)
+        .slice(0, 15)
+        .map((thread) => {
+          const fromLabel = thread.from.name
+            ? thread.from.address
+              ? `${thread.from.name} <${thread.from.address}>`
+              : thread.from.name
+            : thread.from.address;
+          const header = fromLabel ? `From: ${fromLabel}: ` : "";
+          const body = thread.preview ? `\n${thread.preview}` : "";
+          return {
+            agentId,
+            messageId: thread.id,
+            text: `${header}${thread.subject}${body}`.trim(),
+            at: thread.at,
+            source: "email" as const,
+          };
+        })
+        .filter((entry) => entry.text.length > 0);
+    }),
   });
 
   const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
@@ -3590,6 +3771,7 @@ const make = Effect.gen(function* () {
       if (oldest !== undefined) threadDeliveredContexts.delete(oldest);
     }
     if (input.inChannel !== true) {
+      latestBotThreadId.set(bot.id, input.threadKey);
       const followUpGuidance = followUps.getChatGuidance(bot.id, {
         ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
         ...(input.messageText !== undefined ? { text: input.messageText } : {}),
@@ -3669,7 +3851,9 @@ const make = Effect.gen(function* () {
     changed: () => runSync(PubSub.publish(events, { type: "queue" })),
   });
   const clientBrowser = yield* Effect.acquireRelease(
-    makeBotClientBrowser(() => runSync(PubSub.publish(events, { type: "clientBrowser" }))),
+    makeBotClientBrowser(() => runSync(PubSub.publish(events, { type: "clientBrowser" })), {
+      stateDir: config.stateDir,
+    }),
     (created) => created.close(),
   );
   const mobileBridge = yield* Effect.acquireRelease(

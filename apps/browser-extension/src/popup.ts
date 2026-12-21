@@ -5,7 +5,6 @@ import {
   CONFIG_KEY,
   SITES_KEY,
   STATUS_KEY,
-  type BridgeConnectionState,
   normalizeServerUrl,
   readAllowedSites,
   readAsks,
@@ -33,7 +32,7 @@ const sitesList = document.getElementById("sites-list") as HTMLUListElement;
 
 let inputsHydrated = false;
 
-const STATE_LABELS: Record<BridgeConnectionState, string> = {
+const STATE_LABELS: Partial<Record<string, string>> = {
   connected: "Connected",
   connecting: "Connecting",
   paused: "Paused",
@@ -42,7 +41,7 @@ const STATE_LABELS: Record<BridgeConnectionState, string> = {
 };
 
 function formatTime(iso: string): string {
-  if (!iso) return "-";
+  if (!iso) return "";
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return iso;
   return new Date(parsed).toLocaleTimeString();
@@ -191,8 +190,8 @@ async function render(): Promise<void> {
     inputsHydrated = true;
   }
 
-  statusPill.className = `pill pill-${status.state}`;
-  statusPill.textContent = STATE_LABELS[status.state];
+  statusPill.className = status.state ? `pill pill-${status.state}` : "pill";
+  statusPill.textContent = STATE_LABELS[status.state] ?? status.state;
 
   if (status.lastError) {
     errorBanner.textContent = status.lastError;
@@ -202,13 +201,14 @@ async function render(): Promise<void> {
     errorBanner.classList.add("hidden");
   }
 
-  metaChromeKey.textContent = status.chromeKey || "-";
+  metaChromeKey.textContent = status.chromeKey;
   metaLastSync.textContent = formatTime(status.lastSyncAt);
 
   const hasCredentials = Boolean(config.serverUrl && config.authToken);
   pauseBtn.disabled = !hasCredentials;
   pauseBtn.textContent = config.sharingEnabled ? "Pause" : "Resume";
-  disconnectBtn.disabled = status.state === "disconnected" && !config.sharingEnabled;
+  disconnectBtn.disabled =
+    (status.state === "disconnected" || status.state === "") && !config.sharingEnabled;
 
   renderAsks(asks);
   renderTabs(status.tabs);

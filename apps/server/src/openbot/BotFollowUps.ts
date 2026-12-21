@@ -32,9 +32,11 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import type { ServerSettings } from "@t3tools/contracts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { routineCipher } from "./routineCipher.ts";
 
@@ -404,11 +406,43 @@ const initialAssistanceState = (nowMs: number): StoredAssistanceState => ({
   usage: emptyUsage(nowMs),
 });
 
+const localHour = (ms: number, timezone: string): number => {
+  const dt = DateTime.makeUnsafe(ms);
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      hour: "numeric",
+      hour12: false,
+    }).formatToParts(DateTime.toDateUtc(dt));
+    const hourStr = parts.find((p) => p.type === "hour")?.value;
+    const parsed = hourStr !== undefined ? Number.parseInt(hourStr, 10) : Number.NaN;
+    if (Number.isFinite(parsed)) {
+      return parsed === 24 ? 0 : parsed;
+    }
+  } catch {
+    // Fall back to UTC hour only if Intl rejects an unsupported timezone.
+  }
+  return DateTime.toDateUtc(dt).getUTCHours();
+};
+
+const isWithinActiveHours = (ms: number, settings: OpenBotFollowUpSettings): boolean => {
+  const hour = localHour(ms, settings.timezone);
+  return hour >= settings.startHour && hour < settings.endHour;
+};
+
 const computeNextScheduleCheck = (
   settings: OpenBotFollowUpSettings,
   nowMs: number,
 ): string | null => {
   if (!settings.enabled) return null;
+  let candidate = nowMs + HOUR_MS;
+  // Advance to the next hour inside [startHour, endHour) if the next check falls outside active hours.
+  for (let i = 0; i < 24; i += 1) {
+    if (isWithinActiveHours(candidate, settings)) {
+      return isoFromMs(candidate);
+    }
+    candidate += HOUR_MS;
+  }
   return isoFromMs(nowMs + HOUR_MS);
 };
 
@@ -786,17 +820,41 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
      ON CONFLICT(provider_key) DO UPDATE SET state_json = excluded.state_json`,
   );
 
-  let cachedAssistanceChoices: OpenBotAssistanceChoice[] = [];
+  let latestSettings: ServerSettings | null = null;
   if (Option.isSome(serverSettingsOpt)) {
-    const settings = yield* serverSettingsOpt.value.getSettings.pipe(
+    latestSettings = yield* serverSettingsOpt.value.getSettings.pipe(
       Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
     );
+    if (Option.isSome(scopeOpt)) {
+      yield* serverSettingsOpt.value.streamChanges.pipe(
+        Stream.runForEach((nextSettings) =>
+          Effect.sync(() => {
+            latestSettings = nextSettings;
+            hooks.changed();
+          }),
+        ),
+        Effect.ignore,
+        Effect.forkIn(scopeOpt.value),
+      );
+    }
+  }
+
+  const resolveAssistanceChoices = (): OpenBotAssistanceChoice[] => {
+    if (hooks.listAssistanceChoices) {
+      return [...hooks.listAssistanceChoices()];
+    }
+    if (latestSettings === null) {
+      return [];
+    }
     const agents = hooks.listAgents();
-    const defaultAgentId = agents[0]?.id ?? "code";
+    const defaultAgentId = agents[0]?.id;
+    if (!defaultAgentId) {
+      return [];
+    }
     const built: OpenBotAssistanceChoice[] = [];
-    for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    for (const [instanceId, instance] of Object.entries(latestSettings.providerInstances)) {
       if (instance.enabled === false) continue;
-      const model = settings.textGenerationModelSelection.model;
+      const model = latestSettings.textGenerationModelSelection.model;
       built.push({
         agentId: defaultAgentId,
         selection: `${instanceId}:${model}`,
@@ -806,14 +864,7 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
         remainingPercent: null,
       });
     }
-    cachedAssistanceChoices = built;
-  }
-
-  const resolveAssistanceChoices = (): OpenBotAssistanceChoice[] => {
-    if (hooks.listAssistanceChoices) {
-      return [...hooks.listAssistanceChoices()];
-    }
-    return [...cachedAssistanceChoices];
+    return built;
   };
 
   const readUsage = (raw: unknown, nowMs: number): StoredAssistanceUsage => {
@@ -1181,11 +1232,13 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
           conclusion === "action_required" ||
           conclusion === "cancelled"
         ) {
-          const checkName = typeof run.name === "string" && run.name ? run.name : "CI check";
+          const checkName = typeof run.name === "string" ? run.name.trim() : "";
           return {
             kind: "failed" as const,
             sha,
-            reason: `GitHub check "${checkName}" ended with ${conclusion}.`,
+            reason: checkName
+              ? `GitHub check "${checkName}" ended with ${conclusion}.`
+              : `GitHub check ended with ${conclusion}.`,
           };
         }
       }
@@ -1295,30 +1348,32 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
       );
       if (!existing || existing.item.state === "done") {
         const agents = hooks.listAgents();
-        const agentId = watch.agentId ?? agents[0]?.id ?? "code";
-        const newItem: OpenBotFollowUpItem = {
-          id: existing?.item.id ?? (yield* random.uuidV4()),
-          agentId,
-          topic: "waiting",
-          source: "github",
-          messageId: null,
-          title: `Check ${watch.repo}#${watch.number}`,
-          reason: (
-            result.reason ?? `Checks failed on GitHub pull request ${watch.repo}#${watch.number}.`
-          ).slice(0, 360),
-          evidence: link,
-          draft: null,
-          dueAt: null,
-          snoozedUntil: null,
-          state: "open",
-          pinned: false,
-          updatedAt: nowIso,
-          sourceAt: watch.at ?? nowIso,
-        };
-        items = [{ item: newItem }, ...items.filter((e) => e !== existing)].slice(
-          0,
-          FOLLOW_UP_ITEMS_LIMIT,
-        );
+        const agentId = watch.agentId ?? agents[0]?.id;
+        if (agentId) {
+          const newItem: OpenBotFollowUpItem = {
+            id: existing?.item.id ?? (yield* random.uuidV4()),
+            agentId,
+            topic: "waiting",
+            source: "github",
+            messageId: null,
+            title: `Check ${watch.repo}#${watch.number}`,
+            reason: (
+              result.reason ?? `Checks failed on GitHub pull request ${watch.repo}#${watch.number}.`
+            ).slice(0, 360),
+            evidence: link,
+            draft: null,
+            dueAt: null,
+            snoozedUntil: null,
+            state: "open",
+            pinned: false,
+            updatedAt: nowIso,
+            sourceAt: watch.at ?? nowIso,
+          };
+          items = [{ item: newItem }, ...items.filter((e) => e !== existing)].slice(
+            0,
+            FOLLOW_UP_ITEMS_LIMIT,
+          );
+        }
       }
     }
 
@@ -1379,22 +1434,6 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
   ) {
     return yield* lock.withPermit(pollWatchesForMember(memberId, true));
   });
-
-  // Start background GitHub PR watch poller when running in a scoped Effect environment.
-  if (Option.isSome(scopeOpt)) {
-    const intervalMs = Math.max(1_000, hooks.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
-    const bgLoop = Effect.gen(function* () {
-      for (;;) {
-        yield* Effect.sleep(intervalMs);
-        const rows = stmtListFollowUpMembers.all() as Array<{ member_id?: unknown }>;
-        for (const row of rows) {
-          if (typeof row.member_id !== "string") continue;
-          yield* lock.withPermit(pollWatchesForMember(row.member_id, false)).pipe(Effect.ignore);
-        }
-      }
-    });
-    yield* Effect.forkIn(bgLoop, scopeOpt.value);
-  }
 
   const runLlmReview = Effect.fn("OpenBot.followUpsRunLlmReview")(function* (
     promptText: string,
@@ -1693,6 +1732,345 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
     return lines.join("\n");
   };
 
+  const runReviewForMember = Effect.fn("OpenBot.followUpsRunReviewForMember")(function* (
+    memberId: string,
+    nowMs: number,
+  ): Effect.fn.Return<void> {
+    const nowIso = isoFromMs(nowMs);
+    const state = readFollowUpState(memberId);
+    const today = localDayKey(nowMs, state.settings.timezone);
+    const reviews = state.day === today ? state.reviews : 0;
+    if (reviews >= FOLLOW_UP_DAILY_REVIEWS_LIMIT) {
+      writeFollowUpState(memberId, { ...state, issue: "budget" });
+      hooks.changed();
+      return;
+    }
+
+    // 1. Auto-resume expired snoozes & prune 30-day expired closed items
+    let workingState: StoredFollowUpState = {
+      ...state,
+      items: state.items
+        .filter((entry) => {
+          if (entry.item.state === "open" || entry.item.pinned) return true;
+          const updatedMs = Date.parse(entry.item.updatedAt);
+          return !Number.isFinite(updatedMs) || updatedMs + 30 * DAY_MS > nowMs;
+        })
+        .map((entry) => {
+          if (
+            entry.item.state === "open" &&
+            entry.item.snoozedUntil !== null &&
+            entry.item.snoozedUntil <= nowIso
+          ) {
+            return {
+              ...entry,
+              item: {
+                ...entry.item,
+                snoozedUntil: null,
+                resumedAt: nowIso,
+                updatedAt: nowIso,
+              },
+            };
+          }
+          return entry;
+        }),
+    };
+
+    // 2. Gather recent chat & email sources and auto-watch newly mentioned GitHub PR links
+    const sources = yield* gatherReviewSources(workingState, nowMs);
+    workingState = {
+      ...workingState,
+      watches: extractPullWatchesFromSources(workingState, sources, nowMs),
+    };
+    writeFollowUpState(memberId, workingState);
+
+    // 3. Poll watched GitHub PRs immediately during review
+    if (workingState.settings.github && workingState.watches.length > 0) {
+      yield* pollWatchesForMember(memberId, true);
+      workingState = readFollowUpState(memberId);
+    }
+
+    // 4. Run LLM extraction via TextGeneration / generateReview if there are sources to review
+    let issue: OpenBotFollowUpsSnapshot["issue"] = workingState.issue;
+    const assistance = readAssistanceState(memberId, nowMs);
+    const choices = resolveAssistanceChoices();
+    const providerKey = deriveProviderKey(assistance, choices);
+    const activeAccount = providerKey ? readAssistanceAccount(providerKey, nowMs) : null;
+    let nextAssistance = assistance;
+    let nextItems = [...workingState.items];
+    const nextReviewedKeys = [...workingState.reviewedKeys];
+
+    if (sources.length > 0 && workingState.settings.enabled) {
+      const openItems = nextItems
+        .map((e) => e.item)
+        .filter(
+          (item) =>
+            item.state === "open" && (item.snoozedUntil === null || item.snoozedUntil <= nowIso),
+        );
+      const openIdByReviewId = new Map(openItems.map((item, idx) => [`t${idx + 1}`, item.id]));
+      const promptText = buildReviewPrompt({
+        settings: workingState.settings,
+        nowMs,
+        openItems,
+        sources,
+        includeAssistanceOffers:
+          assistance.settings.contact || assistance.settings.agentId !== null,
+        stoppedOfferKinds: assistance.stopped,
+      });
+
+      const llmOutcome = yield* runLlmReview(promptText);
+      if (!llmOutcome.ok) {
+        issue = llmOutcome.reason;
+      } else {
+        const parsedOutcome = yield* Effect.try({
+          try: () => {
+            const obj = extractJsonObject(llmOutcome.text);
+            return parseReviewPayload(
+              obj,
+              new Set(workingState.settings.topics),
+              sources.length,
+              openIdByReviewId,
+            );
+          },
+          catch: () => "invalid" as const,
+        }).pipe(Effect.result);
+
+        if (parsedOutcome._tag === "Failure") {
+          issue = "provider";
+        } else {
+          const parsed = parsedOutcome.success;
+          issue = null;
+
+          // Apply resolved items (respecting explicit done/dismissed)
+          for (const res of parsed.resolved) {
+            const idx = nextItems.findIndex((e) => e.item.id === res.id);
+            if (idx < 0) continue;
+            const existing = nextItems[idx]!;
+            if (existing.item.state !== "open") continue;
+            nextItems[idx] = {
+              item: {
+                ...existing.item,
+                state: res.outcome,
+                snoozedUntil: null,
+                pinned: false,
+                updatedAt: nowIso,
+              },
+              previous: existing.item,
+            };
+          }
+
+          // Apply newly extracted or updated follow-up items
+          for (const finding of parsed.items) {
+            const src = sources[finding.source]!;
+            if (src.source === "email" && finding.topic !== "waiting") continue;
+            const sourceAtMs = Date.parse(src.at) || nowMs;
+            const dueAt = validateDueDate(
+              finding.due,
+              finding.dateQuote,
+              finding.evidence,
+              src.source,
+              finding.topic,
+              sourceAtMs,
+              workingState.settings.timezone,
+              nowMs,
+            );
+            if (finding.replaces) {
+              const idx = nextItems.findIndex((e) => e.item.id === finding.replaces);
+              if (idx >= 0) {
+                const prev = nextItems[idx]!;
+                if (prev.item.state === "open") {
+                  nextItems[idx] = {
+                    item: {
+                      ...prev.item,
+                      topic: finding.topic,
+                      title: finding.title,
+                      reason: finding.reason,
+                      evidence: finding.evidence,
+                      draft: finding.draft,
+                      dueAt,
+                      updatedAt: nowIso,
+                      sourceAt: src.at,
+                      ...(prev.item.messageId
+                        ? {
+                            previous: {
+                              messageId: prev.item.messageId,
+                              evidence: prev.item.evidence,
+                              sourceAt: prev.item.sourceAt,
+                            },
+                          }
+                        : {}),
+                    },
+                    previous: prev.item,
+                  };
+                  continue;
+                }
+              }
+            }
+
+            const candidate: OpenBotFollowUpItem = {
+              id: yield* random.uuidV4(),
+              agentId: src.agentId,
+              topic: finding.topic,
+              source: src.source,
+              messageId: src.messageId,
+              title: finding.title,
+              reason: finding.reason,
+              evidence: finding.evidence,
+              draft: finding.draft,
+              dueAt,
+              snoozedUntil: null,
+              state: "open",
+              pinned: false,
+              updatedAt: nowIso,
+              sourceAt: src.at,
+            };
+
+            // Respect dismissal / deduplication policy
+            const duplicate = nextItems.some(
+              (existing) =>
+                sameFinding(existing.item, candidate) ||
+                (existing.previous !== undefined && sameFinding(existing.previous, candidate)),
+            );
+            if (!duplicate) {
+              nextItems = [{ item: candidate }, ...nextItems].slice(0, FOLLOW_UP_ITEMS_LIMIT);
+            }
+          }
+
+          // Apply proactive assistance offers (respecting stopped kinds & quiet windows)
+          if (parsed.offers.length > 0) {
+            const activeQuietKinds = new Set(
+              nextAssistance.quiet.filter((q) => q.until > nowIso).map((q) => q.kind),
+            );
+            const nextOffers = [...nextAssistance.offers];
+            for (const offer of parsed.offers) {
+              if (nextAssistance.stopped.includes(offer.kind) || activeQuietKinds.has(offer.kind)) {
+                continue;
+              }
+              const src = sources[offer.source]!;
+              const dupOffer = nextOffers.some(
+                (o) =>
+                  o.kind === offer.kind &&
+                  normalizeForDedup(o.message) === normalizeForDedup(offer.message),
+              );
+              if (dupOffer) continue;
+              nextOffers.unshift({
+                id: yield* random.uuidV4(),
+                kind: offer.kind,
+                version: 1,
+                message: offer.message,
+                draft: offer.draft,
+                expiresAt: isoFromMs(nowMs + 48 * HOUR_MS),
+                laterUntil: null,
+                sources: [
+                  {
+                    messageId: src.messageId,
+                    evidence: src.text.slice(0, 240),
+                    at: src.at,
+                  },
+                ],
+              });
+            }
+            nextAssistance = {
+              ...nextAssistance,
+              offers: nextOffers.slice(0, ASSISTANCE_OFFERS_LIMIT),
+              lastCheckedAt: nowIso,
+              revision: nextAssistance.revision + 1,
+              usage: {
+                ...nextAssistance.usage,
+                reviews: nextAssistance.usage.reviews + 1,
+              },
+            };
+          } else {
+            nextAssistance = {
+              ...nextAssistance,
+              lastCheckedAt: nowIso,
+              usage: {
+                ...nextAssistance.usage,
+                reviews: nextAssistance.usage.reviews + 1,
+              },
+            };
+          }
+
+          for (const src of sources) {
+            nextReviewedKeys.push(
+              `${src.source}:${src.agentId}:${src.messageId ?? src.at}:${src.text.slice(0, 64)}`,
+            );
+          }
+          writeAssistanceState(memberId, nextAssistance);
+
+          // Persist updated usage into proactive_assistance_accounts when a provider key is bound
+          if (providerKey) {
+            const baseAccount: StoredAssistanceAccount = activeAccount ?? {
+              revision: 0,
+              dailyLimitCents: nextAssistance.settings.dailyLimitCents,
+              usage: emptyUsage(nowMs),
+            };
+            writeAssistanceAccount(providerKey, {
+              ...baseAccount,
+              revision: baseAccount.revision + 1,
+              usage: {
+                ...baseAccount.usage,
+                reviews: baseAccount.usage.reviews + 1,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    writeFollowUpState(memberId, {
+      ...workingState,
+      items: nextItems,
+      reviewedKeys: nextReviewedKeys.slice(-200),
+      day: today,
+      reviews: reviews + 1,
+      lastCheckedAt: nowIso,
+      nextCheckAt: computeNextScheduleCheck(workingState.settings, nowMs),
+      pending: 0,
+      reviewing: false,
+      issue,
+      revision: workingState.revision + 1,
+    });
+    hooks.changed();
+  });
+
+  // Start background GitHub PR watch poller & scheduled follow-up review loop when scoped.
+  if (Option.isSome(scopeOpt)) {
+    const intervalMs = Math.max(1_000, hooks.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+    const bgLoop = Effect.gen(function* () {
+      for (;;) {
+        yield* Effect.sleep(intervalMs);
+        const rows = stmtListFollowUpMembers.all() as Array<{ member_id?: unknown }>;
+        for (const row of rows) {
+          if (typeof row.member_id !== "string") continue;
+          const memberId = row.member_id;
+          yield* lock
+            .withPermit(
+              Effect.gen(function* () {
+                yield* pollWatchesForMember(memberId, false);
+                const nowMs = yield* nowMsEffect();
+                const nowIso = isoFromMs(nowMs);
+                const current = readFollowUpState(memberId);
+                const today = localDayKey(nowMs, current.settings.timezone);
+                const reviewsToday = current.day === today ? current.reviews : 0;
+                if (
+                  current.settings.enabled &&
+                  !current.reviewing &&
+                  reviewsToday < FOLLOW_UP_DAILY_REVIEWS_LIMIT &&
+                  current.nextCheckAt !== null &&
+                  current.nextCheckAt <= nowIso &&
+                  isWithinActiveHours(nowMs, current.settings)
+                ) {
+                  yield* runReviewForMember(memberId, nowMs);
+                }
+              }),
+            )
+            .pipe(Effect.ignore);
+        }
+      }
+    });
+    yield* Effect.forkIn(bgLoop, scopeOpt.value);
+  }
+
   const snapshot = (memberId: string = OPENBOT_LOCAL_MEMBER_ID): OpenBotFollowUpsSnapshot =>
     buildSnapshot(memberId, nowMsSync());
 
@@ -1970,309 +2348,7 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
           }
 
           case "reviewNow": {
-            const today = localDayKey(nowMs, state.settings.timezone);
-            const reviews = state.day === today ? state.reviews : 0;
-            if (reviews >= FOLLOW_UP_DAILY_REVIEWS_LIMIT) {
-              writeFollowUpState(memberId, { ...state, issue: "budget" });
-              hooks.changed();
-              return { _tag: "snapshot" as const, snapshot: buildSnapshot(memberId, nowMs) };
-            }
-
-            // 1. Auto-resume expired snoozes & prune 30-day expired closed items
-            let workingState: StoredFollowUpState = {
-              ...state,
-              items: state.items
-                .filter((entry) => {
-                  if (entry.item.state === "open" || entry.item.pinned) return true;
-                  const updatedMs = Date.parse(entry.item.updatedAt);
-                  return !Number.isFinite(updatedMs) || updatedMs + 30 * DAY_MS > nowMs;
-                })
-                .map((entry) => {
-                  if (
-                    entry.item.state === "open" &&
-                    entry.item.snoozedUntil !== null &&
-                    entry.item.snoozedUntil <= nowIso
-                  ) {
-                    return {
-                      ...entry,
-                      item: {
-                        ...entry.item,
-                        snoozedUntil: null,
-                        resumedAt: nowIso,
-                        updatedAt: nowIso,
-                      },
-                    };
-                  }
-                  return entry;
-                }),
-            };
-
-            // 2. Gather recent chat & email sources and auto-watch newly mentioned GitHub PR links
-            const sources = yield* gatherReviewSources(workingState, nowMs);
-            workingState = {
-              ...workingState,
-              watches: extractPullWatchesFromSources(workingState, sources, nowMs),
-            };
-            writeFollowUpState(memberId, workingState);
-
-            // 3. Poll watched GitHub PRs immediately during reviewNow
-            if (workingState.settings.github && workingState.watches.length > 0) {
-              yield* pollWatchesForMember(memberId, true);
-              workingState = readFollowUpState(memberId);
-            }
-
-            // 4. Run LLM extraction via TextGeneration / generateReview if there are sources to review
-            let issue: OpenBotFollowUpsSnapshot["issue"] = workingState.issue;
-            const assistance = readAssistanceState(memberId, nowMs);
-            const choices = resolveAssistanceChoices();
-            const providerKey = deriveProviderKey(assistance, choices);
-            const activeAccount = providerKey ? readAssistanceAccount(providerKey, nowMs) : null;
-            let nextAssistance = assistance;
-            let nextItems = [...workingState.items];
-            const nextReviewedKeys = [...workingState.reviewedKeys];
-
-            if (sources.length > 0 && workingState.settings.enabled) {
-              const openItems = nextItems
-                .map((e) => e.item)
-                .filter(
-                  (item) =>
-                    item.state === "open" &&
-                    (item.snoozedUntil === null || item.snoozedUntil <= nowIso),
-                );
-              const openIdByReviewId = new Map(
-                openItems.map((item, idx) => [`t${idx + 1}`, item.id]),
-              );
-              const promptText = buildReviewPrompt({
-                settings: workingState.settings,
-                nowMs,
-                openItems,
-                sources,
-                includeAssistanceOffers:
-                  assistance.settings.contact || assistance.settings.agentId !== null,
-                stoppedOfferKinds: assistance.stopped,
-              });
-
-              const llmOutcome = yield* runLlmReview(promptText);
-              if (!llmOutcome.ok) {
-                issue = llmOutcome.reason;
-              } else {
-                const parsedOutcome = yield* Effect.try({
-                  try: () => {
-                    const obj = extractJsonObject(llmOutcome.text);
-                    return parseReviewPayload(
-                      obj,
-                      new Set(workingState.settings.topics),
-                      sources.length,
-                      openIdByReviewId,
-                    );
-                  },
-                  catch: () => "invalid" as const,
-                }).pipe(Effect.result);
-
-                if (parsedOutcome._tag === "Failure") {
-                  issue = "provider";
-                } else {
-                  const parsed = parsedOutcome.success;
-                  issue = null;
-
-                  // Apply resolved items (respecting explicit done/dismissed)
-                  for (const res of parsed.resolved) {
-                    const idx = nextItems.findIndex((e) => e.item.id === res.id);
-                    if (idx < 0) continue;
-                    const existing = nextItems[idx]!;
-                    if (existing.item.state !== "open") continue;
-                    nextItems[idx] = {
-                      item: {
-                        ...existing.item,
-                        state: res.outcome,
-                        snoozedUntil: null,
-                        pinned: false,
-                        updatedAt: nowIso,
-                      },
-                      previous: existing.item,
-                    };
-                  }
-
-                  // Apply newly extracted or updated follow-up items
-                  for (const finding of parsed.items) {
-                    const src = sources[finding.source]!;
-                    if (src.source === "email" && finding.topic !== "waiting") continue;
-                    const sourceAtMs = Date.parse(src.at) || nowMs;
-                    const dueAt = validateDueDate(
-                      finding.due,
-                      finding.dateQuote,
-                      finding.evidence,
-                      src.source,
-                      finding.topic,
-                      sourceAtMs,
-                      workingState.settings.timezone,
-                      nowMs,
-                    );
-                    if (finding.replaces) {
-                      const idx = nextItems.findIndex((e) => e.item.id === finding.replaces);
-                      if (idx >= 0) {
-                        const prev = nextItems[idx]!;
-                        if (prev.item.state === "open") {
-                          nextItems[idx] = {
-                            item: {
-                              ...prev.item,
-                              topic: finding.topic,
-                              title: finding.title,
-                              reason: finding.reason,
-                              evidence: finding.evidence,
-                              draft: finding.draft,
-                              dueAt,
-                              updatedAt: nowIso,
-                              sourceAt: src.at,
-                              ...(prev.item.messageId
-                                ? {
-                                    previous: {
-                                      messageId: prev.item.messageId,
-                                      evidence: prev.item.evidence,
-                                      sourceAt: prev.item.sourceAt,
-                                    },
-                                  }
-                                : {}),
-                            },
-                            previous: prev.item,
-                          };
-                          continue;
-                        }
-                      }
-                    }
-
-                    const candidate: OpenBotFollowUpItem = {
-                      id: yield* random.uuidV4(),
-                      agentId: src.agentId,
-                      topic: finding.topic,
-                      source: src.source,
-                      messageId: src.messageId,
-                      title: finding.title,
-                      reason: finding.reason,
-                      evidence: finding.evidence,
-                      draft: finding.draft,
-                      dueAt,
-                      snoozedUntil: null,
-                      state: "open",
-                      pinned: false,
-                      updatedAt: nowIso,
-                      sourceAt: src.at,
-                    };
-
-                    // Respect dismissal / deduplication policy
-                    const duplicate = nextItems.some(
-                      (existing) =>
-                        sameFinding(existing.item, candidate) ||
-                        (existing.previous !== undefined &&
-                          sameFinding(existing.previous, candidate)),
-                    );
-                    if (!duplicate) {
-                      nextItems = [{ item: candidate }, ...nextItems].slice(
-                        0,
-                        FOLLOW_UP_ITEMS_LIMIT,
-                      );
-                    }
-                  }
-
-                  // Apply proactive assistance offers (respecting stopped kinds & quiet windows)
-                  if (parsed.offers.length > 0) {
-                    const activeQuietKinds = new Set(
-                      nextAssistance.quiet.filter((q) => q.until > nowIso).map((q) => q.kind),
-                    );
-                    const nextOffers = [...nextAssistance.offers];
-                    for (const offer of parsed.offers) {
-                      if (
-                        nextAssistance.stopped.includes(offer.kind) ||
-                        activeQuietKinds.has(offer.kind)
-                      ) {
-                        continue;
-                      }
-                      const src = sources[offer.source]!;
-                      const dupOffer = nextOffers.some(
-                        (o) =>
-                          o.kind === offer.kind &&
-                          normalizeForDedup(o.message) === normalizeForDedup(offer.message),
-                      );
-                      if (dupOffer) continue;
-                      nextOffers.unshift({
-                        id: yield* random.uuidV4(),
-                        kind: offer.kind,
-                        version: 1,
-                        message: offer.message,
-                        draft: offer.draft,
-                        expiresAt: isoFromMs(nowMs + 48 * HOUR_MS),
-                        laterUntil: null,
-                        sources: [
-                          {
-                            messageId: src.messageId,
-                            evidence: src.text.slice(0, 240),
-                            at: src.at,
-                          },
-                        ],
-                      });
-                    }
-                    nextAssistance = {
-                      ...nextAssistance,
-                      offers: nextOffers.slice(0, ASSISTANCE_OFFERS_LIMIT),
-                      lastCheckedAt: nowIso,
-                      revision: nextAssistance.revision + 1,
-                      usage: {
-                        ...nextAssistance.usage,
-                        reviews: nextAssistance.usage.reviews + 1,
-                      },
-                    };
-                  } else {
-                    nextAssistance = {
-                      ...nextAssistance,
-                      lastCheckedAt: nowIso,
-                      usage: {
-                        ...nextAssistance.usage,
-                        reviews: nextAssistance.usage.reviews + 1,
-                      },
-                    };
-                  }
-
-                  for (const src of sources) {
-                    nextReviewedKeys.push(
-                      `${src.source}:${src.agentId}:${src.messageId ?? src.at}:${src.text.slice(0, 64)}`,
-                    );
-                  }
-                  writeAssistanceState(memberId, nextAssistance);
-
-                  // Persist updated usage into proactive_assistance_accounts when a provider key is bound
-                  if (providerKey) {
-                    const baseAccount: StoredAssistanceAccount = activeAccount ?? {
-                      revision: 0,
-                      dailyLimitCents: nextAssistance.settings.dailyLimitCents,
-                      usage: emptyUsage(nowMs),
-                    };
-                    writeAssistanceAccount(providerKey, {
-                      ...baseAccount,
-                      revision: baseAccount.revision + 1,
-                      usage: {
-                        ...baseAccount.usage,
-                        reviews: baseAccount.usage.reviews + 1,
-                      },
-                    });
-                  }
-                }
-              }
-            }
-
-            writeFollowUpState(memberId, {
-              ...workingState,
-              items: nextItems,
-              reviewedKeys: nextReviewedKeys.slice(-200),
-              day: today,
-              reviews: reviews + 1,
-              lastCheckedAt: nowIso,
-              nextCheckAt: computeNextScheduleCheck(workingState.settings, nowMs),
-              pending: 0,
-              reviewing: false,
-              issue,
-              revision: workingState.revision + 1,
-            });
-            hooks.changed();
+            yield* runReviewForMember(memberId, nowMs);
             return { _tag: "snapshot" as const, snapshot: buildSnapshot(memberId, nowMs) };
           }
 

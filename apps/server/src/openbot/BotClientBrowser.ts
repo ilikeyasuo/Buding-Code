@@ -1,3 +1,4 @@
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import {
   OPENBOT_LOCAL_MEMBER_ID,
   OpenBotChannelError,
@@ -17,16 +18,24 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 const DEFAULT_PRESENCE_TTL_MS = 90_000;
 const DEFAULT_RECONNECT_WAIT_MS = 10_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 45_000;
 const MAX_LONG_POLL_WAIT_MS = 25_000;
 const EXTENSION_TOKEN_PREFIX = "obcb_";
+const TOKENS_FILE_NAME = "openbot-client-browser-tokens.json";
 
-export const OPENBOT_CLIENT_BROWSER_PATH_PREFIX = "/api/openbot/client-browser";
+const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const OPENBOT_CLIENT_BROWSER_PATH_PREFIX = "/api/openbot/client-browser";
 export const OPENBOT_CLIENT_BROWSER_REGISTER_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/register`;
 export const OPENBOT_CLIENT_BROWSER_POLL_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/poll`;
 export const OPENBOT_CLIENT_BROWSER_RESULT_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/result`;
@@ -37,6 +46,7 @@ export interface BotClientBrowserTiming {
   readonly presenceMs?: number;
   readonly reconnectMs?: number;
   readonly commandMs?: number;
+  readonly stateDir?: string;
 }
 
 export interface BotClientBrowserTokenRecord {
@@ -120,15 +130,104 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
 ) {
   const random = yield* SecureRandom.SecureRandom;
   const clock = yield* Clock.Clock;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
   const presenceMs = timing.presenceMs ?? DEFAULT_PRESENCE_TTL_MS;
   const reconnectMs = timing.reconnectMs ?? DEFAULT_RECONNECT_WAIT_MS;
   const commandMs = timing.commandMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+  const tokenPersistLock = Semaphore.makeUnsafe(1);
+  const tokensFilePath =
+    timing.stateDir && Option.isSome(fsOpt) && Option.isSome(pathOpt)
+      ? pathOpt.value.join(timing.stateDir, TOKENS_FILE_NAME)
+      : null;
 
   const sessions = new Map<string, SessionPresence>();
   const pending = new Map<string, PendingBrowserCommand>();
   const pollWaiters = new Map<string, Set<Deferred.Deferred<void>>>();
   const tokens = new Map<string, StoredExtensionToken>();
   let orderSeq = 0;
+
+  if (tokensFilePath !== null && Option.isSome(fsOpt)) {
+    const fs = fsOpt.value;
+    const exists = yield* fs.exists(tokensFilePath).pipe(Effect.orElseSucceed(() => false));
+    if (exists) {
+      const raw = yield* fs.readFileString(tokensFilePath).pipe(Effect.orElseSucceed(() => ""));
+      if (raw.trim().length > 0) {
+        const parsed = yield* Effect.try({
+          try: () => decodeUnknownJson(raw),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          !Array.isArray(parsed) &&
+          Array.isArray((parsed as { tokens?: unknown }).tokens)
+        ) {
+          for (const item of (parsed as { tokens: unknown[] }).tokens) {
+            if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+            const rec = item as Record<string, unknown>;
+            if (
+              typeof rec.tokenId !== "string" ||
+              !rec.tokenId ||
+              typeof rec.hashHex !== "string" ||
+              !/^[0-9a-f]{64}$/iu.test(rec.hashHex) ||
+              typeof rec.memberId !== "string" ||
+              !rec.memberId ||
+              typeof rec.createdAt !== "string"
+            ) {
+              continue;
+            }
+            const decodedBytes = Hex.decode(rec.hashHex);
+            if (decodedBytes._tag !== "Success" || decodedBytes.success.byteLength !== 32) {
+              continue;
+            }
+            tokens.set(rec.tokenId, {
+              tokenId: rec.tokenId,
+              hashBytes: decodedBytes.success,
+              label: typeof rec.label === "string" ? rec.label : "",
+              memberId: rec.memberId,
+              createdAt: rec.createdAt,
+              lastUsedAt: typeof rec.lastUsedAt === "string" ? rec.lastUsedAt : null,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const persistTokens = Effect.fn("BotClientBrowser.persistTokens")(function* () {
+    if (tokensFilePath === null || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+      return;
+    }
+    const fs = fsOpt.value;
+    const path = pathOpt.value;
+    yield* tokenPersistLock
+      .withPermit(
+        Effect.gen(function* () {
+          yield* fs.makeDirectory(path.dirname(tokensFilePath), { recursive: true });
+          const payload = {
+            version: 1,
+            tokens: [...tokens.values()].map((entry) => ({
+              tokenId: entry.tokenId,
+              hashHex: Hex.encode(entry.hashBytes),
+              label: entry.label,
+              memberId: entry.memberId,
+              createdAt: entry.createdAt,
+              lastUsedAt: entry.lastUsedAt,
+            })),
+          };
+          yield* writeFileStringAtomically({
+            filePath: tokensFilePath,
+            contents: encodeUnknownJson(payload),
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+          );
+        }),
+      )
+      .pipe(Effect.ignore);
+  });
 
   const wakePollWaiters = (sessionId: string) => {
     const waiters = pollWaiters.get(sessionId);
@@ -426,6 +525,45 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
           snapshot: snapshot(input.memberId),
         };
       }
+
+      case "issueToken": {
+        const issued = yield* issueConnectionToken({
+          ...(input.label !== undefined ? { label: input.label } : {}),
+          ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+        });
+        return {
+          _tag: "issuedToken" as const,
+          token: issued,
+          tokens: listConnectionTokens(input.memberId),
+          snapshot: snapshot(input.memberId),
+        };
+      }
+
+      case "listTokens": {
+        return {
+          _tag: "tokens" as const,
+          tokens: listConnectionTokens(input.memberId),
+          snapshot: snapshot(input.memberId),
+        };
+      }
+
+      case "revokeToken": {
+        const existing = tokens.get(input.tokenId);
+        if (existing && input.memberId && existing.memberId !== input.memberId) {
+          return yield* refused("You can only revoke your own shared browser tokens.");
+        }
+        const revoked = tokens.delete(input.tokenId);
+        if (revoked) {
+          yield* persistTokens();
+          changed();
+        }
+        return {
+          _tag: "tokenRevoked" as const,
+          revoked,
+          tokens: listConnectionTokens(input.memberId),
+          snapshot: snapshot(input.memberId),
+        };
+      }
     }
   });
 
@@ -452,6 +590,7 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
       createdAt,
       lastUsedAt: null,
     });
+    yield* persistTokens();
     changed();
     return {
       tokenId,
@@ -483,6 +622,7 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
     }
     if (matched === null) return null;
     matched.lastUsedAt = isoFromMs(yield* Clock.currentTimeMillis);
+    yield* persistTokens();
     return {
       tokenId: matched.tokenId,
       memberId: matched.memberId,
@@ -492,7 +632,10 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
 
   const revokeConnectionToken = (tokenId: string): boolean => {
     const deleted = tokens.delete(tokenId);
-    if (deleted) changed();
+    if (deleted) {
+      runFork(persistTokens());
+      changed();
+    }
     return deleted;
   };
 

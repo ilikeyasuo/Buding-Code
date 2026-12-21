@@ -148,7 +148,7 @@ const formatOriginFromServerConfig = (config: {
   return `http://${host}:${config.port}`;
 };
 
-export const renderMobileBridgeInstallScript = (origin: string): string => {
+const renderMobileBridgeInstallScript = (origin: string): string => {
   const normalizedOrigin = origin.replace(/\/+$/u, "");
   const redeemUrl = `${normalizedOrigin}${OPENBOT_MOBILE_BRIDGE_REDEEM_PATH}`;
   return [

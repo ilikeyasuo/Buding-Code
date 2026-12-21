@@ -86,7 +86,7 @@ const xmlEncode = (raw: string): string =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
 
-export function columnIndexToLetters(columnIndex: number): string {
+function columnIndexToLetters(columnIndex: number): string {
   let n = columnIndex + 1;
   let letters = "";
   while (n > 0) {
@@ -97,7 +97,7 @@ export function columnIndexToLetters(columnIndex: number): string {
   return letters;
 }
 
-export function lettersToColumnIndex(letters: string): number {
+function lettersToColumnIndex(letters: string): number {
   let result = 0;
   const upper = letters.toUpperCase();
   for (let i = 0; i < upper.length; i += 1) {
@@ -1993,6 +1993,12 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
   const action = Effect.fn("OpenBot.spreadsheetAction")(function* (
     input: OpenBotSpreadsheetAction,
   ): Effect.fn.Return<OpenBotSpreadsheetResult, OpenBotChannelError> {
+    if (input._tag === "addColumn") {
+      return yield* addColumn(input);
+    }
+    if (input._tag === "deleteColumn") {
+      return yield* deleteColumn(input);
+    }
     const filePath = yield* resolveConfinedPath(input.file);
     return yield* withFileLock(
       filePath,
@@ -2035,7 +2041,8 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
                   const hasFormulaText =
                     cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula;
                   if (hasFormulaText) {
-                    formulas[`${r}:${c}`] = `=${cell.formula}`;
+                    // Canonical A1 cell key ("A1", "B2") with leading "=" formula value ("=SUM(A2:A5)").
+                    formulas[`${columnIndexToLetters(c)}${r + 1}`] = `=${cell.formula}`;
                     if (cell.value !== "") {
                       line.push(cell.value);
                     } else {

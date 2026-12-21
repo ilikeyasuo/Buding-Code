@@ -86,6 +86,94 @@ describe("BotAskUi", () => {
       const skipDecision = yield* Fiber.join(skipFiber);
       expect(skipDecision).toEqual({ status: "skipped", requestId: skipReq.requestId });
 
+      // Settled requests record answered & skipped cards in snapshot
+      const settledSnap = askUi.snapshot();
+      expect(settledSnap.settledRequests?.map((entry) => entry.status)).toEqual([
+        "answered",
+        "skipped",
+      ]);
+
+      // Extended field kinds (password, multi-choice, segmented) + secret redaction in settledRequests
+      const extFiber = yield* Effect.forkChild(
+        askUi.requestInput({
+          kind: "ask_ui",
+          agentId: "bot-alpha",
+          agentName: "Alpha",
+          title: "Configure release",
+          message: "Provide token and targets.",
+          fields: [
+            {
+              id: "apiToken",
+              label: "API Token",
+              kind: "password",
+              secret: true,
+              required: true,
+            },
+            {
+              id: "targets",
+              label: "Targets",
+              kind: "choice",
+              options: ["web", "desktop", "mobile"],
+              multiple: true,
+              required: true,
+            },
+            {
+              id: "channel",
+              label: "Channel",
+              kind: "segmented",
+              options: ["stable", "beta"],
+              required: true,
+            },
+          ],
+        }),
+      );
+      yield* Effect.yieldNow;
+      const extReq = askUi.snapshot().pendingRequests[0]!;
+
+      // Invalid option in multi-choice is refused
+      const badChoice = yield* askUi
+        .action({
+          _tag: "respond",
+          requestId: extReq.requestId,
+          actionId: "confirm",
+          values: {
+            apiToken: "super-secret",
+            targets: JSON.stringify(["web", "bogus"]),
+            channel: "stable",
+          },
+        })
+        .pipe(Effect.flip);
+      expect(badChoice.reason).toBe("refused");
+
+      // Valid extended response succeeds and redacts password field from settled snapshot
+      const extRespond = yield* askUi.action({
+        _tag: "respond",
+        requestId: extReq.requestId,
+        actionId: "confirm",
+        values: {
+          apiToken: "super-secret",
+          targets: JSON.stringify(["web", "mobile"]),
+          channel: "beta",
+        },
+      });
+      const extDecision = yield* Fiber.join(extFiber);
+      expect(extDecision).toEqual({
+        status: "answered",
+        requestId: extReq.requestId,
+        actionId: "confirm",
+        values: {
+          apiToken: "super-secret",
+          targets: JSON.stringify(["web", "mobile"]),
+          channel: "beta",
+        },
+      });
+      const settledExt = extRespond.snapshot.settledRequests?.at(-1);
+      expect(settledExt?.status).toBe("answered");
+      expect(settledExt?.values).toEqual({
+        targets: JSON.stringify(["web", "mobile"]),
+        channel: "beta",
+      });
+
       yield* askUi.close();
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
   );

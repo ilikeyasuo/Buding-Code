@@ -1163,17 +1163,17 @@ const catalogPluginToOpenBotCatalogPlugin = (plugin: CatalogPlugin): OpenBotCata
 
 const parseRemoteCatalogPlugin = (raw: unknown): OpenBotCatalogPlugin | null => {
   if (!isRecord(raw)) return null;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
   const slug = typeof raw.slug === "string" ? raw.slug.trim() : "";
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
-  if (!slug || !name) return null;
-  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `relay-${slug}`;
+  if (!id || !slug || !name) return null;
   return {
     id,
     slug,
     name,
     description: typeof raw.description === "string" ? raw.description : "",
-    category: typeof raw.category === "string" && raw.category.trim() ? raw.category : "general",
-    version: typeof raw.version === "string" && raw.version.trim() ? raw.version : "1.0.0",
+    category: typeof raw.category === "string" ? raw.category.trim() : "",
+    version: typeof raw.version === "string" ? raw.version.trim() : "",
     enabled: false,
     installed: false,
     installedAt: null,
@@ -1192,56 +1192,64 @@ const parseRemoteOrg = (
   const slug = typeof raw.slug === "string" && raw.slug.trim() ? raw.slug.trim() : "";
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "";
   if (!id || !slug || !name) return null;
-  const edition: OpenBotOrgEdition =
-    raw.edition === "team" || raw.edition === "enterprise" ? raw.edition : "personal";
-  const role: OpenBotOrgRole =
-    raw.role === "owner" || raw.role === "admin" || raw.role === "viewer" ? raw.role : "member";
+  if (raw.edition !== "personal" && raw.edition !== "team" && raw.edition !== "enterprise") {
+    return null;
+  }
+  const edition: OpenBotOrgEdition = raw.edition;
+  if (
+    raw.role !== "owner" &&
+    raw.role !== "admin" &&
+    raw.role !== "member" &&
+    raw.role !== "viewer"
+  ) {
+    return null;
+  }
+  const role: OpenBotOrgRole = raw.role;
   const rawMembers = Array.isArray(raw.members) ? raw.members : [];
   const members: OpenBotOrgMember[] = [];
   for (const entry of rawMembers) {
     if (!isRecord(entry)) continue;
     if (typeof entry.id !== "string" || typeof entry.email !== "string") continue;
-    const memberRole: OpenBotOrgRole =
-      entry.role === "owner" || entry.role === "admin" || entry.role === "viewer"
-        ? entry.role
-        : "member";
+    if (
+      entry.role !== "owner" &&
+      entry.role !== "admin" &&
+      entry.role !== "member" &&
+      entry.role !== "viewer"
+    ) {
+      continue;
+    }
+    const memberRole: OpenBotOrgRole = entry.role;
     members.push({
       id: entry.id,
       email: entry.email,
-      displayName: typeof entry.displayName === "string" ? entry.displayName : entry.email,
+      displayName: typeof entry.displayName === "string" ? entry.displayName : "",
       role: memberRole,
       joinedAt: typeof entry.joinedAt === "string" ? entry.joinedAt : "",
     });
   }
-  const seatLimit =
-    typeof raw.seatLimit === "number" && Number.isInteger(raw.seatLimit) && raw.seatLimit >= 1
-      ? raw.seatLimit
-      : defaultSeatLimitForEdition(edition);
+  if (typeof raw.seatLimit !== "number" || !Number.isInteger(raw.seatLimit) || raw.seatLimit < 1) {
+    return null;
+  }
+  const seatLimit = raw.seatLimit;
   const rawQuotas = isRecord(raw.quotas) ? raw.quotas : null;
-  const baseQuotas = defaultQuotasForEdition(edition);
+  if (
+    !rawQuotas ||
+    typeof rawQuotas.maxBots !== "number" ||
+    !Number.isInteger(rawQuotas.maxBots) ||
+    typeof rawQuotas.maxHostedSites !== "number" ||
+    !Number.isInteger(rawQuotas.maxHostedSites) ||
+    typeof rawQuotas.maxBackgroundProcesses !== "number" ||
+    !Number.isInteger(rawQuotas.maxBackgroundProcesses) ||
+    typeof rawQuotas.maxStorageMb !== "number" ||
+    !Number.isInteger(rawQuotas.maxStorageMb)
+  ) {
+    return null;
+  }
   const quotas: OpenBotOrgQuotas = {
-    maxBots:
-      rawQuotas && typeof rawQuotas.maxBots === "number" && Number.isInteger(rawQuotas.maxBots)
-        ? rawQuotas.maxBots
-        : baseQuotas.maxBots,
-    maxHostedSites:
-      rawQuotas &&
-      typeof rawQuotas.maxHostedSites === "number" &&
-      Number.isInteger(rawQuotas.maxHostedSites)
-        ? rawQuotas.maxHostedSites
-        : baseQuotas.maxHostedSites,
-    maxBackgroundProcesses:
-      rawQuotas &&
-      typeof rawQuotas.maxBackgroundProcesses === "number" &&
-      Number.isInteger(rawQuotas.maxBackgroundProcesses)
-        ? rawQuotas.maxBackgroundProcesses
-        : baseQuotas.maxBackgroundProcesses,
-    maxStorageMb:
-      rawQuotas &&
-      typeof rawQuotas.maxStorageMb === "number" &&
-      Number.isInteger(rawQuotas.maxStorageMb)
-        ? rawQuotas.maxStorageMb
-        : baseQuotas.maxStorageMb,
+    maxBots: rawQuotas.maxBots,
+    maxHostedSites: rawQuotas.maxHostedSites,
+    maxBackgroundProcesses: rawQuotas.maxBackgroundProcesses,
+    maxStorageMb: rawQuotas.maxStorageMb,
   };
   return {
     id,

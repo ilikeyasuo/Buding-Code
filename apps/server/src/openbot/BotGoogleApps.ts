@@ -263,23 +263,24 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
         isRecord(item) &&
         typeof item.id === "string" &&
         typeof item.email === "string" &&
-        typeof item.encryptedAccessToken === "string"
+        typeof item.encryptedAccessToken === "string" &&
+        (item.status === "connected" || item.status === "expired" || item.status === "error")
       ) {
         const apps = Array.isArray(item.apps) ? item.apps.filter(isGoogleApp) : [];
         accounts.push({
           id: item.id,
           email: item.email,
           displayName: typeof item.displayName === "string" ? item.displayName : null,
-          apps: apps.length > 0 ? apps : [...OPENBOT_GOOGLE_APPS],
+          apps,
           scopes: Array.isArray(item.scopes)
             ? item.scopes.filter((s): s is string => typeof s === "string")
             : [],
-          connectedAt: typeof item.connectedAt === "string" ? item.connectedAt : isoFromMs(nowMs),
+          connectedAt: typeof item.connectedAt === "string" ? item.connectedAt : "",
           expiresAt: typeof item.expiresAt === "string" ? item.expiresAt : null,
           encryptedAccessToken: item.encryptedAccessToken,
           encryptedRefreshToken:
             typeof item.encryptedRefreshToken === "string" ? item.encryptedRefreshToken : null,
-          status: item.status === "expired" || item.status === "error" ? item.status : "connected",
+          status: item.status,
           lastError: typeof item.lastError === "string" ? item.lastError : null,
         });
       }
@@ -288,20 +289,36 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
   const agentPolicies: Record<string, OpenBotGoogleAppsAgentPolicy> = {};
   if (isRecord(parsed.agentPolicies)) {
     for (const [agentId, rawPolicy] of Object.entries(parsed.agentPolicies)) {
-      if (!isRecord(rawPolicy)) continue;
-      const rawApps = isRecord(rawPolicy.apps) ? rawPolicy.apps : {};
-      const perm = (v: unknown): OpenBotGoogleAppPermission =>
-        v === "write" || v === "read" || v === "none" ? v : "none";
+      if (!isRecord(rawPolicy) || !isRecord(rawPolicy.apps)) continue;
+      const rawApps = rawPolicy.apps;
+      const readPerm = (v: unknown): OpenBotGoogleAppPermission | null =>
+        v === "write" || v === "read" || v === "none" ? v : null;
+      const gmail = readPerm(rawApps.gmail);
+      const calendar = readPerm(rawApps.calendar);
+      const drive = readPerm(rawApps.drive);
+      const docs = readPerm(rawApps.docs);
+      const sheets = readPerm(rawApps.sheets);
+      const slides = readPerm(rawApps.slides);
+      if (
+        gmail === null ||
+        calendar === null ||
+        drive === null ||
+        docs === null ||
+        sheets === null ||
+        slides === null
+      ) {
+        continue;
+      }
       agentPolicies[agentId] = {
         agentId,
         enabled: rawPolicy.enabled !== false,
         apps: {
-          gmail: perm(rawApps.gmail),
-          calendar: perm(rawApps.calendar),
-          drive: perm(rawApps.drive),
-          docs: perm(rawApps.docs),
-          sheets: perm(rawApps.sheets),
-          slides: perm(rawApps.slides),
+          gmail,
+          calendar,
+          drive,
+          docs,
+          sheets,
+          slides,
         },
         dailyLimit:
           typeof rawPolicy.dailyLimit === "number" && rawPolicy.dailyLimit > 0
@@ -748,12 +765,17 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         if (!accessToken) {
           return yield* failed("Google token refresh did not return an access_token.");
         }
-        const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : 3_600;
+        const expiresIn =
+          typeof payload.expires_in === "number" &&
+          Number.isFinite(payload.expires_in) &&
+          payload.expires_in > 0
+            ? payload.expires_in
+            : null;
         latest.encryptedAccessToken = cipher.encrypt(accessToken);
         if (typeof payload.refresh_token === "string" && payload.refresh_token) {
           latest.encryptedRefreshToken = cipher.encrypt(payload.refresh_token);
         }
-        latest.expiresAt = isoFromMs(currentMs + expiresIn * 1_000);
+        latest.expiresAt = expiresIn !== null ? isoFromMs(currentMs + expiresIn * 1_000) : null;
         latest.status = "connected";
         latest.lastError = null;
         yield* persist();
@@ -936,14 +958,18 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     }
     const refreshToken =
       typeof tokenJson.refresh_token === "string" ? tokenJson.refresh_token : null;
-    const expiresIn = typeof tokenJson.expires_in === "number" ? tokenJson.expires_in : 3_600;
+    const expiresIn =
+      typeof tokenJson.expires_in === "number" &&
+      Number.isFinite(tokenJson.expires_in) &&
+      tokenJson.expires_in > 0
+        ? tokenJson.expires_in
+        : null;
     const grantedScopes =
       typeof tokenJson.scope === "string"
         ? tokenJson.scope.split(/\s+/u).filter((s) => s.length > 0)
         : [...pending.scopes];
 
     let resolvedEmail: string | null = null;
-    let userSub: string | null = null;
     let displayName: string | null = null;
     const userRes = yield* Effect.tryPromise({
       try: () =>
@@ -960,24 +986,15 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       if (typeof userJson?.email === "string" && userJson.email.trim().length > 0) {
         resolvedEmail = userJson.email.trim();
       }
-      if (typeof userJson?.sub === "string" && userJson.sub.trim().length > 0) {
-        userSub = userJson.sub.trim();
-      } else if (typeof userJson?.id === "string" && userJson.id.trim().length > 0) {
-        userSub = userJson.id.trim();
-      }
       if (typeof userJson?.name === "string" && userJson.name.trim().length > 0) {
         displayName = userJson.name.trim();
       }
     }
 
-    const email =
-      resolvedEmail ??
-      (userSub
-        ? `google-${userSub}@unknown.invalid`
-        : `google-${(yield* random.uuidV4()).slice(0, 8)}@unknown.invalid`);
+    const email = resolvedEmail ?? "";
     const existing =
-      resolvedEmail !== null || userSub !== null
-        ? state.accounts.find((a) => a.email.toLowerCase() === email.toLowerCase())
+      resolvedEmail !== null
+        ? state.accounts.find((a) => a.email.toLowerCase() === resolvedEmail.toLowerCase())
         : undefined;
     const id = existing?.id ?? `gapp-${yield* random.uuidV4()}`;
     const mergedApps = [...new Set<OpenBotGoogleApp>([...(existing?.apps ?? []), ...pending.apps])];
@@ -989,7 +1006,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       apps: mergedApps,
       scopes: mergedScopes,
       connectedAt: existing?.connectedAt ?? DateTime.formatIso(yield* DateTime.now),
-      expiresAt: isoFromMs(currentMs + expiresIn * 1_000),
+      expiresAt: expiresIn !== null ? isoFromMs(currentMs + expiresIn * 1_000) : null,
       encryptedAccessToken: cipher.encrypt(accessToken),
       encryptedRefreshToken: refreshToken
         ? cipher.encrypt(refreshToken)

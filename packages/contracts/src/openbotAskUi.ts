@@ -5,12 +5,27 @@ const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 export const OpenBotAskUiKind = Schema.Literals(["ask_ui", "acknowledge_request"]);
 export type OpenBotAskUiKind = typeof OpenBotAskUiKind.Type;
 
+export const OpenBotAskUiFieldKind = Schema.Literals([
+  "text",
+  "select",
+  "password",
+  "textarea",
+  "date",
+  "segmented",
+  "choice",
+  "quick_replies",
+]);
+export type OpenBotAskUiFieldKind = typeof OpenBotAskUiFieldKind.Type;
+
 export const OpenBotAskUiField = Schema.Struct({
   id: Id,
   label: Schema.String.check(Schema.isMaxLength(512)),
-  kind: Schema.Literals(["select", "text"]),
+  kind: OpenBotAskUiFieldKind,
   options: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(512)))),
   required: Schema.Boolean,
+  secret: Schema.optionalKey(Schema.Boolean),
+  multiple: Schema.optionalKey(Schema.Boolean),
+  placeholder: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
 });
 export type OpenBotAskUiField = typeof OpenBotAskUiField.Type;
 
@@ -26,6 +41,7 @@ export const OpenBotAskUiRequestStatus = Schema.Literals([
   "answered",
   "skipped",
   "expired",
+  "closed",
 ]);
 export type OpenBotAskUiRequestStatus = typeof OpenBotAskUiRequestStatus.Type;
 
@@ -48,8 +64,28 @@ export const OpenBotAskUiRequest = Schema.Struct({
 });
 export type OpenBotAskUiRequest = typeof OpenBotAskUiRequest.Type;
 
+export const OpenBotAskUiSettledStatus = Schema.Literals([
+  "answered",
+  "skipped",
+  "expired",
+  "closed",
+]);
+export type OpenBotAskUiSettledStatus = typeof OpenBotAskUiSettledStatus.Type;
+
+export const OpenBotAskUiSettledRequest = Schema.Struct({
+  request: OpenBotAskUiRequest,
+  status: OpenBotAskUiSettledStatus,
+  actionId: Schema.optionalKey(Id),
+  actionLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  values: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
+  settledAt: Schema.String,
+});
+export type OpenBotAskUiSettledRequest = typeof OpenBotAskUiSettledRequest.Type;
+
 export const OpenBotAskUiSnapshot = Schema.Struct({
   pendingRequests: Schema.Array(OpenBotAskUiRequest),
+  settledRequests: Schema.optionalKey(Schema.Array(OpenBotAskUiSettledRequest)),
 });
 export type OpenBotAskUiSnapshot = typeof OpenBotAskUiSnapshot.Type;
 

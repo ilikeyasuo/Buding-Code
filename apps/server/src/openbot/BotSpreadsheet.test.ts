@@ -179,8 +179,9 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
           });
           const file = { kind: "workspace" as const, agentId: "bot-1", path: "grid.xlsx" };
 
-          // Insert column at index 1 -> old B1 becomes C1, old C1 becomes D1 with shifted formula =SUM(A1:C1)
-          yield* spreadsheet.addColumn({
+          // Insert column at index 1 via RPC action -> old B1 becomes C1, old C1 becomes D1 with shifted formula =SUM(A1:C1)
+          yield* spreadsheet.action({
+            _tag: "addColumn",
             file,
             sheet: "Sheet1",
             atColumn: 1,
@@ -190,15 +191,15 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
           expect(afterAddCol._tag).toBe("sheet");
           if (afterAddCol._tag !== "sheet") return;
           expect(afterAddCol.rows[0]).toEqual(["10", "5", "20", "35"]);
-          expect(afterAddCol.formulas["0:3"]).toBe("=SUM(A1:C1)");
+          expect(afterAddCol.formulas["D1"]).toBe("=SUM(A1:C1)");
 
-          // Delete column 1 -> old C1 becomes B1, formula shifts back to =SUM(A1:B1) = 30
-          yield* spreadsheet.deleteColumn({ file, sheet: "Sheet1", column: 1 });
+          // Delete column 1 via RPC action -> old C1 becomes B1, formula shifts back to =SUM(A1:B1) = 30
+          yield* spreadsheet.action({ _tag: "deleteColumn", file, sheet: "Sheet1", column: 1 });
           const afterDelCol = yield* spreadsheet.action({ _tag: "readSheet", file });
           expect(afterDelCol._tag).toBe("sheet");
           if (afterDelCol._tag !== "sheet") return;
           expect(afterDelCol.rows[0]).toEqual(["10", "20", "30"]);
-          expect(afterDelCol.formulas["0:2"]).toBe("=SUM(A1:B1)");
+          expect(afterDelCol.formulas["C1"]).toBe("=SUM(A1:B1)");
 
           // Insert row at index 0 -> old row 0 moves to row 1 and formula shifts to =SUM(A2:B2)
           yield* spreadsheet.action({
@@ -215,7 +216,7 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
             ["X", "Y", "Total"],
             ["10", "20", "30"],
           ]);
-          expect(afterAddRow.formulas["1:2"]).toBe("=SUM(A2:B2)");
+          expect(afterAddRow.formulas["C2"]).toBe("=SUM(A2:B2)");
         }),
       ).pipe(Effect.provide(testLayer)),
   );

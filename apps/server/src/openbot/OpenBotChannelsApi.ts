@@ -1143,6 +1143,18 @@ const make = Effect.gen(function* () {
       return yield* channels.agentTasks.action(input);
     }),
     conversationSearch: Effect.fn("OpenBotChannelsApi.conversationSearch")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const canViewAgent = (agentId: string): boolean => {
+        if (viewer.admin) return true;
+        const level = channels.agentAccess.levelForPerson(
+          viewer.id,
+          agentId,
+          "chat",
+          LOCAL_ACCESS_SERVER_ID,
+          "member",
+        );
+        return agentAccessRank(level) >= agentAccessRank("chat");
+      };
       const needle = input.query.trim().toLowerCase();
       const cap = input.limit ?? 25;
       const offset = input.cursor ? Math.max(0, Number.parseInt(input.cursor, 10) || 0) : 0;
@@ -1155,7 +1167,7 @@ const make = Effect.gen(function* () {
         return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
       };
 
-      if (needle.length > 0) {
+      if (needle.length > 0 && (!input.agentId || canViewAgent(input.agentId))) {
         const dbConn = channels.database.connection;
         const likePattern = `%${escapeSqlLike(needle)}%`;
 
@@ -1216,15 +1228,22 @@ const make = Effect.gen(function* () {
                   : [],
               );
               info = {
-                name: typeof parsedChannel.name === "string" ? parsedChannel.name : row.channel_id,
+                name: typeof parsedChannel.name === "string" ? parsedChannel.name : "",
                 memberIds,
               };
             } else {
-              info = { name: row.channel_id, memberIds: new Set<string>() };
+              info = { name: "", memberIds: new Set<string>() };
             }
             channelCache.set(row.channel_id, info);
           }
           if (input.agentId && !info.memberIds.has(input.agentId)) continue;
+          if (
+            !viewer.admin &&
+            info.memberIds.size > 0 &&
+            ![...info.memberIds].some((memberId) => canViewAgent(memberId))
+          ) {
+            continue;
+          }
           const entryOpt = decodeUnknownJsonOption(row.message_json);
           if (
             Option.isNone(entryOpt) ||
@@ -1244,6 +1263,9 @@ const make = Effect.gen(function* () {
             typeof entry.message?.createdAt === "string" ? entry.message.createdAt : "";
           const authorKind = entry.author?.kind;
           const authorId = typeof entry.author?.id === "string" ? entry.author.id : null;
+          if (!viewer.admin && authorKind === "agent" && authorId && !canViewAgent(authorId)) {
+            continue;
+          }
           const authorName = typeof entry.author?.name === "string" ? entry.author.name : "";
           hits.push({
             kind: "channel",
@@ -1259,12 +1281,14 @@ const make = Effect.gen(function* () {
         }
 
         if (!input.channelId) {
-          const targetBots = input.agentId
-            ? (() => {
-                const found = channels.bots.get(input.agentId);
-                return found ? [found] : [];
-              })()
-            : channels.bots.all();
+          const targetBots = (
+            input.agentId
+              ? (() => {
+                  const found = channels.bots.get(input.agentId);
+                  return found ? [found] : [];
+                })()
+              : channels.bots.all()
+          ).filter((bot) => canViewAgent(bot.id));
           const hasDeletedMarks =
             Boolean(
               dbConn
@@ -1331,7 +1355,7 @@ const make = Effect.gen(function* () {
                 AND COALESCE(json_extract(t.payload_json, '$.lineage.workflowStep'), 0) != 1
                 AND m.streaming = 0
                 AND m.role IN ('user', 'assistant')
-                AND LOWER(COALESCE(json_extract(m.payload_json, '$.text'), '')) LIKE ${likePattern} ESCAPE '\'
+                AND LOWER(COALESCE(json_extract(m.payload_json, '$.text'), '')) LIKE ${likePattern} ESCAPE ${"\\"}
               ORDER BY m.created_at DESC, m.message_id DESC
             `.pipe(Effect.orElseSucceed(() => []));
             for (const row of dmRows) {
@@ -1348,7 +1372,8 @@ const make = Effect.gen(function* () {
                 conversationTitle: row.threadTitle || bot.name,
                 agentId: bot.id,
                 messageId: row.messageId,
-                authorName: row.role === "assistant" ? bot.name : "You",
+                authorName:
+                  row.role === "assistant" ? bot.name : row.role === "user" ? "You" : row.role,
                 text: trimmed,
                 snippet: snippetOf(trimmed),
                 createdAt: row.createdAt,
@@ -1375,7 +1400,12 @@ const make = Effect.gen(function* () {
                   conversationTitle: hit.threadTitle || bot.name,
                   agentId: bot.id,
                   messageId: hit.messageId,
-                  authorName: hit.author === "assistant" ? bot.name : "You",
+                  authorName:
+                    hit.author === "assistant"
+                      ? bot.name
+                      : hit.author === "user"
+                        ? "You"
+                        : hit.author,
                   text: hit.text,
                   snippet: snippetOf(hit.text),
                   createdAt: hit.createdAt,
@@ -1416,7 +1446,8 @@ const make = Effect.gen(function* () {
             title: string;
           }>;
           for (const row of taskRows) {
-            const botName = channels.bots.get(row.agent_id)?.name ?? row.agent_id;
+            if (!canViewAgent(row.agent_id)) continue;
+            const botName = channels.bots.get(row.agent_id)?.name ?? "";
             hits.push({
               kind: "task",
               conversationId: row.task_id,
@@ -1424,7 +1455,13 @@ const make = Effect.gen(function* () {
               agentId: row.agent_id,
               messageId: row.id,
               authorName:
-                row.role === "assistant" ? botName : row.role === "user" ? "You" : "System",
+                row.role === "assistant"
+                  ? botName
+                  : row.role === "user"
+                    ? "You"
+                    : row.role === "system"
+                      ? "System"
+                      : row.role,
               text: row.text,
               snippet: snippetOf(row.text),
               createdAt: row.created_at,
@@ -1716,7 +1753,7 @@ const make = Effect.gen(function* () {
       }),
     ),
     clientBrowserAction: Effect.fn("OpenBotChannelsApi.clientBrowserAction")(function* (input) {
-      if (input._tag !== "list") {
+      if (input._tag !== "list" && input._tag !== "listTokens") {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
@@ -1747,7 +1784,7 @@ const make = Effect.gen(function* () {
       const effectiveMemberId =
         requestedMemberId !== undefined
           ? requestedMemberId
-          : input._tag === "list" && viewer.admin
+          : (input._tag === "list" || input._tag === "listTokens") && viewer.admin
             ? undefined
             : viewer.id;
       const scopedInput =
@@ -1792,11 +1829,19 @@ const make = Effect.gen(function* () {
       return yield* channels.archivedThreads.action(input);
     }),
     spreadsheetAction: Effect.fn("OpenBotChannelsApi.spreadsheetAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (input._tag !== "readSheet" && input._tag !== "readCell") {
+        yield* guardSafeMode("manage");
+      }
       return yield* channels.spreadsheet.action(input);
     }),
     meetAction: Effect.fn("OpenBotChannelsApi.meetAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (
+        input._tag !== "listCalls" &&
+        input._tag !== "getCall" &&
+        input._tag !== "getModelSettings"
+      ) {
+        yield* guardSafeMode("manage");
+      }
       return yield* channels.meet.action(input);
     }),
     webhooks: (target) =>

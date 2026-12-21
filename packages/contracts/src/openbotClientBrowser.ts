@@ -43,6 +43,9 @@ export type OpenBotClientBrowserTarget = typeof OpenBotClientBrowserTarget.Type;
 
 export const OpenBotClientBrowserCommand = Schema.Union([
   Schema.Struct({
+    kind: Schema.Literal("list_tabs"),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("open"),
     url: Schema.String,
   }),
@@ -93,6 +96,11 @@ export const OpenBotClientBrowserCommand = Schema.Union([
     kind: Schema.Literal("close_tab"),
     tabId: Schema.String,
   }),
+  Schema.Struct({
+    kind: Schema.Literal("evaluate"),
+    tabId: Schema.String,
+    expression: Schema.String,
+  }),
 ]);
 export type OpenBotClientBrowserCommand = typeof OpenBotClientBrowserCommand.Type;
 
@@ -114,6 +122,25 @@ export const OpenBotClientBrowserPendingCommand = Schema.Struct({
   createdAt: Schema.String,
 });
 export type OpenBotClientBrowserPendingCommand = typeof OpenBotClientBrowserPendingCommand.Type;
+
+export const OpenBotClientBrowserTokenRecord = Schema.Struct({
+  tokenId: Schema.String,
+  label: Schema.String,
+  memberId: Schema.String,
+  createdAt: Schema.String,
+  lastUsedAt: Schema.NullOr(Schema.String),
+});
+export type OpenBotClientBrowserTokenRecord = typeof OpenBotClientBrowserTokenRecord.Type;
+
+export const OpenBotClientBrowserIssuedToken = Schema.Struct({
+  tokenId: Schema.String,
+  token: Schema.String,
+  label: Schema.String,
+  memberId: Schema.String,
+  createdAt: Schema.String,
+  lastUsedAt: Schema.NullOr(Schema.String),
+});
+export type OpenBotClientBrowserIssuedToken = typeof OpenBotClientBrowserIssuedToken.Type;
 
 export const OpenBotClientBrowserSnapshot = Schema.Struct({
   sessions: Schema.Array(OpenBotClientBrowserSession),
@@ -162,6 +189,17 @@ export const OpenBotClientBrowserAction = Schema.Union([
     agentName: TrimmedNonEmptyString,
     command: OpenBotClientBrowserCommand,
   }),
+  Schema.TaggedStruct("issueToken", {
+    label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+    memberId: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("listTokens", {
+    memberId: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("revokeToken", {
+    tokenId: TrimmedNonEmptyString,
+    memberId: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type OpenBotClientBrowserAction = typeof OpenBotClientBrowserAction.Type;
 
@@ -179,6 +217,20 @@ export const OpenBotClientBrowserResult = Schema.Union([
   }),
   Schema.TaggedStruct("commandResult", {
     result: OpenBotClientBrowserResultData,
+    snapshot: OpenBotClientBrowserSnapshot,
+  }),
+  Schema.TaggedStruct("issuedToken", {
+    token: OpenBotClientBrowserIssuedToken,
+    tokens: Schema.Array(OpenBotClientBrowserTokenRecord),
+    snapshot: OpenBotClientBrowserSnapshot,
+  }),
+  Schema.TaggedStruct("tokens", {
+    tokens: Schema.Array(OpenBotClientBrowserTokenRecord),
+    snapshot: OpenBotClientBrowserSnapshot,
+  }),
+  Schema.TaggedStruct("tokenRevoked", {
+    revoked: Schema.Boolean,
+    tokens: Schema.Array(OpenBotClientBrowserTokenRecord),
     snapshot: OpenBotClientBrowserSnapshot,
   }),
 ]);

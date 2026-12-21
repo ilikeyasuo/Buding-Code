@@ -422,4 +422,133 @@ describe("BotClientBrowser HTTP bridge & Wave 1 startup hooks", () => {
         }).pipe(Effect.provide(channelsAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "persists extension tokens across restarts and supports issueToken/listTokens/revokeToken actions + evaluate/list_tabs commands",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-client-browser-persist-",
+        });
+
+        let issuedToken = "";
+        let issuedTokenId = "";
+
+        // First boot: issue token via RPC action and verify evaluate / list_tabs commands round-trip.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const issuedRes = yield* channels.clientBrowser.action({
+              _tag: "issueToken",
+              label: "Persistent Chrome",
+            });
+            expect(issuedRes._tag).toBe("issuedToken");
+            if (issuedRes._tag !== "issuedToken") return;
+            issuedToken = issuedRes.token.token;
+            issuedTokenId = issuedRes.token.tokenId;
+            expect(issuedRes.tokens).toHaveLength(1);
+
+            const listedRes = yield* channels.clientBrowser.action({ _tag: "listTokens" });
+            expect(listedRes._tag).toBe("tokens");
+            if (listedRes._tag === "tokens") {
+              expect(listedRes.tokens.map((t) => t.tokenId)).toEqual([issuedTokenId]);
+            }
+
+            // Register a session and test evaluate + list_tabs commands
+            yield* channels.clientBrowser.action({
+              _tag: "setPresence",
+              sessionId: "sess-eval",
+              sharing: true,
+              tabs: [{ id: "7", title: "App", url: "https://app.test" }],
+            });
+            const evalFiber = yield* Effect.forkChild(
+              channels.clientBrowser.requestCommand({
+                sessionId: "sess-eval",
+                agentId: designBot.id,
+                agentName: designBot.name,
+                command: { kind: "evaluate", tabId: "7", expression: "document.title" },
+              }),
+            );
+            yield* Effect.yieldNow;
+            const polledEval = yield* channels.clientBrowser.action({
+              _tag: "pollPendingCommands",
+              sessionId: "sess-eval",
+            });
+            expect(polledEval._tag).toBe("pendingCommands");
+            if (polledEval._tag === "pendingCommands") {
+              expect(polledEval.commands[0]?.command).toEqual({
+                kind: "evaluate",
+                tabId: "7",
+                expression: "document.title",
+              });
+              yield* channels.clientBrowser.action({
+                _tag: "submitCommandResult",
+                requestId: polledEval.commands[0]!.requestId,
+                sessionId: "sess-eval",
+                ok: true,
+                result: { text: "App" },
+              });
+            }
+            const evalResult = yield* Fiber.join(evalFiber);
+            expect(evalResult.text).toBe("App");
+
+            const listTabsFiber = yield* Effect.forkChild(
+              channels.clientBrowser.requestCommand({
+                sessionId: "sess-eval",
+                agentId: designBot.id,
+                agentName: designBot.name,
+                command: { kind: "list_tabs" },
+              }),
+            );
+            yield* Effect.yieldNow;
+            const polledTabs = yield* channels.clientBrowser.action({
+              _tag: "pollPendingCommands",
+              sessionId: "sess-eval",
+            });
+            if (polledTabs._tag === "pendingCommands") {
+              expect(polledTabs.commands[0]?.command).toEqual({ kind: "list_tabs" });
+              yield* channels.clientBrowser.action({
+                _tag: "submitCommandResult",
+                requestId: polledTabs.commands[0]!.requestId,
+                sessionId: "sess-eval",
+                ok: true,
+                result: { text: "7\tApp\thttps://app.test" },
+              });
+            }
+            const listTabsResult = yield* Fiber.join(listTabsFiber);
+            expect(listTabsResult.text).toContain("https://app.test");
+          }).pipe(Effect.provide(channelsAt(baseDir))),
+        );
+
+        // Second boot against the same stateDir: previously issued token must still verify!
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const verified = yield* channels.clientBrowser.verifyConnectionToken(issuedToken);
+            expect(verified).not.toBeNull();
+            expect(verified?.tokenId).toBe(issuedTokenId);
+            expect(verified?.label).toBe("Persistent Chrome");
+
+            const revoked = yield* channels.clientBrowser.action({
+              _tag: "revokeToken",
+              tokenId: issuedTokenId,
+            });
+            expect(revoked._tag).toBe("tokenRevoked");
+            if (revoked._tag === "tokenRevoked") {
+              expect(revoked.revoked).toBe(true);
+              expect(revoked.tokens).toHaveLength(0);
+            }
+          }).pipe(Effect.provide(channelsAt(baseDir))),
+        );
+
+        // Third boot: revoked token stays gone.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            expect(yield* channels.clientBrowser.verifyConnectionToken(issuedToken)).toBeNull();
+          }).pipe(Effect.provide(channelsAt(baseDir))),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

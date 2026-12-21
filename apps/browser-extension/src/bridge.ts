@@ -418,7 +418,7 @@ export class ClientBrowserBridge {
     const deadline = Date.now() + CLIENT_BROWSER_COMMAND_TIMEOUT_MS - DEADLINE_MARGIN_MS;
     this.deadlines.set(pending.requestId, deadline);
     const labels: OverlayLabels = {
-      working: `${pending.agentName || "Agent"} is working`,
+      working: pending.agentName ? `${pending.agentName} is working` : "Working",
       takeOver: "Take over",
       userControl: "You have control",
       done: "Done",

@@ -34,7 +34,7 @@ export interface ExtensionConfig {
 }
 
 export interface ExtensionStatus {
-  readonly state: BridgeConnectionState;
+  readonly state: BridgeConnectionState | (string & {});
   readonly chromeKey: string;
   readonly lastSyncAt: string;
   readonly lastError: string;
@@ -60,14 +60,6 @@ const VALID_ACTIONS = new Set<string>([
 ]);
 
 const VALID_ASK_KINDS = new Set<string>(ASK_KINDS);
-
-const VALID_STATES = new Set<string>([
-  "disconnected",
-  "connecting",
-  "connected",
-  "paused",
-  "error",
-]);
 
 export function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/u, "");
@@ -125,7 +117,7 @@ export async function readStatus(): Promise<ExtensionStatus> {
   const stored = (await chrome.storage.local.get(STATUS_KEY))[STATUS_KEY];
   if (!isDynamicRecord(stored)) {
     return {
-      state: "disconnected",
+      state: "",
       chromeKey: "",
       lastSyncAt: "",
       lastError: "",
@@ -148,10 +140,7 @@ export async function readStatus(): Promise<ExtensionStatus> {
         ];
       })
     : [];
-  const state =
-    isString(stored.state) && VALID_STATES.has(stored.state)
-      ? (stored.state as BridgeConnectionState)
-      : "disconnected";
+  const state = isString(stored.state) ? stored.state : "";
   return {
     state,
     chromeKey: isString(stored.chromeKey) ? stored.chromeKey : "",

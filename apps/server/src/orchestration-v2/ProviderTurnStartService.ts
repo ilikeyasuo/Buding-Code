@@ -1,3 +1,4 @@
+import { ChannelViewer } from "../openbot/AgentAccessStore.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import {
   isOpenBotWorkThreadId,
@@ -1910,10 +1911,13 @@ export const layer: Layer.Layer<
         if (hostPolicies) openbotPrefixParts.push(hostPolicies);
         const bot = openbot.value.bots.forProject(projection.thread.projectId);
         if (bot) {
+          const viewer = yield* ChannelViewer;
           const developerBlocks = yield* openbot.value.buildTurnContext({
             threadKey: projection.thread.id,
             agentId: bot.id,
             inChannel: false,
+            messageText: promptText,
+            memberId: viewer.id,
           });
           openbotPrefixParts.push(...developerBlocks);
         }

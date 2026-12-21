@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -14,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import {
@@ -2803,10 +2805,41 @@ describe("OpenBotChannelsApi", () => {
             agentId: designBot.id,
           });
           expect(statusWhileSafe.state.agentId).toBe(designBot.id);
+          const meetCallsWhileSafe = yield* api.meetAction({ _tag: "listCalls" });
+          expect(meetCallsWhileSafe._tag).toBe("calls");
+          const meetSettingsWhileSafe = yield* api.meetAction({
+            _tag: "getModelSettings",
+            callId: null,
+          });
+          expect(meetSettingsWhileSafe._tag).toBe("modelSettings");
+          const refusedMeetJoin = yield* api
+            .meetAction({
+              _tag: "join",
+              agentId: designBot.id,
+              codeOrUrl: "abc-defg-hij",
+            })
+            .pipe(Effect.flip);
+          expect(refusedMeetJoin.reason).toBe("refused");
 
           // exitSafeMode remains allowed and restores normal mutations.
           const exited = yield* api.accessAction({ _tag: "exitSafeMode" });
           expect(exited.snapshot.safeMode.active).toBe(false);
+
+          // RBAC: non-admin member with "none" access to designBot cannot see its channel/task hits via conversationSearch.
+          yield* api.accessAction({
+            _tag: "saveAccess",
+            revision: 0,
+            everyone: { [designBot.id]: "none" },
+            roles: [],
+          });
+          const blockedSearch = yield* api.conversationSearch({ query: "ancient-" }).pipe(
+            Effect.provideService(ChannelViewer, {
+              id: "member-restricted",
+              name: "Restricted",
+              admin: false,
+            }),
+          );
+          expect(blockedSearch.results).toEqual([]);
 
           const allowedSave = yield* api.save({
             draft: {
@@ -2819,6 +2852,104 @@ describe("OpenBotChannelsApi", () => {
           });
           expect(allowedSave.name).toBe("restored-channel");
         }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "executes full SQLite DM LIKE ESCAPE search without syntax error and enforces RBAC on DM hits",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-openbot-sqlite-dm-search-",
+        });
+        const sqliteLayer = NodeSqliteClient.layer({ filename: ":memory:" });
+        const fullLayer = channelsApiLayer.pipe(
+          Layer.provide(Layer.succeed(ChannelThreads, fakeThreads().service)),
+          Layer.provideMerge(DocumentText.layer),
+          Layer.provideMerge(channelsAt(baseDir).pipe(Layer.provide(sqliteLayer))),
+          Layer.provideMerge(sqliteLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const channels = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          channels.bots.upsert(designBot);
+
+          yield* sql`
+            CREATE TABLE orchestration_v2_projection_threads (
+              thread_id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              deleted_at TEXT,
+              payload_json TEXT NOT NULL
+            )
+          `;
+          yield* sql`
+            CREATE TABLE orchestration_v2_projection_messages (
+              message_id TEXT PRIMARY KEY,
+              thread_id TEXT NOT NULL,
+              run_id TEXT,
+              role TEXT NOT NULL,
+              streaming INTEGER NOT NULL,
+              created_at TEXT NOT NULL,
+              payload_json TEXT NOT NULL
+            )
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, deleted_at, payload_json)
+            VALUES
+              ('dm-thread-sql-1', ${designBot.projectId}, 'Release Prep', NULL, '{}')
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_messages
+              (message_id, thread_id, run_id, role, streaming, created_at, payload_json)
+            VALUES
+              (
+                'dm-msg-sql-1',
+                'dm-thread-sql-1',
+                NULL,
+                'user',
+                0,
+                '2026-12-20T10:00:00.000Z',
+                ${JSON.stringify({ text: "Status is 100%_complete for the Q4 release." })}
+              ),
+              (
+                'dm-msg-sql-2',
+                'dm-thread-sql-1',
+                NULL,
+                'user',
+                0,
+                '2026-12-20T10:01:00.000Z',
+                ${JSON.stringify({ text: "Status is 100Xcomplete (should NOT match escaped %_)." })}
+              )
+          `;
+
+          // Literal % and _ must be properly escaped by ESCAPE '\\' and return exact DM row.
+          const dmHits = yield* api.conversationSearch({ query: "100%_complete" });
+          expect(dmHits.results).toHaveLength(1);
+          expect(dmHits.results[0]?.kind).toBe("dm");
+          expect(dmHits.results[0]?.messageId).toBe("dm-msg-sql-1");
+          expect(dmHits.results[0]?.authorName).toBe("You");
+
+          // Non-admin viewer with "none" access cannot read SQLite DM search hits.
+          yield* api.accessAction({
+            _tag: "saveAccess",
+            revision: 0,
+            everyone: { [designBot.id]: "none" },
+            roles: [],
+          });
+          const blockedDmHits = yield* api.conversationSearch({ query: "100%_complete" }).pipe(
+            Effect.provideService(ChannelViewer, {
+              id: "member-no-dm",
+              name: "Guest",
+              admin: false,
+            }),
+          );
+          expect(blockedDmHits.results).toEqual([]);
+        }).pipe(Effect.scoped, Effect.provide(fullLayer));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

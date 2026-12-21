@@ -160,7 +160,7 @@ export const makeServerSafeMode = Effect.fn("OpenBot.makeServerSafeMode")(functi
       ? Effect.void
       : Effect.fail(
           new ServerSafeModeRefused({
-            reason: reason?.reason ?? "safe_mode",
+            reason: reason?.reason ?? "",
             operation: kind,
           }),
         );

@@ -20,7 +20,9 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   EnvironmentHttpApi,
+  OpenBotChannelError,
   type ManagedLoginClientSurface,
   type ManagedLoginSession,
   type RemoteDeviceSummary,
@@ -258,6 +260,7 @@ import * as DeviceManagementService from "./cloud/DeviceManagementService.ts";
 import * as NativeRemoteDesktop from "./remoteDesktop/NativeRemoteDesktop.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
+import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HistoryReads from "./diagnostics/HistoryReads.ts";
@@ -1222,10 +1225,37 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
-      const { routineAutomation } = yield* OpenBotChannels;
-      routineAutomation.bindBrowser(
+      const speech = yield* SpeechService.SpeechService;
+      const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
+      const selfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
+      const npmRelease = yield* NpmRelease.NpmRelease;
+      const launcherOpt = yield* Effect.serviceOption(ServiceLauncherClient.ServiceLauncherClient);
+      const openbot = yield* OpenBotChannels;
+      openbot.routineAutomation.bindBrowser(
         browser.watchTakeovers().pipe(Stream.runHead, Effect.map(Option.getOrThrow)),
       );
+      openbot.meet.bindTranscribe((pcm16) =>
+        speech.transcribe(pcm16, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, "pcm16").pipe(
+          Effect.mapError(
+            (cause) =>
+              new OpenBotChannelError({
+                reason: "failed",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
+          ),
+        ),
+      );
+      openbot.meet.bindExecutablePath(() =>
+        previewBrowser.installed.pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      );
+      openbot.bindServerUpdate({
+        selfUpdate,
+        npmRelease,
+        launcherManaged: Option.isSome(launcherOpt) ? launcherOpt.value.managed : false,
+      });
     }),
   ),
   Layer.mergeAll(
@@ -1343,6 +1373,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
+  Layer.provide(NpmRelease.layer),
   Layer.provide(ProviderMaintenanceRunner.layer),
   Layer.provide(layerCommandReadiness),
   Layer.provide(ServerHttp.layerBrowserApiCors),

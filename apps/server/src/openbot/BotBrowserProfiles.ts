@@ -347,14 +347,14 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
     const rows = stmtAgentList.all() as Array<Record<string, unknown>>;
     const out: Record<string, OpenBotAgentBrowserProfile> = {};
     for (const row of rows) {
-      const agentId = String(row.agent_id ?? "");
+      const agentId = typeof row.agent_id === "string" ? row.agent_id : "";
       if (!agentId) continue;
-      const kind = String(row.kind ?? "shared");
+      const kind = typeof row.kind === "string" ? row.kind : "";
       if (kind === "profile" && typeof row.profile_id === "string" && row.profile_id.length > 0) {
         out[agentId] = { kind: "profile", profileId: row.profile_id };
       } else if (kind === "agent") {
         out[agentId] = { kind: "agent" };
-      } else {
+      } else if (kind === "shared") {
         out[agentId] = { kind: "shared" };
       }
     }
@@ -465,9 +465,23 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
     };
   });
 
-  const unregisterProxyResolver = registerBrowserProfileProxyResolver((profileId) =>
-    runPromise(resolvePlaywrightProxy(profileId).pipe(Effect.orElseSucceed(() => null))),
-  );
+  const unregisterProxyResolver = registerBrowserProfileProxyResolver(async (rawProfileId) => {
+    const trimmed = rawProfileId.trim();
+    if (!trimmed) return null;
+    const normalized = trimmed.startsWith(PROFILE_PARTITION_PREFIX)
+      ? trimmed.slice(PROFILE_PARTITION_PREFIX.length)
+      : trimmed;
+    const matched = findProfileByNameOrId(normalized);
+    const targetProfileId =
+      matched?.id ??
+      (normalized.startsWith("agent-")
+        ? resolveForAgent(normalized.slice("agent-".length)).profileId
+        : null);
+    if (!targetProfileId) return null;
+    return await runPromise(
+      resolvePlaywrightProxy(targetProfileId).pipe(Effect.orElseSucceed(() => null)),
+    );
+  });
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(unregisterProxyResolver).pipe(

@@ -123,6 +123,7 @@ export interface BotMeetOptions {
   readonly now?: () => number;
   readonly driver?: BotMeetBrowserDriver;
   readonly transcribe?: BotMeetTranscriber;
+  readonly resolveExecutablePath?: () => Effect.Effect<string | undefined>;
   readonly headless?: boolean;
   readonly avatar?: BotMeetAvatarConfig;
   readonly enableBrowserLaunch?: boolean;
@@ -696,8 +697,9 @@ interface BrowserAudioSegmentResult {
   readonly gap?: unknown;
 }
 
-export function createPlaywrightMeetDriver(options?: {
+function createPlaywrightMeetDriver(options?: {
   readonly headless?: boolean;
+  readonly resolveExecutablePath?: () => Effect.Effect<string | undefined>;
 }): BotMeetBrowserDriver {
   return {
     join: Effect.fn("OpenBot.meetPlaywrightJoin")(function* (request, callbacks) {
@@ -716,10 +718,15 @@ export function createPlaywrightMeetDriver(options?: {
           ),
       });
 
+      const executablePath = options?.resolveExecutablePath
+        ? yield* options.resolveExecutablePath().pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+
       const browser: Browser = yield* Effect.tryPromise({
         try: () =>
           playwright.chromium.launch({
             headless: options?.headless ?? true,
+            ...(executablePath ? { executablePath } : {}),
             args: [
               "--use-fake-ui-for-media-stream",
               "--use-fake-device-for-media-stream",
@@ -1017,12 +1024,24 @@ export const makeBotMeet = Effect.fn("OpenBot.meet")(function* (
     );
   });
 
+  let boundTranscribe: BotMeetTranscriber | null = null;
+  let boundResolveExecutablePath: (() => Effect.Effect<string | undefined>) | null = null;
+
+  const bindTranscribe = (transcriber: BotMeetTranscriber): void => {
+    boundTranscribe = transcriber;
+  };
+
+  const bindExecutablePath = (resolver: () => Effect.Effect<string | undefined>): void => {
+    boundResolveExecutablePath = resolver;
+  };
+
   const transcribePcm = Effect.fn("OpenBot.meetTranscribe")(function* (
     pcm16: Uint8Array,
     modelId: string,
   ): Effect.fn.Return<string | null> {
-    if (options?.transcribe) {
-      const text = yield* options.transcribe(pcm16, modelId).pipe(Effect.orElseSucceed(() => ""));
+    const activeTranscriber = boundTranscribe ?? options?.transcribe;
+    if (activeTranscriber) {
+      const text = yield* activeTranscriber(pcm16, modelId).pipe(Effect.orElseSucceed(() => ""));
       const cleaned = text.trim();
       return cleaned.length > 0 ? cleaned : null;
     }
@@ -1137,9 +1156,15 @@ export const makeBotMeet = Effect.fn("OpenBot.meet")(function* (
     options?.driver !== undefined || (options?.enableBrowserLaunch ?? Option.isSome(scopeOpt));
   const resolvedDriver: BotMeetBrowserDriver | null = shouldLaunchBrowser
     ? (options?.driver ??
-      createPlaywrightMeetDriver(
-        options?.headless !== undefined ? { headless: options.headless } : undefined,
-      ))
+      createPlaywrightMeetDriver({
+        ...(options?.headless !== undefined ? { headless: options.headless } : {}),
+        resolveExecutablePath: () =>
+          boundResolveExecutablePath
+            ? boundResolveExecutablePath()
+            : options?.resolveExecutablePath
+              ? options.resolveExecutablePath()
+              : Effect.undefined,
+      }))
     : null;
 
   const startDriverSession = Effect.fn("OpenBot.meetStartDriverSession")(function* (
@@ -1388,7 +1413,7 @@ export const makeBotMeet = Effect.fn("OpenBot.meet")(function* (
     );
   });
 
-  return { action };
+  return { action, bindTranscribe, bindExecutablePath };
 });
 
 export type BotMeet = Effect.Success<ReturnType<typeof makeBotMeet>>;

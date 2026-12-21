@@ -423,8 +423,12 @@ const GoogleSlidesBatchUpdateTool = Tool.make("google_slides_batch_update", {
 // ── Client-Browser Hub MCP Tools ───────────────────────────────────────────────
 
 const ClientBrowserListTabsTool = Tool.make("client_browser_list_tabs", {
-  description: "List shared Chrome tabs from the user's connected OpenBot browser extension.",
-  parameters: EmptyToolInput,
+  description:
+    "List shared Chrome tabs from the user's connected OpenBot browser extension. Pass live=true to query Chrome directly for fresh tabs.",
+  parameters: Schema.Struct({
+    live: Schema.optional(Schema.Boolean),
+    chromeKey: Schema.optional(TrimmedNonEmptyString),
+  }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -579,6 +583,20 @@ const ClientBrowserCloseTabTool = Tool.make("client_browser_close_tab", {
   .annotate(Tool.Title, "Close shared Chrome tab")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ClientBrowserEvaluateTool = Tool.make("client_browser_evaluate", {
+  description: "Evaluate a JavaScript expression in a shared Chrome tab.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    expression: TrimmedNonEmptyString.check(Schema.isMaxLength(20_000)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Evaluate JS in shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 // ── Server Install Command & Mobile Device Bridge MCP Tools ────────────────────
 
 const CreateServerInstallCommandTool = Tool.make("create_server_install_command", {
@@ -680,6 +698,7 @@ export const OPENBOT_WAVE2_TOOLS = [
   ClientBrowserScrollTool,
   ClientBrowserWaitForTool,
   ClientBrowserCloseTabTool,
+  ClientBrowserEvaluateTool,
   CreateServerInstallCommandTool,
   RequestLocationTool,
   ReadHealthTool,
@@ -1184,9 +1203,20 @@ export const openBotWave2Handlers = {
   ),
 
   // Client-Browser Hub handlers
-  client_browser_list_tabs: McpToolAccess.readsAsCaller(() =>
+  client_browser_list_tabs: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
+      const { channels, callerId, callerName } = yield* resolveCallerContext();
+      if (input.live === true) {
+        const live = yield* channels.clientBrowser
+          .requestCommand({
+            ...(input.chromeKey ? { chromeKey: input.chromeKey } : {}),
+            agentId: callerId,
+            agentName: callerName,
+            command: { kind: "list_tabs" },
+          })
+          .pipe(Effect.mapError((error) => failed(error.message)));
+        return { tabs: channels.clientBrowser.sharedTabs(), live };
+      }
       return { tabs: channels.clientBrowser.sharedTabs() };
     }),
   ),
@@ -1274,6 +1304,13 @@ export const openBotWave2Handlers = {
   }),
   client_browser_close_tab: McpToolAccess.actsAsCaller((input) =>
     runBrowserTabCommand(input.tabId, (rawTabId) => ({ kind: "close_tab", tabId: rawTabId })),
+  ),
+  client_browser_evaluate: McpToolAccess.actsAsCaller((input) =>
+    runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "evaluate",
+      tabId: rawTabId,
+      expression: input.expression,
+    })),
   ),
 
   // Server Install Command & Mobile Device Bridge handlers

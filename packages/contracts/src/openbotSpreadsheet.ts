@@ -61,6 +61,17 @@ export const OpenBotSpreadsheetAction = Schema.Union([
     sheet: SheetName,
     row: CellIndex,
   }),
+  Schema.TaggedStruct("addColumn", {
+    file: OpenBotSpreadsheetFile,
+    sheet: SheetName,
+    values: Schema.Array(CellInput).check(Schema.isMaxLength(2_000)),
+    atColumn: Schema.optionalKey(CellIndex),
+  }),
+  Schema.TaggedStruct("deleteColumn", {
+    file: OpenBotSpreadsheetFile,
+    sheet: SheetName,
+    column: CellIndex,
+  }),
 ]);
 export type OpenBotSpreadsheetAction = typeof OpenBotSpreadsheetAction.Type;
 

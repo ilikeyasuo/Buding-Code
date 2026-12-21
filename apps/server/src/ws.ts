@@ -256,6 +256,7 @@ import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
+import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -3627,10 +3628,14 @@ const layerWsRpc = (
         const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
         const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
         const npmRelease = yield* NpmRelease.NpmRelease;
+        const launcherOpt = yield* Effect.serviceOption(
+          ServiceLauncherClient.ServiceLauncherClient,
+        );
         if (Option.isSome(openbotState)) {
           openbotState.value.bindServerUpdate({
             selfUpdate: serverSelfUpdate,
             npmRelease,
+            ...(Option.isSome(launcherOpt) ? { launcherManaged: launcherOpt.value.managed } : {}),
           });
         }
         const config = yield* ServerConfig.ServerConfig;
@@ -4424,7 +4429,7 @@ const layerWsRpc = (
               ? openbotChannels.value.clientBrowser.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotClientBrowserAction]: (input) =>
-            input._tag === "list"
+            input._tag === "list" || input._tag === "listTokens"
               ? withChannels((api) => api.clientBrowserAction(input))
               : withChannelsMutation((api) => api.clientBrowserAction(input), "manage"),
           [WS_METHODS.openbotMobileBridge]: () =>
@@ -4452,9 +4457,15 @@ const layerWsRpc = (
           [WS_METHODS.openbotArchivedThreadsAction]: (input) =>
             withChannelsMutation((api) => api.archivedThreadsAction(input), "manage"),
           [WS_METHODS.openbotSpreadsheetAction]: (input) =>
-            withChannelsMutation((api) => api.spreadsheetAction(input), "manage"),
+            input._tag === "readSheet" || input._tag === "readCell"
+              ? withChannels((api) => api.spreadsheetAction(input))
+              : withChannelsMutation((api) => api.spreadsheetAction(input), "manage"),
           [WS_METHODS.openbotMeetAction]: (input) =>
-            withChannelsMutation((api) => api.meetAction(input), "manage"),
+            input._tag === "listCalls" ||
+            input._tag === "getCall" ||
+            input._tag === "getModelSettings"
+              ? withChannels((api) => api.meetAction(input))
+              : withChannelsMutation((api) => api.meetAction(input), "manage"),
           [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)

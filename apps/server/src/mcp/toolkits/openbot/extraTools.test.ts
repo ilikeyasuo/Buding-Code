@@ -971,6 +971,7 @@ describe("Preview batch tools: preview_fill_fields & preview_run_script", () => 
 
         const fakeChannels = {
           bots: { forProject: () => undefined },
+          bindBotDmOrchestrator: () => {},
           email: {
             snapshot: () =>
               Effect.succeed({

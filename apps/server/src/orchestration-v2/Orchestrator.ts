@@ -4755,10 +4755,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (command.createdBy === "user") {
           if (!openbot.value.safeMode.isOperationAllowed("chat")) {
             const status = openbot.value.safeMode.status();
+            const safeReason = status.reason?.reason;
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
               commandType: command.type,
-              cause: `Server is in safe mode (${status.reason?.reason ?? "safe_mode"}); chat operations are disabled until safe mode is exited.`,
+              cause: safeReason
+                ? `Server is in safe mode (${safeReason}); chat operations are disabled until safe mode is exited.`
+                : "Server is in safe mode; chat operations are disabled until safe mode is exited.",
             });
           }
           const viewer = yield* ChannelViewer;
@@ -8483,10 +8486,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (bot !== undefined) {
         if (!openbot.value.safeMode.isOperationAllowed("chat")) {
           const status = openbot.value.safeMode.status();
+          const safeReason = status.reason?.reason;
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause: `Server is in safe mode (${status.reason?.reason ?? "safe_mode"}); chat operations are disabled until safe mode is exited.`,
+            cause: safeReason
+              ? `Server is in safe mode (${safeReason}); chat operations are disabled until safe mode is exited.`
+              : "Server is in safe mode; chat operations are disabled until safe mode is exited.",
           });
         }
         const viewer = yield* ChannelViewer;
