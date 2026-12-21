@@ -16,6 +16,7 @@ const MAX_DECOMPRESSED_BYTES = 50 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 2_000;
 const DEFAULT_MAX_ROWS = 500;
 const DEFAULT_MAX_COLUMNS = 50;
+const MAX_RANGE_CELLS = 100_000;
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
@@ -31,12 +32,34 @@ interface ParsedCell {
   style: string | null;
   formulaAttrs: string | null;
   selfClosingFormula: boolean;
+  sharedStringIndex: number | null;
+  rawInlineXml: string | null;
 }
 
 interface SheetRef {
   readonly name: string;
   readonly target: string;
 }
+
+type SheetGrid = Map<number, Map<number, ParsedCell>>;
+
+type FormulaValue =
+  | { readonly kind: "number"; readonly value: number }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "boolean"; readonly value: boolean }
+  | { readonly kind: "empty" }
+  | { readonly kind: "error"; readonly value: string };
+
+const EXCEL_ERRORS = new Set([
+  "#DIV/0!",
+  "#VALUE!",
+  "#REF!",
+  "#NAME?",
+  "#NUM!",
+  "#N/A",
+  "#NULL!",
+  "#CYCLE!",
+]);
 
 const safeFromCodePoint = (raw: string, code: number): string =>
   Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
@@ -63,7 +86,7 @@ const xmlEncode = (raw: string): string =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
 
-function columnIndexToLetters(columnIndex: number): string {
+export function columnIndexToLetters(columnIndex: number): string {
   let n = columnIndex + 1;
   let letters = "";
   while (n > 0) {
@@ -74,7 +97,7 @@ function columnIndexToLetters(columnIndex: number): string {
   return letters;
 }
 
-function lettersToColumnIndex(letters: string): number {
+export function lettersToColumnIndex(letters: string): number {
   let result = 0;
   const upper = letters.toUpperCase();
   for (let i = 0; i < upper.length; i += 1) {
@@ -83,13 +106,20 @@ function lettersToColumnIndex(letters: string): number {
   return result - 1;
 }
 
-const parseCellRef = (ref: string): { readonly row: number; readonly col: number } | null => {
-  const match = /^([A-Za-z]+)(\d+)$/u.exec(ref.trim());
+const parseCellRef = (
+  ref: string,
+): {
+  readonly row: number;
+  readonly col: number;
+  readonly absCol: boolean;
+  readonly absRow: boolean;
+} | null => {
+  const match = /^(\$?)([A-Za-z]+)(\$?)(\d+)$/u.exec(ref.trim());
   if (!match) return null;
-  const col = lettersToColumnIndex(match[1]!);
-  const row = Number.parseInt(match[2]!, 10) - 1;
+  const col = lettersToColumnIndex(match[2]!);
+  const row = Number.parseInt(match[4]!, 10) - 1;
   if (col < 0 || row < 0 || !Number.isFinite(row)) return null;
-  return { row, col };
+  return { row, col, absCol: match[1] === "$", absRow: match[3] === "$" };
 };
 
 const readXmlAttr = (attrs: string, name: string): string | null => {
@@ -164,6 +194,7 @@ const parseCellElement = (
   const fSelfMatch = /<f\b([^>]*)\/>/u.exec(inner);
   const fPairMatch = fSelfMatch ? null : /<f\b([^>]*)>([\s\S]*?)<\/f>/u.exec(inner);
   const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/u.exec(inner);
+  const isMatch = /<is\b[^>]*>[\s\S]*?<\/is>/u.exec(inner);
 
   const selfClosingFormula = fSelfMatch !== null;
   const formulaAttrs = fSelfMatch
@@ -175,13 +206,19 @@ const parseCellElement = (
 
   let value = "";
   let type: ParsedCell["type"] = "n";
+  let sharedStringIndex: number | null = null;
+  let rawInlineXml: string | null = null;
 
   if (tAttr === "s") {
     type = "s";
     const idx = vMatch ? Number.parseInt(vMatch[1] ?? "", 10) : -1;
-    value = idx >= 0 && idx < sharedStrings.length ? (sharedStrings[idx] ?? "") : "";
+    if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
+      sharedStringIndex = idx;
+      value = sharedStrings[idx] ?? "";
+    }
   } else if (tAttr === "inlineStr") {
     type = "inlineStr";
+    rawInlineXml = isMatch ? isMatch[0] : null;
     const tParts: string[] = [];
     const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/gu;
     let tMatch: RegExpExecArray | null;
@@ -203,14 +240,20 @@ const parseCellElement = (
     value = vMatch ? xmlDecode(vMatch[1] ?? "") : "";
   }
 
-  return { value, formula, type, style, formulaAttrs, selfClosingFormula };
+  return {
+    value,
+    formula,
+    type,
+    style,
+    formulaAttrs,
+    selfClosingFormula,
+    sharedStringIndex,
+    rawInlineXml,
+  };
 };
 
-const parseSheetCells = (
-  sheetXml: string,
-  sharedStrings: readonly string[],
-): Map<number, Map<number, ParsedCell>> => {
-  const rows = new Map<number, Map<number, ParsedCell>>();
+const parseSheetCells = (sheetXml: string, sharedStrings: readonly string[]): SheetGrid => {
+  const rows: SheetGrid = new Map();
   const recordCell = (row: number, col: number, cell: ParsedCell) => {
     let rowMap = rows.get(row);
     if (!rowMap) {
@@ -277,26 +320,45 @@ const cellFromInput = (input: string, existingStyle: string | null = null): Pars
       style: existingStyle,
       formulaAttrs: null,
       selfClosingFormula: false,
+      sharedStringIndex: null,
+      rawInlineXml: null,
     };
   }
-  if (/^(?:true|false)$/iu.test(input.trim())) {
+  const trimmed = input.trim();
+  if (EXCEL_ERRORS.has(trimmed.toUpperCase())) {
     return {
-      value: input.trim().toUpperCase(),
+      value: trimmed.toUpperCase(),
+      formula: null,
+      type: "e",
+      style: existingStyle,
+      formulaAttrs: null,
+      selfClosingFormula: false,
+      sharedStringIndex: null,
+      rawInlineXml: null,
+    };
+  }
+  if (/^(?:true|false)$/iu.test(trimmed)) {
+    return {
+      value: trimmed.toUpperCase(),
       formula: null,
       type: "b",
       style: existingStyle,
       formulaAttrs: null,
       selfClosingFormula: false,
+      sharedStringIndex: null,
+      rawInlineXml: null,
     };
   }
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/u.test(input.trim())) {
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/u.test(trimmed)) {
     return {
-      value: input.trim(),
+      value: trimmed,
       formula: null,
       type: "n",
       style: existingStyle,
       formulaAttrs: null,
       selfClosingFormula: false,
+      sharedStringIndex: null,
+      rawInlineXml: null,
     };
   }
   return {
@@ -306,10 +368,1240 @@ const cellFromInput = (input: string, existingStyle: string | null = null): Pars
     style: existingStyle,
     formulaAttrs: null,
     selfClosingFormula: false,
+    sharedStringIndex: null,
+    rawInlineXml: null,
   };
 };
 
-const renderSheetDataXml = (rows: Map<number, Map<number, ParsedCell>>): string => {
+// ── Formula Tokenizer, Parser & Evaluator ──────────────────────────────────
+
+type Token =
+  | { readonly kind: "number"; readonly value: number }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "boolean"; readonly value: boolean }
+  | { readonly kind: "error"; readonly value: string }
+  | { readonly kind: "ident"; readonly value: string }
+  | { readonly kind: "quotedSheet"; readonly value: string }
+  | { readonly kind: "op"; readonly value: string }
+  | { readonly kind: "lparen" }
+  | { readonly kind: "rparen" }
+  | { readonly kind: "comma" }
+  | { readonly kind: "colon" }
+  | { readonly kind: "bang" };
+
+const tokenizeFormula = (source: string): Token[] | null => {
+  const tokens: Token[] = [];
+  let i = 0;
+  const len = source.length;
+
+  while (i < len) {
+    const ch = source[i]!;
+    if (/\s/u.test(ch)) {
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      let str = "";
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        if (source[i] === '"') {
+          if (source[i + 1] === '"') {
+            str += '"';
+            i += 2;
+            continue;
+          }
+          closed = true;
+          i += 1;
+          break;
+        }
+        str += source[i]!;
+        i += 1;
+      }
+      if (!closed) return null;
+      tokens.push({ kind: "string", value: str });
+      continue;
+    }
+
+    if (ch === "'") {
+      let name = "";
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        if (source[i] === "'") {
+          if (source[i + 1] === "'") {
+            name += "'";
+            i += 2;
+            continue;
+          }
+          closed = true;
+          i += 1;
+          break;
+        }
+        name += source[i]!;
+        i += 1;
+      }
+      if (!closed) return null;
+      tokens.push({ kind: "quotedSheet", value: name });
+      continue;
+    }
+
+    if (ch === "#") {
+      const rest = source.slice(i);
+      const errMatch = /^#(?:DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|NULL!|CYCLE!)/iu.exec(rest);
+      if (!errMatch) return null;
+      tokens.push({ kind: "error", value: errMatch[0].toUpperCase() });
+      i += errMatch[0].length;
+      continue;
+    }
+
+    if (
+      (ch >= "0" && ch <= "9") ||
+      (ch === "." && i + 1 < len && source[i + 1]! >= "0" && source[i + 1]! <= "9")
+    ) {
+      const rest = source.slice(i);
+      const numMatch = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/u.exec(rest);
+      if (!numMatch) return null;
+      tokens.push({ kind: "number", value: Number(numMatch[0]) });
+      i += numMatch[0].length;
+      continue;
+    }
+
+    if (ch === "(") {
+      tokens.push({ kind: "lparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      tokens.push({ kind: "rparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      tokens.push({ kind: "comma" });
+      i += 1;
+      continue;
+    }
+    if (ch === ":") {
+      tokens.push({ kind: "colon" });
+      i += 1;
+      continue;
+    }
+    if (ch === "!") {
+      tokens.push({ kind: "bang" });
+      i += 1;
+      continue;
+    }
+
+    const two = source.slice(i, i + 2);
+    if (two === "<>" || two === "!=" || two === "<=" || two === ">=") {
+      tokens.push({ kind: "op", value: two === "!=" ? "<>" : two });
+      i += 2;
+      continue;
+    }
+    if (
+      ch === "+" ||
+      ch === "-" ||
+      ch === "*" ||
+      ch === "/" ||
+      ch === "^" ||
+      ch === "&" ||
+      ch === "=" ||
+      ch === "<" ||
+      ch === ">" ||
+      ch === "%"
+    ) {
+      tokens.push({ kind: "op", value: ch });
+      i += 1;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/u.test(ch)) {
+      const rest = source.slice(i);
+      const idMatch = /^[A-Za-z_$][A-Za-z0-9_.$]*/u.exec(rest);
+      if (!idMatch) return null;
+      const raw = idMatch[0];
+      const upper = raw.toUpperCase();
+      if (upper === "TRUE" || upper === "FALSE") {
+        tokens.push({ kind: "boolean", value: upper === "TRUE" });
+      } else {
+        tokens.push({ kind: "ident", value: raw });
+      }
+      i += raw.length;
+      continue;
+    }
+
+    return null;
+  }
+
+  return tokens;
+};
+
+type ExprNode =
+  | { readonly kind: "literal"; readonly value: FormulaValue }
+  | {
+      readonly kind: "cell";
+      readonly sheet: string | null;
+      readonly row: number;
+      readonly col: number;
+    }
+  | {
+      readonly kind: "range";
+      readonly sheet: string | null;
+      readonly r1: number;
+      readonly c1: number;
+      readonly r2: number;
+      readonly c2: number;
+    }
+  | { readonly kind: "unary"; readonly op: "+" | "-" | "%"; readonly operand: ExprNode }
+  | {
+      readonly kind: "binary";
+      readonly op: string;
+      readonly left: ExprNode;
+      readonly right: ExprNode;
+    }
+  | { readonly kind: "call"; readonly name: string; readonly args: readonly ExprNode[] };
+
+class FormulaParser {
+  private readonly tokens: readonly Token[];
+  private pos = 0;
+  constructor(tokens: readonly Token[]) {
+    this.tokens = tokens;
+  }
+
+  parse(): ExprNode | null {
+    if (this.tokens.length === 0) return null;
+    const node = this.parseComparison();
+    if (!node || this.pos !== this.tokens.length) return null;
+    return node;
+  }
+
+  private peek(offset = 0): Token | undefined {
+    return this.tokens[this.pos + offset];
+  }
+
+  private consume(): Token | undefined {
+    const tok = this.tokens[this.pos];
+    this.pos += 1;
+    return tok;
+  }
+
+  private parseComparison(): ExprNode | null {
+    let left = this.parseConcat();
+    if (!left) return null;
+    for (;;) {
+      const tok = this.peek();
+      if (
+        tok?.kind === "op" &&
+        (tok.value === "=" ||
+          tok.value === "<>" ||
+          tok.value === "<" ||
+          tok.value === "<=" ||
+          tok.value === ">" ||
+          tok.value === ">=")
+      ) {
+        this.consume();
+        const right = this.parseConcat();
+        if (!right) return null;
+        left = { kind: "binary", op: tok.value, left, right };
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  private parseConcat(): ExprNode | null {
+    let left = this.parseAddSub();
+    if (!left) return null;
+    while (this.peek()?.kind === "op" && (this.peek() as { value: string }).value === "&") {
+      this.consume();
+      const right = this.parseAddSub();
+      if (!right) return null;
+      left = { kind: "binary", op: "&", left, right };
+    }
+    return left;
+  }
+
+  private parseAddSub(): ExprNode | null {
+    let left = this.parseMulDiv();
+    if (!left) return null;
+    for (;;) {
+      const tok = this.peek();
+      if (tok?.kind === "op" && (tok.value === "+" || tok.value === "-")) {
+        this.consume();
+        const right = this.parseMulDiv();
+        if (!right) return null;
+        left = { kind: "binary", op: tok.value, left, right };
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  private parseMulDiv(): ExprNode | null {
+    let left = this.parsePower();
+    if (!left) return null;
+    for (;;) {
+      const tok = this.peek();
+      if (tok?.kind === "op" && (tok.value === "*" || tok.value === "/")) {
+        this.consume();
+        const right = this.parsePower();
+        if (!right) return null;
+        left = { kind: "binary", op: tok.value, left, right };
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  private parsePower(): ExprNode | null {
+    const left = this.parseUnary();
+    if (!left) return null;
+    if (this.peek()?.kind === "op" && (this.peek() as { value: string }).value === "^") {
+      this.consume();
+      const right = this.parsePower();
+      if (!right) return null;
+      return { kind: "binary", op: "^", left, right };
+    }
+    return left;
+  }
+
+  private parseUnary(): ExprNode | null {
+    const tok = this.peek();
+    if (tok?.kind === "op" && (tok.value === "+" || tok.value === "-")) {
+      this.consume();
+      const operand = this.parseUnary();
+      if (!operand) return null;
+      return { kind: "unary", op: tok.value, operand };
+    }
+    let node = this.parsePrimary();
+    if (!node) return null;
+    while (this.peek()?.kind === "op" && (this.peek() as { value: string }).value === "%") {
+      this.consume();
+      node = { kind: "unary", op: "%", operand: node };
+    }
+    return node;
+  }
+
+  private parsePrimary(): ExprNode | null {
+    const tok = this.peek();
+    if (!tok) return null;
+
+    if (tok.kind === "number") {
+      this.consume();
+      return { kind: "literal", value: { kind: "number", value: tok.value } };
+    }
+    if (tok.kind === "string") {
+      this.consume();
+      return { kind: "literal", value: { kind: "string", value: tok.value } };
+    }
+    if (tok.kind === "boolean") {
+      this.consume();
+      return { kind: "literal", value: { kind: "boolean", value: tok.value } };
+    }
+    if (tok.kind === "error") {
+      this.consume();
+      return { kind: "literal", value: { kind: "error", value: tok.value } };
+    }
+    if (tok.kind === "lparen") {
+      this.consume();
+      const inner = this.parseComparison();
+      if (!inner || this.peek()?.kind !== "rparen") return null;
+      this.consume();
+      return inner;
+    }
+
+    if (tok.kind === "quotedSheet") {
+      const sheetName = tok.value;
+      if (this.peek(1)?.kind !== "bang") return null;
+      this.consume();
+      this.consume();
+      return this.parseCellOrRange(sheetName);
+    }
+
+    if (tok.kind === "ident") {
+      if (this.peek(1)?.kind === "lparen") {
+        this.consume();
+        this.consume();
+        const args: ExprNode[] = [];
+        if (this.peek()?.kind !== "rparen") {
+          for (;;) {
+            if (this.peek()?.kind === "comma" || this.peek()?.kind === "rparen") {
+              args.push({ kind: "literal", value: { kind: "empty" } });
+            } else {
+              const arg = this.parseComparison();
+              if (!arg) return null;
+              args.push(arg);
+            }
+            if (this.peek()?.kind === "comma") {
+              this.consume();
+              continue;
+            }
+            break;
+          }
+        }
+        if (this.peek()?.kind !== "rparen") return null;
+        this.consume();
+        return { kind: "call", name: tok.value.toUpperCase(), args };
+      }
+
+      if (this.peek(1)?.kind === "bang") {
+        const sheetName = tok.value;
+        this.consume();
+        this.consume();
+        return this.parseCellOrRange(sheetName);
+      }
+
+      return this.parseCellOrRange(null);
+    }
+
+    return null;
+  }
+
+  private parseCellOrRange(sheet: string | null): ExprNode | null {
+    const startTok = this.peek();
+    if (!startTok || startTok.kind !== "ident") {
+      if (startTok?.kind === "error") {
+        this.consume();
+        return { kind: "literal", value: { kind: "error", value: startTok.value } };
+      }
+      return null;
+    }
+    const startRef = parseCellRef(startTok.value);
+    if (!startRef) {
+      this.consume();
+      return { kind: "literal", value: { kind: "error", value: "#NAME?" } };
+    }
+    this.consume();
+
+    if (this.peek()?.kind === "colon") {
+      this.consume();
+      const endTok = this.peek();
+      if (!endTok || endTok.kind !== "ident") return null;
+      const endRef = parseCellRef(endTok.value);
+      if (!endRef) return null;
+      this.consume();
+      return {
+        kind: "range",
+        sheet,
+        r1: Math.min(startRef.row, endRef.row),
+        c1: Math.min(startRef.col, endRef.col),
+        r2: Math.max(startRef.row, endRef.row),
+        c2: Math.max(startRef.col, endRef.col),
+      };
+    }
+
+    return { kind: "cell", sheet, row: startRef.row, col: startRef.col };
+  }
+}
+
+const errVal = (value: string): FormulaValue => ({ kind: "error", value });
+
+const toNumber = (
+  val: FormulaValue,
+):
+  | { readonly ok: true; readonly value: number }
+  | { readonly ok: false; readonly error: FormulaValue } => {
+  switch (val.kind) {
+    case "number":
+      return { ok: true, value: val.value };
+    case "empty":
+      return { ok: true, value: 0 };
+    case "boolean":
+      return { ok: true, value: val.value ? 1 : 0 };
+    case "string": {
+      const trimmed = val.value.trim();
+      if (!trimmed) return { ok: false, error: errVal("#VALUE!") };
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed)
+        ? { ok: true, value: parsed }
+        : { ok: false, error: errVal("#VALUE!") };
+    }
+    case "error":
+      return { ok: false, error: val };
+  }
+};
+
+const toStringVal = (
+  val: FormulaValue,
+):
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly error: FormulaValue } => {
+  switch (val.kind) {
+    case "string":
+      return { ok: true, value: val.value };
+    case "number":
+      return { ok: true, value: formatNumberResult(val.value) };
+    case "boolean":
+      return { ok: true, value: val.value ? "TRUE" : "FALSE" };
+    case "empty":
+      return { ok: true, value: "" };
+    case "error":
+      return { ok: false, error: val };
+  }
+};
+
+const toBoolean = (
+  val: FormulaValue,
+):
+  | { readonly ok: true; readonly value: boolean }
+  | { readonly ok: false; readonly error: FormulaValue } => {
+  switch (val.kind) {
+    case "boolean":
+      return { ok: true, value: val.value };
+    case "number":
+      return { ok: true, value: val.value !== 0 };
+    case "empty":
+      return { ok: true, value: false };
+    case "string": {
+      const upper = val.value.trim().toUpperCase();
+      if (upper === "TRUE") return { ok: true, value: true };
+      if (upper === "FALSE") return { ok: true, value: false };
+      return { ok: false, error: errVal("#VALUE!") };
+    }
+    case "error":
+      return { ok: false, error: val };
+  }
+};
+
+const formatNumberResult = (n: number): string => {
+  if (!Number.isFinite(n)) return "#NUM!";
+  const cleaned = Object.is(n, -0) ? 0 : Number(n.toPrecision(15));
+  return String(cleaned);
+};
+
+const compareValues = (a: FormulaValue, b: FormulaValue): number => {
+  if (a.kind === "empty" && b.kind === "empty") return 0;
+  if (a.kind === "empty") {
+    if (b.kind === "number") return 0 - b.value;
+    if (b.kind === "string") return "".localeCompare(b.value);
+    if (b.kind === "boolean") return b.value ? -1 : 0;
+  }
+  if (b.kind === "empty") return -compareValues(b, a);
+  if (a.kind === "number" && b.kind === "number") return a.value - b.value;
+  if (a.kind === "string" && b.kind === "string") {
+    const al = a.value.toLowerCase();
+    const bl = b.value.toLowerCase();
+    return al < bl ? -1 : al > bl ? 1 : 0;
+  }
+  if (a.kind === "boolean" && b.kind === "boolean") return Number(a.value) - Number(b.value);
+  const rank = (v: FormulaValue) => (v.kind === "number" ? 0 : v.kind === "string" ? 1 : 2);
+  return rank(a) - rank(b);
+};
+
+const matchesCriteria = (cellVal: FormulaValue, criteria: FormulaValue): boolean => {
+  if (criteria.kind === "error")
+    return cellVal.kind === "error" && cellVal.value === criteria.value;
+  if (criteria.kind === "string") {
+    const match = /^(<=|>=|<>|!=|=|<|>)(.*)$/u.exec(criteria.value);
+    if (match) {
+      const op = match[1] === "!=" ? "<>" : match[1]!;
+      const rhsRaw = match[2]!;
+      const num = Number(rhsRaw);
+      const rhs: FormulaValue =
+        rhsRaw.trim() !== "" && Number.isFinite(num)
+          ? { kind: "number", value: num }
+          : /^(?:true|false)$/iu.test(rhsRaw.trim())
+            ? { kind: "boolean", value: rhsRaw.trim().toUpperCase() === "TRUE" }
+            : { kind: "string", value: rhsRaw };
+      const cmp = compareValues(cellVal, rhs);
+      switch (op) {
+        case "=":
+          return cmp === 0;
+        case "<>":
+          return cmp !== 0;
+        case "<":
+          return cmp < 0;
+        case "<=":
+          return cmp <= 0;
+        case ">":
+          return cmp > 0;
+        case ">=":
+          return cmp >= 0;
+      }
+    }
+    return compareValues(cellVal, criteria) === 0;
+  }
+  return compareValues(cellVal, criteria) === 0;
+};
+
+class WorkbookEvaluator {
+  private readonly cache = new Map<string, FormulaValue>();
+  private readonly visiting = new Set<string>();
+  private readonly sheetsByLower = new Map<
+    string,
+    { readonly name: string; readonly grid: SheetGrid }
+  >();
+
+  constructor(sheets: ReadonlyMap<string, SheetGrid>) {
+    for (const [name, grid] of sheets) {
+      this.sheetsByLower.set(name.toLowerCase(), { name, grid });
+    }
+  }
+
+  evaluateCell(sheetName: string, row: number, col: number): FormulaValue {
+    const resolved = this.sheetsByLower.get(sheetName.toLowerCase());
+    if (!resolved) return errVal("#REF!");
+    const key = `${resolved.name}!${row}:${col}`;
+    const cached = this.cache.get(key);
+    if (cached) return cached;
+    if (this.visiting.has(key)) return errVal("#CYCLE!");
+
+    const cell = resolved.grid.get(row)?.get(col);
+    if (!cell) {
+      const empty: FormulaValue = { kind: "empty" };
+      this.cache.set(key, empty);
+      return empty;
+    }
+
+    if (cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula) {
+      this.visiting.add(key);
+      let result: FormulaValue;
+      try {
+        result = this.evaluateFormula(resolved.name, cell.formula);
+      } finally {
+        this.visiting.delete(key);
+      }
+      this.cache.set(key, result);
+      return result;
+    }
+
+    const literal = this.cellStoredValue(cell);
+    this.cache.set(key, literal);
+    return literal;
+  }
+
+  private cellStoredValue(cell: ParsedCell): FormulaValue {
+    if (cell.type === "e") return errVal(cell.value || "#VALUE!");
+    if (cell.type === "b") return { kind: "boolean", value: cell.value === "TRUE" };
+    if (cell.type === "n") {
+      if (cell.value === "") return { kind: "empty" };
+      const num = Number(cell.value);
+      return Number.isFinite(num)
+        ? { kind: "number", value: num }
+        : { kind: "string", value: cell.value };
+    }
+    if (cell.value === "") return { kind: "empty" };
+    return { kind: "string", value: cell.value };
+  }
+
+  evaluateFormula(sheetName: string, formula: string): FormulaValue {
+    const tokens = tokenizeFormula(formula);
+    if (!tokens) return errVal("#VALUE!");
+    const ast = new FormulaParser(tokens).parse();
+    if (!ast) return errVal("#VALUE!");
+    return this.evalNode(sheetName, ast);
+  }
+
+  private expandRange(
+    currentSheet: string,
+    node: Extract<ExprNode, { kind: "range" }>,
+  ):
+    | { readonly ok: true; readonly values: FormulaValue[] }
+    | { readonly ok: false; readonly error: FormulaValue } {
+    const targetName = node.sheet ?? currentSheet;
+    if (!this.sheetsByLower.has(targetName.toLowerCase())) {
+      return { ok: false, error: errVal("#REF!") };
+    }
+    const count = (node.r2 - node.r1 + 1) * (node.c2 - node.c1 + 1);
+    if (count > MAX_RANGE_CELLS) {
+      return { ok: false, error: errVal("#NUM!") };
+    }
+    const values: FormulaValue[] = [];
+    for (let r = node.r1; r <= node.r2; r += 1) {
+      for (let c = node.c1; c <= node.c2; c += 1) {
+        values.push(this.evaluateCell(targetName, r, c));
+      }
+    }
+    return { ok: true, values };
+  }
+
+  private evalNode(sheetName: string, node: ExprNode): FormulaValue {
+    switch (node.kind) {
+      case "literal":
+        return node.value;
+
+      case "cell":
+        return this.evaluateCell(node.sheet ?? sheetName, node.row, node.col);
+
+      case "range":
+        return errVal("#VALUE!");
+
+      case "unary": {
+        const val = this.evalNode(sheetName, node.operand);
+        const num = toNumber(val);
+        if (!num.ok) return num.error;
+        if (node.op === "-") return { kind: "number", value: -num.value };
+        if (node.op === "%") return { kind: "number", value: num.value / 100 };
+        return { kind: "number", value: num.value };
+      }
+
+      case "binary": {
+        const left = this.evalNode(sheetName, node.left);
+        if (left.kind === "error") return left;
+        const right = this.evalNode(sheetName, node.right);
+        if (right.kind === "error") return right;
+
+        if (node.op === "&") {
+          const ls = toStringVal(left);
+          if (!ls.ok) return ls.error;
+          const rs = toStringVal(right);
+          if (!rs.ok) return rs.error;
+          return { kind: "string", value: ls.value + rs.value };
+        }
+
+        if (
+          node.op === "=" ||
+          node.op === "<>" ||
+          node.op === "<" ||
+          node.op === "<=" ||
+          node.op === ">" ||
+          node.op === ">="
+        ) {
+          const cmp = compareValues(left, right);
+          const result =
+            node.op === "="
+              ? cmp === 0
+              : node.op === "<>"
+                ? cmp !== 0
+                : node.op === "<"
+                  ? cmp < 0
+                  : node.op === "<="
+                    ? cmp <= 0
+                    : node.op === ">"
+                      ? cmp > 0
+                      : cmp >= 0;
+          return { kind: "boolean", value: result };
+        }
+
+        const ln = toNumber(left);
+        if (!ln.ok) return ln.error;
+        const rn = toNumber(right);
+        if (!rn.ok) return rn.error;
+        let out: number;
+        switch (node.op) {
+          case "+":
+            out = ln.value + rn.value;
+            break;
+          case "-":
+            out = ln.value - rn.value;
+            break;
+          case "*":
+            out = ln.value * rn.value;
+            break;
+          case "/":
+            if (rn.value === 0) return errVal("#DIV/0!");
+            out = ln.value / rn.value;
+            break;
+          case "^":
+            out = Math.pow(ln.value, rn.value);
+            break;
+          default:
+            return errVal("#VALUE!");
+        }
+        return Number.isFinite(out) ? { kind: "number", value: out } : errVal("#NUM!");
+      }
+
+      case "call":
+        return this.evalCall(sheetName, node.name, node.args);
+    }
+  }
+
+  private collectArgValues(
+    sheetName: string,
+    args: readonly ExprNode[],
+  ):
+    | {
+        readonly ok: true;
+        readonly items: Array<{ readonly value: FormulaValue; readonly fromRange: boolean }>;
+      }
+    | { readonly ok: false; readonly error: FormulaValue } {
+    const items: Array<{ readonly value: FormulaValue; readonly fromRange: boolean }> = [];
+    for (const arg of args) {
+      if (arg.kind === "range") {
+        const expanded = this.expandRange(sheetName, arg);
+        if (!expanded.ok) return expanded;
+        for (const value of expanded.values) {
+          if (value.kind === "error") return { ok: false, error: value };
+          items.push({ value, fromRange: true });
+        }
+      } else {
+        const value = this.evalNode(sheetName, arg);
+        if (value.kind === "error") return { ok: false, error: value };
+        items.push({ value, fromRange: false });
+      }
+    }
+    return { ok: true, items };
+  }
+
+  private evalCall(sheetName: string, name: string, args: readonly ExprNode[]): FormulaValue {
+    switch (name) {
+      case "IF": {
+        if (args.length < 2 || args.length > 3) return errVal("#VALUE!");
+        const cond = this.evalNode(sheetName, args[0]!);
+        const bool = toBoolean(cond);
+        if (!bool.ok) return bool.error;
+        if (bool.value) return this.evalNode(sheetName, args[1]!);
+        return args[2] ? this.evalNode(sheetName, args[2]) : { kind: "boolean", value: false };
+      }
+
+      case "IFERROR": {
+        if (args.length !== 2) return errVal("#VALUE!");
+        const primary = this.evalNode(sheetName, args[0]!);
+        return primary.kind === "error" ? this.evalNode(sheetName, args[1]!) : primary;
+      }
+
+      case "SUM": {
+        const collected = this.collectArgValues(sheetName, args);
+        if (!collected.ok) return collected.error;
+        let total = 0;
+        for (const item of collected.items) {
+          if (item.fromRange) {
+            if (item.value.kind === "number") total += item.value.value;
+          } else if (item.value.kind !== "empty") {
+            const num = toNumber(item.value);
+            if (!num.ok) return num.error;
+            total += num.value;
+          }
+        }
+        return { kind: "number", value: total };
+      }
+
+      case "AVERAGE": {
+        const collected = this.collectArgValues(sheetName, args);
+        if (!collected.ok) return collected.error;
+        let total = 0;
+        let count = 0;
+        for (const item of collected.items) {
+          if (item.fromRange) {
+            if (item.value.kind === "number") {
+              total += item.value.value;
+              count += 1;
+            }
+          } else if (item.value.kind !== "empty") {
+            const num = toNumber(item.value);
+            if (!num.ok) return num.error;
+            total += num.value;
+            count += 1;
+          }
+        }
+        return count === 0 ? errVal("#DIV/0!") : { kind: "number", value: total / count };
+      }
+
+      case "MIN":
+      case "MAX": {
+        const collected = this.collectArgValues(sheetName, args);
+        if (!collected.ok) return collected.error;
+        let best: number | null = null;
+        for (const item of collected.items) {
+          let candidate: number | null = null;
+          if (item.fromRange) {
+            if (item.value.kind === "number") candidate = item.value.value;
+          } else if (item.value.kind !== "empty") {
+            const num = toNumber(item.value);
+            if (!num.ok) return num.error;
+            candidate = num.value;
+          }
+          if (candidate !== null) {
+            best =
+              best === null
+                ? candidate
+                : name === "MIN"
+                  ? Math.min(best, candidate)
+                  : Math.max(best, candidate);
+          }
+        }
+        return { kind: "number", value: best ?? 0 };
+      }
+
+      case "COUNT": {
+        let count = 0;
+        for (const arg of args) {
+          if (arg.kind === "range") {
+            const expanded = this.expandRange(sheetName, arg);
+            if (!expanded.ok) return expanded.error;
+            for (const val of expanded.values) {
+              if (val.kind === "number") count += 1;
+            }
+          } else {
+            const val = this.evalNode(sheetName, arg);
+            if (val.kind === "number" || val.kind === "boolean") {
+              count += 1;
+            } else if (
+              val.kind === "string" &&
+              val.value.trim() !== "" &&
+              Number.isFinite(Number(val.value))
+            ) {
+              count += 1;
+            }
+          }
+        }
+        return { kind: "number", value: count };
+      }
+
+      case "COUNTA": {
+        let count = 0;
+        for (const arg of args) {
+          if (arg.kind === "range") {
+            const expanded = this.expandRange(sheetName, arg);
+            if (!expanded.ok) return expanded.error;
+            for (const val of expanded.values) {
+              if (val.kind !== "empty") count += 1;
+            }
+          } else {
+            const val = this.evalNode(sheetName, arg);
+            if (val.kind !== "empty") count += 1;
+          }
+        }
+        return { kind: "number", value: count };
+      }
+
+      case "ROUND": {
+        if (args.length < 1 || args.length > 2) return errVal("#VALUE!");
+        const n = toNumber(this.evalNode(sheetName, args[0]!));
+        if (!n.ok) return n.error;
+        const d = args[1]
+          ? toNumber(this.evalNode(sheetName, args[1]))
+          : { ok: true as const, value: 0 };
+        if (!d.ok) return d.error;
+        const digits = Math.trunc(d.value);
+        const factor = Math.pow(10, digits);
+        if (!Number.isFinite(factor) || factor === 0) return errVal("#NUM!");
+        const rounded =
+          n.value >= 0
+            ? Math.round(n.value * factor) / factor
+            : -Math.round(-n.value * factor) / factor;
+        return { kind: "number", value: rounded };
+      }
+
+      case "ABS": {
+        if (args.length !== 1) return errVal("#VALUE!");
+        const n = toNumber(this.evalNode(sheetName, args[0]!));
+        if (!n.ok) return n.error;
+        return { kind: "number", value: Math.abs(n.value) };
+      }
+
+      case "INT": {
+        if (args.length !== 1) return errVal("#VALUE!");
+        const n = toNumber(this.evalNode(sheetName, args[0]!));
+        if (!n.ok) return n.error;
+        return { kind: "number", value: Math.floor(n.value) };
+      }
+
+      case "FLOOR":
+      case "CEILING": {
+        if (args.length < 1 || args.length > 2) return errVal("#VALUE!");
+        const n = toNumber(this.evalNode(sheetName, args[0]!));
+        if (!n.ok) return n.error;
+        const sig = args[1]
+          ? toNumber(this.evalNode(sheetName, args[1]))
+          : { ok: true as const, value: 1 };
+        if (!sig.ok) return sig.error;
+        if (sig.value === 0)
+          return name === "FLOOR" ? errVal("#DIV/0!") : { kind: "number", value: 0 };
+        const result =
+          name === "FLOOR"
+            ? Math.floor(n.value / sig.value) * sig.value
+            : Math.ceil(n.value / sig.value) * sig.value;
+        return { kind: "number", value: result };
+      }
+
+      case "MOD": {
+        if (args.length !== 2) return errVal("#VALUE!");
+        const n = toNumber(this.evalNode(sheetName, args[0]!));
+        if (!n.ok) return n.error;
+        const d = toNumber(this.evalNode(sheetName, args[1]!));
+        if (!d.ok) return d.error;
+        if (d.value === 0) return errVal("#DIV/0!");
+        return { kind: "number", value: n.value - d.value * Math.floor(n.value / d.value) };
+      }
+
+      case "POWER": {
+        if (args.length !== 2) return errVal("#VALUE!");
+        const base = toNumber(this.evalNode(sheetName, args[0]!));
+        if (!base.ok) return base.error;
+        const exp = toNumber(this.evalNode(sheetName, args[1]!));
+        if (!exp.ok) return exp.error;
+        const out = Math.pow(base.value, exp.value);
+        return Number.isFinite(out) ? { kind: "number", value: out } : errVal("#NUM!");
+      }
+
+      case "SQRT": {
+        if (args.length !== 1) return errVal("#VALUE!");
+        const n = toNumber(this.evalNode(sheetName, args[0]!));
+        if (!n.ok) return n.error;
+        if (n.value < 0) return errVal("#NUM!");
+        return { kind: "number", value: Math.sqrt(n.value) };
+      }
+
+      case "CONCAT":
+      case "CONCATENATE": {
+        const collected = this.collectArgValues(sheetName, args);
+        if (!collected.ok) return collected.error;
+        const parts: string[] = [];
+        for (const item of collected.items) {
+          const s = toStringVal(item.value);
+          if (!s.ok) return s.error;
+          parts.push(s.value);
+        }
+        return { kind: "string", value: parts.join("") };
+      }
+
+      case "LEN": {
+        if (args.length !== 1) return errVal("#VALUE!");
+        const s = toStringVal(this.evalNode(sheetName, args[0]!));
+        if (!s.ok) return s.error;
+        return { kind: "number", value: s.value.length };
+      }
+
+      case "LOWER":
+      case "UPPER":
+      case "TRIM": {
+        if (args.length !== 1) return errVal("#VALUE!");
+        const s = toStringVal(this.evalNode(sheetName, args[0]!));
+        if (!s.ok) return s.error;
+        const out =
+          name === "LOWER"
+            ? s.value.toLowerCase()
+            : name === "UPPER"
+              ? s.value.toUpperCase()
+              : s.value.trim().replace(/\s+/gu, " ");
+        return { kind: "string", value: out };
+      }
+
+      case "AND":
+      case "OR": {
+        const collected = this.collectArgValues(sheetName, args);
+        if (!collected.ok) return collected.error;
+        let sawBool = false;
+        let acc = name === "AND";
+        for (const item of collected.items) {
+          if (item.fromRange && (item.value.kind === "empty" || item.value.kind === "string")) {
+            continue;
+          }
+          const b = toBoolean(item.value);
+          if (!b.ok) return b.error;
+          sawBool = true;
+          acc = name === "AND" ? acc && b.value : acc || b.value;
+        }
+        return sawBool ? { kind: "boolean", value: acc } : errVal("#VALUE!");
+      }
+
+      case "NOT": {
+        if (args.length !== 1) return errVal("#VALUE!");
+        const b = toBoolean(this.evalNode(sheetName, args[0]!));
+        if (!b.ok) return b.error;
+        return { kind: "boolean", value: !b.value };
+      }
+
+      case "COUNTIF": {
+        if (args.length !== 2 || args[0]?.kind !== "range") return errVal("#VALUE!");
+        const expanded = this.expandRange(sheetName, args[0]);
+        if (!expanded.ok) return expanded.error;
+        const criteria = this.evalNode(sheetName, args[1]!);
+        let count = 0;
+        for (const val of expanded.values) {
+          if (matchesCriteria(val, criteria)) count += 1;
+        }
+        return { kind: "number", value: count };
+      }
+
+      case "SUMIF": {
+        if (args.length < 2 || args.length > 3 || args[0]?.kind !== "range")
+          return errVal("#VALUE!");
+        const condRange = this.expandRange(sheetName, args[0]);
+        if (!condRange.ok) return condRange.error;
+        const criteria = this.evalNode(sheetName, args[1]!);
+        const sumRangeNode = args[2];
+        const sumValues =
+          sumRangeNode && sumRangeNode.kind === "range"
+            ? this.expandRange(sheetName, sumRangeNode)
+            : condRange;
+        if (!sumValues.ok) return sumValues.error;
+        let total = 0;
+        for (let i = 0; i < condRange.values.length; i += 1) {
+          if (matchesCriteria(condRange.values[i]!, criteria)) {
+            const v = sumValues.values[i];
+            if (v?.kind === "number") total += v.value;
+          }
+        }
+        return { kind: "number", value: total };
+      }
+
+      default:
+        return errVal("#NAME?");
+    }
+  }
+}
+
+const applyFormulaValueToCell = (cell: ParsedCell, evaluated: FormulaValue): void => {
+  switch (evaluated.kind) {
+    case "number":
+      cell.type = "n";
+      cell.value = formatNumberResult(evaluated.value);
+      break;
+    case "boolean":
+      cell.type = "b";
+      cell.value = evaluated.value ? "TRUE" : "FALSE";
+      break;
+    case "string":
+      cell.type = "str";
+      cell.value = evaluated.value;
+      break;
+    case "empty":
+      cell.type = "n";
+      cell.value = "";
+      break;
+    case "error":
+      cell.type = "e";
+      cell.value = evaluated.value;
+      break;
+  }
+};
+
+const recalculateWorkbookSheets = (sheets: ReadonlyMap<string, SheetGrid>): Set<string> => {
+  const evaluator = new WorkbookEvaluator(sheets);
+  const dirtySheets = new Set<string>();
+  for (const [sheetName, grid] of sheets) {
+    for (const [r, rowMap] of grid) {
+      for (const [c, cell] of rowMap) {
+        if (cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula) {
+          const prevType = cell.type;
+          const prevValue = cell.value;
+          const evaluated = evaluator.evaluateCell(sheetName, r, c);
+          applyFormulaValueToCell(cell, evaluated);
+          if (cell.type !== prevType || cell.value !== prevValue) {
+            dirtySheets.add(sheetName);
+          }
+        }
+      }
+    }
+  }
+  return dirtySheets;
+};
+
+// Shifts relative cell references inside a formula on row/column insert or delete.
+// Leaves quoted strings and cross-sheet references pointing to other sheets untouched.
+const shiftFormulaReferences = (
+  formula: string,
+  targetSheetName: string,
+  currentSheetName: string,
+  axis: "row" | "col",
+  atIndex: number,
+  delta: 1 | -1,
+): string => {
+  const isSameSheet = targetSheetName.toLowerCase() === currentSheetName.toLowerCase();
+  let out = "";
+  let i = 0;
+  while (i < formula.length) {
+    const ch = formula[i]!;
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < formula.length) {
+        if (formula[i] === '"') {
+          if (formula[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+
+    // Match optional sheet prefix followed by cell ref or range
+    const rest = formula.slice(i);
+    const refMatch =
+      /^(?:('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?[A-Za-z]+\$?\d+)(?::(\$?[A-Za-z]+\$?\d+))?(?![A-Za-z0-9_(])/u.exec(
+        rest,
+      );
+    if (refMatch) {
+      const rawSheet = refMatch[1];
+      const sheetName = rawSheet
+        ? rawSheet.startsWith("'")
+          ? rawSheet.slice(1, -1).replaceAll("''", "'")
+          : rawSheet
+        : null;
+      const applies =
+        sheetName !== null
+          ? sheetName.toLowerCase() === targetSheetName.toLowerCase()
+          : isSameSheet;
+      if (applies) {
+        const shiftOne = (token: string): string => {
+          const parsed = parseCellRef(token);
+          if (!parsed) return token;
+          let { row, col } = parsed;
+          if (axis === "row" && !parsed.absRow) {
+            if (delta === -1 && row === atIndex) return "#REF!";
+            if (row >= atIndex) row += delta;
+          } else if (axis === "col" && !parsed.absCol) {
+            if (delta === -1 && col === atIndex) return "#REF!";
+            if (col >= atIndex) col += delta;
+          }
+          if (row < 0 || col < 0) return "#REF!";
+          return `${parsed.absCol ? "$" : ""}${columnIndexToLetters(col)}${parsed.absRow ? "$" : ""}${row + 1}`;
+        };
+        const prefix = rawSheet ? `${rawSheet}!` : "";
+        const left = shiftOne(refMatch[2]!);
+        const right = refMatch[3] ? shiftOne(refMatch[3]) : null;
+        if (left === "#REF!" || right === "#REF!") {
+          out += "#REF!";
+        } else {
+          out += right ? `${prefix}${left}:${right}` : `${prefix}${left}`;
+        }
+      } else {
+        out += refMatch[0];
+      }
+      i += refMatch[0].length;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+  return out;
+};
+
+const shiftAllSheetFormulas = (
+  allSheets: ReadonlyMap<string, SheetGrid>,
+  targetSheetName: string,
+  axis: "row" | "col",
+  atIndex: number,
+  delta: 1 | -1,
+): Set<string> => {
+  const modified = new Set<string>();
+  for (const [sheetName, grid] of allSheets) {
+    for (const rowMap of grid.values()) {
+      for (const cell of rowMap.values()) {
+        if (cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula) {
+          const shifted = shiftFormulaReferences(
+            cell.formula,
+            targetSheetName,
+            sheetName,
+            axis,
+            atIndex,
+            delta,
+          );
+          if (shifted !== cell.formula) {
+            cell.formula = shifted;
+            modified.add(sheetName);
+          }
+        }
+      }
+    }
+  }
+  return modified;
+};
+
+const renderSheetDataXml = (rows: SheetGrid): string => {
   const sortedRows = [...rows.keys()].toSorted((a, b) => a - b);
   const rowXmlParts: string[] = [];
   for (const r of sortedRows) {
@@ -338,10 +1630,12 @@ const renderSheetDataXml = (rows: Map<number, Map<number, ParsedCell>>): string 
         const valTag =
           cell.type === "b"
             ? `<v>${cell.value === "TRUE" ? "1" : "0"}</v>`
-            : cell.value
+            : cell.value !== ""
               ? `<v>${xmlEncode(cell.value)}</v>`
               : "";
         cellParts.push(`<c r="${ref}"${styleAttr}${typeAttr}>${fTag}${valTag}</c>`);
+      } else if (cell.type === "s" && cell.sharedStringIndex !== null) {
+        cellParts.push(`<c r="${ref}"${styleAttr} t="s"><v>${cell.sharedStringIndex}</v></c>`);
       } else if (cell.type === "e") {
         cellParts.push(`<c r="${ref}"${styleAttr} t="e"><v>${xmlEncode(cell.value)}</v></c>`);
       } else if (cell.type === "n") {
@@ -350,6 +1644,8 @@ const renderSheetDataXml = (rows: Map<number, Map<number, ParsedCell>>): string 
         cellParts.push(
           `<c r="${ref}"${styleAttr} t="b"><v>${cell.value === "TRUE" ? "1" : "0"}</v></c>`,
         );
+      } else if (cell.type === "inlineStr" && cell.rawInlineXml !== null) {
+        cellParts.push(`<c r="${ref}"${styleAttr} t="inlineStr">${cell.rawInlineXml}</c>`);
       } else {
         const preserve =
           cell.value.startsWith(" ") || cell.value.endsWith(" ") || cell.value.includes("\n")
@@ -367,19 +1663,8 @@ const renderSheetDataXml = (rows: Map<number, Map<number, ParsedCell>>): string 
   return `<sheetData>${rowXmlParts.join("")}</sheetData>`;
 };
 
-const replaceSheetData = (sheetXml: string, rows: Map<number, Map<number, ParsedCell>>): string => {
-  const rendered = renderSheetDataXml(rows);
-  if (/<sheetData\b[^>]*\/>/u.test(sheetXml)) {
-    return sheetXml.replace(/<sheetData\b[^>]*\/>/u, () => rendered);
-  }
-  if (/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/u.test(sheetXml)) {
-    return sheetXml.replace(/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/u, () => rendered);
-  }
-  return sheetXml.replace(/<\/worksheet>/u, () => `${rendered}</worksheet>`);
-};
-
 const computeBounds = (
-  rows: Map<number, Map<number, ParsedCell>>,
+  rows: SheetGrid,
 ): { readonly rowCount: number; readonly columnCount: number } => {
   let maxRow = -1;
   let maxCol = -1;
@@ -393,9 +1678,45 @@ const computeBounds = (
   return { rowCount: maxRow + 1, columnCount: maxCol + 1 };
 };
 
+const updateDimensionTag = (sheetXml: string, rows: SheetGrid): string => {
+  const bounds = computeBounds(rows);
+  if (bounds.rowCount === 0 || bounds.columnCount === 0) return sheetXml;
+  const endRef = `${columnIndexToLetters(bounds.columnCount - 1)}${bounds.rowCount}`;
+  const dimRef = endRef === "A1" ? "A1" : `A1:${endRef}`;
+  if (/<dimension\b[^>]*\/>/u.test(sheetXml)) {
+    return sheetXml.replace(/<dimension\b[^>]*\/>/u, () => `<dimension ref="${dimRef}"/>`);
+  }
+  return sheetXml;
+};
+
+const replaceSheetData = (sheetXml: string, rows: SheetGrid): string => {
+  const withDim = updateDimensionTag(sheetXml, rows);
+  const rendered = renderSheetDataXml(rows);
+  if (/<sheetData\b[^>]*\/>/u.test(withDim)) {
+    return withDim.replace(/<sheetData\b[^>]*\/>/u, () => rendered);
+  }
+  if (/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/u.test(withDim)) {
+    return withDim.replace(/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/u, () => rendered);
+  }
+  return withDim.replace(/<\/worksheet>/u, () => `${rendered}</worksheet>`);
+};
+
 export interface BotSpreadsheetHooks {
   readonly resolveAgentWorkspace: (agentId: string) => string | null;
   readonly sharedRoot: () => string;
+}
+
+export interface BotSpreadsheetAddColumnInput {
+  readonly file: OpenBotSpreadsheetFile;
+  readonly sheet: string;
+  readonly values: readonly string[];
+  readonly atColumn?: number;
+}
+
+export interface BotSpreadsheetDeleteColumnInput {
+  readonly file: OpenBotSpreadsheetFile;
+  readonly sheet: string;
+  readonly column: number;
 }
 
 export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
@@ -522,7 +1843,16 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     const sharedStrings = parseSharedStrings(
       entries["xl/sharedStrings.xml"] ? decoder.decode(entries["xl/sharedStrings.xml"]) : undefined,
     );
-    return { entries, sheets, sharedStrings };
+    const sheetXmlByName = new Map<string, string>();
+    const sheetGrids = new Map<string, SheetGrid>();
+    for (const ref of sheets) {
+      const rawBytes = entries[ref.target];
+      if (!rawBytes) continue;
+      const xml = decoder.decode(rawBytes);
+      sheetXmlByName.set(ref.name, xml);
+      sheetGrids.set(ref.name, parseSheetCells(xml, sharedStrings));
+    }
+    return { entries, sheets, sharedStrings, sheetXmlByName, sheetGrids };
   });
 
   const saveWorkbookAtomically = Effect.fn("OpenBot.spreadsheetSaveWorkbook")(function* (
@@ -544,6 +1874,122 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     );
   });
 
+  const flushModifiedSheets = (
+    entries: Record<string, Uint8Array>,
+    sheets: readonly SheetRef[],
+    sheetXmlByName: ReadonlyMap<string, string>,
+    sheetGrids: ReadonlyMap<string, SheetGrid>,
+    dirtyNames: ReadonlySet<string>,
+  ): void => {
+    for (const ref of sheets) {
+      if (!dirtyNames.has(ref.name)) continue;
+      const xml = sheetXmlByName.get(ref.name);
+      const grid = sheetGrids.get(ref.name);
+      if (xml === undefined || !grid) continue;
+      entries[ref.target] = encoder.encode(replaceSheetData(xml, grid));
+    }
+  };
+
+  const addColumn = Effect.fn("OpenBot.spreadsheetAddColumn")(function* (
+    input: BotSpreadsheetAddColumnInput,
+  ): Effect.fn.Return<Extract<OpenBotSpreadsheetResult, { _tag: "updated" }>, OpenBotChannelError> {
+    const filePath = yield* resolveConfinedPath(input.file);
+    return yield* withFileLock(
+      filePath,
+      Effect.gen(function* () {
+        const { entries, sheets, sheetXmlByName, sheetGrids } = yield* loadWorkbook(filePath);
+        const ref = sheets.find((s) => s.name === input.sheet);
+        if (!ref) return yield* notFound(`Sheet "${input.sheet}" not found in workbook.`);
+        const cells = sheetGrids.get(ref.name);
+        if (!cells) return yield* notFound(`Worksheet data missing for "${ref.name}".`);
+        const bounds = computeBounds(cells);
+        const insertCol =
+          input.atColumn !== undefined && input.atColumn >= 0 ? input.atColumn : bounds.columnCount;
+
+        const nextCells: SheetGrid = new Map();
+        for (const [r, rowMap] of cells) {
+          const shiftedRow = new Map<number, ParsedCell>();
+          for (const [c, cell] of rowMap) {
+            shiftedRow.set(c >= insertCol ? c + 1 : c, cell);
+          }
+          nextCells.set(r, shiftedRow);
+        }
+        for (let r = 0; r < input.values.length; r += 1) {
+          const parsed = cellFromInput(input.values[r] ?? "");
+          if (parsed !== null) {
+            let rowMap = nextCells.get(r);
+            if (!rowMap) {
+              rowMap = new Map();
+              nextCells.set(r, rowMap);
+            }
+            rowMap.set(insertCol, parsed);
+          }
+        }
+        sheetGrids.set(ref.name, nextCells);
+        const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "col", insertCol, 1);
+        dirty.add(ref.name);
+        for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+          dirty.add(recalculated);
+        }
+        flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
+        yield* saveWorkbookAtomically(filePath, entries);
+        const nextBounds = computeBounds(nextCells);
+        return {
+          _tag: "updated" as const,
+          sheet: ref.name,
+          editedCount: input.values.length,
+          rowCount: nextBounds.rowCount,
+          columnCount: nextBounds.columnCount,
+        };
+      }),
+    );
+  });
+
+  const deleteColumn = Effect.fn("OpenBot.spreadsheetDeleteColumn")(function* (
+    input: BotSpreadsheetDeleteColumnInput,
+  ): Effect.fn.Return<Extract<OpenBotSpreadsheetResult, { _tag: "updated" }>, OpenBotChannelError> {
+    if (!Number.isInteger(input.column) || input.column < 0) {
+      return yield* refused("Column index must be a non-negative integer.");
+    }
+    const filePath = yield* resolveConfinedPath(input.file);
+    return yield* withFileLock(
+      filePath,
+      Effect.gen(function* () {
+        const { entries, sheets, sheetXmlByName, sheetGrids } = yield* loadWorkbook(filePath);
+        const ref = sheets.find((s) => s.name === input.sheet);
+        if (!ref) return yield* notFound(`Sheet "${input.sheet}" not found in workbook.`);
+        const cells = sheetGrids.get(ref.name);
+        if (!cells) return yield* notFound(`Worksheet data missing for "${ref.name}".`);
+
+        const nextCells: SheetGrid = new Map();
+        for (const [r, rowMap] of cells) {
+          const shiftedRow = new Map<number, ParsedCell>();
+          for (const [c, cell] of rowMap) {
+            if (c === input.column) continue;
+            shiftedRow.set(c > input.column ? c - 1 : c, cell);
+          }
+          if (shiftedRow.size > 0) nextCells.set(r, shiftedRow);
+        }
+        sheetGrids.set(ref.name, nextCells);
+        const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "col", input.column, -1);
+        dirty.add(ref.name);
+        for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+          dirty.add(recalculated);
+        }
+        flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
+        yield* saveWorkbookAtomically(filePath, entries);
+        const nextBounds = computeBounds(nextCells);
+        return {
+          _tag: "updated" as const,
+          sheet: ref.name,
+          editedCount: 1,
+          rowCount: nextBounds.rowCount,
+          columnCount: nextBounds.columnCount,
+        };
+      }),
+    );
+  });
+
   const action = Effect.fn("OpenBot.spreadsheetAction")(function* (
     input: OpenBotSpreadsheetAction,
   ): Effect.fn.Return<OpenBotSpreadsheetResult, OpenBotChannelError> {
@@ -551,7 +1997,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     return yield* withFileLock(
       filePath,
       Effect.gen(function* () {
-        const { entries, sheets, sharedStrings } = yield* loadWorkbook(filePath);
+        const { entries, sheets, sheetXmlByName, sheetGrids } = yield* loadWorkbook(filePath);
         const sheetNames = sheets.map((s) => s.name);
 
         const resolveSheet = Effect.fn("OpenBot.spreadsheetResolveSheet")(function* (
@@ -561,18 +2007,18 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           if (!ref) {
             return yield* notFound(`Sheet "${requestedName ?? ""}" not found in workbook.`);
           }
-          const rawBytes = entries[ref.target];
-          if (!rawBytes) {
+          const xml = sheetXmlByName.get(ref.name);
+          const cells = sheetGrids.get(ref.name);
+          if (xml === undefined || !cells) {
             return yield* notFound(`Worksheet data missing for "${ref.name}".`);
           }
-          const xml = decoder.decode(rawBytes);
-          const cells = parseSheetCells(xml, sharedStrings);
           return { ref, xml, cells };
         });
 
         switch (input._tag) {
           case "readSheet": {
             const { ref, cells } = yield* resolveSheet(input.sheet);
+            const evaluator = new WorkbookEvaluator(sheetGrids);
             const bounds = computeBounds(cells);
             const rowLimit = Math.min(bounds.rowCount, input.maxRows ?? DEFAULT_MAX_ROWS);
             const colLimit = Math.min(bounds.columnCount, input.maxColumns ?? DEFAULT_MAX_COLUMNS);
@@ -586,10 +2032,19 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
                 if (!cell) {
                   line.push("");
                 } else {
-                  const hasFormulaText = cell.formula !== null && cell.formula.length > 0;
-                  line.push(hasFormulaText && !cell.value ? `=${cell.formula}` : cell.value);
+                  const hasFormulaText =
+                    cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula;
                   if (hasFormulaText) {
                     formulas[`${r}:${c}`] = `=${cell.formula}`;
+                    if (cell.value !== "") {
+                      line.push(cell.value);
+                    } else {
+                      const evaluated = evaluator.evaluateCell(ref.name, r, c);
+                      applyFormulaValueToCell(cell, evaluated);
+                      line.push(cell.value);
+                    }
+                  } else {
+                    line.push(cell.value);
                   }
                 }
               }
@@ -619,7 +2074,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           }
 
           case "updateCells": {
-            const { ref, xml, cells } = yield* resolveSheet(input.sheet);
+            const { ref, cells } = yield* resolveSheet(input.sheet);
             for (const edit of input.edits) {
               const existingStyle = cells.get(edit.row)?.get(edit.column)?.style ?? null;
               const parsed = cellFromInput(edit.input, existingStyle);
@@ -636,7 +2091,9 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
                 rowMap.set(edit.column, parsed);
               }
             }
-            entries[ref.target] = encoder.encode(replaceSheetData(xml, cells));
+            const dirty = recalculateWorkbookSheets(sheetGrids);
+            dirty.add(ref.name);
+            flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
             yield* saveWorkbookAtomically(filePath, entries);
             const bounds = computeBounds(cells);
             return {
@@ -649,10 +2106,10 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           }
 
           case "addRow": {
-            const { ref, xml, cells } = yield* resolveSheet(input.sheet);
+            const { ref, cells } = yield* resolveSheet(input.sheet);
             const bounds = computeBounds(cells);
             const insertRow = input.atRow !== undefined ? input.atRow : bounds.rowCount;
-            const nextCells = new Map<number, Map<number, ParsedCell>>();
+            const nextCells: SheetGrid = new Map();
             for (const [r, rowMap] of cells) {
               nextCells.set(r >= insertRow ? r + 1 : r, rowMap);
             }
@@ -662,7 +2119,13 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
               if (parsed !== null) inserted.set(c, parsed);
             }
             if (inserted.size > 0) nextCells.set(insertRow, inserted);
-            entries[ref.target] = encoder.encode(replaceSheetData(xml, nextCells));
+            sheetGrids.set(ref.name, nextCells);
+            const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "row", insertRow, 1);
+            dirty.add(ref.name);
+            for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+              dirty.add(recalculated);
+            }
+            flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
             yield* saveWorkbookAtomically(filePath, entries);
             const nextBounds = computeBounds(nextCells);
             return {
@@ -675,13 +2138,19 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           }
 
           case "deleteRow": {
-            const { ref, xml, cells } = yield* resolveSheet(input.sheet);
-            const nextCells = new Map<number, Map<number, ParsedCell>>();
+            const { ref, cells } = yield* resolveSheet(input.sheet);
+            const nextCells: SheetGrid = new Map();
             for (const [r, rowMap] of cells) {
               if (r === input.row) continue;
               nextCells.set(r > input.row ? r - 1 : r, rowMap);
             }
-            entries[ref.target] = encoder.encode(replaceSheetData(xml, nextCells));
+            sheetGrids.set(ref.name, nextCells);
+            const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "row", input.row, -1);
+            dirty.add(ref.name);
+            for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+              dirty.add(recalculated);
+            }
+            flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
             yield* saveWorkbookAtomically(filePath, entries);
             const nextBounds = computeBounds(nextCells);
             return {
@@ -697,7 +2166,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     );
   });
 
-  return { action };
+  return { action, addColumn, deleteColumn };
 });
 
 export type BotSpreadsheet = Effect.Success<ReturnType<typeof makeBotSpreadsheet>>;

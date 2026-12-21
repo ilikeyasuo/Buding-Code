@@ -1,10 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { MAC_AUTOMATION_TARGETS } from "@t3tools/openbot-vendor/mac-automation";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 
 import { makeBotComputerUse } from "./BotComputerUse.ts";
 
@@ -343,6 +345,195 @@ describe("OpenBot Host Computer Use", () => {
             .action({ _tag: "requestMacAutomationPermissions" })
             .pipe(Effect.exit);
           expect(blocked._tag).toBe("Failure");
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("discovers cua-driver from OPENBOT_CUA_DRIVER_PATH and stateDir bin fallback", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-cua-disc-" });
+
+        // 1. Discovers executable in stateDir/bin/cua-driver
+        const binDir = path.join(baseDir, "bin");
+        yield* fs.makeDirectory(binDir, { recursive: true });
+        const stateBin = path.join(binDir, "cua-driver");
+        yield* fs.writeFileString(stateBin, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(stateBin, 0o755);
+
+        const fromStateDir = yield* makeBotComputerUse(baseDir, () => {}).pipe(
+          Effect.provideService(HostProcess.Environment, { PATH: "" }),
+        );
+        expect(fromStateDir.snapshot().cuaDriverAvailable).toBe(true);
+        expect(fromStateDir.snapshot().cuaDriverPath).toBe(stateBin);
+
+        // 2. OPENBOT_CUA_DRIVER_PATH takes precedence
+        const customBin = path.join(baseDir, "custom-cua-driver");
+        yield* fs.writeFileString(customBin, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(customBin, 0o755);
+
+        const fromEnv = yield* makeBotComputerUse(baseDir, () => {}).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            PATH: "",
+            OPENBOT_CUA_DRIVER_PATH: customBin,
+          }),
+        );
+        expect(fromEnv.snapshot().cuaDriverAvailable).toBe(true);
+        expect(fromEnv.snapshot().cuaDriverPath).toBe(customBin);
+      }),
+    ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "executes Windows and Linux native desktop fallbacks when cua-driver is not installed",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-cua-xplat-" });
+
+          // ── Windows fallback ──
+          const winCalls: Array<{
+            readonly file: string;
+            readonly args: readonly string[];
+            readonly env?: Readonly<Record<string, string>>;
+          }> = [];
+          let winHoldStopped = false;
+          const winCua = yield* makeBotComputerUse(baseDir, () => {}, {
+            platform: "win32",
+            cuaDriverPath: null,
+            execCommand: (file, args, opts) =>
+              Effect.gen(function* () {
+                winCalls.push({ file, args, ...(opts?.env ? { env: opts.env } : {}) });
+                if (opts?.env?.OPENBOT_CUA_OUT) {
+                  yield* fs
+                    .writeFile(opts.env.OPENBOT_CUA_OUT, new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+                    .pipe(Effect.orDie);
+                  return "";
+                }
+                if (args.some((a) => a.includes("GetForegroundWindow"))) {
+                  return JSON.stringify({ apps: ["Code", "Notepad"], frontmost: "Code" });
+                }
+                if (args.some((a) => a.includes("GetLastInputInfo"))) {
+                  return "42";
+                }
+                return "ok";
+              }),
+            spawnKeepAwake: (_cmd, _args, _onExit) => ({
+              stop: () => {
+                winHoldStopped = true;
+              },
+            }),
+          });
+          expect(winCua.snapshot().supported).toBe(true);
+          yield* winCua.action({
+            _tag: "setSettings",
+            enabled: true,
+            allowScreenCapture: true,
+            allowInputControl: true,
+          });
+          const winShot = yield* winCua.captureScreen();
+          expect(winShot.mimeType).toBe("image/png");
+          expect(winShot.dataBase64.length).toBeGreaterThan(0);
+
+          const winList = yield* winCua.listWindows();
+          expect(winList).toEqual({ apps: ["Code", "Notepad"], frontmost: "Code" });
+
+          yield* winCua.activateApp("Notepad");
+          yield* winCua.typeText("Hello+World(1)");
+          yield* winCua.keyPress("c", ["ctrl"]);
+          yield* winCua.mouseClick({ x: 120, y: 240, button: "right", clicks: 2 });
+          yield* winCua.mouseMove({ x: 10, y: 20 });
+          yield* winCua.mouseDrag({ fromX: 1, fromY: 2, toX: 30, toY: 40 });
+          yield* winCua.mouseScroll({ x: 50, y: 60, deltaX: 0, deltaY: -120 });
+          const winIdle = yield* winCua.getIdleTime();
+          expect(winIdle.idleSeconds).toBe(42);
+          yield* winCua.setKeepAwake(true);
+          expect(winCua.snapshot().keepAwake).toBe(true);
+          yield* winCua.setKeepAwake(false);
+          expect(winHoldStopped).toBe(true);
+
+          const typeCall = winCalls.find((c) => c.env?.OPENBOT_CUA_KEYS?.includes("Hello"));
+          expect(typeCall?.env?.OPENBOT_CUA_KEYS).toBe("Hello{+}World{(}1{)}");
+          const keyCall = winCalls.find((c) => c.env?.OPENBOT_CUA_KEYS === "^c");
+          expect(keyCall).toBeDefined();
+
+          // ── Linux fallback ──
+          const linuxCalls: Array<{ readonly file: string; readonly args: readonly string[] }> = [];
+          let linuxHoldStopped = false;
+          const linuxDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-cua-lin-" });
+          const linuxCua = yield* makeBotComputerUse(linuxDir, () => {}, {
+            platform: "linux",
+            cuaDriverPath: null,
+            findExecutable: (candidates) => {
+              const available = new Set([
+                "grim",
+                "wmctrl",
+                "xprop",
+                "xdotool",
+                "xprintidle",
+                "systemd-inhibit",
+              ]);
+              const hit = candidates.find((c) => available.has(c));
+              return Effect.succeed(hit ? `/usr/bin/${hit}` : null);
+            },
+            execCommand: (file, args) =>
+              Effect.gen(function* () {
+                linuxCalls.push({ file, args });
+                if (file.endsWith("grim") && args[0]) {
+                  yield* fs
+                    .writeFile(args[0], new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+                    .pipe(Effect.orDie);
+                  return "";
+                }
+                if (file.endsWith("wmctrl") && args[0] === "-lx") {
+                  return "0x01200003  0 code.Code host Editor\n0x01400004  0 firefox.Firefox host Browser\n";
+                }
+                if (file.endsWith("xprop") && args.includes("_NET_ACTIVE_WINDOW")) {
+                  return "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1200003\n";
+                }
+                if (file.endsWith("xprop") && args.includes("WM_CLASS")) {
+                  return 'WM_CLASS(STRING) = "code", "Code"\n';
+                }
+                if (file.endsWith("xprintidle")) {
+                  return "15000\n";
+                }
+                return "";
+              }),
+            spawnKeepAwake: (_cmd, _args, _onExit) => ({
+              stop: () => {
+                linuxHoldStopped = true;
+              },
+            }),
+          });
+          expect(linuxCua.snapshot().supported).toBe(true);
+          yield* linuxCua.action({
+            _tag: "setSettings",
+            enabled: true,
+            allowScreenCapture: true,
+            allowInputControl: true,
+          });
+          const linuxShot = yield* linuxCua.captureScreen();
+          expect(linuxShot.mimeType).toBe("image/png");
+          const linuxWin = yield* linuxCua.listWindows();
+          expect(linuxWin).toEqual({ apps: ["Code", "Firefox"], frontmost: "Code" });
+          yield* linuxCua.activateApp("Firefox");
+          yield* linuxCua.typeText("hello linux");
+          yield* linuxCua.keyPress("enter", ["ctrl"]);
+          yield* linuxCua.mouseClick({ x: 50, y: 60, button: "left", clicks: 1 });
+          yield* linuxCua.mouseMove({ x: 70, y: 80 });
+          yield* linuxCua.mouseDrag({ fromX: 10, fromY: 10, toX: 90, toY: 90 });
+          yield* linuxCua.mouseScroll({ x: 20, y: 20, deltaX: 0, deltaY: 40 });
+          expect((yield* linuxCua.getIdleTime()).idleSeconds).toBe(15);
+          yield* linuxCua.setKeepAwake(true);
+          expect(linuxCua.snapshot().keepAwake).toBe(true);
+          yield* linuxCua.setKeepAwake(false);
+          expect(linuxHoldStopped).toBe(true);
+          expect(
+            linuxCalls.some((c) => c.file.endsWith("xdotool") && c.args.includes("ctrl+Return")),
+          ).toBe(true);
         }),
       ).pipe(Effect.provide(testLayer)),
   );

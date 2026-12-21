@@ -89,8 +89,158 @@ type VendorRemoteDesktopDisplay = VendorRemoteDesktopSession["displays"][number]
 import * as Base64 from "effect/encoding/Base64";
 import * as Base64Url from "effect/encoding/Base64Url";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { routineCipher } from "./routineCipher.ts";
+
+export interface RemoteDesktopIceServerConfig {
+  readonly urls: string | string[];
+  readonly username?: string;
+  readonly credential?: string;
+}
+
+const DEFAULT_ICE_SERVERS: readonly RemoteDesktopIceServerConfig[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
+
+export function resolveRemoteDesktopIceServers(
+  env: Readonly<Record<string, string | undefined>>,
+): readonly RemoteDesktopIceServerConfig[] {
+  const configured: RemoteDesktopIceServerConfig[] = [];
+  const rawJson = (env.OPENBOT_ICE_SERVERS ?? env.T3CODE_ICE_SERVERS ?? "").trim();
+  if (rawJson) {
+    try {
+      const parsed = parseJsonUnknown(rawJson);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const record = item as Record<string, unknown>;
+          const urls =
+            typeof record.urls === "string" && record.urls.trim().length > 0
+              ? record.urls.trim()
+              : Array.isArray(record.urls)
+                ? record.urls
+                    .filter((u): u is string => typeof u === "string" && u.trim().length > 0)
+                    .map((u) => u.trim())
+                : null;
+          if (!urls || (Array.isArray(urls) && urls.length === 0)) continue;
+          const username =
+            typeof record.username === "string" && record.username.length > 0
+              ? record.username
+              : undefined;
+          const credential =
+            typeof record.credential === "string" && record.credential.length > 0
+              ? record.credential
+              : undefined;
+          configured.push({
+            urls,
+            ...(username !== undefined ? { username } : {}),
+            ...(credential !== undefined ? { credential } : {}),
+          });
+        }
+      }
+    } catch {
+      // Ignore malformed ICE JSON and fall through to TURN/STUN entries.
+    }
+  }
+  const turnUrl = (env.OPENBOT_TURN_URL ?? env.T3CODE_TURN_URL ?? "").trim();
+  if (turnUrl) {
+    const turnUser = (env.OPENBOT_TURN_USERNAME ?? env.T3CODE_TURN_USERNAME ?? "").trim();
+    const turnCred = (env.OPENBOT_TURN_CREDENTIAL ?? env.T3CODE_TURN_CREDENTIAL ?? "").trim();
+    configured.push({
+      urls: turnUrl,
+      ...(turnUser ? { username: turnUser } : {}),
+      ...(turnCred ? { credential: turnCred } : {}),
+    });
+  }
+  return configured.length > 0 ? [...configured, ...DEFAULT_ICE_SERVERS] : [...DEFAULT_ICE_SERVERS];
+}
+
+const isLoopbackHost = (host: string): boolean => {
+  const lower = host.trim().toLowerCase();
+  return lower === "" || lower === "127.0.0.1" || lower === "localhost" || lower === "::1";
+};
+
+export function resolveRemoteDesktopProxyBindHost(
+  env: Readonly<Record<string, string | undefined>>,
+  serverHost: string | undefined,
+  remoteDesktopHostAddress: string,
+): string {
+  const explicit = env.OPENBOT_REMOTE_DESKTOP_BIND_HOST?.trim();
+  if (explicit) return explicit;
+  const remoteFlag = env.OPENBOT_REMOTE_DESKTOP_REMOTE_ACCESS?.trim().toLowerCase();
+  if (remoteFlag === "1" || remoteFlag === "true") return "0.0.0.0";
+  const serverBind = serverHost?.trim();
+  if (serverBind && !isLoopbackHost(serverBind)) return serverBind;
+  if (!isLoopbackHost(remoteDesktopHostAddress)) return "0.0.0.0";
+  return "127.0.0.1";
+}
+
+export function resolveClipboardWriteCandidates(
+  platform: "darwin" | "win32" | "linux",
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<{ readonly command: string; readonly args: readonly string[] }> {
+  if (platform === "darwin") {
+    return [{ command: "pbcopy", args: [] }];
+  }
+  if (platform === "win32") {
+    return [
+      {
+        command: "powershell.exe",
+        args: [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[Console]::In.ReadToEnd() | Set-Clipboard",
+        ],
+      },
+      { command: "clip", args: [] },
+    ];
+  }
+  const wayland = Boolean(env.WAYLAND_DISPLAY?.trim());
+  return wayland
+    ? [
+        { command: "wl-copy", args: [] },
+        { command: "xclip", args: ["-selection", "clipboard"] },
+        { command: "xsel", args: ["--clipboard", "--input"] },
+      ]
+    : [
+        { command: "xclip", args: ["-selection", "clipboard"] },
+        { command: "xsel", args: ["--clipboard", "--input"] },
+        { command: "wl-copy", args: [] },
+      ];
+}
+
+const writeHostClipboard = (
+  text: string,
+  platform: "darwin" | "win32" | "linux",
+  env: Readonly<Record<string, string | undefined>>,
+): void => {
+  const candidates = resolveClipboardWriteCandidates(platform, env);
+  const tryIndex = (idx: number) => {
+    const candidate = candidates[idx];
+    if (!candidate) return;
+    const child = NodeChildProcess.spawn(candidate.command, [...candidate.args], {
+      stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
+    });
+    let failed = false;
+    child.once("error", () => {
+      if (failed) return;
+      failed = true;
+      tryIndex(idx + 1);
+    });
+    child.once("exit", (code) => {
+      if (!failed && code !== null && code !== 0) {
+        failed = true;
+        tryIndex(idx + 1);
+      }
+    });
+    child.stdin?.end(text, "utf8");
+  };
+  tryIndex(0);
+};
 
 const NEAR_PRIVATE_KEY_SECRET = "openbot-near-wallet-private-key";
 const NEAR_STORE_CIPHER_KEY_SECRET = "openbot-near-store-cipher-key";
@@ -1123,6 +1273,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const architecture = yield* HostProcess.Architecture;
   const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
   const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
   const lock = yield* Semaphore.make(1);
 
   const extensionsDir = path.join(stateDir, "openbot-extensions");
@@ -1501,6 +1652,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   let sunshineMoonlightRuntime: SunshineMoonlightRuntime | null = null;
   let remoteDesktopProxyServer: NodeHttp.Server | null = null;
   let remoteDesktopProxyPort: number | null = null;
+  let remoteDesktopProxyBindHost: string | null = null;
+  let screenGatewayEndpointUrl: string | null = null;
   let remoteDesktopRunning = false;
   let remoteDesktopLastError: string | null = null;
   let remoteDesktopScope: Scope.Closeable | null = null;
@@ -1509,6 +1662,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const server = remoteDesktopProxyServer;
     remoteDesktopProxyServer = null;
     remoteDesktopProxyPort = null;
+    remoteDesktopProxyBindHost = null;
     if (!server) return;
     yield* Effect.callback<void>((resume) => {
       server.closeAllConnections?.();
@@ -1608,7 +1762,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           "Cache-Control": "no-store",
         });
         res.end(
-          `export default ${encodeJsonUnknown({ path_prefix: `/sessions/${sessionId}/moonlight` })}`,
+          `export default ${encodeJsonUnknown({
+            path_prefix: `/sessions/${sessionId}/moonlight`,
+            ice_servers: resolveRemoteDesktopIceServers(env),
+          })}`,
         );
         return;
       }
@@ -1630,7 +1787,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return;
       }
 
-      if (upstreamPath === "/openbot-paste" && req.method === "POST") {
+      if (
+        (upstreamPath === "/openbot-paste" || upstreamPath === "/openbot-clipboard") &&
+        req.method === "POST"
+      ) {
         const chunks: Buffer[] = [];
         let total = 0;
         const maxPasteBytes = 64 * 1024;
@@ -1653,12 +1813,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
             } catch {
               // Accept raw plain-text paste payloads directly.
             }
-            if (text.length > 0 && runtimePlatform === "darwin") {
-              const pbcopy = NodeChildProcess.spawn("pbcopy", [], {
-                stdio: ["pipe", "ignore", "ignore"],
-              });
-              pbcopy.on("error", () => {});
-              pbcopy.stdin?.end(text, "utf8");
+            if (text.length > 0) {
+              writeHostClipboard(text, runtimePlatform, env);
             }
           }
           res.writeHead(200, {
@@ -1810,6 +1966,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       upstreamReq.end();
     });
 
+    const bindHost = resolveRemoteDesktopProxyBindHost(
+      env,
+      Option.isSome(serverConfigOpt) ? serverConfigOpt.value.host : undefined,
+      remoteDesktop.hostAddress,
+    );
+
     const port = yield* Effect.callback<number, OpenBotChannelError>((resume) => {
       server.once("error", (error) => {
         resume(
@@ -1822,7 +1984,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           ),
         );
       });
-      server.listen(0, "127.0.0.1", () => {
+      server.listen(0, bindHost, () => {
         server.unref();
         const address = server.address();
         if (!address || typeof address === "string") {
@@ -1836,6 +1998,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
     remoteDesktopProxyServer = server;
     remoteDesktopProxyPort = port;
+    remoteDesktopProxyBindHost = bindHost;
     return port;
   });
 
@@ -1850,10 +2013,13 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       credentials: { username: "openbot", password: Hex.encode(nearCipherKey.subarray(0, 16)) },
       getDisplays: () => remoteDesktopDisplays,
       getIceServers: () =>
-        Effect.succeed([
-          { urls: "stun:stun.l.google.com:19302" },
-          { urls: "stun:stun1.l.google.com:19302" },
-        ]),
+        Effect.succeed(
+          resolveRemoteDesktopIceServers(env).map((server) => ({
+            urls: Array.isArray(server.urls) ? [...server.urls] : server.urls,
+            ...(server.username !== undefined ? { username: server.username } : {}),
+            ...(server.credential !== undefined ? { credential: server.credential } : {}),
+          })),
+        ),
       onDiagnostic: (source, text) => {
         if (runtimePlatform === "darwin" && sunshineMoonlightRuntime?.screenCaptureDenied()) {
           if (remoteDesktopLastError !== MACOS_SCREEN_RECORDING_ERROR) {
@@ -1913,10 +2079,20 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           Effect.mapError((cause) => new RemoteWorkflowError({ cause })),
         )
       : null;
+    const viewerHost =
+      remoteDesktopProxyBindHost &&
+      remoteDesktopProxyBindHost !== "0.0.0.0" &&
+      remoteDesktopProxyBindHost !== "::"
+        ? remoteDesktopProxyBindHost
+        : isLoopbackHost(remoteDesktop.hostAddress)
+          ? "127.0.0.1"
+          : remoteDesktop.hostAddress;
     const viewerUrl =
       runtimeState && proxyPort !== null
-        ? `http://127.0.0.1:${proxyPort}/sessions/${sessionId}/moonlight/stream.html?hostId=${encodeURIComponent(String(runtimeState.hostId))}&appId=${encodeURIComponent(String(runtimeState.desktopAppId))}`
-        : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
+        ? `http://${viewerHost}:${proxyPort}/sessions/${sessionId}/moonlight/stream.html?hostId=${encodeURIComponent(String(runtimeState.hostId))}&appId=${encodeURIComponent(String(runtimeState.desktopAppId))}`
+        : screenGatewayEndpointUrl
+          ? `${screenGatewayEndpointUrl.replace(/\/+$/u, "")}/sessions/${sessionId}`
+          : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
     const session: VendorRemoteDesktopSession = {
       id: sessionId,
       serverId,
@@ -3314,6 +3490,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const stopRemoteDesktopInternal = Effect.fn("OpenBot.extensionsStopRemoteDesktop")(function* () {
     const activeScope = remoteDesktopScope;
     remoteDesktopScope = null;
+    screenGatewayEndpointUrl = null;
     remoteDesktopRunning = false;
     remoteDesktopLastError = null;
     yield* remoteDesktopManager.stop().pipe(Effect.ignore);
@@ -3781,6 +3958,176 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           return yield* acquired.failure;
         }
         remoteDesktopScope = scope;
+      } else if (remoteDesktop.provider === "vnc") {
+        const explicitVnc = env.OPENBOT_VNC_BIN?.trim();
+        const vncBinary = explicitVnc
+          ? (yield* fs.exists(explicitVnc).pipe(Effect.orElseSucceed(() => false)))
+            ? explicitVnc
+            : null
+          : yield* findExecutable(
+              ["x11vnc", "Xvnc", "tigervncserver", "vncserver", "wayvnc"],
+              [
+                "/usr/bin/x11vnc",
+                "/usr/bin/Xvnc",
+                "/usr/bin/tigervncserver",
+                "/usr/bin/wayvnc",
+                "/opt/homebrew/bin/x11vnc",
+                "/usr/local/bin/x11vnc",
+              ],
+            );
+        if (!vncBinary) {
+          const message =
+            "VNC server binary was not found (checked OPENBOT_VNC_BIN, x11vnc, Xvnc, tigervncserver, vncserver, wayvnc). Install a VNC server or set OPENBOT_VNC_BIN.";
+          remoteDesktopLastError = message;
+          changed();
+          return yield* refused(message);
+        }
+        const vncBase = path.basename(vncBinary).toLowerCase();
+        const vncArgs =
+          vncBase === "x11vnc"
+            ? ["-rfbport", String(remoteDesktop.port), "-forever", "-shared"]
+            : vncBase === "wayvnc"
+              ? [remoteDesktop.hostAddress || "127.0.0.1", String(remoteDesktop.port)]
+              : ["-rfbport", String(remoteDesktop.port)];
+        const scope = yield* Scope.make();
+        const acquired = yield* Effect.acquireRelease(
+          Effect.try({
+            try: () => {
+              const child = NodeChildProcess.spawn(vncBinary, vncArgs, {
+                stdio: "ignore",
+                env: {
+                  ...process.env,
+                  OPENBOT_VNC_PORT: String(remoteDesktop.port),
+                  OPENBOT_VNC_HOST: remoteDesktop.hostAddress,
+                },
+              });
+              child.once("exit", () => {
+                if (remoteDesktopScope === scope) {
+                  remoteDesktopScope = null;
+                  remoteDesktopRunning = false;
+                  changed();
+                }
+              });
+              child.once("error", (error) => {
+                if (remoteDesktopScope === scope) {
+                  remoteDesktopScope = null;
+                  remoteDesktopRunning = false;
+                  remoteDesktopLastError = error.message;
+                  changed();
+                }
+              });
+              return child;
+            },
+            catch: (error) =>
+              refused(
+                error instanceof Error
+                  ? `Could not launch VNC server: ${error.message}`
+                  : "Could not launch VNC server.",
+              ),
+          }),
+          (child) => terminateChildProcess(child),
+        ).pipe(Scope.provide(scope), Effect.result);
+
+        if (acquired._tag === "Failure") {
+          yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
+          remoteDesktopLastError = acquired.failure.message;
+          changed();
+          return yield* acquired.failure;
+        }
+        remoteDesktopScope = scope;
+      } else if (remoteDesktop.provider === "screen-gateway") {
+        const explicitBin = env.OPENBOT_SCREEN_GATEWAY_BIN?.trim();
+        const gatewayBinary = explicitBin
+          ? (yield* fs.exists(explicitBin).pipe(Effect.orElseSucceed(() => false)))
+            ? explicitBin
+            : null
+          : yield* findExecutable(["screen-gateway", "openbot-screen-gateway"], []);
+        const gatewayUrl = normalizeRelayUrl(env.OPENBOT_SCREEN_GATEWAY_URL);
+        if (gatewayBinary) {
+          const scope = yield* Scope.make();
+          const acquired = yield* Effect.acquireRelease(
+            Effect.try({
+              try: () => {
+                const child = NodeChildProcess.spawn(
+                  gatewayBinary,
+                  ["--port", String(remoteDesktop.port)],
+                  {
+                    stdio: "ignore",
+                    env: {
+                      ...process.env,
+                      OPENBOT_SCREEN_GATEWAY_PORT: String(remoteDesktop.port),
+                      OPENBOT_SCREEN_GATEWAY_HOST: remoteDesktop.hostAddress,
+                    },
+                  },
+                );
+                child.once("exit", () => {
+                  if (remoteDesktopScope === scope) {
+                    remoteDesktopScope = null;
+                    remoteDesktopRunning = false;
+                    changed();
+                  }
+                });
+                child.once("error", (error) => {
+                  if (remoteDesktopScope === scope) {
+                    remoteDesktopScope = null;
+                    remoteDesktopRunning = false;
+                    remoteDesktopLastError = error.message;
+                    changed();
+                  }
+                });
+                return child;
+              },
+              catch: (error) =>
+                refused(
+                  error instanceof Error
+                    ? `Could not launch screen-gateway: ${error.message}`
+                    : "Could not launch screen-gateway.",
+                ),
+            }),
+            (child) => terminateChildProcess(child),
+          ).pipe(Scope.provide(scope), Effect.result);
+
+          if (acquired._tag === "Failure") {
+            yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
+            remoteDesktopLastError = acquired.failure.message;
+            changed();
+            return yield* acquired.failure;
+          }
+          remoteDesktopScope = scope;
+        } else if (gatewayUrl) {
+          const probe = yield* Effect.tryPromise({
+            try: () =>
+              fetch(gatewayUrl, {
+                method: "GET",
+                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+              }),
+            catch: () =>
+              refused(`Configured screen-gateway endpoint ${gatewayUrl} is unreachable.`),
+          }).pipe(Effect.result);
+          if (probe._tag === "Failure") {
+            remoteDesktopLastError = probe.failure.message;
+            changed();
+            return yield* probe.failure;
+          }
+          if (!probe.success.ok && probe.success.status >= 500) {
+            const message = `Configured screen-gateway endpoint ${gatewayUrl} returned HTTP ${probe.success.status}.`;
+            remoteDesktopLastError = message;
+            changed();
+            return yield* refused(message);
+          }
+          screenGatewayEndpointUrl = gatewayUrl;
+        } else {
+          const message =
+            "Screen gateway runtime is not installed or configured. Set OPENBOT_SCREEN_GATEWAY_BIN or OPENBOT_SCREEN_GATEWAY_URL, or install Sunshine.";
+          remoteDesktopLastError = message;
+          changed();
+          return yield* refused(message);
+        }
+      } else {
+        const message = `Unsupported remote desktop provider "${String(remoteDesktop.provider)}".`;
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
       }
 
       remoteDesktop = { ...remoteDesktop, enabled: true };
@@ -4240,6 +4587,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       readonly orgId: string;
       readonly memberId: string;
       readonly role: OpenBotOrgRole;
+      readonly authToken?: string;
     }) {
       const index = orgs.findIndex((entry) => entry.id === input.orgId);
       const existing = index >= 0 ? orgs[index] : undefined;
@@ -4249,6 +4597,28 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       if (!member) return yield* notFound(`Member "${input.memberId}" was not found.`);
       if (member.role === "owner") {
         return yield* refused("Cannot change the role of the organization owner.");
+      }
+      const token = resolveAuthToken(input.authToken);
+      if (relayUrl && token) {
+        const response = yield* Effect.tryPromise({
+          try: () =>
+            fetch(
+              `${relayUrl}/v1/openbot/orgs/${encodeURIComponent(existing.id)}/members/${encodeURIComponent(member.id)}`,
+              {
+                method: "PATCH",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: `Bearer ${token}`,
+                },
+                body: encodeJsonUnknown({ role: input.role }),
+                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+              },
+            ),
+          catch: () => refused("Could not reach relay organization service."),
+        });
+        if (!response.ok) {
+          return yield* refused(`Relay rejected member role update (HTTP ${response.status}).`);
+        }
       }
       const updatedMember: OpenBotOrgMember = {
         ...member,
@@ -4268,6 +4638,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     readonly orgId: string;
     readonly memberId: string;
     readonly role: OpenBotOrgRole;
+    readonly authToken?: string;
   }) => lock.withPermit(updateOrgMemberRoleInternal(input));
 
   const addOrgMemberInternal = Effect.fn("OpenBot.extensionsAddOrgMember")(function* (

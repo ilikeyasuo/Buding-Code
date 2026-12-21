@@ -19,7 +19,12 @@ import * as Path from "effect/Path";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { makeBotExtensions } from "./BotExtensions.ts";
+import {
+  makeBotExtensions,
+  resolveClipboardWriteCandidates,
+  resolveRemoteDesktopIceServers,
+  resolveRemoteDesktopProxyBindHost,
+} from "./BotExtensions.ts";
 
 const makeTestLayer = (prefix: string) => {
   const infraLayer = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
@@ -420,7 +425,7 @@ describe("OpenBot Extensions Platform", () => {
             .pipe(Effect.exit);
           expect(blockedPair._tag).toBe("Failure");
 
-          // Configure screen-gateway and start
+          // Configure screen-gateway WITHOUT binary or URL -> must refuse instead of silently flipping running=true
           yield* ext.action({
             _tag: "configureRemoteDesktop",
             enabled: true,
@@ -429,7 +434,47 @@ describe("OpenBot Extensions Platform", () => {
             fps: 30,
             bitrateKbps: 8000,
           });
-          const started = yield* ext.action({ _tag: "startRemoteDesktop" });
+          const refusedGateway = yield* ext
+            .action({ _tag: "startRemoteDesktop" })
+            .pipe(Effect.exit);
+          expect(refusedGateway._tag).toBe("Failure");
+          expect(ext.snapshot().remoteDesktop.running).toBe(false);
+
+          // Configure vnc WITHOUT binary -> must refuse instead of silently flipping running=true
+          yield* ext.action({
+            _tag: "configureRemoteDesktop",
+            enabled: true,
+            provider: "vnc",
+          });
+          const refusedVnc = yield* ext.action({ _tag: "startRemoteDesktop" }).pipe(Effect.exit);
+          expect(refusedVnc._tag).toBe("Failure");
+          expect(ext.snapshot().remoteDesktop.running).toBe(false);
+
+          // Now provide a real executable screen-gateway script and verify full process lifecycle
+          const path = yield* Path.Path;
+          const gatewayBin = path.join(baseDir, "fake-screen-gateway.sh");
+          yield* fs.writeFileString(
+            gatewayBin,
+            `#!/bin/sh\nexec "${process.execPath}" -e "setInterval(() => {}, 5000)"\n`,
+          );
+          yield* fs.chmod(gatewayBin, 0o755);
+
+          const extWithGateway = yield* makeBotExtensions(baseDir, () => {}).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              PATH: "",
+              OPENBOT_SCREEN_GATEWAY_BIN: gatewayBin,
+            }),
+          );
+          yield* extWithGateway.action({
+            _tag: "configureRemoteDesktop",
+            enabled: true,
+            provider: "screen-gateway",
+            port: 48000,
+            fps: 30,
+            bitrateKbps: 8000,
+          });
+          const started = yield* extWithGateway.action({ _tag: "startRemoteDesktop" });
           expect(started._tag).toBe("snapshot");
           if (started._tag === "snapshot") {
             expect(started.snapshot.remoteDesktop.running).toBe(true);
@@ -437,7 +482,7 @@ describe("OpenBot Extensions Platform", () => {
             expect(started.snapshot.remoteDesktop.fps).toBe(30);
           }
 
-          const paired = yield* ext.action({
+          const paired = yield* extWithGateway.action({
             _tag: "pairRemoteDesktop",
             pin: "4821",
             clientName: "MacBook Pro",
@@ -453,7 +498,7 @@ describe("OpenBot Extensions Platform", () => {
           }
 
           // Create, select display on, and close a RemoteDesktopManager session
-          const createdSession = yield* ext.action({
+          const createdSession = yield* extWithGateway.action({
             _tag: "createRemoteSession",
             serverId: "workstation-1",
           });
@@ -468,7 +513,7 @@ describe("OpenBot Extensions Platform", () => {
             expect(sessionId).toContain("rd-session-");
           }
 
-          const selectedDisplay = yield* ext.action({
+          const selectedDisplay = yield* extWithGateway.action({
             _tag: "selectRemoteDisplay",
             serverId: "workstation-1",
             displayId: "display-2",
@@ -481,7 +526,7 @@ describe("OpenBot Extensions Platform", () => {
             );
           }
 
-          const closedSession = yield* ext.action({
+          const closedSession = yield* extWithGateway.action({
             _tag: "closeRemoteSession",
             sessionId,
           });
@@ -493,7 +538,7 @@ describe("OpenBot Extensions Platform", () => {
             ).toBe(0);
           }
 
-          const stopped = yield* ext.action({ _tag: "stopRemoteDesktop" });
+          const stopped = yield* extWithGateway.action({ _tag: "stopRemoteDesktop" });
           expect(stopped._tag).toBe("snapshot");
           if (stopped._tag === "snapshot") {
             expect(stopped.snapshot.remoteDesktop.running).toBe(false);
@@ -731,5 +776,114 @@ describe("OpenBot Extensions Platform", () => {
           Layer.mergeAll(makeTestLayer("t3-ext-mcp-"), ServerSettingsService.layerTest()),
         ),
       ),
+  );
+
+  it.effect(
+    "resolves cross-platform clipboard commands, proxy bind host, ICE/TURN config, and syncs org member role updates to relay",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          // Cross-platform clipboard candidates
+          expect(resolveClipboardWriteCandidates("darwin", {}).map((c) => c.command)).toEqual([
+            "pbcopy",
+          ]);
+          expect(
+            resolveClipboardWriteCandidates("linux", { WAYLAND_DISPLAY: "wayland-0" }).map(
+              (c) => c.command,
+            ),
+          ).toEqual(["wl-copy", "xclip", "xsel"]);
+          expect(resolveClipboardWriteCandidates("linux", {}).map((c) => c.command)).toEqual([
+            "xclip",
+            "xsel",
+            "wl-copy",
+          ]);
+          expect(resolveClipboardWriteCandidates("win32", {}).map((c) => c.command)).toEqual([
+            "powershell.exe",
+            "clip",
+          ]);
+
+          // Proxy bind host resolution
+          expect(resolveRemoteDesktopProxyBindHost({}, undefined, "127.0.0.1")).toBe("127.0.0.1");
+          expect(
+            resolveRemoteDesktopProxyBindHost(
+              { OPENBOT_REMOTE_DESKTOP_REMOTE_ACCESS: "1" },
+              undefined,
+              "127.0.0.1",
+            ),
+          ).toBe("0.0.0.0");
+          expect(
+            resolveRemoteDesktopProxyBindHost(
+              { OPENBOT_REMOTE_DESKTOP_BIND_HOST: "10.0.0.5" },
+              "0.0.0.0",
+              "127.0.0.1",
+            ),
+          ).toBe("10.0.0.5");
+          expect(resolveRemoteDesktopProxyBindHost({}, "0.0.0.0", "127.0.0.1")).toBe("0.0.0.0");
+
+          // ICE / TURN server resolution
+          const ice = resolveRemoteDesktopIceServers({
+            OPENBOT_TURN_URL: "turn:turn.example.test:3478",
+            OPENBOT_TURN_USERNAME: "alice",
+            OPENBOT_TURN_CREDENTIAL: "secret",
+          });
+          expect(ice[0]).toEqual({
+            urls: "turn:turn.example.test:3478",
+            username: "alice",
+            credential: "secret",
+          });
+          expect(ice.some((s) => s.urls === "stun:stun.l.google.com:19302")).toBe(true);
+
+          // Org member role sync to relay
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-ext-role-" });
+          const relayRequests: Array<{
+            readonly method: string;
+            readonly url: string;
+            readonly body: string;
+          }> = [];
+
+          const ext = yield* makeBotExtensions(baseDir, () => {}).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              T3CODE_RELAY_URL: "https://relay.example.test",
+              T3CODE_RELAY_TOKEN: "relay-secret-token",
+            }),
+            Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+              const url =
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              relayRequests.push({
+                method: init?.method ?? "GET",
+                url,
+                body: typeof init?.body === "string" ? init.body : "",
+              });
+              return jsonResponse({ ok: true });
+            }),
+          );
+
+          const org = yield* ext.createOrg({
+            name: "Relay Corp",
+            edition: "team",
+            seatLimit: 5,
+            ownerEmail: "owner@relay.test",
+          });
+          const withMember = yield* ext.addOrgMember({
+            orgId: org.id,
+            email: "dev@relay.test",
+            role: "member",
+          });
+          const dev = withMember.members.find((m) => m.email === "dev@relay.test")!;
+          const updated = yield* ext.updateOrgMemberRole({
+            orgId: org.id,
+            memberId: dev.id,
+            role: "admin",
+          });
+          expect(updated.role).toBe("admin");
+          const patchCall = relayRequests.find(
+            (r) => r.method === "PATCH" && r.url.includes(`/members/${dev.id}`),
+          );
+          expect(patchCall).toBeDefined();
+          expect(JSON.parse(patchCall!.body)).toEqual({ role: "admin" });
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-role-"))),
   );
 });
