@@ -3,6 +3,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   OpenBotAskUiButton,
+  OpenBotAskUiField,
   OpenBotAskUiRequest,
   ThreadId,
 } from "@t3tools/contracts";
@@ -15,12 +16,44 @@ import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { impactHaptic, pickDate, promptSecret } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 interface AskUiDraft {
   readonly values: Readonly<Record<string, string>>;
   readonly text: string;
+}
+
+type ExtendedFieldKind =
+  | "text"
+  | "textarea"
+  | "password"
+  | "secret"
+  | "date"
+  | "segmented"
+  | "choice"
+  | "quick_replies"
+  | "select";
+
+interface ExtendedAskUiField extends Omit<OpenBotAskUiField, "kind"> {
+  readonly kind: string;
+  readonly secret?: boolean;
+  readonly sensitive?: boolean;
+  readonly multiline?: boolean;
+  readonly placeholder?: string;
+}
+
+interface SettledAskUiSummary {
+  readonly requestId: string;
+  readonly title: string;
+  readonly agentName: string;
+  readonly status: "answered" | "skipped" | "expired" | "closed";
+  readonly actionLabel?: string;
+  readonly fields: ReadonlyArray<{ readonly label: string; readonly value: string }>;
+  readonly note?: string;
 }
 
 const EMPTY_DRAFT: AskUiDraft = {
@@ -29,15 +62,44 @@ const EMPTY_DRAFT: AskUiDraft = {
 };
 
 const REQUEST_ALLOWANCE_TTL_MS = 5 * 60_000;
+const HOLD_CONFIRM_MS = 900;
+const HOLD_TICK_MS = 45;
+const MASKED_SECRET = "••••••••";
+const autoApprovedAskUiIds = new Set<string>();
 
 interface RequestAllowanceEntry {
   readonly actionId: string;
   readonly expiresAt: number;
 }
 
+function asExtendedField(field: OpenBotAskUiField): ExtendedAskUiField {
+  return field as unknown as ExtendedAskUiField;
+}
+
+export function isSecretAskUiField(field: OpenBotAskUiField): boolean {
+  const ext = asExtendedField(field);
+  const kind = ext.kind.trim().toLowerCase();
+  return kind === "password" || kind === "secret" || ext.secret === true || ext.sensitive === true;
+}
+
+function resolvedFieldKind(field: OpenBotAskUiField): ExtendedFieldKind {
+  const ext = asExtendedField(field);
+  const kind = ext.kind.trim().toLowerCase();
+  if (kind === "password" || kind === "secret" || ext.secret === true || ext.sensitive === true) {
+    return "password";
+  }
+  if (kind === "textarea" || ext.multiline === true) return "textarea";
+  if (kind === "date") return "date";
+  if (kind === "segmented") return "segmented";
+  if (kind === "choice") return "choice";
+  if (kind === "quick_replies") return "quick_replies";
+  if (kind === "select") return "select";
+  return "text";
+}
+
 function askUiAllowanceKey(environmentId: EnvironmentId, req: OpenBotAskUiRequest): string | null {
   if (req.danger) return null;
-  if (req.fields.some((field) => field.required)) return null;
+  if (req.fields.some((field) => field.required || isSecretAskUiField(field))) return null;
   return `${environmentId}:${req.threadId ?? ""}:${req.agentId}:${req.kind}:${req.title ?? ""}`;
 }
 
@@ -47,21 +109,17 @@ function primaryAllowAction(req: OpenBotAskUiRequest): OpenBotAskUiButton | null
   return nonCancel.find((action) => action.style === "primary") ?? nonCancel[0] ?? null;
 }
 
-function filterRequests(
-  requests: ReadonlyArray<OpenBotAskUiRequest>,
+function matchesScope(
+  request: OpenBotAskUiRequest,
   scope: {
     readonly threadId?: ThreadId | string | null;
     readonly channelId?: string | null;
     readonly threadIds?: ReadonlyArray<string>;
     readonly agentIds?: ReadonlyArray<string>;
   },
-): ReadonlyArray<OpenBotAskUiRequest> {
-  const pending = requests.filter((request) => request.status === "pending");
-  if (pending.length === 0) return pending;
+): boolean {
   if (scope.threadId) {
-    return pending.filter(
-      (request) => request.threadId == null || request.threadId === scope.threadId,
-    );
+    return request.threadId == null || request.threadId === scope.threadId;
   }
   if (
     scope.channelId ||
@@ -71,12 +129,10 @@ function filterRequests(
     const threadIdSet = new Set(scope.threadIds ?? []);
     if (scope.channelId) threadIdSet.add(scope.channelId);
     const agentIdSet = new Set(scope.agentIds ?? []);
-    return pending.filter((request) => {
-      if (request.threadId != null) return threadIdSet.has(request.threadId);
-      return agentIdSet.size === 0 || agentIdSet.has(request.agentId);
-    });
+    if (request.threadId != null) return threadIdSet.has(request.threadId);
+    return agentIdSet.size === 0 || agentIdSet.has(request.agentId);
   }
-  return pending;
+  return true;
 }
 
 function keyedSteps(
@@ -105,6 +161,120 @@ function toneFor(action: OpenBotAskUiButton, index: number): "primary" | "second
   return index === 0 ? "primary" : "secondary";
 }
 
+function requiresHoldConfirm(req: OpenBotAskUiRequest, action: OpenBotAskUiButton): boolean {
+  if (isCancelAction(action)) return false;
+  return req.danger || action.style === "danger";
+}
+
+function formatDateDisplay(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return new Date(parsed).toLocaleString();
+}
+
+function HoldConfirmButton({
+  label,
+  holdHint,
+  disabled,
+  onConfirm,
+}: {
+  readonly label: string;
+  readonly holdHint: string;
+  readonly disabled: boolean;
+  readonly onConfirm: () => void;
+}) {
+  const theme = useTheme();
+  const [progress, setProgress] = useState(0);
+  const [holding, setHolding] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startRef = useRef<number>(0);
+  const completedRef = useRef(false);
+
+  const stopTimer = () => {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setHolding(false);
+    setProgress(0);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleStart = () => {
+    if (disabled) return;
+    completedRef.current = false;
+    startRef.current = Date.now();
+    setHolding(true);
+    setProgress(0.05);
+    impactHaptic();
+    if (timerRef.current !== null) clearInterval(timerRef.current);
+    timerRef.current = setInterval(() => {
+      const ratio = Math.min(1, (Date.now() - startRef.current) / HOLD_CONFIRM_MS);
+      setProgress(ratio);
+      if (ratio >= 1 && !completedRef.current) {
+        completedRef.current = true;
+        stopTimer();
+        impactHaptic();
+        onConfirm();
+      }
+    }, HOLD_TICK_MS);
+  };
+
+  const handleCancel = () => {
+    if (!completedRef.current) {
+      stopTimer();
+    }
+  };
+
+  const pct = Math.round(progress * 100);
+  return (
+    <Pressable
+      disabled={disabled}
+      onPress={() => {
+        if (completedRef.current) {
+          completedRef.current = false;
+          return;
+        }
+        handleCancel();
+      }}
+      onPressStart={handleStart}
+      onPressCancel={handleCancel}
+      layout={{
+        minHeight: 34,
+        paddingLeft: 12,
+        paddingRight: 12,
+        paddingTop: 6,
+        paddingBottom: 6,
+        justifyContent: "center",
+        borderWidth: 1,
+        overflow: "hidden",
+      }}
+      style={{
+        background: holding ? theme.danger : theme.dangerBackground,
+        borderColor: theme.danger,
+        cornerRadius: 8,
+        opacity: disabled ? 0.5 : 1,
+      }}
+    >
+      <Text
+        fontSize={12}
+        fontWeight="semibold"
+        color={holding ? theme.primaryForeground : theme.danger}
+      >
+        {holding ? `${label} (${pct}%)` : `${label} · ${holdHint}`}
+      </Text>
+    </Pressable>
+  );
+}
+
 export function BotAskUiCard({
   environmentId,
   threadId,
@@ -127,32 +297,76 @@ export function BotAskUiCard({
   const [drafts, setDrafts] = useState<Readonly<Record<string, AskUiDraft>>>({});
   const [validationErrors, setValidationErrors] = useState<Readonly<Record<string, string>>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [settledList, setSettledList] = useState<ReadonlyArray<SettledAskUiSummary>>([]);
+  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
   const [requestAllowances, setRequestAllowances] = useState<
     Readonly<Record<string, RequestAllowanceEntry>>
   >({});
-  const autoApprovedIds = useRef(new Set<string>());
 
-  const pending = AsyncResult.isSuccess(snapshotResult)
-    ? filterRequests(snapshotResult.value.pendingRequests, {
-        ...(threadId !== undefined ? { threadId } : {}),
-        ...(channelId !== undefined ? { channelId } : {}),
-        ...(threadIds !== undefined ? { threadIds } : {}),
-        ...(agentIds !== undefined ? { agentIds } : {}),
-      })
+  const scopedRequests = AsyncResult.isSuccess(snapshotResult)
+    ? snapshotResult.value.pendingRequests.filter((req) =>
+        matchesScope(req, {
+          ...(threadId !== undefined ? { threadId } : {}),
+          ...(channelId !== undefined ? { channelId } : {}),
+          ...(threadIds !== undefined ? { threadIds } : {}),
+          ...(agentIds !== undefined ? { agentIds } : {}),
+        }),
+      )
     : [];
+
+  const pending: OpenBotAskUiRequest[] = [];
+  const serverSettled: SettledAskUiSummary[] = [];
+
+  for (const req of scopedRequests) {
+    const rawStatus = req.status as string;
+    const expiresAtMs = Date.parse(req.expiresAt);
+    const isExpired =
+      rawStatus === "expired" ||
+      (rawStatus === "pending" && Number.isFinite(expiresAtMs) && expiresAtMs <= now);
+    if (rawStatus === "pending" && !isExpired) {
+      pending.push(req);
+    } else if (!dismissedIds.has(req.requestId)) {
+      const normalizedStatus: SettledAskUiSummary["status"] = isExpired
+        ? "expired"
+        : rawStatus === "answered" || rawStatus === "skipped" || rawStatus === "closed"
+          ? rawStatus
+          : "closed";
+      serverSettled.push({
+        requestId: req.requestId,
+        title: req.title,
+        agentName: req.agentName,
+        status: normalizedStatus,
+        fields: [],
+      });
+    }
+  }
+
+  const nextExpiryMs = pending.reduce<number | null>((soonest, req) => {
+    const parsed = Date.parse(req.expiresAt);
+    if (!Number.isFinite(parsed)) return soonest;
+    return soonest === null ? parsed : Math.min(soonest, parsed);
+  }, null);
+
+  useEffect(() => {
+    if (nextExpiryMs === null) return;
+    const delay = Math.max(250, nextExpiryMs - Date.now() + 50);
+    if (delay > 24 * 60 * 60_000) return;
+    const timer = setTimeout(() => setNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [nextExpiryMs]);
 
   useEffect(() => {
     if (!canRespond || pending.length === 0) return;
-    const now = Date.now();
     for (const req of pending) {
-      if (autoApprovedIds.current.has(req.requestId)) continue;
+      if (autoApprovedAskUiIds.has(req.requestId)) continue;
       const key = askUiAllowanceKey(environmentId, req);
       if (!key) continue;
       const allowance = requestAllowances[key];
       if (!allowance || allowance.expiresAt <= now) continue;
       const matched = req.actions.find((action) => action.id === allowance.actionId);
       if (!matched || isCancelAction(matched)) continue;
-      autoApprovedIds.current.add(req.requestId);
+      autoApprovedAskUiIds.add(req.requestId);
       void runAtomCommand(
         appAtomRegistry,
         serverEnvironment.openbotAskUiAction,
@@ -167,12 +381,22 @@ export function BotAskUiCard({
         { label: "interactive confirmation request", reportFailure: false },
       );
     }
-  }, [canRespond, environmentId, pending, requestAllowances]);
+  }, [canRespond, environmentId, pending, requestAllowances, now]);
+
+  const mergedSettledMap = new Map<string, SettledAskUiSummary>();
+  for (const item of serverSettled) mergedSettledMap.set(item.requestId, item);
+  for (const item of settledList) {
+    if (!dismissedIds.has(item.requestId)) {
+      mergedSettledMap.set(item.requestId, item);
+    }
+  }
+  const visibleSettled = [...mergedSettledMap.values()];
 
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
-  if (pending.length === 0) return null;
+  if (pending.length === 0 && visibleSettled.length === 0) return null;
 
-  const allPlans = pending.every((request) => request.kind === "acknowledge_request");
+  const allPlans =
+    pending.length > 0 && pending.every((request) => request.kind === "acknowledge_request");
   const hasDanger = pending.some((request) => request.danger);
   const draftFor = (requestId: string): AskUiDraft => drafts[requestId] ?? EMPTY_DRAFT;
 
@@ -211,11 +435,23 @@ export function BotAskUiCard({
     });
   };
 
-  const respond = async (req: OpenBotAskUiRequest, action: OpenBotAskUiButton) => {
+  const recordSettled = (summary: SettledAskUiSummary) => {
+    setSettledList((prev) => [
+      summary,
+      ...prev.filter((item) => item.requestId !== summary.requestId).slice(0, 4),
+    ]);
+  };
+
+  const respond = async (
+    req: OpenBotAskUiRequest,
+    action: OpenBotAskUiButton,
+    overrideValues?: Readonly<Record<string, string>>,
+  ) => {
     const draft = draftFor(req.requestId);
+    const mergedValues = overrideValues ? { ...draft.values, ...overrideValues } : draft.values;
     if (!isCancelAction(action)) {
       const missing = req.fields.find(
-        (field) => field.required && (draft.values[field.id] ?? "").trim().length === 0,
+        (field) => field.required && (mergedValues[field.id] ?? "").trim().length === 0,
       );
       if (missing) {
         setValidationErrors((current) => ({
@@ -226,9 +462,16 @@ export function BotAskUiCard({
       }
     }
     const values: Record<string, string> = {};
+    const summaryFields: Array<{ readonly label: string; readonly value: string }> = [];
     for (const field of req.fields) {
-      const value = draft.values[field.id];
-      if (value !== undefined && value.length > 0) values[field.id] = value;
+      const value = mergedValues[field.id];
+      if (value !== undefined && value.length > 0) {
+        values[field.id] = value;
+        summaryFields.push({
+          label: field.label,
+          value: isSecretAskUiField(field) ? MASKED_SECRET : value,
+        });
+      }
     }
     const trimmedText = draft.text.trim();
     setSubmittingId(req.requestId);
@@ -252,6 +495,15 @@ export function BotAskUiCard({
       reportOpenBotFailure(m(msg("Action confirmation requested")), result, m);
       return;
     }
+    recordSettled({
+      requestId: req.requestId,
+      title: req.title,
+      agentName: req.agentName,
+      status: isCancelAction(action) ? "closed" : "answered",
+      actionLabel: action.label,
+      fields: summaryFields,
+      ...(trimmedText.length > 0 ? { note: trimmedText } : {}),
+    });
     clearRequest(req.requestId);
   };
 
@@ -282,7 +534,27 @@ export function BotAskUiCard({
       reportOpenBotFailure(m(msg("Action confirmation requested")), result, m);
       return;
     }
+    recordSettled({
+      requestId: req.requestId,
+      title: req.title,
+      agentName: req.agentName,
+      status: "skipped",
+      fields: [],
+    });
     clearRequest(req.requestId);
+  };
+
+  const settledStatusLabel = (status: SettledAskUiSummary["status"]): string => {
+    switch (status) {
+      case "answered":
+        return m(msg("Answered"));
+      case "skipped":
+        return m(msg("Skipped"));
+      case "expired":
+        return m(msg("Expired"));
+      case "closed":
+        return m(msg("Closed"));
+    }
   };
 
   const headerTitle = allPlans
@@ -296,144 +568,411 @@ export function BotAskUiCard({
         marginRight: 16,
         marginTop: 8,
         marginBottom: 8,
-        padding: 12,
-        gap: 10,
-        borderWidth: 1,
-      }}
-      style={{
-        background: theme.card,
-        borderColor: hasDanger ? theme.danger : theme.border,
-        cornerRadius: 12,
+        gap: 8,
       }}
     >
-      <Text fontSize={14} fontWeight="semibold" color={theme.foreground}>
-        {pending.length > 1 ? `${headerTitle} (${pending.length})` : headerTitle}
-      </Text>
+      {pending.length > 0 ? (
+        <View
+          layout={{
+            padding: 12,
+            gap: 10,
+            borderWidth: 1,
+          }}
+          style={{
+            background: theme.card,
+            borderColor: hasDanger ? theme.danger : theme.border,
+            cornerRadius: 12,
+          }}
+        >
+          <Text fontSize={14} fontWeight="semibold" color={theme.foreground}>
+            {pending.length > 1 ? `${headerTitle} (${pending.length})` : headerTitle}
+          </Text>
 
-      {pending.map((req) => {
-        const draft = draftFor(req.requestId);
-        const busy = submittingId !== null;
-        const validationError = validationErrors[req.requestId] ?? null;
+          {pending.map((req) => {
+            const draft = draftFor(req.requestId);
+            const busy = submittingId !== null;
+            const validationError = validationErrors[req.requestId] ?? null;
+            const primaryAction = primaryAllowAction(req);
 
-        return (
-          <View key={req.requestId} layout={{ gap: 8 }}>
-            <View layout={{ gap: 2 }}>
-              <Text fontSize={13} fontWeight="medium" color={theme.foreground} numberOfLines={0}>
-                {req.title ? `${req.title} · ${req.agentName}` : req.agentName}
-                {req.danger ? ` · ${m(msg("High risk"))}` : ""}
-                {req.estimatedMinutes != null && req.estimatedMinutes > 0
-                  ? ` · ${m(msg`~${{ minutes: req.estimatedMinutes }} min`)}`
-                  : ""}
-              </Text>
-              {req.message ? (
-                <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-                  {req.message}
-                </Text>
-              ) : null}
-            </View>
-
-            {req.steps.length > 0 ? (
-              <View layout={{ gap: 4 }}>
-                {keyedSteps(req.requestId, req.steps).map(({ key, label }) => (
-                  <Text key={key} fontSize={12} color={theme.foreground} numberOfLines={0}>
-                    {label}
+            return (
+              <View key={req.requestId} layout={{ gap: 8 }}>
+                <View layout={{ gap: 2 }}>
+                  <Text
+                    fontSize={13}
+                    fontWeight="medium"
+                    color={theme.foreground}
+                    numberOfLines={0}
+                  >
+                    {req.title ? `${req.title} · ${req.agentName}` : req.agentName}
+                    {req.danger ? ` · ${m(msg("High risk"))}` : ""}
+                    {req.estimatedMinutes != null && req.estimatedMinutes > 0
+                      ? ` · ${m(msg`~${{ minutes: req.estimatedMinutes }} min`)}`
+                      : ""}
                   </Text>
-                ))}
-              </View>
-            ) : null}
-
-            {req.fields.map((field) => {
-              const value = draft.values[field.id] ?? "";
-              return (
-                <View key={field.id} layout={{ gap: 4 }}>
-                  <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-                    {field.required ? `${field.label} *` : field.label}
-                  </Text>
-                  {field.kind === "select" ? (
-                    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                      {(field.options ?? []).map((option) => (
-                        <Button
-                          key={option}
-                          compact
-                          tone={value === option ? "primary" : "secondary"}
-                          label={option}
-                          disabled={!canRespond || busy}
-                          onPress={() => updateFieldValue(req.requestId, field.id, option)}
-                        />
-                      ))}
-                    </View>
-                  ) : (
-                    <TextInput
-                      defaultValue={value}
-                      placeholder={field.label}
-                      onTextChanged={(event) =>
-                        updateFieldValue(req.requestId, field.id, event.text)
-                      }
-                      layout={{ minHeight: 34 }}
-                    />
-                  )}
+                  {req.message ? (
+                    <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                      {req.message}
+                    </Text>
+                  ) : null}
                 </View>
-              );
-            })}
 
-            {req.kind === "ask_ui" ? (
-              <TextInput
-                defaultValue={draft.text}
-                placeholder={m(msg("Optional note for the bot…"))}
-                onTextChanged={(event) => updateNoteText(req.requestId, event.text)}
-                layout={{ minHeight: 34 }}
-              />
-            ) : null}
+                {req.steps.length > 0 ? (
+                  <View layout={{ gap: 4 }}>
+                    {keyedSteps(req.requestId, req.steps).map(({ key, label }) => (
+                      <Text key={key} fontSize={12} color={theme.foreground} numberOfLines={0}>
+                        {label}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
 
-            {validationError ? (
-              <Text fontSize={12} color={theme.danger} numberOfLines={0}>
-                {validationError}
-              </Text>
-            ) : null}
+                {req.fields.map((field) => {
+                  const ext = asExtendedField(field);
+                  const kind = resolvedFieldKind(field);
+                  const value = draft.values[field.id] ?? "";
+                  const options = field.options ?? [];
 
-            <View
-              layout={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                justifyContent: "flex-end",
-                gap: 6,
-              }}
-            >
-              <Button
-                compact
-                tone="text"
-                label={m(msg("Skip"))}
-                disabled={!canRespond || busy}
-                onPress={() => void skip(req)}
-              />
-              {(() => {
-                const allowKey = askUiAllowanceKey(environmentId, req);
-                const allowAction = allowKey ? primaryAllowAction(req) : null;
-                if (!allowAction) return null;
-                return (
+                  return (
+                    <View key={field.id} layout={{ gap: 4 }}>
+                      <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                        {field.required ? `${field.label} *` : field.label}
+                      </Text>
+
+                      {kind === "password" ? (
+                        <View
+                          layout={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            paddingLeft: 10,
+                            paddingRight: 8,
+                            paddingTop: 6,
+                            paddingBottom: 6,
+                            borderWidth: 1,
+                          }}
+                          style={{
+                            background: theme.screen,
+                            borderColor: theme.border,
+                            cornerRadius: 8,
+                          }}
+                        >
+                          <Text
+                            fontSize={13}
+                            color={value.length > 0 ? theme.foreground : theme.secondary}
+                            layout={{ flex: 1 }}
+                          >
+                            {value.length > 0
+                              ? MASKED_SECRET
+                              : (ext.placeholder ?? m(msg("Protected input")))}
+                          </Text>
+                          <Button
+                            compact
+                            tone="secondary"
+                            disabled={!canRespond || busy}
+                            label={value.length > 0 ? m(msg("Change")) : m(msg("Enter securely"))}
+                            onPress={() => {
+                              void promptSecret({
+                                title: field.label,
+                                placeholder: ext.placeholder ?? field.label,
+                                confirmText: m(msg("Done")),
+                              }).then((entered) => {
+                                if (entered !== undefined) {
+                                  updateFieldValue(req.requestId, field.id, entered);
+                                }
+                              });
+                            }}
+                          />
+                        </View>
+                      ) : kind === "textarea" ? (
+                        <View
+                          layout={{ padding: 8, borderWidth: 1 }}
+                          style={{
+                            background: theme.screen,
+                            borderColor: theme.border,
+                            cornerRadius: 8,
+                          }}
+                        >
+                          <TextInput
+                            defaultValue={value}
+                            multiline
+                            placeholder={ext.placeholder ?? field.label}
+                            onTextChanged={(event) =>
+                              updateFieldValue(req.requestId, field.id, event.text)
+                            }
+                            layout={{ minHeight: 84 }}
+                          />
+                        </View>
+                      ) : kind === "date" ? (
+                        <View
+                          layout={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            paddingLeft: 10,
+                            paddingRight: 8,
+                            paddingTop: 6,
+                            paddingBottom: 6,
+                            borderWidth: 1,
+                          }}
+                          style={{
+                            background: theme.screen,
+                            borderColor: theme.border,
+                            cornerRadius: 8,
+                          }}
+                        >
+                          <Text
+                            fontSize={13}
+                            color={value.length > 0 ? theme.foreground : theme.secondary}
+                            layout={{ flex: 1 }}
+                          >
+                            {value.length > 0
+                              ? formatDateDisplay(value)
+                              : (ext.placeholder ?? m(msg("Select date & time")))}
+                          </Text>
+                          <View layout={{ flexDirection: "row", gap: 6 }}>
+                            {value.length > 0 ? (
+                              <Button
+                                compact
+                                tone="text"
+                                disabled={!canRespond || busy}
+                                label={m(msg("Clear"))}
+                                onPress={() => updateFieldValue(req.requestId, field.id, "")}
+                              />
+                            ) : null}
+                            <Button
+                              compact
+                              tone="secondary"
+                              disabled={!canRespond || busy}
+                              label={m(msg("Pick date"))}
+                              onPress={() => {
+                                const parsed = value ? new Date(value) : new Date();
+                                const initial = Number.isNaN(parsed.getTime())
+                                  ? new Date()
+                                  : parsed;
+                                void pickDate({
+                                  title: field.label,
+                                  confirmText: m(msg("Select")),
+                                  initial,
+                                  minimum: new Date(2000, 0, 1),
+                                }).then((picked) => {
+                                  if (picked) updateFieldValue(req.requestId, field.id, picked);
+                                });
+                              }}
+                            />
+                          </View>
+                        </View>
+                      ) : kind === "segmented" && options.length > 0 ? (
+                        <SegmentedControl
+                          selected={value || options[0]!}
+                          onSelect={(nextVal) => {
+                            if (!canRespond || busy) return;
+                            updateFieldValue(req.requestId, field.id, nextVal);
+                          }}
+                          options={options.map((option) => ({ value: option, label: option }))}
+                        />
+                      ) : kind === "select" || kind === "choice" || kind === "quick_replies" ? (
+                        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                          {options.map((option) => (
+                            <Button
+                              key={option}
+                              compact
+                              tone={value === option ? "primary" : "secondary"}
+                              label={option}
+                              disabled={!canRespond || busy}
+                              onPress={() => {
+                                updateFieldValue(req.requestId, field.id, option);
+                                if (
+                                  kind === "quick_replies" &&
+                                  !req.danger &&
+                                  req.fields.length === 1 &&
+                                  primaryAction &&
+                                  !requiresHoldConfirm(req, primaryAction)
+                                ) {
+                                  void respond(req, primaryAction, { [field.id]: option });
+                                }
+                              }}
+                            />
+                          ))}
+                        </View>
+                      ) : (
+                        <View
+                          layout={{
+                            paddingLeft: 10,
+                            paddingRight: 10,
+                            paddingTop: 4,
+                            paddingBottom: 4,
+                            borderWidth: 1,
+                          }}
+                          style={{
+                            background: theme.screen,
+                            borderColor: theme.border,
+                            cornerRadius: 8,
+                          }}
+                        >
+                          <TextInput
+                            defaultValue={value}
+                            placeholder={ext.placeholder ?? field.label}
+                            onTextChanged={(event) =>
+                              updateFieldValue(req.requestId, field.id, event.text)
+                            }
+                            layout={{ minHeight: 30 }}
+                          />
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+
+                {req.kind === "ask_ui" ? (
+                  <View
+                    layout={{
+                      paddingLeft: 10,
+                      paddingRight: 10,
+                      paddingTop: 4,
+                      paddingBottom: 4,
+                      borderWidth: 1,
+                    }}
+                    style={{
+                      background: theme.screen,
+                      borderColor: theme.border,
+                      cornerRadius: 8,
+                    }}
+                  >
+                    <TextInput
+                      defaultValue={draft.text}
+                      placeholder={m(msg("Optional note for the bot…"))}
+                      onTextChanged={(event) => updateNoteText(req.requestId, event.text)}
+                      layout={{ minHeight: 30 }}
+                    />
+                  </View>
+                ) : null}
+
+                {validationError ? (
+                  <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+                    {validationError}
+                  </Text>
+                ) : null}
+
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    justifyContent: "flex-end",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
                   <Button
                     compact
-                    tone="secondary"
-                    label={m(msg("Allow for this request"))}
+                    tone="text"
+                    label={m(msg("Skip"))}
                     disabled={!canRespond || busy}
-                    onPress={() => void allowForRequest(req, allowAction)}
+                    onPress={() => void skip(req)}
                   />
-                );
-              })()}
-              {req.actions.map((action, index) => (
-                <Button
-                  key={action.id}
-                  compact
-                  tone={toneFor(action, index)}
-                  label={action.label}
-                  disabled={!canRespond || busy}
-                  onPress={() => void respond(req, action)}
-                />
+                  {(() => {
+                    const allowKey = askUiAllowanceKey(environmentId, req);
+                    const allowAction = allowKey ? primaryAllowAction(req) : null;
+                    if (!allowAction) return null;
+                    return (
+                      <Button
+                        compact
+                        tone="secondary"
+                        label={m(msg("Allow for this request"))}
+                        disabled={!canRespond || busy}
+                        onPress={() => void allowForRequest(req, allowAction)}
+                      />
+                    );
+                  })()}
+                  {req.actions.map((action, index) =>
+                    requiresHoldConfirm(req, action) ? (
+                      <HoldConfirmButton
+                        key={action.id}
+                        label={action.label}
+                        holdHint={m(msg("Hold"))}
+                        disabled={!canRespond || busy}
+                        onConfirm={() => void respond(req, action)}
+                      />
+                    ) : (
+                      <Button
+                        key={action.id}
+                        compact
+                        tone={toneFor(action, index)}
+                        label={action.label}
+                        disabled={!canRespond || busy}
+                        onPress={() => void respond(req, action)}
+                      />
+                    ),
+                  )}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {visibleSettled.map((settled) => (
+        <View
+          key={`settled:${settled.requestId}`}
+          layout={{ gap: 6, padding: 10, borderWidth: 1 }}
+          style={{
+            background: theme.subtle,
+            borderColor: theme.border,
+            cornerRadius: 10,
+          }}
+        >
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <Text
+              fontSize={12}
+              fontWeight="semibold"
+              color={theme.secondary}
+              layout={{ flex: 1 }}
+              numberOfLines={1}
+            >
+              {`${settled.title ? `${settled.title} · ` : ""}${settled.agentName} · ${settledStatusLabel(settled.status)}${settled.actionLabel ? ` (${settled.actionLabel})` : ""}`}
+            </Text>
+            <Button
+              compact
+              tone="text"
+              label={m(msg("Dismiss"))}
+              onPress={() =>
+                setDismissedIds((prev) => {
+                  const next = new Set(prev);
+                  next.add(settled.requestId);
+                  return next;
+                })
+              }
+            />
+          </View>
+          {settled.fields.length > 0 ? (
+            <View layout={{ gap: 2 }}>
+              {settled.fields.map((field) => (
+                <Text
+                  key={`${settled.requestId}:${field.label}`}
+                  fontSize={11}
+                  color={theme.secondary}
+                  numberOfLines={1}
+                >
+                  {`${field.label}: ${field.value}`}
+                </Text>
               ))}
             </View>
-          </View>
-        );
-      })}
+          ) : null}
+          {settled.note ? (
+            <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+              {settled.note}
+            </Text>
+          ) : null}
+        </View>
+      ))}
     </View>
   );
 }

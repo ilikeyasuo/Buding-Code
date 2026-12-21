@@ -532,19 +532,28 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     NotificationManagerCompat.from(AndroidHost.context).areNotificationsEnabled()
 
   override fun startAgentLiveActivity(propsJson: String, staleDateMs: Double): Promise<String?> =
-    Promise.resolved(null)
+    Promise.async { T3AgentNotifications.publishLocalActivity(AndroidHost.context, propsJson, staleDateMs) }
 
   override fun updateAgentLiveActivity(
     activityId: String,
     propsJson: String,
     staleDateMs: Double,
-  ): Promise<Unit> = Promise.resolved(Unit)
+  ): Promise<Unit> =
+    Promise.async {
+      T3AgentNotifications.publishLocalActivity(AndroidHost.context, propsJson, staleDateMs)
+    }
 
-  override fun endAllAgentLiveActivities(): Promise<Unit> = Promise.resolved(Unit)
+  override fun endAllAgentLiveActivities(): Promise<Unit> =
+    Promise.async { T3AgentNotifications.endLocalActivity(AndroidHost.context) }
 
-  override fun dismissEndedAgentLiveActivities() {}
+  override fun dismissEndedAgentLiveActivities() {
+    if (T3AgentNotifications.activeLocalActivityIds().isEmpty()) {
+      T3AgentNotifications.endLocalActivity(AndroidHost.context)
+    }
+  }
 
-  override fun getActiveAgentLiveActivityIds(): Array<String> = emptyArray()
+  override fun getActiveAgentLiveActivityIds(): Array<String> =
+    T3AgentNotifications.activeLocalActivityIds()
 
   override fun getAgentLiveActivityPushToken(activityId: String): String? = null
 
@@ -638,6 +647,62 @@ class HybridT3Platform : HybridT3PlatformSpec() {
         (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0),
     )
     return manager.requestPinAppWidget(provider, null, callback)
+  }
+
+  override fun getCurrentLocation(): Promise<String> =
+    Promise.async { T3AndroidDeviceBridge.getCurrentLocation() }
+
+  override fun readHealthData(optionsJson: String): Promise<String> =
+    Promise.async { T3AndroidDeviceBridge.readHealthData(optionsJson) }
+
+  override fun writeHealthData(samplesJson: String): Promise<String> =
+    Promise.async { T3AndroidDeviceBridge.writeHealthData(samplesJson) }
+
+  override fun getBiometricType(): String =
+    T3AndroidDeviceBridge.getBiometricType(AndroidHost.context)
+
+  override fun authenticateBiometric(reason: String): Promise<String> =
+    Promise.async { T3AndroidDeviceBridge.authenticateBiometric(reason) }
+
+  override fun setPrivacyCurtainEnabled(enabled: Boolean) {
+    T3AndroidDeviceBridge.setPrivacyCurtainEnabled(enabled)
+  }
+
+  override fun setKeepAwake(enabled: Boolean) {
+    T3AndroidDeviceBridge.setKeepAwake(enabled)
+  }
+
+  override fun startRemoteViewerProxy(token: String): Promise<Double> =
+    Promise.async { T3AndroidRemoteViewerProxy.start(token).toDouble() }
+
+  override fun stopRemoteViewerProxy(): Promise<Unit> =
+    Promise.async { T3AndroidRemoteViewerProxy.stop() }
+
+  override fun respondRemoteViewerProxy(
+    requestId: String,
+    status: Double,
+    headersJson: String,
+    bodyBase64: String,
+  ) {
+    T3AndroidRemoteViewerProxy.respond(requestId, status.toInt(), headersJson, bodyBase64)
+  }
+
+  override fun sendRemoteViewerProxySocket(
+    socketId: String,
+    text: String?,
+    binaryBase64: String?,
+  ) {
+    T3AndroidRemoteViewerProxy.socketSend(socketId, text, binaryBase64)
+  }
+
+  override fun closeRemoteViewerProxySocket(socketId: String, code: Double, reason: String) {
+    T3AndroidRemoteViewerProxy.socketClose(socketId, code.toInt(), reason)
+  }
+
+  override fun setRemoteViewerProxyEventListener(
+    listener: Callback<(eventType: String, payloadJson: String) -> Unit>?,
+  ) {
+    T3AndroidRemoteViewerProxy.setEventListener(listener)
   }
 
   private fun privateKey(scalar: ArrayBuffer) =

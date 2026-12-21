@@ -16,6 +16,7 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -26,8 +27,14 @@ import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { type PostToPage, WebView } from "../../ui/WebView.tsx";
 import { Switch } from "../settings/controls.tsx";
+import {
+  authenticateOpenBotBiometric,
+  openbotAppLockAtom,
+  syncOpenBotPrivacyCurtain,
+} from "./openbotAppLockStore.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 import { OpenBotLockGate } from "./OpenBotAppLock.tsx";
+import { startLoopbackViewerProxy, type LoopbackViewerProxyHandle } from "./remoteViewerProxy.ts";
 
 const AUTH_MODES: readonly RemoteDesktopAuthMode[] = [
   "temp_only",
@@ -162,6 +169,15 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   const [activeModifiers, setActiveModifiers] = useState<readonly ModifierKey[]>([]);
   const [zoom, setZoom] = useState<number>(1);
   const [requireUnlock, setRequireUnlock] = useState(false);
+  const [keepAwake, setKeepAwake] = useState(true);
+  const [useLoopbackProxy, setUseLoopbackProxy] = useState(true);
+  const [proxyState, setProxyState] = useState<{
+    readonly url: string;
+    readonly handle: LoopbackViewerProxyHandle | null;
+    readonly error: string | null;
+  } | null>(null);
+  const [frameCount, setFrameCount] = useState(0);
+  const [lastFrameMs, setLastFrameMs] = useState<number | null>(null);
   const [cursorPx, setCursorPx] = useState<{ x: number; y: number }>({ x: 640, y: 360 });
   const stagePostRef = useRef<PostToPage | null>(null);
 
@@ -175,6 +191,62 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
 
   const activeStreamSession = sunshine?.sessions?.find((s) => Boolean(s.viewerUrl?.trim())) ?? null;
   const activeViewerUrl = activeStreamSession?.viewerUrl?.trim() || null;
+  const isViewerOpen = viewingSessionId !== null || activeViewerUrl !== null;
+
+  useEffect(() => {
+    const shouldKeepAwake = isViewerOpen && keepAwake;
+    try {
+      t3Platform().setKeepAwake(shouldKeepAwake);
+    } catch {}
+    return () => {
+      try {
+        t3Platform().setKeepAwake(false);
+      } catch {}
+    };
+  }, [isViewerOpen, keepAwake]);
+
+  useEffect(() => {
+    if (!isViewerOpen) return;
+    try {
+      t3Platform().setPrivacyCurtainEnabled(true);
+    } catch {}
+    return () => {
+      syncOpenBotPrivacyCurtain(appAtomRegistry.get(openbotAppLockAtom).config);
+    };
+  }, [isViewerOpen]);
+
+  const activeProxyEnabled = Boolean(activeViewerUrl && viewMode === "stream" && useLoopbackProxy);
+  const proxyHandle =
+    activeProxyEnabled && proxyState?.url === activeViewerUrl ? proxyState.handle : null;
+  const proxyError =
+    activeProxyEnabled && proxyState?.url === activeViewerUrl ? proxyState.error : null;
+
+  useEffect(() => {
+    if (!activeViewerUrl || viewMode !== "stream" || !useLoopbackProxy) return;
+    let cancelled = false;
+    let activeHandle: LoopbackViewerProxyHandle | null = null;
+    void startLoopbackViewerProxy(activeViewerUrl)
+      .then((handle) => {
+        if (cancelled) {
+          void handle.stop();
+          return;
+        }
+        activeHandle = handle;
+        setProxyState({ url: activeViewerUrl, handle, error: null });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setProxyState({
+          url: activeViewerUrl,
+          handle: null,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    return () => {
+      cancelled = true;
+      if (activeHandle) void activeHandle.stop();
+    };
+  }, [activeViewerUrl, viewMode, useLoopbackProxy]);
 
   const stageHtml = useMemo(
     () => buildInteractiveStageHtml(m(msg("Capturing remote screen…"))),
@@ -237,12 +309,15 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
 
   const captureSessionFrame = async (sessionId: string) => {
     if (!canManageDesktop) return;
+    const startedAt = Date.now();
     const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.remoteDesktopAction, {
       environmentId,
       input: { _tag: "captureFrame", sessionId, maxWidth: 960, quality: 70 },
     });
     if (outcome._tag === "Success" && outcome.value._tag === "frame") {
       setFrame(outcome.value.frame);
+      setFrameCount((count) => count + 1);
+      setLastFrameMs(Math.max(1, Date.now() - startedAt));
     } else if (outcome._tag !== "Success") {
       reportOpenBotFailure(m(msg("Could not capture remote screen")), outcome, m);
     }
@@ -263,12 +338,16 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
 
   const openSessionViewer = async (sessionId: string) => {
     if (requireUnlock) {
-      const ok = await confirmAlert({
-        title: m(msg("Unlock remote desktop")),
-        message: m(msg("Confirm to view and control this remote desktop session.")),
-        confirmTitle: m(msg("Unlock")),
-      });
-      if (!ok) return;
+      const outcome = await authenticateOpenBotBiometric(m(msg("Unlock remote desktop session")));
+      if (outcome === "cancelled" || outcome === "failed") return;
+      if (outcome === "unavailable") {
+        const ok = await confirmAlert({
+          title: m(msg("Unlock remote desktop")),
+          message: m(msg("Confirm to view and control this remote desktop session.")),
+          confirmTitle: m(msg("Unlock")),
+        });
+        if (!ok) return;
+      }
     }
     setStreamFallbackReason(null);
     setViewMode(activeViewerUrl ? "stream" : "frame");
@@ -526,9 +605,37 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
             }}
           >
             <Text fontSize={13} color={theme.foreground} layout={{ flex: 1 }}>
-              {m(msg("Require device unlock before viewing"))}
+              {m(msg("Require biometric / device unlock before viewing"))}
             </Text>
             <Switch value={requireUnlock} onChange={setRequireUnlock} />
+          </View>
+
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <Text fontSize={13} color={theme.foreground} layout={{ flex: 1 }}>
+              {m(msg("Keep screen awake while viewing"))}
+            </Text>
+            <Switch value={keepAwake} onChange={setKeepAwake} />
+          </View>
+
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <Text fontSize={13} color={theme.foreground} layout={{ flex: 1 }}>
+              {m(msg("Route live stream via loopback proxy"))}
+            </Text>
+            <Switch value={useLoopbackProxy} onChange={setUseLoopbackProxy} />
           </View>
 
           {canManageDesktop ? (
@@ -944,6 +1051,61 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                 ) : null}
               </View>
 
+              {(() => {
+                const viewerDisplays =
+                  (activeStreamSession?.displays?.length
+                    ? activeStreamSession.displays
+                    : sunshine?.displays) ?? [];
+                const activeDisplayId =
+                  activeStreamSession?.selectedDisplayId ?? sunshine?.selectedDisplayId ?? null;
+                const statusParts = [
+                  activeStreamSession?.phase ?? (viewingSession ? "connected" : null),
+                  activeStreamSession?.transport ?? viewingSession?.transport ?? null,
+                  sunshine ? `${sunshine.fps} fps` : null,
+                  sunshine ? `${sunshine.bitrateKbps} kbps` : null,
+                  frame ? `${frame.width}×${frame.height}` : null,
+                  lastFrameMs !== null ? `${lastFrameMs}ms` : null,
+                  frameCount > 0 ? `#${frameCount}` : null,
+                  proxyHandle ? `127.0.0.1:${proxyHandle.port}` : null,
+                  keepAwake ? m(msg("Awake")) : null,
+                ].filter((part): part is string => Boolean(part));
+                return (
+                  <View layout={{ gap: 6 }}>
+                    {statusParts.length > 0 ? (
+                      <Text fontSize={11} color={theme.secondary} numberOfLines={0}>
+                        {statusParts.join(" · ")}
+                      </Text>
+                    ) : null}
+                    {viewerDisplays.length > 1 ? (
+                      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        {viewerDisplays.map((display) => (
+                          <Button
+                            key={`viewer-display:${display.id}`}
+                            compact
+                            tone={activeDisplayId === display.id ? "primary" : "secondary"}
+                            label={`${display.label} (${display.width}×${display.height})`}
+                            disabled={busyKey !== null || !canManageExtensions}
+                            onPress={() =>
+                              void invokeSunshine(
+                                `viewer-display:${display.id}`,
+                                { _tag: "selectRemoteDisplay", displayId: display.id },
+                                m(msg("Could not select display")),
+                              )
+                            }
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })()}
+
+              {proxyError ? (
+                <Text fontSize={11} color={theme.secondary} numberOfLines={0}>
+                  {m(msg`Loopback proxy fallback: ${{ reason: proxyError }}`)}
+                </Text>
+              ) : null}
+
               {streamFallbackReason ? (
                 <Text fontSize={12} color={theme.secondary}>
                   {streamFallbackReason}
@@ -955,18 +1117,24 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                   layout={{ height: 260, overflow: "hidden" }}
                   style={{ background: "#000000", cornerRadius: 10 }}
                 >
-                  <WebView
-                    source={{ url: activeViewerUrl }}
-                    allowedURLs={[activeViewerUrl]}
-                    mediaPlaybackRequiresUserAction={false}
-                    onLoadError={() => {
-                      setStreamFallbackReason(
-                        m(msg("Stream unavailable; switched to frame mode.")),
-                      );
-                      setViewMode("frame");
-                    }}
-                    layout={{ flex: 1 }}
-                  />
+                  {(() => {
+                    const effectiveUrl = proxyHandle?.localUrl ?? activeViewerUrl;
+                    return (
+                      <WebView
+                        key={effectiveUrl}
+                        source={{ url: effectiveUrl }}
+                        allowedURLs={[effectiveUrl, activeViewerUrl]}
+                        mediaPlaybackRequiresUserAction={false}
+                        onLoadError={() => {
+                          setStreamFallbackReason(
+                            m(msg("Stream unavailable; switched to frame mode.")),
+                          );
+                          setViewMode("frame");
+                        }}
+                        layout={{ flex: 1 }}
+                      />
+                    );
+                  })()}
                 </View>
               ) : viewingSession ? (
                 <>

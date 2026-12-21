@@ -1,71 +1,92 @@
 import { Atom } from "effect/reactivity";
 
-import { t3Platform } from "../../platform/native.ts";
+import { t3Platform, toArrayBuffer } from "../../platform/native.ts";
+import {
+  DEFAULT_OPENBOT_LOCK_CONFIG,
+  hasOpenBotUnlockMethod,
+  hashLegacyFnv1aPin,
+  hashOpenBotPinWithCrypto,
+  isLegacyOpenBotPinHash,
+  isOpenBotScopeLocked,
+  isOpenBotScopeProtected,
+  openbotPinBlockedUntil,
+  shouldLockAfterAway,
+  verifyOpenBotPinHashWithCrypto,
+  type OpenBotAppLockConfig,
+  type OpenBotAppLockState,
+  type OpenBotBiometricOutcome,
+  type OpenBotBiometricType,
+  type OpenBotLockScope,
+  type OpenBotPinAttempts,
+  type PinCryptoAdapter,
+} from "./openbotAppLock.logic.ts";
 
-export type OpenBotLockScope = "vault" | "remoteDesktop" | "hub";
-
-export interface OpenBotAppLockConfig {
-  readonly enabled: boolean;
-  readonly pinHash: string | null;
-  readonly pinLength?: number | null;
-  readonly protectVault: boolean;
-  readonly protectRemoteDesktop: boolean;
-  readonly protectHub: boolean;
-  readonly lockAfterMs: number;
-}
-
-export interface OpenBotPinAttempts {
-  readonly failures: number;
-  readonly lastFailureAt: number;
-}
-
-export interface OpenBotAppLockState {
-  readonly config: OpenBotAppLockConfig;
-  readonly attempts: OpenBotPinAttempts;
-  readonly unlockedAt: number | null;
-}
+export {
+  DEFAULT_OPENBOT_LOCK_CONFIG,
+  hasOpenBotUnlockMethod,
+  hashLegacyFnv1aPin,
+  isLegacyOpenBotPinHash,
+  isOpenBotScopeLocked,
+  isOpenBotScopeProtected,
+  openbotPinBlockedUntil,
+  shouldLockAfterAway,
+  type OpenBotAppLockConfig,
+  type OpenBotAppLockState,
+  type OpenBotBiometricOutcome,
+  type OpenBotBiometricType,
+  type OpenBotLockScope,
+  type OpenBotPinAttempts,
+  type PinCryptoAdapter,
+};
 
 const STORAGE_KEY = "t3code.openbot.app-lock.config.v1";
 const ATTEMPTS_KEY = "t3code.openbot.app-lock.attempts.v1";
-const FREE_FAILURES = 4;
-const FAILURE_DELAYS_MS = [30_000, 60_000, 300_000, 900_000, 3_600_000] as const;
 
-export const DEFAULT_OPENBOT_LOCK_CONFIG: OpenBotAppLockConfig = {
-  enabled: false,
-  pinHash: null,
-  pinLength: null,
-  protectVault: true,
-  protectRemoteDesktop: true,
-  protectHub: false,
-  lockAfterMs: 5 * 60_000,
+const nativePinCrypto: PinCryptoAdapter = {
+  randomBytes: (length) => new Uint8Array(t3Platform().randomBytes(length)),
+  sha256: (bytes) => new Uint8Array(t3Platform().digest("SHA-256", toArrayBuffer(bytes))),
 };
 
-/** FNV-1a 64-bit salted PIN digest so the raw PIN is never stored on disk. */
-export function hashOpenBotPin(pin: string): string {
-  const input = `t3code:openbot-lock:v1:${pin.trim()}`;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
-    h1 ^= code;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= code + i;
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+/** Salted iterated SHA-256 PIN digest (`sha256:v2:<saltHex>:<digestHex>`). */
+export function hashOpenBotPin(
+  pin: string,
+  cryptoAdapter: PinCryptoAdapter = nativePinCrypto,
+): string {
+  return hashOpenBotPinWithCrypto(pin, cryptoAdapter);
 }
 
-export function openbotPinBlockedUntil(
-  attempts: OpenBotPinAttempts,
-  now = Date.now(),
-): number | null {
-  if (attempts.failures <= FREE_FAILURES) return null;
-  const delay =
-    FAILURE_DELAYS_MS[
-      Math.min(attempts.failures - FREE_FAILURES - 1, FAILURE_DELAYS_MS.length - 1)
-    ] ?? FAILURE_DELAYS_MS[4];
-  const until = attempts.lastFailureAt + delay;
-  return until > now ? until : null;
+export function verifyOpenBotPinHash(
+  pin: string,
+  storedHash: string,
+  cryptoAdapter: PinCryptoAdapter = nativePinCrypto,
+): { readonly valid: boolean; readonly needsMigration: boolean } {
+  return verifyOpenBotPinHashWithCrypto(pin, storedHash, cryptoAdapter);
+}
+
+export function syncOpenBotPrivacyCurtain(config: OpenBotAppLockConfig): void {
+  try {
+    t3Platform().setPrivacyCurtainEnabled(
+      config.enabled && hasOpenBotUnlockMethod(config) && config.privacyCurtain,
+    );
+  } catch {}
+}
+
+export function getOpenBotBiometricType(): OpenBotBiometricType {
+  try {
+    const raw = t3Platform().getBiometricType();
+    if (
+      raw === "faceId" ||
+      raw === "touchId" ||
+      raw === "biometric" ||
+      raw === "passcode" ||
+      raw === "none"
+    ) {
+      return raw;
+    }
+    return "none";
+  } catch {
+    return "none";
+  }
 }
 
 function loadConfig(): OpenBotAppLockConfig {
@@ -73,9 +94,11 @@ function loadConfig(): OpenBotAppLockConfig {
     const raw = t3Platform().getSecureItem(STORAGE_KEY);
     if (!raw) return DEFAULT_OPENBOT_LOCK_CONFIG;
     const parsed = JSON.parse(raw) as Partial<OpenBotAppLockConfig>;
-    return {
-      enabled: parsed.enabled === true && typeof parsed.pinHash === "string",
-      pinHash: typeof parsed.pinHash === "string" ? parsed.pinHash : null,
+    const pinHash = typeof parsed.pinHash === "string" ? parsed.pinHash : null;
+    const biometricEnabled = parsed.biometricEnabled === true;
+    const config: OpenBotAppLockConfig = {
+      enabled: parsed.enabled === true && (pinHash !== null || biometricEnabled),
+      pinHash,
       pinLength:
         typeof parsed.pinLength === "number" &&
         Number.isInteger(parsed.pinLength) &&
@@ -83,6 +106,9 @@ function loadConfig(): OpenBotAppLockConfig {
         parsed.pinLength <= 6
           ? parsed.pinLength
           : null,
+      biometricEnabled,
+      privacyCurtain: parsed.privacyCurtain !== false,
+      protectApp: parsed.protectApp === true,
       protectVault: parsed.protectVault !== false,
       protectRemoteDesktop: parsed.protectRemoteDesktop !== false,
       protectHub: parsed.protectHub === true,
@@ -91,6 +117,8 @@ function loadConfig(): OpenBotAppLockConfig {
           ? parsed.lockAfterMs
           : DEFAULT_OPENBOT_LOCK_CONFIG.lockAfterMs,
     };
+    syncOpenBotPrivacyCurtain(config);
+    return config;
   } catch {
     return DEFAULT_OPENBOT_LOCK_CONFIG;
   }
@@ -116,52 +144,41 @@ export const openbotAppLockAtom = Atom.make<OpenBotAppLockState>({
   unlockedAt: null,
 }).pipe(Atom.keepAlive, Atom.withLabel("nitro:openbot-app-lock"));
 
-export function isOpenBotScopeProtected(
-  config: OpenBotAppLockConfig,
-  scope: OpenBotLockScope,
-): boolean {
-  if (!config.enabled || !config.pinHash) return false;
-  switch (scope) {
-    case "vault":
-      return config.protectVault;
-    case "remoteDesktop":
-      return config.protectRemoteDesktop;
-    case "hub":
-      return config.protectHub;
-  }
-}
-
-export function isOpenBotScopeLocked(
-  state: OpenBotAppLockState,
-  scope: OpenBotLockScope,
-  now = Date.now(),
-): boolean {
-  if (!isOpenBotScopeProtected(state.config, scope)) return false;
-  if (state.unlockedAt === null) return true;
-  if (state.config.lockAfterMs === 0) return false;
-  return now - state.unlockedAt >= state.config.lockAfterMs;
-}
-
 type RegistryLike = {
   get: <A>(atom: Atom.Atom<A>) => A;
   set: <A>(atom: Atom.Writable<A, A>, value: A) => void;
 };
 
 export function persistOpenBotLockConfig(registry: RegistryLike, next: OpenBotAppLockConfig): void {
+  const normalized: OpenBotAppLockConfig = {
+    ...next,
+    enabled: next.enabled && hasOpenBotUnlockMethod(next),
+  };
   try {
-    t3Platform().setSecureItem(STORAGE_KEY, JSON.stringify(next));
+    t3Platform().setSecureItem(STORAGE_KEY, JSON.stringify(normalized));
   } catch {}
+  syncOpenBotPrivacyCurtain(normalized);
   const current = registry.get(openbotAppLockAtom);
   registry.set(openbotAppLockAtom, {
     ...current,
-    config: next,
-    unlockedAt: next.enabled ? Date.now() : null,
+    config: normalized,
+    unlockedAt: normalized.enabled ? Date.now() : null,
   });
 }
 
 export function lockOpenBotNow(registry: RegistryLike): void {
   const current = registry.get(openbotAppLockAtom);
   registry.set(openbotAppLockAtom, { ...current, unlockedAt: null });
+}
+
+export function lockOpenBotIfAwayTooLong(
+  registry: RegistryLike,
+  awayDurationMs: number | undefined,
+): void {
+  const current = registry.get(openbotAppLockAtom);
+  if (shouldLockAfterAway(current, awayDurationMs)) {
+    lockOpenBotNow(registry);
+  }
 }
 
 export function markOpenBotUnlocked(registry: RegistryLike): void {
@@ -177,16 +194,57 @@ export function markOpenBotUnlocked(registry: RegistryLike): void {
   });
 }
 
+export async function authenticateOpenBotBiometric(
+  reason: string,
+): Promise<OpenBotBiometricOutcome> {
+  try {
+    const result = await t3Platform().authenticateBiometric(reason);
+    if (
+      result === "authenticated" ||
+      result === "cancelled" ||
+      result === "failed" ||
+      result === "unavailable"
+    ) {
+      return result;
+    }
+    return "failed";
+  } catch {
+    return "unavailable";
+  }
+}
+
+export async function unlockOpenBotWithBiometric(
+  registry: RegistryLike,
+  reason: string,
+): Promise<OpenBotBiometricOutcome> {
+  const outcome = await authenticateOpenBotBiometric(reason);
+  if (outcome === "authenticated") {
+    markOpenBotUnlocked(registry);
+  }
+  return outcome;
+}
+
 export function verifyOpenBotPin(
   registry: RegistryLike,
   pin: string,
   now = Date.now(),
+  cryptoAdapter: PinCryptoAdapter = nativePinCrypto,
 ): "unlocked" | "wrong" | "blocked" {
   const current = registry.get(openbotAppLockAtom);
   if (openbotPinBlockedUntil(current.attempts, now) !== null) return "blocked";
-  if (current.config.pinHash !== null && hashOpenBotPin(pin) === current.config.pinHash) {
-    markOpenBotUnlocked(registry);
-    return "unlocked";
+  if (current.config.pinHash !== null) {
+    const checked = verifyOpenBotPinHash(pin, current.config.pinHash, cryptoAdapter);
+    if (checked.valid) {
+      if (checked.needsMigration) {
+        const migratedConfig: OpenBotAppLockConfig = {
+          ...current.config,
+          pinHash: hashOpenBotPin(pin, cryptoAdapter),
+        };
+        persistOpenBotLockConfig(registry, migratedConfig);
+      }
+      markOpenBotUnlocked(registry);
+      return "unlocked";
+    }
   }
   const nextAttempts: OpenBotPinAttempts = {
     failures: current.attempts.failures + 1,

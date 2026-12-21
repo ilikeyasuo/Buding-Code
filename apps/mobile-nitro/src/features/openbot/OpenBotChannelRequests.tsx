@@ -29,6 +29,7 @@ import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
 import { BotEmailConfirmCard } from "./BotEmailConfirmCard.tsx";
 import { BotAskUiCard } from "./BotAskUiCard.tsx";
 import { BotMobileBridgeCard } from "./BotMobileBridgeCard.tsx";
+import { BotNearSignCard } from "./BotNearSignCard.tsx";
 import { BotVaultApprovalCard } from "./BotVaultApprovalCard.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -88,6 +89,10 @@ export function OpenBotChannelRequests(props: {
         agentIds={props.members.map((bot) => bot.id)}
       />
       <BotVaultApprovalCard environmentId={environmentId} />
+      <BotNearSignCard
+        environmentId={environmentId}
+        agentIds={props.members.map((bot) => bot.id)}
+      />
       <BotEmailConfirmCard environmentId={environmentId} />
       <BotMobileBridgeCard
         environmentId={environmentId}

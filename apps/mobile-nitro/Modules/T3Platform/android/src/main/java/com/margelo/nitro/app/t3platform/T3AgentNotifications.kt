@@ -17,6 +17,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import java.security.MessageDigest
+import org.json.JSONObject
 
 class T3AgentActivityDismissReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
@@ -39,9 +40,11 @@ object T3AgentNotifications {
   private const val ALERT_TAG = "t3-agent-alert"
   private const val ALERT_THREAD_TAG = "$ALERT_TAG-thread:"
   private const val ACTIVITY_ID = 73001
+  private const val LOCAL_ACTIVITY_ID = "android-live-update"
   private const val MAX_MESSAGE_AGE_MS = 10 * 60 * 1000L
   private const val RUNNING_LIFETIME_MS = 2 * 60 * 60 * 1000L
   private const val MAX_LIFETIME_MS = 24 * 60 * 60 * 1000L
+  @Volatile private var localActivityActive = false
 
   @Synchronized
   fun configure(
@@ -91,10 +94,103 @@ object T3AgentNotifications {
 
   @Synchronized
   fun dismiss(context: Context) {
+    localActivityActive = false
     context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       .edit().putBoolean("dismissed", true).apply()
     cancelActivity(context)
   }
+
+  /**
+   * Publishes a local Android Live Updates / ongoing promoted notification directly from JS
+   * (`startAgentLiveActivity` / `updateAgentLiveActivity`), matching iOS ActivityKit payloads.
+   */
+  @Synchronized
+  fun publishLocalActivity(context: Context, propsJson: String, staleDateMs: Double): String? {
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return null
+    val parsed = runCatching { JSONObject(propsJson) }.getOrNull() ?: return null
+    channels(context)
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    val scheme = prefs.getString("scheme", "t3nitro") ?: "t3nitro"
+    val activeCount = parsed.optInt("activeCount", 0)
+    val activities = parsed.optJSONArray("activities")
+    val first = activities?.optJSONObject(0)
+    val phase = first?.optString("phase").orEmpty()
+    val active = activeCount > 0 && phase != "completed" && phase != "failed"
+    val now = System.currentTimeMillis()
+    val remainingMs = if (staleDateMs > now) {
+      (staleDateMs.toLong() - now).coerceIn(15_000L, MAX_LIFETIME_MS)
+    } else if (active) {
+      RUNNING_LIFETIME_MS
+    } else {
+      60_000L
+    }
+
+    val data = LinkedHashMap<String, String>()
+    data["active"] = if (active) "true" else "false"
+    data["activity_active_count"] = activeCount.toString()
+    data["activity_title"] = parsed.optString("title", "Bud Code")
+    data["activity_body"] = parsed.optString("subtitle", "")
+    if (phase.isNotBlank()) data["activity_phase"] = phase
+    val deepLink = first?.optString("deepLink").orEmpty()
+    if (deepLink.isNotBlank()) data["activity_path"] = deepLink
+    if (activities != null) {
+      for (index in 0 until minOf(activities.length(), 5)) {
+        val row = activities.optJSONObject(index) ?: continue
+        val rowPhase = row.optString("phase")
+        val rowStatus = when (rowPhase) {
+          "starting" -> ActivityPhase.STARTING.status
+          "running" -> ActivityPhase.RUNNING.status
+          "waiting_for_approval" -> ActivityPhase.APPROVAL.status
+          "waiting_for_input" -> ActivityPhase.INPUT.status
+          "completed" -> ActivityPhase.COMPLETED.status
+          "failed" -> ActivityPhase.FAILED.status
+          else -> ActivityPhase.STALE.status
+        }
+        val rowTitle = row.optString("threadTitle").ifBlank { row.optString("status") }
+        val rowProject = row.optString("projectTitle").ifBlank { "OpenBot" }
+        data["activity_line_$index"] = "$rowStatus\t$rowTitle\t$rowProject"
+      }
+    }
+
+    val dismissIntent = PendingIntent.getBroadcast(
+      context,
+      ACTIVITY_ID,
+      Intent(context, T3AgentActivityDismissReceiver::class.java),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val presentation = ActivityPresentation(data, active)
+    val openIntent = contentIntent(context, scheme, data["activity_path"], ACTIVITY_ID)
+    val ongoing = active || Build.VERSION.SDK_INT >= 36
+    val builder = base(context, ACTIVITY_CHANNEL)
+      .setOngoing(ongoing)
+      .setOnlyAlertOnce(true)
+      .setSilent(true)
+      .setTimeoutAfter(remainingMs)
+      .setColorized(false)
+      .setRequestPromotedOngoing(ongoing)
+      .setShortCriticalText(if (ongoing) presentation.chip else null)
+      .setContentIntent(openIntent)
+      .setDeleteIntent(dismissIntent)
+    if (active && (phase == "running" || phase == "starting")) {
+      builder.setProgress(0, 0, true)
+    }
+    presentation.applyTo(builder, context)
+    val action = presentation.action
+    if (action != null && openIntent != null) builder.addAction(0, action, openIntent)
+    if (ongoing) builder.addAction(0, "Dismiss", dismissIntent)
+    manager(context).notify(ACTIVITY_TAG, ACTIVITY_ID, builder.build())
+    localActivityActive = active
+    return LOCAL_ACTIVITY_ID
+  }
+
+  @Synchronized
+  fun endLocalActivity(context: Context) {
+    localActivityActive = false
+    cancelActivity(context)
+  }
+
+  fun activeLocalActivityIds(): Array<String> =
+    if (localActivityActive) arrayOf(LOCAL_ACTIVITY_ID) else emptyArray()
 
   @Synchronized
   fun expire(context: Context, now: Long = System.currentTimeMillis()) {
@@ -399,8 +495,11 @@ object T3AgentNotifications {
     path: String?,
     id: Int,
   ): PendingIntent? {
-    val threadPath = path?.takeIf { it.startsWith("/threads/") }
-    val route = threadPath?.takeUnless { it.contains('?') || it.contains('#') } ?: "/"
+    val safePath = path?.takeIf {
+      (it.startsWith("/threads/") || it.startsWith("/settings/bots/")) &&
+        !it.contains('?') && !it.contains('#')
+    }
+    val route = safePath ?: "/"
     val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
       ?: return null
     intent.setAction(Intent.ACTION_VIEW).setData(Uri.parse("$scheme:/$route"))

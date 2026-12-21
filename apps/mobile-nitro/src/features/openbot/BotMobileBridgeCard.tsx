@@ -7,47 +7,25 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { Text, TextInput, View } from "nitro-ui-renderer";
+import { Text, View } from "nitro-ui-renderer";
 import { useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import {
+  captureNativeLocation,
+  readNativeHealthData,
+  writeNativeHealthData,
+} from "./openbotDeviceBridge.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
-interface RequestDraft {
-  readonly place: string;
-  readonly latitude: string;
-  readonly longitude: string;
-  readonly healthSummary: string;
-}
-
-const EMPTY_DRAFT: RequestDraft = {
-  place: "",
-  latitude: "",
-  longitude: "",
-  healthSummary: "",
-};
-
-function parseOptionalNumber(raw: string): number | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function parseHealthPayload(raw: string, types: readonly string[]): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return Object.fromEntries(types.map((metric) => [metric, []]));
-  }
-  try {
-    return JSON.parse(trimmed) as unknown;
-  } catch {
-    return { summary: trimmed, types: [...types] };
-  }
+interface RequestErrorState {
+  readonly message: string;
+  readonly permissionDenied?: boolean;
 }
 
 export function BotMobileBridgeCard({
@@ -70,7 +48,7 @@ export function BotMobileBridgeCard({
     serverEnvironment.openbotMobileBridgeAction.permissionAtom(environmentId),
   );
 
-  const [drafts, setDrafts] = useState<Record<string, RequestDraft>>({});
+  const [errors, setErrors] = useState<Readonly<Record<string, RequestErrorState>>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
@@ -88,12 +66,17 @@ export function BotMobileBridgeCard({
 
   if (pending.length === 0) return null;
 
-  const draftFor = (requestId: string): RequestDraft => drafts[requestId] ?? EMPTY_DRAFT;
-  const updateDraft = (requestId: string, patch: Partial<RequestDraft>) => {
-    setDrafts((current) => ({
-      ...current,
-      [requestId]: { ...(current[requestId] ?? EMPTY_DRAFT), ...patch },
-    }));
+  const clearError = (requestId: string) => {
+    setErrors((current) => {
+      if (!(requestId in current)) return current;
+      const next = { ...current };
+      delete next[requestId];
+      return next;
+    });
+  };
+
+  const setError = (requestId: string, next: RequestErrorState) => {
+    setErrors((current) => ({ ...current, [requestId]: next }));
   };
 
   const exec = async (requestId: string, input: OpenBotMobileBridgeAction) => {
@@ -106,51 +89,79 @@ export function BotMobileBridgeCard({
       reportOpenBotFailure(m(msg("Device request")), res, m);
       return;
     }
-    setDrafts((current) => {
-      const next = { ...current };
-      delete next[requestId];
-      return next;
-    });
+    clearError(requestId);
   };
 
-  const handleGrant = (req: OpenBotMobileBridgeRequest) => {
-    const draft = draftFor(req.requestId);
+  const handleGrant = async (req: OpenBotMobileBridgeRequest) => {
+    if (!canOperate || busyId !== null) return;
+    clearError(req.requestId);
+    setBusyId(req.requestId);
+
     if (req.kind === "location") {
-      const latitude = parseOptionalNumber(draft.latitude);
-      const longitude = parseOptionalNumber(draft.longitude);
-      const place = draft.place.trim() || undefined;
-      void exec(req.requestId, {
+      const captured = await captureNativeLocation();
+      if (!captured.ok || !captured.location) {
+        setBusyId(null);
+        setError(req.requestId, {
+          message: captured.error ?? m(msg("Could not read device location.")),
+          ...(captured.permissionDenied ? { permissionDenied: true } : {}),
+        });
+        return;
+      }
+      await exec(req.requestId, {
         _tag: "respond",
         requestId: req.requestId,
         status: "shared",
-        location: {
-          ...(latitude !== undefined ? { latitude } : {}),
-          ...(longitude !== undefined ? { longitude } : {}),
-          ...(place ? { place } : {}),
-          capturedAt: new Date().toISOString(),
-        },
+        location: captured.location,
       });
       return;
     }
+
     if (req.kind === "health_read") {
-      const types = req.healthRead?.types ?? [];
-      const healthData = parseHealthPayload(draft.healthSummary, types);
-      const noData = draft.healthSummary.trim().length === 0 ? [...types] : undefined;
-      void exec(req.requestId, {
+      if (!req.healthRead) {
+        setBusyId(null);
+        setError(req.requestId, { message: m(msg("Missing health read specification.")) });
+        return;
+      }
+      const readResult = await readNativeHealthData(req.healthRead);
+      if (!readResult.ok) {
+        setBusyId(null);
+        setError(req.requestId, {
+          message: readResult.error ?? m(msg("Could not read health data.")),
+          ...(readResult.permissionDenied ? { permissionDenied: true } : {}),
+        });
+        return;
+      }
+      await exec(req.requestId, {
         _tag: "respond",
         requestId: req.requestId,
         status: "shared",
-        healthData,
-        ...(noData && noData.length > 0 ? { noData } : {}),
+        healthData: readResult.healthData,
+        ...(readResult.noData && readResult.noData.length > 0
+          ? { noData: [...readResult.noData] }
+          : {}),
       });
       return;
     }
-    const sampleCount = req.healthWrite?.samples.length ?? 0;
-    void exec(req.requestId, {
+
+    if (!req.healthWrite || req.healthWrite.samples.length === 0) {
+      setBusyId(null);
+      setError(req.requestId, { message: m(msg("No health samples provided to save.")) });
+      return;
+    }
+    const writeResult = await writeNativeHealthData(req.healthWrite);
+    if (!writeResult.ok || !writeResult.savedCount || writeResult.savedCount <= 0) {
+      setBusyId(null);
+      setError(req.requestId, {
+        message: writeResult.error ?? m(msg("Could not save health data on this device.")),
+        ...(writeResult.permissionDenied ? { permissionDenied: true } : {}),
+      });
+      return;
+    }
+    await exec(req.requestId, {
       _tag: "respond",
       requestId: req.requestId,
       status: "saved",
-      savedCount: sampleCount,
+      savedCount: writeResult.savedCount,
     });
   };
 
@@ -162,6 +173,8 @@ export function BotMobileBridgeCard({
         return m(msg("Health data read request"));
       case "health_write":
         return m(msg("Health data write request"));
+      default:
+        return String(kind);
     }
   };
 
@@ -188,13 +201,13 @@ export function BotMobileBridgeCard({
             : m(msg("Device request"))}
         </Text>
         <Text fontSize={12} color={theme.secondary}>
-          {m(msg("Review and approve location or health requests from your bots."))}
+          {m(msg("Review and approve native location or health requests from your bots."))}
         </Text>
       </View>
 
       {pending.map((req) => {
-        const draft = draftFor(req.requestId);
         const busy = busyId !== null;
+        const reqError = errors[req.requestId] ?? null;
         return (
           <View
             key={req.requestId}
@@ -230,68 +243,37 @@ export function BotMobileBridgeCard({
               ) : null}
             </View>
 
-            {req.kind === "location" ? (
-              <View layout={{ gap: 6 }}>
-                <View
-                  layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
-                  style={{ background: theme.screen, cornerRadius: 8 }}
-                >
-                  <TextInput
-                    defaultValue={draft.place}
-                    placeholder={m(msg("Place or city (e.g. San Francisco, CA)"))}
-                    onTextChanged={(e) => updateDraft(req.requestId, { place: e.text })}
-                    layout={{ minHeight: 28 }}
+            {reqError ? (
+              <View
+                layout={{ gap: 6, padding: 10 }}
+                style={{ background: theme.dangerBackground, cornerRadius: 8 }}
+              >
+                <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+                  {reqError.message}
+                </Text>
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {reqError.permissionDenied ? (
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Open Settings"))}
+                      onPress={() => t3Platform().openAppSettings()}
+                    />
+                  ) : null}
+                  <Button
+                    compact
+                    tone="text"
+                    disabled={!canOperate || busy}
+                    label={m(msg("Report unavailable"))}
+                    onPress={() =>
+                      void exec(req.requestId, {
+                        _tag: "decline",
+                        requestId: req.requestId,
+                        reason: reqError.message,
+                      })
+                    }
                   />
                 </View>
-                <View layout={{ flexDirection: "row", gap: 6 }}>
-                  <View
-                    layout={{
-                      flex: 1,
-                      paddingLeft: 10,
-                      paddingRight: 10,
-                      paddingTop: 4,
-                      paddingBottom: 4,
-                    }}
-                    style={{ background: theme.screen, cornerRadius: 8 }}
-                  >
-                    <TextInput
-                      defaultValue={draft.latitude}
-                      placeholder={m(msg("Latitude (optional)"))}
-                      onTextChanged={(e) => updateDraft(req.requestId, { latitude: e.text })}
-                      layout={{ minHeight: 28 }}
-                    />
-                  </View>
-                  <View
-                    layout={{
-                      flex: 1,
-                      paddingLeft: 10,
-                      paddingRight: 10,
-                      paddingTop: 4,
-                      paddingBottom: 4,
-                    }}
-                    style={{ background: theme.screen, cornerRadius: 8 }}
-                  >
-                    <TextInput
-                      defaultValue={draft.longitude}
-                      placeholder={m(msg("Longitude (optional)"))}
-                      onTextChanged={(e) => updateDraft(req.requestId, { longitude: e.text })}
-                      layout={{ minHeight: 28 }}
-                    />
-                  </View>
-                </View>
-              </View>
-            ) : req.kind === "health_read" ? (
-              <View
-                layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
-                style={{ background: theme.screen, cornerRadius: 8 }}
-              >
-                <TextInput
-                  defaultValue={draft.healthSummary}
-                  multiline
-                  placeholder={m(msg("Health summary or JSON payload (blank = no data)"))}
-                  onTextChanged={(e) => updateDraft(req.requestId, { healthSummary: e.text })}
-                  layout={{ minHeight: 40 }}
-                />
               </View>
             ) : null}
 
@@ -314,13 +296,15 @@ export function BotMobileBridgeCard({
                 tone="primary"
                 disabled={!canOperate || busy}
                 label={
-                  req.kind === "health_write"
-                    ? m(msg("Approve & Save"))
-                    : req.kind === "location"
-                      ? m(msg("Share location"))
-                      : m(msg("Share health data"))
+                  busyId === req.requestId
+                    ? m(msg("Reading device…"))
+                    : req.kind === "health_write"
+                      ? m(msg("Approve & Save"))
+                      : req.kind === "location"
+                        ? m(msg("Share location"))
+                        : m(msg("Share health data"))
                 }
-                onPress={() => handleGrant(req)}
+                onPress={() => void handleGrant(req)}
               />
             </View>
           </View>

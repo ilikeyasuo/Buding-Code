@@ -316,4 +316,66 @@ export declare class T3Platform extends HybridObject {
    * the platform or launcher can't, as on iOS, where the user adds widgets themselves.
    */
   requestPinHomeWidget(key: string): boolean;
+
+  /**
+   * Captures the device's current location via CoreLocation (iOS) or LocationManager (Android).
+   * Resolves a JSON string `{ ok, latitude?, longitude?, accuracyMeters?, capturedAt?, place?, error?, permissionDenied? }`.
+   */
+  getCurrentLocation(): Promise<string>;
+
+  /**
+   * Reads HealthKit (iOS) or checks Health Connect (Android) for the metrics in `optionsJson`
+   * (`{ types, startDate, endDate, groupBy? }`). Resolves JSON `{ ok, healthData?, noData?, error? }`.
+   */
+  readHealthData(optionsJson: string): Promise<string>;
+
+  /**
+   * Writes samples in `samplesJson` (`{ samples: [...] }`) to HealthKit (iOS) or checks Health
+   * Connect (Android). Resolves JSON `{ ok, savedCount?, results?, error? }`.
+   */
+  writeHealthData(samplesJson: string): Promise<string>;
+
+  /** Detected device unlock method: `faceId`, `touchId`, `biometric`, `passcode`, or `none`. */
+  getBiometricType(): string;
+
+  /**
+   * Prompts native biometric / device credential authentication (`LAContext` on iOS,
+   * `BiometricPrompt` on Android). Resolves `authenticated`, `cancelled`, `failed`, or `unavailable`.
+   */
+  authenticateBiometric(reason: string): Promise<string>;
+
+  /** Enables/disables the native app-switcher privacy curtain (iOS blur overlay / Android FLAG_SECURE). */
+  setPrivacyCurtainEnabled(enabled: boolean): void;
+
+  /** Prevents the screen from dimming/sleeping while active (e.g. Remote Desktop viewer). */
+  setKeepAwake(enabled: boolean): void;
+
+  /** Starts a loopback HTTP/1.1 + WebSocket viewer proxy bound to 127.0.0.1 and returns the port. */
+  startRemoteViewerProxy(token: string): Promise<number>;
+
+  /** Stops the active loopback remote viewer proxy and closes all connections. */
+  stopRemoteViewerProxy(): Promise<void>;
+
+  /** Replies to a proxied HTTP request delivered via `setRemoteViewerProxyEventListener`. */
+  respondRemoteViewerProxy(
+    requestId: string,
+    status: number,
+    headersJson: string,
+    bodyBase64: string,
+  ): void;
+
+  /** Sends a text or binary WebSocket frame to a proxied loopback viewer socket. */
+  sendRemoteViewerProxySocket(
+    socketId: string,
+    text: string | undefined,
+    binaryBase64: string | undefined,
+  ): void;
+
+  /** Closes a proxied loopback viewer WebSocket connection. */
+  closeRemoteViewerProxySocket(socketId: string, code: number, reason: string): void;
+
+  /** Observes loopback proxy events (`onRequest`, `onSocketOpen`, `onSocketMessage`, `onSocketClose`). */
+  setRemoteViewerProxyEventListener(
+    listener: ((eventType: string, payloadJson: string) => void) | undefined,
+  ): void;
 }

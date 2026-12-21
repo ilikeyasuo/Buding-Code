@@ -467,6 +467,80 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 
   func requestPinHomeWidget(key: String) throws -> Bool { false }
 
+  func getCurrentLocation() throws -> any Promise<String> {
+    return .async {
+      await T3LocationBridge.shared.captureCurrentLocation()
+    }
+  }
+
+  func readHealthData(optionsJson: String) throws -> any Promise<String> {
+    return .async {
+      await T3HealthBridge.read(optionsJson: optionsJson)
+    }
+  }
+
+  func writeHealthData(samplesJson: String) throws -> any Promise<String> {
+    return .async {
+      await T3HealthBridge.write(samplesJson: samplesJson)
+    }
+  }
+
+  func getBiometricType() throws -> String {
+    T3BiometricAuth.biometricType()
+  }
+
+  func authenticateBiometric(reason: String) throws -> any Promise<String> {
+    return .async {
+      await T3BiometricAuth.authenticate(reason: reason)
+    }
+  }
+
+  func setPrivacyCurtainEnabled(enabled: Bool) throws {
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        T3PrivacyCurtainManager.shared.setEnabled(enabled)
+      }
+    }
+  }
+
+  func setKeepAwake(enabled: Bool) throws {
+    T3KeepAwakeManager.setEnabled(enabled)
+  }
+
+  func startRemoteViewerProxy(token: String) throws -> any Promise<Double> {
+    return .async {
+      try await T3RemoteViewerProxy.shared.start(token: token)
+    }
+  }
+
+  func stopRemoteViewerProxy() throws -> any Promise<Void> {
+    return .async {
+      await T3RemoteViewerProxy.shared.stop()
+    }
+  }
+
+  func respondRemoteViewerProxy(
+    requestId: String, status: Double, headersJson: String, bodyBase64: String
+  ) throws {
+    T3RemoteViewerProxy.shared.respond(
+      requestId: requestId, status: Int(status), headersJson: headersJson, bodyBase64: bodyBase64)
+  }
+
+  func sendRemoteViewerProxySocket(socketId: String, text: String?, binaryBase64: String?) throws {
+    T3RemoteViewerProxy.shared.socketSend(
+      socketId: socketId, text: text, binaryBase64: binaryBase64)
+  }
+
+  func closeRemoteViewerProxySocket(socketId: String, code: Double, reason: String) throws {
+    T3RemoteViewerProxy.shared.socketClose(socketId: socketId, code: Int(code), reason: reason)
+  }
+
+  func setRemoteViewerProxyEventListener(
+    listener: (any Callback<(String, String), Void>)?
+  ) throws {
+    T3RemoteViewerProxy.shared.setEventListener(listener)
+  }
+
   private static func describe(_ status: UNAuthorizationStatus) -> String {
     switch status {
     case .authorized, .provisional, .ephemeral: return "granted"

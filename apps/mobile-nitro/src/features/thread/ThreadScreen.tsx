@@ -5,6 +5,7 @@ import {
   BotSkillQuestion,
   BotWaits,
   takePendingBotPinJump,
+  useBotHeaderInspectors,
   useBotPins,
 } from "../openbot/BotMessageActions.tsx";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -155,6 +156,7 @@ import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
 import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard.tsx";
 import { BotAskUiCard } from "../openbot/BotAskUiCard.tsx";
 import { BotMobileBridgeCard } from "../openbot/BotMobileBridgeCard.tsx";
+import { BotNearSignCard } from "../openbot/BotNearSignCard.tsx";
 import { BotVaultApprovalCard } from "../openbot/BotVaultApprovalCard.tsx";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
@@ -753,6 +755,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   ];
 
   const botPins = useBotPins(threadRef, projectId);
+  const botInspectors = useBotHeaderInspectors(threadRef, projectId);
   const [unreadMessage, setUnreadMessage] = useState<MessageId | null>(null);
   const [pinJumpMessage, setPinJumpMessage] = useState<MessageId | null>(() =>
     takePendingBotPinJump(environmentId, threadId),
@@ -780,6 +783,28 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   // apps/mobile reaches these from its command palette and the thread row; Nitro has no palette.
   const threadMenuItems = [
     ...activityMenuItems,
+    ...(botInspectors !== null
+      ? [
+          {
+            id: "thread-bot-thinking",
+            title: m(msg("Turn thinking")),
+            icon: "brain",
+            onPress: botInspectors.openTurnThinking,
+          },
+          {
+            id: "thread-bot-memory",
+            title: m(msg("Memory changes")),
+            icon: "bookmark",
+            onPress: botInspectors.openMemoryChanges,
+          },
+          {
+            id: "thread-bot-context",
+            title: m(msg("Context usage")),
+            icon: "gauge",
+            onPress: botInspectors.openContextUsage,
+          },
+        ]
+      : []),
     ...(botPins !== null && botPins.totalCount > 0
       ? [
           {
@@ -1315,6 +1340,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         <BrowserTakeoverCard target={threadRef} />
         <BotAskUiCard environmentId={threadRef.environmentId} threadId={threadRef.threadId} />
         <BotVaultApprovalCard environmentId={threadRef.environmentId} />
+        <BotNearSignCard environmentId={threadRef.environmentId} />
         <BotEmailConfirmCard environmentId={threadRef.environmentId} />
         <BotMobileBridgeCard
           environmentId={threadRef.environmentId}
@@ -1489,6 +1515,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               <BrowserTakeoverCard target={threadRef} />
               <BotAskUiCard environmentId={threadRef.environmentId} threadId={threadRef.threadId} />
               <BotVaultApprovalCard environmentId={threadRef.environmentId} />
+              <BotNearSignCard environmentId={threadRef.environmentId} />
               <BotEmailConfirmCard environmentId={threadRef.environmentId} />
               <BotMobileBridgeCard
                 environmentId={threadRef.environmentId}

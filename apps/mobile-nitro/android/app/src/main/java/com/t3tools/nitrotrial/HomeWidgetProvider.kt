@@ -120,48 +120,55 @@ class HomeWidgetProvider : AppWidgetProvider() {
       views.setTextViewText(R.id.home_widget_title, widget.optString("title"))
       views.setTextColor(R.id.home_widget_title, colors.secondary)
 
-      val elements = widget.optJSONArray("elements") ?: JSONArray()
-      val target = Target.of(context, widgetId, widget)
-      var budget = MAX_ELEMENT_VIEWS
-      for (i in 0 until elements.length()) {
-        if (budget <= 0) break
-        val element = elements.optJSONObject(i) ?: continue
-        when (element.optString("type")) {
-          "list" -> {
-            val items = element.optJSONArray("items") ?: continue
-            for (j in 0 until minOf(items.length(), MAX_LIST_ITEMS)) {
-              if (budget <= 0) break
-              val item = items.optJSONObject(j) ?: continue
-              val toggle = if (element.optBoolean("toggleable")) i to j else null
-              views.addView(R.id.home_widget_elements, listItem(context, item, colors, target, toggle))
+      val design = widget.optJSONObject("design")
+      val designBlocks = design?.optJSONArray("blocks")
+      if (design != null && designBlocks != null && designBlocks.length() > 0) {
+        applyDesignBackground(views, design.optJSONObject("background"), colors)
+        renderDesignBlocks(context, views, designBlocks, design.optString("accentColor"), colors)
+      } else {
+        val elements = widget.optJSONArray("elements") ?: JSONArray()
+        val target = Target.of(context, widgetId, widget)
+        var budget = MAX_ELEMENT_VIEWS
+        for (i in 0 until elements.length()) {
+          if (budget <= 0) break
+          val element = elements.optJSONObject(i) ?: continue
+          when (element.optString("type")) {
+            "list" -> {
+              val items = element.optJSONArray("items") ?: continue
+              for (j in 0 until minOf(items.length(), MAX_LIST_ITEMS)) {
+                if (budget <= 0) break
+                val item = items.optJSONObject(j) ?: continue
+                val toggle = if (element.optBoolean("toggleable")) i to j else null
+                views.addView(R.id.home_widget_elements, listItem(context, item, colors, target, toggle))
+                budget--
+              }
+            }
+            "row" -> {
+              val cells = element.optJSONArray("items") ?: continue
+              val row = RemoteViews(context.packageName, R.layout.widget_home_row)
+              var added = 0
+              for (j in 0 until minOf(cells.length(), 4)) {
+                val view = cells.optJSONObject(j)?.let { leaf(context, it, colors, target, "$i.$j") }
+                  ?: continue
+                val cell = RemoteViews(context.packageName, R.layout.widget_home_cell)
+                cell.addView(R.id.home_cell, view)
+                row.addView(R.id.home_row, cell)
+                added++
+              }
+              if (added > 0) {
+                views.addView(R.id.home_widget_elements, row)
+                budget--
+              }
+            }
+            "counter" -> {
+              views.addView(R.id.home_widget_elements, counter(context, element, colors, target, i))
               budget--
             }
-          }
-          "row" -> {
-            val cells = element.optJSONArray("items") ?: continue
-            val row = RemoteViews(context.packageName, R.layout.widget_home_row)
-            var added = 0
-            for (j in 0 until minOf(cells.length(), 4)) {
-              val view = cells.optJSONObject(j)?.let { leaf(context, it, colors, target, "$i.$j") }
-                ?: continue
-              val cell = RemoteViews(context.packageName, R.layout.widget_home_cell)
-              cell.addView(R.id.home_cell, view)
-              row.addView(R.id.home_row, cell)
-              added++
-            }
-            if (added > 0) {
-              views.addView(R.id.home_widget_elements, row)
+            else -> {
+              val view = leaf(context, element, colors, target, "$i") ?: continue
+              views.addView(R.id.home_widget_elements, view)
               budget--
             }
-          }
-          "counter" -> {
-            views.addView(R.id.home_widget_elements, counter(context, element, colors, target, i))
-            budget--
-          }
-          else -> {
-            val view = leaf(context, element, colors, target, "$i") ?: continue
-            views.addView(R.id.home_widget_elements, view)
-            budget--
           }
         }
       }
@@ -171,6 +178,213 @@ class HomeWidgetProvider : AppWidgetProvider() {
         openApp(context, widgetId, widget.optString("link").takeIf { it.isNotBlank() }),
       )
       manager.updateAppWidget(widgetId, views)
+    }
+
+    private fun applyDesignBackground(
+      views: RemoteViews,
+      bg: JSONObject?,
+      colors: Palette,
+    ) {
+      if (bg == null) return
+      val arr = (if (colors.dark) bg.optJSONArray("darkColors") else null) ?: bg.optJSONArray("colors")
+      val hex = arr?.optString(0)?.takeIf { it.isNotBlank() } ?: return
+      val parsed = runCatching { Color.parseColor(hex) }.getOrNull() ?: return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        views.setColorStateList(
+          R.id.home_widget_root,
+          "setBackgroundTintList",
+          ColorStateList.valueOf(parsed),
+        )
+      } else {
+        views.setInt(R.id.home_widget_root, "setBackgroundColor", parsed)
+      }
+    }
+
+    private fun parseHexOr(hex: String?, fallback: Int): Int {
+      if (!hex.isNullOrBlank()) {
+        runCatching { return Color.parseColor(hex) }
+      }
+      return fallback
+    }
+
+    private fun renderDesignBlocks(
+      context: Context,
+      views: RemoteViews,
+      blocks: JSONArray,
+      accentHex: String?,
+      colors: Palette,
+    ) {
+      val accentColor = parseHexOr(accentHex, colors.tone("accent"))
+      var budget = MAX_ELEMENT_VIEWS
+      for (i in 0 until blocks.length()) {
+        if (budget <= 0) break
+        val block = blocks.optJSONObject(i) ?: continue
+        when (block.optString("type")) {
+          "hero" -> {
+            val title = block.optString("title")
+            if (title.isNotBlank()) {
+              val v = RemoteViews(context.packageName, R.layout.widget_home_text_strong)
+              v.setTextViewText(R.id.home_text, title)
+              v.setTextViewTextSize(R.id.home_text, TypedValue.COMPLEX_UNIT_SP, 16f)
+              v.setTextColor(R.id.home_text, parseHexOr(block.optString("color"), colors.foreground))
+              views.addView(R.id.home_widget_elements, v)
+              budget--
+            }
+            val sub = block.optString("subtitle")
+            if (sub.isNotBlank() && budget > 0) {
+              val v = RemoteViews(context.packageName, R.layout.widget_home_text)
+              v.setTextViewText(R.id.home_text, sub)
+              v.setTextViewTextSize(R.id.home_text, TypedValue.COMPLEX_UNIT_SP, 11f)
+              v.setTextColor(R.id.home_text, colors.secondary)
+              views.addView(R.id.home_widget_elements, v)
+              budget--
+            }
+          }
+          "metric" -> {
+            val value = block.optString("value")
+            if (value.isNotBlank()) {
+              val v = RemoteViews(context.packageName, R.layout.widget_home_text_strong)
+              v.setTextViewText(R.id.home_text, value)
+              v.setTextViewTextSize(R.id.home_text, TypedValue.COMPLEX_UNIT_SP, 26f)
+              v.setTextColor(R.id.home_text, parseHexOr(block.optString("color"), accentColor))
+              views.addView(R.id.home_widget_elements, v)
+              budget--
+            }
+            val label = block.optString("label")
+            if (label.isNotBlank() && budget > 0) {
+              val v = RemoteViews(context.packageName, R.layout.widget_home_text)
+              v.setTextViewText(R.id.home_text, label)
+              v.setTextViewTextSize(R.id.home_text, TypedValue.COMPLEX_UNIT_SP, 11f)
+              v.setTextColor(R.id.home_text, colors.secondary)
+              views.addView(R.id.home_widget_elements, v)
+              budget--
+            }
+          }
+          "rows" -> {
+            val items = block.optJSONArray("items") ?: continue
+            for (j in 0 until minOf(items.length(), MAX_LIST_ITEMS)) {
+              if (budget <= 0) break
+              val item = items.optJSONObject(j) ?: continue
+              val rowView = RemoteViews(context.packageName, R.layout.widget_home_list_item)
+              rowView.setTextViewText(R.id.home_item_text, item.optString("label"))
+              rowView.setTextColor(R.id.home_item_text, colors.foreground)
+              val value = item.optString("value").takeIf { it.isNotBlank() }
+              if (value != null) {
+                rowView.setViewVisibility(R.id.home_item_detail, View.VISIBLE)
+                rowView.setTextViewText(R.id.home_item_detail, value)
+                rowView.setTextColor(
+                  R.id.home_item_detail,
+                  parseHexOr(item.optString("color"), colors.secondary),
+                )
+              }
+              views.addView(R.id.home_widget_elements, rowView)
+              budget--
+            }
+          }
+          "progress" -> {
+            val gaugeView = RemoteViews(context.packageName, R.layout.widget_home_gauge)
+            val ratio = block.optDouble("value", 0.0).let { if (it.isNaN()) 0.0 else it }
+              .coerceIn(0.0, 1.0)
+            val tint = parseHexOr(block.optString("color"), accentColor)
+            gaugeView.setTextViewText(R.id.home_gauge_label, block.optString("label"))
+            gaugeView.setTextColor(R.id.home_gauge_label, colors.secondary)
+            val valueText = block.optString("valueText").takeIf { it.isNotBlank() }
+              ?: "${Math.round(ratio * 100)}%"
+            gaugeView.setTextViewText(R.id.home_gauge_value, valueText)
+            gaugeView.setTextColor(R.id.home_gauge_value, colors.foreground)
+            gaugeView.setProgressBar(R.id.home_gauge_progress, 1000, Math.round(ratio * 1000).toInt(), false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              gaugeView.setColorStateList(
+                R.id.home_gauge_progress,
+                "setProgressTintList",
+                ColorStateList.valueOf(tint),
+              )
+            }
+            views.addView(R.id.home_widget_elements, gaugeView)
+            budget--
+          }
+          "badges" -> {
+            val items = block.optJSONArray("items") ?: continue
+            val row = RemoteViews(context.packageName, R.layout.widget_home_row)
+            var added = 0
+            for (j in 0 until minOf(items.length(), 4)) {
+              val item = items.optJSONObject(j) ?: continue
+              val text = item.optString("text").takeIf { it.isNotBlank() } ?: continue
+              val pill = RemoteViews(context.packageName, R.layout.widget_home_button)
+              val fg = parseHexOr(item.optString("color"), accentColor)
+              val bg = parseHexOr(
+                item.optString("background"),
+                Color.argb(40, Color.red(fg), Color.green(fg), Color.blue(fg)),
+              )
+              pill.setTextViewText(R.id.home_button, text)
+              pill.setTextColor(R.id.home_button, fg)
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                pill.setColorStateList(
+                  R.id.home_button,
+                  "setBackgroundTintList",
+                  ColorStateList.valueOf(bg),
+                )
+              }
+              val cell = RemoteViews(context.packageName, R.layout.widget_home_cell)
+              cell.addView(R.id.home_cell, pill)
+              row.addView(R.id.home_row, cell)
+              added++
+            }
+            if (added > 0) {
+              views.addView(R.id.home_widget_elements, row)
+              budget--
+            }
+          }
+          "chart" -> {
+            val shares = block.optJSONArray("shares") ?: continue
+            val ticks = arrayOf("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
+            val spark = buildString {
+              for (j in 0 until minOf(shares.length(), 14)) {
+                val share = shares.optDouble(j, 0.0).coerceIn(0.0, 1.0)
+                val idx = minOf(ticks.size - 1, (share * ticks.size).toInt())
+                append(ticks[idx])
+              }
+            }
+            if (spark.isNotEmpty()) {
+              val v = RemoteViews(context.packageName, R.layout.widget_home_text)
+              v.setTextViewText(R.id.home_text, spark)
+              v.setTextViewTextSize(R.id.home_text, TypedValue.COMPLEX_UNIT_SP, 15f)
+              v.setTextColor(R.id.home_text, parseHexOr(block.optString("color"), accentColor))
+              views.addView(R.id.home_widget_elements, v)
+              budget--
+            }
+          }
+          "text" -> {
+            val text = block.optString("text")
+            if (text.isNotBlank()) {
+              val style = block.optString("style", "body")
+              val strong = style == "title" || style == "headline" || style == "metric"
+              val v = RemoteViews(
+                context.packageName,
+                if (strong) R.layout.widget_home_text_strong else R.layout.widget_home_text,
+              )
+              val size = when (style) {
+                "metric" -> 24f
+                "title" -> 15f
+                "headline" -> 14f
+                "caption" -> 11f
+                else -> 13f
+              }
+              v.setTextViewText(R.id.home_text, text)
+              v.setTextViewTextSize(R.id.home_text, TypedValue.COMPLEX_UNIT_SP, size)
+              v.setTextColor(
+                R.id.home_text,
+                parseHexOr(
+                  block.optString("color"),
+                  if (style == "caption") colors.secondary else colors.foreground,
+                ),
+              )
+              views.addView(R.id.home_widget_elements, v)
+              budget--
+            }
+          }
+        }
+      }
     }
 
     private fun leaf(
@@ -434,6 +648,7 @@ class HomeWidgetProvider : AppWidgetProvider() {
     private val danger: Int,
     private val isDark: Boolean,
   ) {
+    val dark: Boolean get() = isDark
     fun tone(name: String): Int = when (name) {
       "secondary" -> secondary
       "danger" -> danger

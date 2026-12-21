@@ -1,0 +1,221 @@
+import * as Base64 from "effect/encoding/Base64";
+import * as Result from "effect/Result";
+
+import { t3Platform } from "../../platform/native.ts";
+
+const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+function generateProxyToken(length = 32): string {
+  const bytes = new Uint8Array(t3Platform().randomBytes(length));
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += TOKEN_ALPHABET[bytes[i]! % TOKEN_ALPHABET.length]!;
+  }
+  return out;
+}
+
+function stripTokenPrefix(target: string, token: string): string {
+  const prefix = `/${token}`;
+  if (target.startsWith(`${prefix}/`)) return target.slice(prefix.length);
+  if (target === prefix) return "/";
+  return target;
+}
+
+export interface LoopbackViewerProxyHandle {
+  readonly localUrl: string;
+  readonly port: number;
+  readonly token: string;
+  readonly stop: () => Promise<void>;
+}
+
+/**
+ * Bridges native loopback HTTP/1.1 + WebSocket viewer proxy events to an upstream remote desktop
+ * viewer URL so the WebView loads from `http://127.0.0.1:<port>/<token>/...` without exposing
+ * host credentials or cross-origin restrictions.
+ */
+export async function startLoopbackViewerProxy(
+  upstreamUrl: string,
+): Promise<LoopbackViewerProxyHandle> {
+  const parsedUpstream = new URL(upstreamUrl);
+  const origin = parsedUpstream.origin;
+  const upstreamPath = `${parsedUpstream.pathname || "/"}${parsedUpstream.search}`;
+  const token = generateProxyToken(32);
+  const platform = t3Platform();
+  const sockets = new Map<string, WebSocket>();
+  let stopped = false;
+
+  const handleHttpRequest = async (payload: {
+    readonly requestId?: string;
+    readonly method?: string;
+    readonly target?: string;
+    readonly headers?: Record<string, string>;
+    readonly bodyBase64?: string;
+  }) => {
+    if (stopped || !payload.requestId || !payload.target) return;
+    const relativeTarget = stripTokenPrefix(payload.target, token);
+    const targetUrl = new URL(relativeTarget, origin).toString();
+    const method = payload.method ?? "GET";
+    const forwardHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(payload.headers ?? {})) {
+      const lower = key.toLowerCase();
+      if (lower === "host" || lower === "connection" || lower === "content-length") continue;
+      forwardHeaders[key] = value;
+    }
+    try {
+      const decodedBody =
+        payload.bodyBase64 && payload.bodyBase64.length > 0 && method !== "GET" && method !== "HEAD"
+          ? Base64.decode(payload.bodyBase64)
+          : undefined;
+      const bodyBuffer =
+        decodedBody !== undefined && Result.isSuccess(decodedBody)
+          ? new Uint8Array(decodedBody.success).buffer
+          : undefined;
+      const response = await fetch(targetUrl, {
+        method,
+        headers: forwardHeaders,
+        ...(bodyBuffer ? { body: bodyBuffer as ArrayBuffer } : {}),
+      });
+      const responseHeaders: Record<string, string> = {};
+      response.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (
+          lower === "transfer-encoding" ||
+          lower === "content-encoding" ||
+          lower === "connection"
+        ) {
+          return;
+        }
+        responseHeaders[key] = value;
+      });
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!stopped) {
+        platform.respondRemoteViewerProxy(
+          payload.requestId,
+          response.status,
+          JSON.stringify(responseHeaders),
+          Base64.encode(bytes),
+        );
+      }
+    } catch {
+      if (!stopped) {
+        platform.respondRemoteViewerProxy(payload.requestId, 502, "{}", "");
+      }
+    }
+  };
+
+  const handleSocketOpen = (payload: { readonly socketId?: string; readonly target?: string }) => {
+    if (stopped || !payload.socketId || !payload.target) return;
+    const socketId = payload.socketId;
+    const relativeTarget = stripTokenPrefix(payload.target, token);
+    const wsUrl = new URL(relativeTarget, origin);
+    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+    try {
+      const ws = new WebSocket(wsUrl.toString());
+      ws.binaryType = "arraybuffer";
+      sockets.set(socketId, ws);
+      ws.onmessage = (event) => {
+        if (stopped) return;
+        if (typeof event.data === "string") {
+          platform.sendRemoteViewerProxySocket(socketId, event.data, undefined);
+        } else if (event.data instanceof ArrayBuffer) {
+          platform.sendRemoteViewerProxySocket(
+            socketId,
+            undefined,
+            Base64.encode(new Uint8Array(event.data)),
+          );
+        }
+      };
+      ws.onclose = (event) => {
+        sockets.delete(socketId);
+        if (!stopped) {
+          platform.closeRemoteViewerProxySocket(socketId, event.code || 1000, event.reason || "");
+        }
+      };
+      ws.onerror = () => {
+        sockets.delete(socketId);
+        if (!stopped) {
+          platform.closeRemoteViewerProxySocket(socketId, 1011, "Upstream socket error");
+        }
+      };
+    } catch {
+      platform.closeRemoteViewerProxySocket(socketId, 1011, "Could not open upstream socket");
+    }
+  };
+
+  const handleSocketMessage = (payload: {
+    readonly socketId?: string;
+    readonly text?: string;
+    readonly binaryBase64?: string;
+  }) => {
+    if (stopped || !payload.socketId) return;
+    const ws = sockets.get(payload.socketId);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (typeof payload.text === "string") {
+      ws.send(payload.text);
+    } else if (typeof payload.binaryBase64 === "string") {
+      const decoded = Base64.decode(payload.binaryBase64);
+      if (Result.isSuccess(decoded)) {
+        ws.send(new Uint8Array(decoded.success).buffer);
+      }
+    }
+  };
+
+  const handleSocketClose = (payload: {
+    readonly socketId?: string;
+    readonly code?: number;
+    readonly reason?: string;
+  }) => {
+    if (!payload.socketId) return;
+    const ws = sockets.get(payload.socketId);
+    sockets.delete(payload.socketId);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.close(payload.code ?? 1000, payload.reason ?? "");
+    }
+  };
+
+  platform.setRemoteViewerProxyEventListener((eventType, payloadJson) => {
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(payloadJson) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (eventType === "onRequest") {
+      void handleHttpRequest(payload);
+    } else if (eventType === "onSocketOpen") {
+      handleSocketOpen(payload);
+    } else if (eventType === "onSocketMessage") {
+      handleSocketMessage(payload);
+    } else if (eventType === "onSocketClose") {
+      handleSocketClose(payload);
+    }
+  });
+
+  let port: number;
+  try {
+    port = await platform.startRemoteViewerProxy(token);
+  } catch (error) {
+    platform.setRemoteViewerProxyEventListener(undefined);
+    throw error;
+  }
+
+  const normalizedPath = upstreamPath.startsWith("/") ? upstreamPath : `/${upstreamPath}`;
+  const localUrl = `http://127.0.0.1:${port}/${token}${normalizedPath}`;
+
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    platform.setRemoteViewerProxyEventListener(undefined);
+    for (const ws of sockets.values()) {
+      try {
+        ws.close(1001, "Proxy stopped");
+      } catch {}
+    }
+    sockets.clear();
+    try {
+      await platform.stopRemoteViewerProxy();
+    } catch {}
+  };
+
+  return { localUrl, port, token, stop };
+}

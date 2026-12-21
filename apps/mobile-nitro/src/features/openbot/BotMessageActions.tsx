@@ -33,7 +33,14 @@ import {
 import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
-import { openChannelQueueSheet, openSideQuestionSheet } from "./OpenBotChannelOverlays.tsx";
+import {
+  openChannelQueueSheet,
+  openContextUsageSheet,
+  openMemoryChangesSheet,
+  openSideQuestionSheet,
+  openThreadTurnThinkingSheet,
+} from "./OpenBotChannelOverlays.tsx";
+import { syncOpenBotLiveActivity } from "../notifications/openbotLiveActivity.ts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { renderRoot, Text, TextInput, View, ViewController } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
@@ -175,6 +182,70 @@ function BotSession({
     reportOpenBotFailure(m(msg("Could not delete the message.")), result, m);
   };
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(thread));
+  const runStatus = shell?.latestRun?.status ?? null;
+  const hasPendingApprovals = shell?.hasPendingApprovals === true;
+  const hasPendingUserInput = shell?.hasPendingUserInput === true;
+
+  useEffect(() => {
+    if (hasPendingApprovals) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg`Approval needed · ${{ name: botName }}`),
+        phase: "waiting_for_approval",
+      });
+      return;
+    }
+    if (hasPendingUserInput) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg`Waiting for input · ${{ name: botName }}`),
+        phase: "waiting_for_input",
+      });
+      return;
+    }
+    if (runStatus === "running" || runStatus === "preparing") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg`${{ name: botName }} is working`),
+        phase: runStatus === "preparing" ? "starting" : "running",
+      });
+      return;
+    }
+    if (runStatus === "failed") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: botId,
+        targetName: botName,
+        botName,
+        statusText: m(msg("Failed")),
+        phase: "failed",
+      });
+      return;
+    }
+    void syncOpenBotLiveActivity({
+      environmentId,
+      kind: "bot",
+      targetId: botId,
+      targetName: botName,
+      botName,
+      statusText: m(msg("Done")),
+      phase: "completed",
+    });
+  }, [environmentId, botId, botName, runStatus, hasPendingApprovals, hasPendingUserInput, m]);
+
   const threadOpen =
     shell !== null && shell.archivedAt === null && !threadHandoffClosesComposer(shell.handoff);
   const replyToMessage = (messageId: MessageId) => {
@@ -695,6 +766,24 @@ function BotPinsSheetContent(props: {
       )}
     </ScrollPage>
   );
+}
+
+export function useBotHeaderInspectors(thread: ScopedThreadRef, projectId: ProjectId | null) {
+  const bot = useAtomValue(botProjects(thread.environmentId), (bots) =>
+    isOpenBotWorkThreadId(thread.threadId)
+      ? undefined
+      : bots?.find((entry) => entry.projectId == projectId),
+  );
+  if (!bot) return null;
+  const agents = [{ id: bot.id, name: bot.name }];
+  return {
+    botId: bot.id,
+    botName: bot.name,
+    openTurnThinking: () => openThreadTurnThinkingSheet({ threadRef: thread, botName: bot.name }),
+    openMemoryChanges: () =>
+      openMemoryChangesSheet({ environmentId: thread.environmentId, agents }),
+    openContextUsage: () => openContextUsageSheet({ environmentId: thread.environmentId, agents }),
+  };
 }
 
 export function useBotPins(thread: ScopedThreadRef, projectId: ProjectId | null) {

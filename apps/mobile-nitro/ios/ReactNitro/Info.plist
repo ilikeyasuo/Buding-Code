@@ -29,8 +29,16 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Allow Bud Code to use your camera to scan pairing QR codes and capture photos and videos to attach.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Allow Bud Code to use Face ID to unlock App Lock, Vault, and Remote Desktop.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Allow Bud Code to read Apple Health data when you approve a bot health request.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Allow Bud Code to save Apple Health entries when you approve a bot health request.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Find NitroUI dev servers on your network.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Allow Bud Code to share your current location when you approve a bot location request.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Allow Bud Code to use your microphone for voice input and video recording.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

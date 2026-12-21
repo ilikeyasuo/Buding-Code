@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-i18n";
-import { Text, TextInput, View } from "nitro-ui-renderer";
-import { useEffect, useState, type ReactNode } from "react";
+import { Text, View } from "nitro-ui-renderer";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import {
   rtlRowDirection,
@@ -9,19 +9,27 @@ import {
   useLayoutDirection,
   useMessages,
 } from "../../i18n/messages.ts";
+import { onAppStateChange } from "../../platform/deviceSignals.ts";
+import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { promptSecret } from "../../ui/uikit.ts";
 import {
+  getOpenBotBiometricType,
   hashOpenBotPin,
   isOpenBotScopeLocked,
+  lockOpenBotIfAwayTooLong,
   lockOpenBotNow,
   openbotAppLockAtom,
   openbotPinBlockedUntil,
   persistOpenBotLockConfig,
+  syncOpenBotPrivacyCurtain,
+  unlockOpenBotWithBiometric,
   verifyOpenBotPin,
+  type OpenBotBiometricType,
   type OpenBotLockScope,
 } from "./openbotAppLockStore.ts";
 
@@ -39,12 +47,60 @@ const PIN_KEYS = [
   { id: "d0", label: "0" },
   { id: "del", label: "⌫" },
 ] as const;
+
 const LOCK_TIMEOUTS = [
   { ms: 0, label: msg("On lock only") },
   { ms: 60_000, label: msg("1 min") },
   { ms: 5 * 60_000, label: msg("5 min") },
   { ms: 15 * 60_000, label: msg("15 min") },
 ] as const;
+
+export function biometricMethodLabel(
+  kind: OpenBotBiometricType,
+  m: ReturnType<typeof useMessages>,
+): string {
+  switch (kind) {
+    case "faceId":
+      return m(msg("Face ID"));
+    case "touchId":
+      return m(msg("Touch ID"));
+    case "biometric":
+      return m(msg("Biometrics"));
+    case "passcode":
+      return m(msg("Device passcode"));
+    case "none":
+      return m(msg("Device unlock"));
+  }
+}
+
+/**
+ * Syncs native app-switcher privacy curtain and background auto-lock timers, and covers the full
+ * app when Full App Lock (`protectApp`) is enabled.
+ */
+export function OpenBotAppLockCoordinator({ children }: { readonly children: ReactNode }) {
+  const state = useAtomValue(openbotAppLockAtom);
+  const { config } = state;
+
+  useEffect(() => {
+    syncOpenBotPrivacyCurtain(config);
+  }, [config]);
+
+  useEffect(() => {
+    return onAppStateChange((nextState) => {
+      if (nextState === "active") {
+        let awayMs: number | undefined;
+        try {
+          awayMs = t3Platform().getLastBackgroundDurationMs();
+        } catch {
+          awayMs = undefined;
+        }
+        lockOpenBotIfAwayTooLong(appAtomRegistry, awayMs);
+      }
+    });
+  }, []);
+
+  return <OpenBotLockGate scope="app">{children}</OpenBotLockGate>;
+}
 
 export function OpenBotLockGate({
   scope,
@@ -60,10 +116,16 @@ export function OpenBotLockGate({
   const state = useAtomValue(openbotAppLockAtom);
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [biometricBusy, setBiometricBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const autoPromptedRef = useRef(false);
 
   const locked = isOpenBotScopeLocked(state, scope, now);
   const blockedUntil = locked ? openbotPinBlockedUntil(state.attempts, now) : null;
+  const biometricType = getOpenBotBiometricType();
+  const canBiometric = state.config.biometricEnabled && biometricType !== "none";
+  const hasPin = state.config.pinHash !== null;
+  const methodLabel = biometricMethodLabel(biometricType, m);
 
   useEffect(() => {
     if (blockedUntil === null) return;
@@ -74,6 +136,45 @@ export function OpenBotLockGate({
       clearInterval(timer);
     };
   }, [blockedUntil]);
+
+  const scopeLabel =
+    scope === "app"
+      ? m(msg("Bud Code"))
+      : scope === "vault"
+        ? m(msg("Vault"))
+        : scope === "remoteDesktop"
+          ? m(msg("Remote Desktop"))
+          : m(msg("OpenBot Hub"));
+
+  const promptBiometric = async () => {
+    if (!canBiometric || biometricBusy) return;
+    setBiometricBusy(true);
+    setError(null);
+    const outcome = await unlockOpenBotWithBiometric(
+      appAtomRegistry,
+      m(msg`Unlock ${{ scope: scopeLabel }}`),
+    ).finally(() => setBiometricBusy(false));
+    if (outcome === "failed") {
+      setError(m(msg`${{ method: methodLabel }} did not match.`));
+    } else if (outcome === "unavailable") {
+      setError(m(msg`${{ method: methodLabel }} is unavailable on this device.`));
+    }
+  };
+
+  const autoPromptBiometric = useEffectEvent(() => {
+    void promptBiometric();
+  });
+
+  useEffect(() => {
+    if (!locked) {
+      autoPromptedRef.current = false;
+      return;
+    }
+    if (canBiometric && !autoPromptedRef.current) {
+      autoPromptedRef.current = true;
+      autoPromptBiometric();
+    }
+  }, [locked, canBiometric]);
 
   if (!locked) return <>{children}</>;
 
@@ -116,88 +217,121 @@ export function OpenBotLockGate({
     submitPin(pin);
   };
 
-  const scopeLabel =
-    scope === "vault"
-      ? m(msg("Vault"))
-      : scope === "remoteDesktop"
-        ? m(msg("Remote Desktop"))
-        : m(msg("OpenBot Hub"));
-
   return (
-    <View layout={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}>
+    <View
+      layout={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}
+      style={{ background: theme.screen }}
+    >
       <View
         layout={{ width: "100%", maxWidth: 340, gap: 12, padding: 20, borderWidth: 1 }}
-        style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 16 }}
+        style={{ background: theme.card, borderColor: theme.border, cornerRadius: 16 }}
       >
         <Text fontSize={16} fontWeight="semibold" color={theme.foreground} textAlign={textAlign}>
           {m(msg`${{ scope: scopeLabel }} is locked`)}
         </Text>
         <Text fontSize={13} color={theme.secondary} textAlign={textAlign} numberOfLines={0}>
-          {m(msg("Enter your OpenBot PIN to continue."))}
+          {hasPin
+            ? canBiometric
+              ? m(msg`Use ${{ method: methodLabel }} or enter your PIN to continue.`)
+              : m(msg("Enter your OpenBot PIN to continue."))
+            : m(msg`Authenticate with ${{ method: methodLabel }} to continue.`)}
         </Text>
-        <View
-          layout={{
-            flexDirection: "row",
-            justifyContent: "center",
-            gap: 8,
-            paddingTop: 6,
-            paddingBottom: 6,
-          }}
-        >
-          {Array.from({ length: maxPinLength }, (_, idx) => (
-            <View
-              key={idx}
-              layout={{ width: 12, height: 12, borderWidth: 1 }}
-              style={{
-                background: idx < pin.length ? theme.primary : theme.subtle,
-                borderColor: idx < pin.length ? theme.primary : theme.border,
-                cornerRadius: 6,
-              }}
-            />
-          ))}
-        </View>
+
+        {hasPin ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              justifyContent: "center",
+              gap: 8,
+              paddingTop: 6,
+              paddingBottom: 6,
+            }}
+          >
+            {Array.from({ length: maxPinLength }, (_, idx) => (
+              <View
+                key={idx}
+                layout={{ width: 12, height: 12, borderWidth: 1 }}
+                style={{
+                  background: idx < pin.length ? theme.primary : theme.subtle,
+                  borderColor: idx < pin.length ? theme.primary : theme.border,
+                  cornerRadius: 6,
+                }}
+              />
+            ))}
+          </View>
+        ) : null}
+
         {blockedUntil ? (
           <Text fontSize={12} color={theme.danger}>
             {m(msg`Try again in ${{ seconds: remainingSec }}s.`)}
           </Text>
         ) : error ? (
-          <Text fontSize={12} color={theme.danger}>
+          <Text fontSize={12} color={theme.danger} numberOfLines={0}>
             {error}
           </Text>
         ) : null}
-        <View layout={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
-          {PIN_KEYS.map((key) => (
-            <Pressable
-              key={key.id}
-              disabled={key.label === "" || blockedUntil !== null}
-              onPress={() => handleDigit(key.label)}
-              layout={{
-                width: 84,
-                height: 44,
-                alignItems: "center",
-                justifyContent: "center",
-                borderWidth: key.label === "" ? 0 : 1,
-              }}
-              style={
-                key.label === ""
-                  ? undefined
-                  : { background: theme.subtle, borderColor: theme.border, cornerRadius: 12 }
+
+        {hasPin ? (
+          <View
+            layout={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8 }}
+          >
+            {PIN_KEYS.map((key) => (
+              <Pressable
+                key={key.id}
+                disabled={key.label === "" || blockedUntil !== null}
+                onPress={() => handleDigit(key.label)}
+                layout={{
+                  width: 84,
+                  height: 44,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderWidth: key.label === "" ? 0 : 1,
+                }}
+                style={
+                  key.label === ""
+                    ? undefined
+                    : { background: theme.subtle, borderColor: theme.border, cornerRadius: 12 }
+                }
+              >
+                <Text fontSize={17} fontWeight="semibold" color={theme.foreground}>
+                  {key.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
+        <View
+          layout={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            justifyContent: "center",
+            gap: 8,
+            paddingTop: 4,
+          }}
+        >
+          {canBiometric ? (
+            <Button
+              compact
+              tone={hasPin ? "secondary" : "primary"}
+              disabled={biometricBusy}
+              label={
+                biometricBusy
+                  ? m(msg("Authenticating…"))
+                  : m(msg`Unlock with ${{ method: methodLabel }}`)
               }
-            >
-              <Text fontSize={17} fontWeight="semibold" color={theme.foreground}>
-                {key.label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-        <View layout={{ flexDirection: "row", justifyContent: "center", paddingTop: 4 }}>
-          <Button
-            compact
-            tone="primary"
-            disabled={pin.length < 4 || blockedUntil !== null}
-            label={m(msg("Unlock"))}
-            onPress={handleSubmitPin}
-          />
+              onPress={() => void promptBiometric()}
+            />
+          ) : null}
+          {hasPin ? (
+            <Button
+              compact
+              tone="primary"
+              disabled={pin.length < 4 || blockedUntil !== null}
+              label={m(msg("Unlock"))}
+              onPress={handleSubmitPin}
+            />
+          ) : null}
         </View>
       </View>
     </View>
@@ -211,20 +345,35 @@ export function OpenBotAppLockSettings() {
   const rowDirection = rtlRowDirection(direction);
   const textAlign = rtlTextAlign(direction);
   const state = useAtomValue(openbotAppLockAtom);
-  const [configuringPin, setConfiguringPin] = useState(false);
-  const [pinDraft, setPinDraft] = useState("");
-  const [confirmDraft, setConfirmDraft] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
+  const [busyBiometric, setBusyBiometric] = useState(false);
 
   const { config } = state;
+  const biometricType = getOpenBotBiometricType();
+  const methodLabel = biometricMethodLabel(biometricType, m);
 
-  const savePin = () => {
-    const clean = pinDraft.trim();
+  const configurePinSecurely = async () => {
+    setPinError(null);
+    const first = await promptSecret({
+      title: config.pinHash ? m(msg("Change PIN")) : m(msg("Set PIN")),
+      message: m(msg("Enter a 4 to 6 digit numeric PIN.")),
+      placeholder: m(msg("4–6 digit PIN")),
+      confirmText: m(msg("Next")),
+    });
+    if (first === undefined) return;
+    const clean = first.trim();
     if (!/^\d{4,6}$/.test(clean)) {
       setPinError(m(msg("PIN must be 4 to 6 digits.")));
       return;
     }
-    if (clean !== confirmDraft.trim()) {
+    const confirmed = await promptSecret({
+      title: m(msg("Confirm PIN")),
+      message: m(msg("Re-enter your PIN to confirm.")),
+      placeholder: m(msg("Confirm PIN")),
+      confirmText: m(msg("Save PIN")),
+    });
+    if (confirmed === undefined) return;
+    if (clean !== confirmed.trim()) {
       setPinError(m(msg("PINs do not match.")));
       return;
     }
@@ -234,17 +383,43 @@ export function OpenBotAppLockSettings() {
       pinHash: hashOpenBotPin(clean),
       pinLength: clean.length,
     });
-    setConfiguringPin(false);
-    setPinDraft("");
-    setConfirmDraft("");
+  };
+
+  const toggleBiometric = async () => {
+    if (busyBiometric || biometricType === "none") return;
+    if (config.biometricEnabled) {
+      persistOpenBotLockConfig(appAtomRegistry, {
+        ...config,
+        biometricEnabled: false,
+      });
+      return;
+    }
+    setBusyBiometric(true);
     setPinError(null);
+    const outcome = await unlockOpenBotWithBiometric(
+      appAtomRegistry,
+      m(msg`Enable ${{ method: methodLabel }} for App Lock`),
+    ).finally(() => setBusyBiometric(false));
+    if (outcome !== "authenticated") {
+      setPinError(m(msg`Could not verify ${{ method: methodLabel }}.`));
+      return;
+    }
+    persistOpenBotLockConfig(appAtomRegistry, {
+      ...config,
+      enabled: true,
+      biometricEnabled: true,
+    });
   };
 
   return (
     <GroupedSection title={m(msg("App Lock"))}>
       <View layout={{ padding: 16, gap: 12 }}>
         <Text fontSize={13} color={theme.secondary} textAlign={textAlign} numberOfLines={0}>
-          {m(msg("Optionally require a PIN before opening sensitive OpenBot views."))}
+          {m(
+            msg(
+              "Protect Bud Code, Vault, Remote Desktop, or OpenBot Hub with biometrics or a PIN.",
+            ),
+          )}
         </Text>
         <View
           layout={{
@@ -261,10 +436,10 @@ export function OpenBotAppLockSettings() {
             onPress={() => {
               if (config.enabled) {
                 persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: false });
-              } else if (config.pinHash) {
+              } else if (config.pinHash || config.biometricEnabled) {
                 persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: true });
               } else {
-                setConfiguringPin(true);
+                void configurePinSecurely();
               }
             }}
           />
@@ -272,8 +447,21 @@ export function OpenBotAppLockSettings() {
             compact
             tone="secondary"
             label={config.pinHash ? m(msg("Change PIN")) : m(msg("Set PIN"))}
-            onPress={() => setConfiguringPin((open) => !open)}
+            onPress={() => void configurePinSecurely()}
           />
+          {biometricType !== "none" ? (
+            <Button
+              compact
+              tone={config.biometricEnabled ? "primary" : "secondary"}
+              disabled={busyBiometric}
+              label={
+                config.biometricEnabled
+                  ? m(msg`${{ method: methodLabel }}: On`)
+                  : m(msg`Use ${{ method: methodLabel }}`)
+              }
+              onPress={() => void toggleBiometric()}
+            />
+          ) : null}
           {config.enabled ? (
             <Button
               compact
@@ -284,55 +472,29 @@ export function OpenBotAppLockSettings() {
           ) : null}
         </View>
 
-        {configuringPin ? (
-          <View
-            layout={{ gap: 8, padding: 12, borderWidth: 1 }}
-            style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 12 }}
-          >
-            <View layout={{ padding: 8 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
-              <TextInput
-                defaultValue={pinDraft}
-                placeholder={m(msg("4–6 digit PIN"))}
-                onTextChanged={(event) => setPinDraft(event.text)}
-                layout={{ minHeight: 28 }}
-              />
-            </View>
-            <View layout={{ padding: 8 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
-              <TextInput
-                defaultValue={confirmDraft}
-                placeholder={m(msg("Confirm PIN"))}
-                onTextChanged={(event) => setConfirmDraft(event.text)}
-                layout={{ minHeight: 28 }}
-              />
-            </View>
-            {pinError ? (
-              <Text fontSize={12} color={theme.danger}>
-                {pinError}
-              </Text>
-            ) : null}
-            <View layout={{ flexDirection: "row", gap: 8 }}>
-              <Button compact tone="primary" label={m(msg("Save PIN"))} onPress={savePin} />
-              <Button
-                compact
-                tone="text"
-                label={m(msg("Cancel"))}
-                onPress={() => {
-                  setConfiguringPin(false);
-                  setPinDraft("");
-                  setConfirmDraft("");
-                  setPinError(null);
-                }}
-              />
-            </View>
-          </View>
+        {pinError ? (
+          <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+            {pinError}
+          </Text>
         ) : null}
 
         {config.enabled ? (
-          <View layout={{ gap: 8 }}>
+          <View layout={{ gap: 10 }}>
             <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-              {m(msg("Protected views"))}
+              {m(msg("Protected surfaces"))}
             </Text>
             <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Button
+                compact
+                tone={config.protectApp ? "primary" : "secondary"}
+                label={m(msg("Full App"))}
+                onPress={() =>
+                  persistOpenBotLockConfig(appAtomRegistry, {
+                    ...config,
+                    protectApp: !config.protectApp,
+                  })
+                }
+              />
               <Button
                 compact
                 tone={config.protectVault ? "primary" : "secondary"}
@@ -363,6 +525,24 @@ export function OpenBotAppLockSettings() {
                   persistOpenBotLockConfig(appAtomRegistry, {
                     ...config,
                     protectHub: !config.protectHub,
+                  })
+                }
+              />
+            </View>
+
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Button
+                compact
+                tone={config.privacyCurtain ? "primary" : "secondary"}
+                label={
+                  config.privacyCurtain
+                    ? m(msg("Privacy curtain: On"))
+                    : m(msg("Privacy curtain: Off"))
+                }
+                onPress={() =>
+                  persistOpenBotLockConfig(appAtomRegistry, {
+                    ...config,
+                    privacyCurtain: !config.privacyCurtain,
                   })
                 }
               />

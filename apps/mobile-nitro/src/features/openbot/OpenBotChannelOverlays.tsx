@@ -6,12 +6,16 @@ import type {
   OpenBotChannelTask,
   OpenBotChannelTaskWait,
   OpenBotChannelWorkStep,
+  OpenBotContextAction,
+  OpenBotContextResult,
   OpenBotQueueAction,
   OpenBotQueueItem,
   OpenBotSideQuestionTurn,
+  ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T3UIKit } from "app-t3uikit";
-import { Atom } from "effect/reactivity";
+import * as DateTime from "effect/DateTime";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { renderRoot, Text, TextInput, View, ViewController } from "nitro-ui-renderer";
 import { useEffect, useState } from "react";
@@ -20,6 +24,7 @@ import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { environmentThreadDetails } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -95,6 +100,25 @@ type OverlaySheetState =
       readonly pinnedMessages: ReadonlyArray<OpenBotChannelMessage>;
       readonly onJumpToMessage: (messageId: string) => void;
       readonly onUnpin: (messageId: string) => void;
+    }
+  | {
+      readonly session: number;
+      readonly kind: "threadThinking";
+      readonly threadRef: ScopedThreadRef;
+      readonly botName: string;
+    }
+  | {
+      readonly session: number;
+      readonly kind: "memoryChanges";
+      readonly environmentId: EnvironmentId;
+      readonly agents: ReadonlyArray<OpenBotOverlayAgent>;
+    }
+  | {
+      readonly session: number;
+      readonly kind: "contextUsage";
+      readonly environmentId: EnvironmentId;
+      readonly agents: ReadonlyArray<OpenBotOverlayAgent>;
+      readonly channelId?: string | null;
     };
 
 const overlaySheetAtom = Atom.make<OverlaySheetState | null>(null).pipe(Atom.keepAlive);
@@ -177,6 +201,31 @@ export function openChannelPinsSheet(input: {
   presentOverlaySheet(mNow(msg("Pinned messages")), { session, kind: "pins", ...input });
 }
 
+export function openThreadTurnThinkingSheet(input: {
+  readonly threadRef: ScopedThreadRef;
+  readonly botName: string;
+}): void {
+  const session = ++overlaySession;
+  presentOverlaySheet(mNow(msg("Turn thinking")), { session, kind: "threadThinking", ...input });
+}
+
+export function openMemoryChangesSheet(input: {
+  readonly environmentId: EnvironmentId;
+  readonly agents: ReadonlyArray<OpenBotOverlayAgent>;
+}): void {
+  const session = ++overlaySession;
+  presentOverlaySheet(mNow(msg("Memory changes")), { session, kind: "memoryChanges", ...input });
+}
+
+export function openContextUsageSheet(input: {
+  readonly environmentId: EnvironmentId;
+  readonly agents: ReadonlyArray<OpenBotOverlayAgent>;
+  readonly channelId?: string | null;
+}): void {
+  const session = ++overlaySession;
+  presentOverlaySheet(mNow(msg("Context usage")), { session, kind: "contextUsage", ...input });
+}
+
 function OpenBotChannelOverlayHost() {
   const state = useAtomValue(overlaySheetAtom);
   if (state === null) return null;
@@ -232,6 +281,34 @@ function OpenBotChannelOverlayHost() {
               },
             }
           : {})}
+      />
+    );
+  }
+  if (state.kind === "threadThinking") {
+    return (
+      <ThreadThinkingSheetContent
+        key={state.session}
+        threadRef={state.threadRef}
+        botName={state.botName}
+      />
+    );
+  }
+  if (state.kind === "memoryChanges") {
+    return (
+      <MemoryChangesSheetContent
+        key={state.session}
+        environmentId={state.environmentId}
+        agents={state.agents}
+      />
+    );
+  }
+  if (state.kind === "contextUsage") {
+    return (
+      <ContextUsageSheetContent
+        key={state.session}
+        environmentId={state.environmentId}
+        agents={state.agents}
+        channelId={state.channelId}
       />
     );
   }
@@ -1099,6 +1176,481 @@ function PinsSheetContent(props: {
             </View>
           </View>
         ))
+      )}
+    </ScrollPage>
+  );
+}
+
+function ThreadThinkingSheetContent(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly botName: string;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const visibleItems = useAtomValue(environmentThreadDetails.visibleTurnItemsAtom(props.threadRef));
+  const [expandedErrors, setExpandedErrors] = useState<Readonly<Record<string, boolean>>>({});
+
+  const steps = visibleItems
+    .filter(({ item }) => item.type !== "user_message" && item.type !== "assistant_message")
+    .slice(-40)
+    .map(({ item }) => {
+      let label: string = item.type;
+      let detail = "";
+      let error: string | undefined;
+      let isThought = false;
+      if (item.type === "reasoning") {
+        isThought = true;
+        label = item.text.trim() || m(msg("Thinking…"));
+      } else if (item.type === "proposed_plan") {
+        isThought = true;
+        label = item.markdown.trim() || m(msg("Proposed plan"));
+      } else if (item.type === "command_execution") {
+        label = item.description?.trim() || item.input;
+        if (item.outputIndicatesFailure && item.output) error = item.output;
+      } else if (item.type === "file_change") {
+        label = `${item.operation ?? "edit"} ${item.fileName}`;
+      } else if (item.type === "file_search") {
+        label = item.pattern ? `Search: ${item.pattern}` : m(msg("File search"));
+      } else if (item.type === "web_search") {
+        label = item.patterns?.length ? `Web: ${item.patterns.join(", ")}` : m(msg("Web search"));
+      } else if (item.type === "dynamic_tool") {
+        label = item.toolName ?? item.type;
+        if (item.status === "failed" && typeof item.output === "string" && item.output.length > 0) {
+          error = item.output;
+        }
+      } else if (item.type === "todo_list") {
+        label = item.explanation || m(msg`${{ count: item.steps.length }} plan steps`);
+        detail = item.steps.map((step) => `• [${step.status}] ${step.text}`).join("\n");
+      }
+      return {
+        id: item.id,
+        kind: item.type,
+        status: item.status,
+        label,
+        detail,
+        error,
+        isThought,
+        at: item.startedAt,
+      };
+    });
+
+  const copyAll = () => {
+    const lines = steps.map(
+      (step) => `[${step.kind}:${step.status}] ${step.label}${step.error ? `\n${step.error}` : ""}`,
+    );
+    if (lines.length > 0) copyText(lines.join("\n"));
+  };
+
+  return (
+    <ScrollPage
+      lazy
+      gap={12}
+      paddingTop={16}
+      paddingBottom={24}
+      paddingHorizontal={20}
+      background={theme.sheet}
+    >
+      <View
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Text fontSize={12} color={theme.secondary}>
+          {`${props.botName} · ${m(msg`${{ count: steps.length }} steps`)}`}
+        </Text>
+        {steps.length > 0 ? (
+          <Button compact tone="secondary" label={m(msg("Copy"))} onPress={copyAll} />
+        ) : null}
+      </View>
+
+      {steps.length === 0 ? (
+        <Text fontSize={14} color={theme.secondary}>
+          {m(msg("No thinking or tool steps recorded in this conversation yet."))}
+        </Text>
+      ) : (
+        steps.map((step, index) => {
+          const isLast = index === steps.length - 1;
+          const dotColor =
+            step.status === "running" || step.status === "pending"
+              ? theme.primary
+              : step.status === "failed"
+                ? theme.danger
+                : "#22c55e";
+          const showError = expandedErrors[step.id] === true;
+          return (
+            <View key={step.id} layout={{ flexDirection: "row", gap: 10 }}>
+              <View layout={{ width: 14, alignItems: "center" }}>
+                <View
+                  layout={{
+                    width: step.isThought ? 9 : 7,
+                    height: step.isThought ? 9 : 7,
+                    marginTop: 5,
+                  }}
+                  style={{ background: dotColor, cornerRadius: 5 }}
+                />
+                {isLast ? null : (
+                  <View
+                    layout={{ width: 1, flex: 1, marginTop: 4 }}
+                    style={{ background: theme.border }}
+                  />
+                )}
+              </View>
+              <View layout={{ flex: 1, gap: 4, paddingBottom: 10 }}>
+                <View layout={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+                  <Text fontSize={11} fontWeight="medium" color={theme.secondary} numberOfLines={1}>
+                    {`${step.kind} · ${step.status}`}
+                  </Text>
+                  {step.at ? (
+                    <Text fontSize={11} color={theme.muted}>
+                      {new Date(DateTime.toEpochMillis(step.at)).toLocaleTimeString()}
+                    </Text>
+                  ) : null}
+                </View>
+                <Text fontSize={13} color={theme.foreground} numberOfLines={0}>
+                  {step.label}
+                </Text>
+                {step.detail ? (
+                  <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                    {step.detail}
+                  </Text>
+                ) : null}
+                {step.error ? (
+                  <View layout={{ gap: 4 }}>
+                    <Pressable
+                      onPress={() =>
+                        setExpandedErrors((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
+                      }
+                    >
+                      <Text fontSize={12} fontWeight="medium" color={theme.danger}>
+                        {showError ? m(msg("Hide error")) : m(msg("Show error"))}
+                      </Text>
+                    </Pressable>
+                    {showError ? (
+                      <View
+                        layout={{ padding: 8 }}
+                        style={{ background: theme.subtle, cornerRadius: 8 }}
+                      >
+                        <Text fontSize={11} color={theme.danger} numberOfLines={0}>
+                          {step.error}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          );
+        })
+      )}
+    </ScrollPage>
+  );
+}
+
+function MemoryChangesSheetContent(props: {
+  readonly environmentId: EnvironmentId;
+  readonly agents: ReadonlyArray<OpenBotOverlayAgent>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(() => props.agents[0]?.id ?? "");
+  const effectiveAgentId = props.agents.some((a) => a.id === selectedAgentId)
+    ? selectedAgentId
+    : (props.agents[0]?.id ?? "");
+
+  const memoriesResult = useAtomValue(
+    serverEnvironment.openbotBotMemoriesLive({
+      environmentId: props.environmentId,
+      input: { botId: effectiveAgentId },
+    }),
+  );
+  const snapshot = AsyncResult.getOrElse(memoriesResult, () => null);
+  const activeMemories = snapshot?.memories ?? [];
+  const archivedMemories = snapshot?.archivedMemories ?? [];
+  const combined = [
+    ...activeMemories.map((mem) => ({
+      id: mem.id,
+      action: mem.inclusion === "essential" ? m(msg("Saved (always included)")) : m(msg("Saved")),
+      tone: "saved" as const,
+      text: mem.text,
+      updatedAt: mem.updatedAt,
+    })),
+    ...archivedMemories.map((mem) => ({
+      id: `archived:${mem.id}`,
+      action: m(msg("Archived")),
+      tone: "archived" as const,
+      text: mem.text,
+      updatedAt: mem.updatedAt,
+    })),
+  ].toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  return (
+    <ScrollPage
+      lazy
+      gap={12}
+      paddingTop={16}
+      paddingBottom={24}
+      paddingHorizontal={20}
+      background={theme.sheet}
+    >
+      {props.agents.length > 1 ? (
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {props.agents.map((agent) => (
+            <Button
+              key={agent.id}
+              compact
+              tone={effectiveAgentId === agent.id ? "primary" : "secondary"}
+              label={agent.name}
+              onPress={() => setSelectedAgentId(agent.id)}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      <Text fontSize={12} color={theme.secondary}>
+        {m(
+          msg`${{ active: activeMemories.length }} active · ${{ archived: archivedMemories.length }} archived`,
+        )}
+      </Text>
+
+      {combined.length === 0 ? (
+        <Text fontSize={14} color={theme.secondary}>
+          {m(msg("No memory entries recorded for this bot yet."))}
+        </Text>
+      ) : (
+        combined.map((entry) => (
+          <View
+            key={entry.id}
+            layout={{ gap: 6, padding: 12, borderWidth: 1 }}
+            style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 12 }}
+          >
+            <View layout={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+              <Text
+                fontSize={11}
+                fontWeight="semibold"
+                color={entry.tone === "saved" ? theme.primary : theme.secondary}
+              >
+                {entry.action}
+              </Text>
+              <Text fontSize={11} color={theme.muted}>
+                {new Date(entry.updatedAt).toLocaleString()}
+              </Text>
+            </View>
+            <Text fontSize={13} color={theme.foreground} numberOfLines={0}>
+              {entry.text}
+            </Text>
+            <View layout={{ flexDirection: "row", justifyContent: "flex-end" }}>
+              <Button
+                compact
+                tone="text"
+                label={m(msg("Copy"))}
+                onPress={() => copyText(entry.text)}
+              />
+            </View>
+          </View>
+        ))
+      )}
+    </ScrollPage>
+  );
+}
+
+function ContextUsageSheetContent(props: {
+  readonly environmentId: EnvironmentId;
+  readonly agents: ReadonlyArray<OpenBotOverlayAgent>;
+  readonly channelId?: string | null;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const canOperate = useAtomValue(
+    serverEnvironment.openbotContextAction.permissionAtom(props.environmentId),
+  );
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(() => props.agents[0]?.id ?? "");
+  const effectiveAgentId = props.agents.some((a) => a.id === selectedAgentId)
+    ? selectedAgentId
+    : (props.agents[0]?.id ?? "");
+  const [result, setResult] = useState<OpenBotContextResult | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const exec = async (input: OpenBotContextAction) => {
+    setBusy(true);
+    const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotContextAction, {
+      environmentId: props.environmentId,
+      input,
+    }).finally(() => setBusy(false));
+    if (outcome._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Context usage")), outcome, m);
+      return;
+    }
+    setResult(outcome.value);
+  };
+
+  useEffect(() => {
+    if (!effectiveAgentId) return;
+    let active = true;
+    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotContextAction, {
+      environmentId: props.environmentId,
+      input: {
+        _tag: "status",
+        agentId: effectiveAgentId,
+        ...(props.channelId ? { channelId: props.channelId } : {}),
+      },
+    }).then((outcome) => {
+      if (active && outcome._tag === "Success") setResult(outcome.value);
+    });
+    return () => {
+      active = false;
+    };
+  }, [props.environmentId, effectiveAgentId, props.channelId]);
+
+  const state = result?.state ?? null;
+  const share =
+    state && state.usedTokens !== null && state.windowTokens !== null && state.windowTokens > 0
+      ? Math.min(1, Math.max(0, state.usedTokens / state.windowTokens))
+      : null;
+  const barColor =
+    share === null
+      ? theme.primary
+      : share >= 0.9
+        ? theme.danger
+        : share >= 0.75
+          ? theme.warning
+          : theme.primary;
+
+  return (
+    <ScrollPage
+      lazy
+      gap={12}
+      paddingTop={16}
+      paddingBottom={24}
+      paddingHorizontal={20}
+      background={theme.sheet}
+    >
+      {props.agents.length > 1 ? (
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {props.agents.map((agent) => (
+            <Button
+              key={agent.id}
+              compact
+              tone={effectiveAgentId === agent.id ? "primary" : "secondary"}
+              label={agent.name}
+              onPress={() => setSelectedAgentId(agent.id)}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {state ? (
+        <View
+          layout={{ gap: 10, padding: 14, borderWidth: 1 }}
+          style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 14 }}
+        >
+          {share !== null ? (
+            <>
+              <Text fontSize={22} fontWeight="semibold" color={barColor}>
+                {m(msg`${{ percent: Math.round(share * 100) }}% context used`)}
+              </Text>
+              <View
+                layout={{ height: 10, overflow: "hidden", flexDirection: "row" }}
+                style={{ background: theme.subtle, cornerRadius: 5 }}
+              >
+                <View
+                  layout={{ flex: Math.max(0.01, share) }}
+                  style={{ background: barColor, cornerRadius: 5 }}
+                />
+                {share < 1 ? <View layout={{ flex: 1 - share }} /> : null}
+              </View>
+              <Text fontSize={12} color={theme.secondary}>
+                {m(
+                  msg`${{ used: state.usedTokens!.toLocaleString() }} / ${{ total: state.windowTokens!.toLocaleString() }} tokens`,
+                )}
+              </Text>
+            </>
+          ) : (
+            <Text fontSize={13} color={theme.secondary}>
+              {m(msg`Compaction status: ${{ status: state.compactionStatus }}`)}
+            </Text>
+          )}
+
+          <Text fontSize={12} color={theme.secondary}>
+            {m(msg`Auto-compact at ${{ percent: Math.round(state.autoCompactAt * 100) }}%`)}
+          </Text>
+
+          {state.lastCompactedAt ? (
+            <Text fontSize={12} color={theme.secondary}>
+              {m(
+                msg`Last compacted: ${{ time: new Date(state.lastCompactedAt).toLocaleString() }}${{ trigger: state.lastCompactionTrigger ? ` (${state.lastCompactionTrigger})` : "" }}`,
+              )}
+            </Text>
+          ) : null}
+
+          {state.cacheExpiryAt ? (
+            <Text fontSize={12} color={theme.secondary}>
+              {m(
+                msg`Cache expires: ${{ time: new Date(state.cacheExpiryAt).toLocaleTimeString() }}`,
+              )}
+            </Text>
+          ) : null}
+
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
+            <Button
+              compact
+              tone="secondary"
+              disabled={!canOperate || busy || !effectiveAgentId}
+              label={m(msg("Refresh"))}
+              onPress={() =>
+                void exec({
+                  _tag: "status",
+                  agentId: effectiveAgentId,
+                  ...(props.channelId ? { channelId: props.channelId } : {}),
+                })
+              }
+            />
+            <Button
+              compact
+              tone="primary"
+              disabled={!canOperate || busy || !effectiveAgentId}
+              label={m(msg("Compact context"))}
+              onPress={() =>
+                void exec({
+                  _tag: "compact",
+                  agentId: effectiveAgentId,
+                  ...(props.channelId ? { channelId: props.channelId } : {}),
+                  reason: "manual",
+                })
+              }
+            />
+            <Button
+              compact
+              tone="danger"
+              disabled={!canOperate || busy || !effectiveAgentId}
+              label={m(msg("Reset context"))}
+              onPress={() =>
+                void confirmAlert({
+                  title: m(msg("Reset context?")),
+                  message: m(
+                    msg("Starts a fresh context window for this bot while keeping chat history."),
+                  ),
+                  confirmTitle: m(msg("Reset")),
+                  destructive: true,
+                }).then((confirmed) => {
+                  if (confirmed) {
+                    void exec({
+                      _tag: "reset",
+                      agentId: effectiveAgentId,
+                      ...(props.channelId ? { channelId: props.channelId } : {}),
+                    });
+                  }
+                })
+              }
+            />
+          </View>
+        </View>
+      ) : (
+        <Text fontSize={14} color={theme.secondary}>
+          {m(msg("Loading context usage…"))}
+        </Text>
       )}
     </ScrollPage>
   );

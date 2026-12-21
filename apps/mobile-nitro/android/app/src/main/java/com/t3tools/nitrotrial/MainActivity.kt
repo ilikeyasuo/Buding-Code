@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import android.view.View
 import androidx.core.view.WindowCompat
 import com.margelo.nitro.app.t3platform.HybridT3Platform
+import com.margelo.nitro.app.t3platform.T3AndroidDeviceBridge
 import com.margelo.nitro.app.t3uikit.HybridT3UIKit
 import com.margelo.nitro.navigation.AndroidNavigationChrome
 import com.margelo.nitroui.runtime.NitroActivity
@@ -29,9 +30,15 @@ class MainActivity : NitroActivity() {
     }
     WindowCompat.setDecorFitsSystemWindows(window, false)
     AndroidNavigationChrome.applyWindowChrome(this)
+    T3AndroidDeviceBridge.applyWindowFlags(this)
     if (savedInstanceState == null && !launchedFromHistory) {
       forwardIntent(intent)
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    T3AndroidDeviceBridge.applyWindowFlags(this)
   }
 
   override fun onNewIntent(intent: Intent) {

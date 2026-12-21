@@ -141,6 +141,8 @@ import {
   openChannelPinsSheet,
   openChannelQueueSheet,
   openChannelThinkingSheet,
+  openContextUsageSheet,
+  openMemoryChangesSheet,
   openSideQuestionSheet,
   saveChannelPinIds,
 } from "./OpenBotChannelOverlays.tsx";
@@ -1270,6 +1272,21 @@ function ChannelView(props: {
                   ...(members.length > 0
                     ? [
                         {
+                          id: "turn-thinking",
+                          title: m(msg("Turn thinking")),
+                          systemImage: "brain",
+                        },
+                        {
+                          id: "memory-changes",
+                          title: m(msg("Memory changes")),
+                          systemImage: "bookmark",
+                        },
+                        {
+                          id: "context-usage",
+                          title: m(msg("Context usage")),
+                          systemImage: "gauge",
+                        },
+                        {
                           id: "side-question",
                           title: m(msg("Side question")),
                           systemImage: "questionmark.bubble",
@@ -1284,6 +1301,29 @@ function ChannelView(props: {
                   { id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" },
                 ],
                 onSelect: (id) => {
+                  if (id === "turn-thinking") {
+                    openChannelThinkingSheet({
+                      steps: workingSteps,
+                      commentary: commentaryMessages,
+                      nameOf,
+                    });
+                    return;
+                  }
+                  if (id === "memory-changes") {
+                    openMemoryChangesSheet({
+                      environmentId,
+                      agents: members.map((member) => ({ id: member.id, name: member.name })),
+                    });
+                    return;
+                  }
+                  if (id === "context-usage") {
+                    openContextUsageSheet({
+                      environmentId,
+                      agents: members.map((member) => ({ id: member.id, name: member.name })),
+                      channelId: channel.id,
+                    });
+                    return;
+                  }
                   if (id === "side-question") {
                     openSideQuestionSheet({
                       environmentId,

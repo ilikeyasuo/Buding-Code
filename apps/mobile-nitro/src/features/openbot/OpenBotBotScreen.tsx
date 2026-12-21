@@ -71,6 +71,7 @@ import {
 } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -81,6 +82,12 @@ import { openModelPickerForDraft } from "../modelPicker/ModelPicker.tsx";
 import { ActionRow, SettingsPage, ToggleRow } from "../settings/controls.tsx";
 import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConversation.tsx";
 import { BotPictureSection } from "./OpenBotPictureEditors.tsx";
+import {
+  openContextUsageSheet,
+  openMemoryChangesSheet,
+  openThreadTurnThinkingSheet,
+} from "./OpenBotChannelOverlays.tsx";
+import { syncOpenBotLiveActivity } from "../notifications/openbotLiveActivity.ts";
 import { formatEssentialBudget, reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes & DetailRoutes>;
@@ -123,6 +130,64 @@ function BotEditorForm({
     useAtomValue(environmentThreadShells.quietThreadShellsAtom),
   );
   const latestBotThread = bot ? (directThreads(environmentId, bot)[0] ?? null) : null;
+  const latestBotRunStatus = latestBotThread?.latestRun?.status ?? null;
+  const latestBotNeedsApproval = latestBotThread?.hasPendingApprovals === true;
+  const latestBotNeedsInput = latestBotThread?.hasPendingUserInput === true;
+
+  useEffect(() => {
+    if (!bot) return;
+    if (latestBotNeedsApproval) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: m(msg`Approval needed · ${{ name: bot.name }}`),
+        phase: "waiting_for_approval",
+      });
+    } else if (latestBotNeedsInput) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: m(msg`Waiting for input · ${{ name: bot.name }}`),
+        phase: "waiting_for_input",
+      });
+    } else if (latestBotRunStatus === "running" || latestBotRunStatus === "preparing") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: m(msg`${{ name: bot.name }} is working`),
+        phase: latestBotRunStatus === "preparing" ? "starting" : "running",
+      });
+    } else if (latestBotRunStatus === "failed") {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: m(msg("Failed")),
+        phase: "failed",
+      });
+    } else {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "bot",
+        targetId: bot.id,
+        targetName: bot.name,
+        botName: bot.name,
+        statusText: m(msg("Done")),
+        phase: "completed",
+      });
+    }
+  }, [bot, environmentId, latestBotRunStatus, latestBotNeedsApproval, latestBotNeedsInput, m]);
   const botVoice = useVoiceConversation(
     environmentId,
     `${environmentId}:openbot-bot:${bot?.id ?? "new"}:`,
@@ -415,6 +480,47 @@ function BotEditorForm({
 
   return (
     <SettingsPage>
+      {bot ? (
+        <NavigationBar
+          title={{ text: bot.name, ...(bot.title ? { subtitle: bot.title } : {}) }}
+          actions={{
+            items: [
+              ...(latestBotThread
+                ? [
+                    {
+                      id: "turn-thinking",
+                      title: m(msg("Turn thinking")),
+                      systemImage: "brain",
+                    },
+                  ]
+                : []),
+              {
+                id: "memory-changes",
+                title: m(msg("Memory changes")),
+                systemImage: "bookmark",
+              },
+              {
+                id: "context-usage",
+                title: m(msg("Context usage")),
+                systemImage: "gauge",
+              },
+            ],
+            onSelect: (id) => {
+              const agents = [{ id: bot.id, name: bot.name }];
+              if (id === "turn-thinking" && latestBotThread) {
+                openThreadTurnThinkingSheet({
+                  threadRef: { environmentId, threadId: latestBotThread.id },
+                  botName: bot.name,
+                });
+              } else if (id === "memory-changes") {
+                openMemoryChangesSheet({ environmentId, agents });
+              } else if (id === "context-usage") {
+                openContextUsageSheet({ environmentId, agents });
+              }
+            },
+          }}
+        />
+      ) : null}
       {bot && botVoice.open ? <VoiceConversationBar {...botVoice} /> : null}
       <BotMarketplace
         environmentId={environmentId}

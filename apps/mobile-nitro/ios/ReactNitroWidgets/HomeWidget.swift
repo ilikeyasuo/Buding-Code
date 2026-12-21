@@ -108,6 +108,97 @@ enum HomeWidgetElement: Decodable, Sendable, Hashable {
   }
 }
 
+struct HomeWidgetDesignBackground: Decodable, Sendable, Hashable {
+  var colors: [String]
+  var darkColors: [String]?
+  var angle: Double?
+}
+
+struct HomeWidgetDesignHero: Decodable, Sendable, Hashable {
+  var title: String
+  var subtitle: String?
+  var badge: String?
+  var color: String?
+}
+
+struct HomeWidgetDesignMetric: Decodable, Sendable, Hashable {
+  var value: String
+  var label: String?
+  var detail: String?
+  var color: String?
+}
+
+struct HomeWidgetDesignRowEntry: Decodable, Sendable, Hashable {
+  var label: String
+  var value: String?
+  var color: String?
+}
+
+struct HomeWidgetDesignProgress: Decodable, Sendable, Hashable {
+  var label: String?
+  var value: Double
+  var valueText: String?
+  var shape: String?
+  var color: String?
+}
+
+struct HomeWidgetDesignBadgeEntry: Decodable, Sendable, Hashable {
+  var text: String
+  var color: String?
+  var background: String?
+}
+
+struct HomeWidgetDesignChart: Decodable, Sendable, Hashable {
+  var kind: String
+  var shares: [Double]
+  var labels: [String]?
+  var color: String?
+}
+
+struct HomeWidgetDesignText: Decodable, Sendable, Hashable {
+  var text: String
+  var style: String?
+  var color: String?
+}
+
+enum HomeWidgetDesignBlock: Decodable, Sendable, Hashable {
+  case hero(HomeWidgetDesignHero)
+  case metric(HomeWidgetDesignMetric)
+  case rows([HomeWidgetDesignRowEntry])
+  case progress(HomeWidgetDesignProgress)
+  case badges([HomeWidgetDesignBadgeEntry])
+  case chart(HomeWidgetDesignChart)
+  case text(HomeWidgetDesignText)
+
+  private enum CodingKeys: String, CodingKey { case type, items }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let type = try container.decode(String.self, forKey: .type)
+    switch type {
+    case "hero": self = .hero(try HomeWidgetDesignHero(from: decoder))
+    case "metric": self = .metric(try HomeWidgetDesignMetric(from: decoder))
+    case "rows":
+      self = .rows(try container.decode(LossyArray<HomeWidgetDesignRowEntry>.self, forKey: .items).values)
+    case "progress": self = .progress(try HomeWidgetDesignProgress(from: decoder))
+    case "badges":
+      self = .badges(try container.decode(LossyArray<HomeWidgetDesignBadgeEntry>.self, forKey: .items).values)
+    case "chart": self = .chart(try HomeWidgetDesignChart(from: decoder))
+    case "text": self = .text(try HomeWidgetDesignText(from: decoder))
+    default:
+      throw DecodingError.dataCorrupted(
+        .init(codingPath: decoder.codingPath, debugDescription: "Unknown design block \(type)")
+      )
+    }
+  }
+}
+
+struct HomeWidgetDesignSpec: Decodable, Sendable, Hashable {
+  var background: HomeWidgetDesignBackground?
+  var accentColor: String?
+  var blocks: LossyArray<HomeWidgetDesignBlock>
+}
+
 struct HomeWidgetItem: Decodable, Sendable, Hashable, Identifiable {
   var key: String
   var widgetId: String?
@@ -117,6 +208,7 @@ struct HomeWidgetItem: Decodable, Sendable, Hashable, Identifiable {
   var title: String
   var environmentLabel: String
   var elements: LossyArray<HomeWidgetElement>
+  var design: HomeWidgetDesignSpec?
   var link: String?
   var updatedAt: String
 
@@ -341,7 +433,35 @@ private struct HomeWidgetView: View {
       }
     }
 
-    if let palette {
+    let designBackground: HomeWidgetDesignBackground? = {
+      if case .widget(let item) = entry.content {
+        return item.design?.background
+      }
+      return nil
+    }()
+
+    if !monochrome, showsContainerBackground, let bg = designBackground {
+      let stops = ((appearance == .dark ? bg.darkColors : nil) ?? bg.colors).map { Color(hex: $0) }
+      if stops.count >= 2 {
+        content
+          .environment(\.colorScheme, appearance)
+          .containerBackground(
+            LinearGradient(colors: stops, startPoint: .topLeading, endPoint: .bottomTrailing),
+            for: .widget
+          )
+      } else if let solid = stops.first {
+        content
+          .environment(\.colorScheme, appearance)
+          .containerBackground(solid, for: .widget)
+      } else if let palette {
+        content
+          .environment(\.colorScheme, appearance)
+          .containerBackground(Color(hex: palette.background), for: .widget)
+      } else {
+        content
+          .containerBackground(.clear, for: .widget)
+      }
+    } else if let palette {
       content
         .environment(\.colorScheme, appearance)
         .containerBackground(Color(hex: palette.background), for: .widget)
@@ -395,8 +515,14 @@ private struct HomeWidgetBody: View {
             .lineLimit(1)
         }
       }
-      ForEach(Array(item.elements.values.enumerated()), id: \.offset) { index, element in
-        elementView(element, index: index)
+      if let design = item.design, !design.blocks.values.isEmpty {
+        ForEach(Array(design.blocks.values.enumerated()), id: \.offset) { _, block in
+          designBlockView(block, accentHex: design.accentColor)
+        }
+      } else {
+        ForEach(Array(item.elements.values.enumerated()), id: \.offset) { index, element in
+          elementView(element, index: index)
+        }
       }
     }
     .clipped()
@@ -408,6 +534,191 @@ private struct HomeWidgetBody: View {
       ? date.formatted(date: .omitted, time: .shortened)
       : date.formatted(date: .abbreviated, time: .omitted)
     return (updatedTemplate ?? "{time}").replacingOccurrences(of: "{time}", with: formatted)
+  }
+
+  @ViewBuilder
+  private func designBlockView(_ block: HomeWidgetDesignBlock, accentHex: String?) -> some View {
+    let accent = (!colors.monochrome ? accentHex.map { Color(hex: $0) } : nil) ?? colors.tone("accent")
+    switch block {
+    case .hero(let hero):
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text(hero.title)
+            .font(small ? .headline : .title3.weight(.semibold))
+            .foregroundStyle(designColor(hero.color, fallback: colors.primary))
+            .lineLimit(2)
+          if let badge = hero.badge, !badge.isEmpty {
+            Spacer(minLength: 4)
+            Text(badge)
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(accent)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Capsule().fill(accent.opacity(0.16)))
+              .lineLimit(1)
+          }
+        }
+        if let subtitle = hero.subtitle, !subtitle.isEmpty {
+          Text(subtitle)
+            .font(.caption)
+            .foregroundStyle(colors.secondary)
+            .lineLimit(2)
+        }
+      }
+    case .metric(let metric):
+      VStack(alignment: .leading, spacing: 1) {
+        Text(metric.value)
+          .font(.system(size: small ? 26 : 32, weight: .bold, design: .rounded).monospacedDigit())
+          .foregroundStyle(designColor(metric.color, fallback: accent))
+          .lineLimit(1)
+          .minimumScaleFactor(0.55)
+        if let label = metric.label, !label.isEmpty {
+          Text(label)
+            .font(.caption)
+            .foregroundStyle(colors.secondary)
+            .lineLimit(1)
+        }
+        if let detail = metric.detail, !detail.isEmpty, !small {
+          Text(detail)
+            .font(.caption2)
+            .foregroundStyle(colors.secondary)
+            .lineLimit(1)
+        }
+      }
+    case .rows(let rows):
+      VStack(alignment: .leading, spacing: small ? 2 : 4) {
+        ForEach(Array(rows.prefix(listLimit).enumerated()), id: \.offset) { _, row in
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(row.label)
+              .font(small ? .caption : .footnote)
+              .foregroundStyle(colors.primary)
+              .lineLimit(1)
+            Spacer(minLength: 4)
+            if let value = row.value, !value.isEmpty {
+              Text(value)
+                .font((small ? Font.caption : Font.footnote).weight(.semibold).monospacedDigit())
+                .foregroundStyle(designColor(row.color, fallback: colors.secondary))
+                .lineLimit(1)
+            }
+          }
+        }
+      }
+    case .progress(let progress):
+      let ratio = min(max(progress.value, 0), 1)
+      let tint = designColor(progress.color, fallback: accent)
+      if progress.shape == "ring" {
+        HStack(spacing: 8) {
+          ZStack {
+            Circle().stroke(colors.track, lineWidth: 4)
+            Circle()
+              .trim(from: 0, to: ratio)
+              .stroke(tint, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+              .rotationEffect(.degrees(-90))
+          }
+          .frame(width: small ? 28 : 34, height: small ? 28 : 34)
+          VStack(alignment: .leading, spacing: 1) {
+            if let valueText = progress.valueText {
+              Text(valueText)
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(colors.primary)
+                .lineLimit(1)
+            }
+            if let label = progress.label {
+              Text(label)
+                .font(.caption2)
+                .foregroundStyle(colors.secondary)
+                .lineLimit(1)
+            }
+          }
+        }
+      } else {
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(progress.label ?? "")
+              .font(.caption)
+              .foregroundStyle(colors.secondary)
+              .lineLimit(1)
+            Spacer(minLength: 2)
+            Text(progress.valueText ?? "\(Int((ratio * 100).rounded()))%")
+              .font(.caption.weight(.semibold).monospacedDigit())
+              .foregroundStyle(colors.primary)
+              .lineLimit(1)
+          }
+          GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+              Capsule().fill(colors.track)
+              Capsule()
+                .fill(tint)
+                .frame(width: max(ratio > 0 ? 4 : 0, proxy.size.width * ratio))
+                .widgetAccentable()
+            }
+          }
+          .frame(height: 5)
+        }
+      }
+    case .badges(let badges):
+      HStack(spacing: 4) {
+        ForEach(Array(badges.prefix(small ? 2 : 4).enumerated()), id: \.offset) { _, badge in
+          let fg = designColor(badge.color, fallback: accent)
+          let bg = designColor(badge.background, fallback: fg.opacity(0.15))
+          Text(badge.text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(fg)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(bg))
+        }
+      }
+    case .chart(let chart):
+      let tint = designColor(chart.color, fallback: accent)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .bottom, spacing: 3) {
+          ForEach(Array(chart.shares.prefix(12).enumerated()), id: \.offset) { _, share in
+            let height = max(3, CGFloat(min(max(share, 0), 1)) * (small ? 24 : 32))
+            RoundedRectangle(cornerRadius: 2)
+              .fill(tint)
+              .frame(maxWidth: .infinity)
+              .frame(height: height)
+          }
+        }
+        .frame(height: small ? 24 : 32, alignment: .bottom)
+        if let labels = chart.labels, !labels.isEmpty, !small {
+          HStack {
+            Text(labels.first ?? "")
+              .font(.caption2)
+              .foregroundStyle(colors.secondary)
+              .lineLimit(1)
+            Spacer(minLength: 4)
+            if labels.count > 1 {
+              Text(labels.last ?? "")
+                .font(.caption2)
+                .foregroundStyle(colors.secondary)
+                .lineLimit(1)
+            }
+          }
+        }
+      }
+    case .text(let text):
+      let font: Font = {
+        switch text.style {
+        case "title": return small ? .headline : .title3.weight(.semibold)
+        case "headline": return .subheadline.weight(.semibold)
+        case "caption": return .caption
+        case "metric": return .system(size: small ? 26 : 32, weight: .bold, design: .rounded).monospacedDigit()
+        default: return small ? .footnote : .subheadline
+        }
+      }()
+      Text(text.text)
+        .font(font)
+        .foregroundStyle(designColor(text.color, fallback: text.style == "caption" ? colors.secondary : colors.primary))
+        .lineLimit(text.style == "title" || text.style == "headline" ? 2 : 3)
+    }
+  }
+
+  private func designColor(_ hex: String?, fallback: Color) -> Color {
+    guard !colors.monochrome, let hex, !hex.isEmpty else { return fallback }
+    return Color(hex: hex)
   }
 
   @ViewBuilder

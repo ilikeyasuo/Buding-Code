@@ -28,6 +28,9 @@ const APP_LABELS: Readonly<Record<OpenBotGoogleApp, string>> = {
   gmail: msg("Gmail"),
   calendar: msg("Calendar"),
   drive: msg("Drive"),
+  docs: msg("Docs"),
+  sheets: msg("Sheets"),
+  slides: msg("Slides"),
 };
 
 const PERM_LABELS: Readonly<Record<OpenBotGoogleAppPermission, string>> = {
@@ -68,11 +71,7 @@ export function BotGoogleAppsPanel({
   const [oauthClientId, setOauthClientId] = useState("");
   const [oauthClientSecret, setOauthClientSecret] = useState("");
   const [oauthRedirectUri, setOauthRedirectUri] = useState("");
-  const [oauthApps, setOauthApps] = useState<readonly OpenBotGoogleApp[]>([
-    "gmail",
-    "calendar",
-    "drive",
-  ]);
+  const [oauthApps, setOauthApps] = useState<readonly OpenBotGoogleApp[]>([...OPENBOT_GOOGLE_APPS]);
   const [oauthState, setOauthState] = useState("");
   const [oauthCode, setOauthCode] = useState("");
 
@@ -101,7 +100,7 @@ export function BotGoogleAppsPanel({
 
   const snapshot = snapshotResult.value;
   const usage = snapshot.usage;
-  const totalMonthlyCalls = usage.calls.gmail + usage.calls.calendar + usage.calls.drive;
+  const totalMonthlyCalls = OPENBOT_GOOGLE_APPS.reduce((sum, app) => sum + usage.calls[app], 0);
 
   const exec = async (input: OpenBotGoogleAppsAction) => {
     setBusy(true);
@@ -206,7 +205,7 @@ export function BotGoogleAppsPanel({
               ? m(
                   msg`${{ count: snapshot.accounts.length }} connected · ${{ used: usage.dailyUsed }}/${{ limit: usage.dailyLimit }} today`,
                 )
-              : m(msg("Gmail, Calendar & Drive"))}
+              : m(msg("Gmail, Calendar, Drive, Docs, Sheets & Slides"))}
           </Text>
         </View>
         <Button
@@ -254,9 +253,9 @@ export function BotGoogleAppsPanel({
                 msg`Month (${{ month: usage.month }}): ${{ total: totalMonthlyCalls }} calls (${{ free: usage.freeCalls }} free · ${{ paid: usage.paidCredits }} credits)`,
               )}
             </Text>
-            <Text color={theme.secondary} fontSize={12}>
-              {m(
-                msg`Gmail ${{ gmail: usage.calls.gmail }} · Calendar ${{ calendar: usage.calls.calendar }} · Drive ${{ drive: usage.calls.drive }}`,
+            <Text color={theme.secondary} fontSize={12} numberOfLines={0}>
+              {OPENBOT_GOOGLE_APPS.map((app) => `${m(APP_LABELS[app])} ${usage.calls[app]}`).join(
+                " · ",
               )}
             </Text>
             <Text color={theme.secondary} fontSize={12}>
@@ -612,6 +611,9 @@ export function BotGoogleAppsPanel({
                   gmail: "none",
                   calendar: "none",
                   drive: "none",
+                  docs: "none",
+                  sheets: "none",
+                  slides: "none",
                 };
                 const isBotExpanded = selectedBotId === bot.id;
                 return (
@@ -632,11 +634,11 @@ export function BotGoogleAppsPanel({
                         <Text color={theme.foreground} fontSize={13} fontWeight="medium">
                           {bot.name}
                         </Text>
-                        <Text color={theme.secondary} fontSize={11}>
+                        <Text color={theme.secondary} fontSize={11} numberOfLines={0}>
                           {enabled
-                            ? m(
-                                msg`Gmail: ${{ gmail: m(PERM_LABELS[apps.gmail]) }} · Calendar: ${{ calendar: m(PERM_LABELS[apps.calendar]) }} · Drive: ${{ drive: m(PERM_LABELS[apps.drive]) }}`,
-                              )
+                            ? OPENBOT_GOOGLE_APPS.map(
+                                (app) => `${m(APP_LABELS[app])}: ${m(PERM_LABELS[apps[app]])}`,
+                              ).join(" · ")
                             : m(msg("Disabled"))}
                         </Text>
                       </View>

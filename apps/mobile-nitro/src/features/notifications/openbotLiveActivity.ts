@@ -89,7 +89,12 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
     activeOpenBotEntries.set(key, buildOpenBotLiveActivityRow(input, nowIso));
   }
 
-  if (Platform.OS !== "ios" || readPreferences().liveActivitiesEnabled === false) return;
+  if (
+    (Platform.OS !== "ios" && Platform.OS !== "android") ||
+    readPreferences().liveActivitiesEnabled === false
+  ) {
+    return;
+  }
 
   const items = [...activeOpenBotEntries.values()];
   const staleDateMs = Date.now() + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS;
