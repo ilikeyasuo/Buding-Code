@@ -27,7 +27,7 @@ import type { OpenBotOverlayAgent } from "./OpenBotChannelOverlays";
 interface ThreadThinkingStep {
   readonly id: string;
   readonly kind: "thought" | "progress";
-  readonly status: "running" | "completed" | "failed";
+  readonly status: string;
   readonly badge: string;
   readonly text: string;
   readonly detail?: string;
@@ -85,10 +85,12 @@ function ThreadTurnThinkingBody({
 }) {
   const projectedItems = useAtomValue(environmentThreadDetails.visibleTurnItemsAtom(threadRef));
 
-  const itemStatus = (status: string): "running" | "completed" | "failed" => {
+  const itemStatus = (status: string | undefined): string => {
+    if (!status) return "";
     if (status === "failed" || status === "cancelled" || status === "interrupted") return "failed";
     if (status === "running" || status === "pending" || status === "waiting") return "running";
-    return "completed";
+    if (status === "completed") return "completed";
+    return status;
   };
 
   const itemTimestamp = (item: { readonly startedAt?: unknown; readonly updatedAt?: unknown }) => {
@@ -224,7 +226,14 @@ function ThreadTurnThinkingBody({
                 ? "bg-accent"
                 : step.status === "failed"
                   ? "bg-danger"
-                  : "bg-success";
+                  : step.status === "completed"
+                    ? "bg-success"
+                    : "bg-foreground-muted";
+            const showRawStatus =
+              step.status.length > 0 &&
+              step.status !== "running" &&
+              step.status !== "completed" &&
+              step.status !== "failed";
             const showError = expandedErrors[step.id] === true;
             return (
               <View key={step.id} className="flex-row gap-3">
@@ -235,7 +244,7 @@ function ThreadTurnThinkingBody({
                 <View className="min-w-0 flex-1 gap-1 pb-3">
                   <View className="flex-row items-center justify-between gap-2">
                     <Text className="font-t3-medium text-xs text-foreground-muted">
-                      {step.badge}
+                      {showRawStatus ? `${step.badge} · ${step.status}` : step.badge}
                     </Text>
                     {step.timestamp ? (
                       <Text className="text-xs text-foreground-muted">
@@ -368,7 +377,9 @@ function BotMemoryChangesBody({
                       <Text className="font-t3-medium text-xs text-success">
                         {memory.inclusion === "essential"
                           ? m(msg("Saved · Always included"))
-                          : m(msg("Saved · Searchable"))}
+                          : memory.inclusion === "searchable"
+                            ? m(msg("Saved · Searchable"))
+                            : (memory.inclusion ?? "")}
                       </Text>
                       <Text className="text-xs text-foreground-muted">
                         {formatTime(memory.updatedAt)}
@@ -459,7 +470,11 @@ function ChannelMemoryChangesBody({
               >
                 <View className="flex-row items-center justify-between gap-2">
                   <Text className="font-t3-medium text-xs text-primary-text">
-                    {memory.origin === "automatic" ? m(msg("Learned")) : m(msg("Added by you"))}
+                    {memory.origin === "automatic"
+                      ? m(msg("Learned"))
+                      : memory.origin === "manual"
+                        ? m(msg("Added by you"))
+                        : (memory.origin ?? "")}
                   </Text>
                   <Text className="text-xs text-foreground-muted">
                     {formatTime(memory.updatedAt)}

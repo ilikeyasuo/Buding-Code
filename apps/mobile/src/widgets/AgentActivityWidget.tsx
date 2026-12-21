@@ -176,9 +176,39 @@ export function AgentActivityWidget(
       </HStack>
     );
 
+  const resolveAccentHex = (accent: string | undefined): string | null => {
+    if (!accent) return null;
+    const trimmed = accent.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
+    switch (trimmed.toLowerCase()) {
+      case "blue":
+        return isLightScheme ? "#0284c7" : "#7dd3fc";
+      case "green":
+        return isLightScheme ? "#059669" : "#6ee7b7";
+      case "orange":
+      case "amber":
+        return isLightScheme ? "#d97706" : "#fcd34d";
+      case "red":
+        return isLightScheme ? "#dc2626" : "#fca5a5";
+      case "purple":
+        return isLightScheme ? "#7c3aed" : "#c4b5fd";
+      case "indigo":
+        return isLightScheme ? "#4f46e5" : "#a5b4fc";
+      case "pink":
+        return isLightScheme ? "#db2777" : "#f9a8d4";
+      case "teal":
+        return isLightScheme ? "#0d9488" : "#5eead4";
+      case "gray":
+        return isLightScheme ? "#6b7280" : "#9ca3af";
+      default:
+        return null;
+    }
+  };
+
   const openbotTint = (entry: AgentActivityOpenBotEntryProps): Foreground => {
     if (monochrome) return primaryForeground;
-    if (entry.accent && /^#[0-9a-fA-F]{6}$/.test(entry.accent)) return entry.accent;
+    const resolvedAccent = resolveAccentHex(entry.accent);
+    if (resolvedAccent) return resolvedAccent;
     if (entry.kind === "custom") return isLightScheme ? "#4f46e5" : "#a5b4fc";
     if (entry.kind === "channel") return isLightScheme ? "#0284c7" : "#7dd3fc";
     return isLightScheme ? "#059669" : "#6ee7b7";

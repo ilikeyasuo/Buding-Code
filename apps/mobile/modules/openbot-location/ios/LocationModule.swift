@@ -10,8 +10,8 @@ struct NativeLocationFix: Record {
 
 private final class OneShotLocationDelegate: NSObject, CLLocationManagerDelegate {
   private let manager = CLLocationManager()
-  private var permissionContinuation: CheckedContinuation<String, Never>?
-  private var fixContinuation: CheckedContinuation<NativeLocationFix?, Never>?
+  private var permissionPromises: [Promise] = []
+  private var fixPromises: [Promise] = []
   private var timeoutItem: DispatchWorkItem?
 
   override init() {
@@ -33,33 +33,41 @@ private final class OneShotLocationDelegate: NSObject, CLLocationManagerDelegate
     }
   }
 
-  func requestPermission() async -> String {
+  func requestPermission(promise: Promise) {
     let current = permissionStatus()
-    if current != "undetermined" { return current }
-    return await withCheckedContinuation { continuation in
-      self.permissionContinuation = continuation
-      self.manager.requestWhenInUseAuthorization()
+    if current != "undetermined" {
+      promise.resolve(current)
+      return
+    }
+    let shouldStart = permissionPromises.isEmpty
+    permissionPromises.append(promise)
+    if shouldStart {
+      manager.requestWhenInUseAuthorization()
     }
   }
 
-  func getCurrentLocation(maxAgeMs: Double, timeoutMs: Double) async -> NativeLocationFix? {
-    guard permissionStatus() == "granted" else { return nil }
+  func getCurrentLocation(maxAgeMs: Double, timeoutMs: Double, promise: Promise) {
+    guard permissionStatus() == "granted" else {
+      promise.resolve(nil)
+      return
+    }
     if let cached = manager.location {
       let ageMs = Date().timeIntervalSince(cached.timestamp) * 1000
       if ageMs >= 0, ageMs <= maxAgeMs, cached.horizontalAccuracy >= 0, cached.horizontalAccuracy <= 1000 {
-        return makeFix(cached)
+        promise.resolve(makeFix(cached))
+        return
       }
     }
-    return await withCheckedContinuation { continuation in
-      self.fixContinuation = continuation
+    let shouldStart = fixPromises.isEmpty
+    fixPromises.append(promise)
+    if shouldStart {
       let item = DispatchWorkItem { [weak self] in
-        guard let self, let pending = self.fixContinuation else { return }
-        self.fixContinuation = nil
-        pending.resume(returning: nil)
+        guard let self else { return }
+        self.resolvePendingFixes(with: nil)
       }
-      self.timeoutItem = item
+      timeoutItem = item
       DispatchQueue.main.asyncAfter(deadline: .now() + timeoutMs / 1000.0, execute: item)
-      self.manager.requestLocation()
+      manager.requestLocation()
     }
   }
 
@@ -72,27 +80,36 @@ private final class OneShotLocationDelegate: NSObject, CLLocationManagerDelegate
     return fix
   }
 
+  private func resolvePendingFixes(with location: CLLocation?) {
+    timeoutItem?.cancel()
+    timeoutItem = nil
+    let pending = fixPromises
+    fixPromises = []
+    for promise in pending {
+      if let location {
+        promise.resolve(makeFix(location))
+      } else {
+        promise.resolve(nil)
+      }
+    }
+  }
+
   func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
     let status = permissionStatus()
-    guard status != "undetermined", let pending = permissionContinuation else { return }
-    permissionContinuation = nil
-    pending.resume(returning: status)
+    guard status != "undetermined", !permissionPromises.isEmpty else { return }
+    let pending = permissionPromises
+    permissionPromises = []
+    for promise in pending {
+      promise.resolve(status)
+    }
   }
 
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    timeoutItem?.cancel()
-    timeoutItem = nil
-    guard let pending = fixContinuation else { return }
-    fixContinuation = nil
-    pending.resume(returning: locations.last.map(makeFix))
+    resolvePendingFixes(with: locations.last)
   }
 
   func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-    timeoutItem?.cancel()
-    timeoutItem = nil
-    guard let pending = fixContinuation else { return }
-    fixContinuation = nil
-    pending.resume(returning: nil)
+    resolvePendingFixes(with: nil)
   }
 }
 
@@ -110,12 +127,12 @@ public class LocationModule: Module {
       self.delegate.permissionStatus()
     }.runOnQueue(.main)
 
-    AsyncFunction("requestForegroundPermission") { () async -> String in
-      await self.delegate.requestPermission()
+    AsyncFunction("requestForegroundPermission") { (promise: Promise) in
+      self.delegate.requestPermission(promise: promise)
     }.runOnQueue(.main)
 
-    AsyncFunction("getCurrentLocation") { (maxAgeMs: Double, timeoutMs: Double) async -> NativeLocationFix? in
-      await self.delegate.getCurrentLocation(maxAgeMs: maxAgeMs, timeoutMs: timeoutMs)
+    AsyncFunction("getCurrentLocation") { (maxAgeMs: Double, timeoutMs: Double, promise: Promise) in
+      self.delegate.getCurrentLocation(maxAgeMs: maxAgeMs, timeoutMs: timeoutMs, promise: promise)
     }.runOnQueue(.main)
   }
 }

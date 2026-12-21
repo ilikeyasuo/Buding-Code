@@ -20,6 +20,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -29,6 +30,7 @@ import { OpenBotLockGate } from "./OpenBotAppLock";
 import {
   authenticateOpenBotBiometric,
   isOpenBotBiometricAvailable,
+  openbotAppLockAtom,
   setOpenBotSecureScreen,
 } from "./openbotAppLockStore";
 
@@ -292,21 +294,24 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     void setOpenBotSecureScreen(true);
     return () => {
       void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
-      void setOpenBotSecureScreen(false);
+      const { config } = appAtomRegistry.get(openbotAppLockAtom);
+      void setOpenBotSecureScreen(config.enabled && (config.protectApp || config.privacyCurtain));
     };
   }, [isViewerActive]);
 
-  const authModeLabel = (mode: RemoteDesktopAuthMode) => {
+  const authModeLabel = (mode: string) => {
     if (mode === "temp_only") return m(msg("Temp code"));
     if (mode === "permanent_only") return m(msg("Permanent"));
-    return m(msg("Both"));
+    if (mode === "temp_or_permanent") return m(msg("Both"));
+    return mode;
   };
 
-  const rotationLabel = (policy: RemoteDesktopTempCodeRotation) => {
+  const rotationLabel = (policy: string) => {
     if (policy === "after_each_connection") return m(msg("Per session"));
     if (policy === "hourly") return m(msg("Hourly"));
     if (policy === "daily") return m(msg("Daily"));
-    return m(msg("Manual"));
+    if (policy === "manual") return m(msg("Manual"));
+    return policy;
   };
 
   const invokeDesktop = async (key: string, action: RemoteDesktopAction, failureTitle: string) => {
@@ -1051,12 +1056,12 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                     {viewMode === "stream" && activeViewerUrl
                       ? streamStatus === "connected"
                         ? m(
-                            msg`Connected · ${{ route: webrtcStats?.route ?? activeStreamSession?.transport ?? resolvedStream?.routeLabel ?? "stream" }}`,
+                            msg`Connected · ${{ route: webrtcStats?.route ?? activeStreamSession?.transport ?? resolvedStream?.routeLabel ?? "" }}`,
                           )
                         : streamStatus === "switching"
                           ? m(msg("Switching display…"))
                           : m(msg("Connecting WebRTC stream…"))
-                      : m(msg`Frame mode · ${{ transport: viewingSession?.transport ?? "relay" }}`)}
+                      : m(msg`Frame mode · ${{ transport: viewingSession?.transport ?? "" }}`)}
                   </Text>
                 </View>
                 <View className="flex-row flex-wrap gap-1">
@@ -1137,10 +1142,7 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                           resolvedStream?.routeLabel ??
                           "",
                       }} · Mode: ${{
-                        mode:
-                          viewMode === "stream"
-                            ? "WebRTC"
-                            : (viewingSession?.mode ?? "frame_stream"),
+                        mode: viewMode === "stream" ? "WebRTC" : (viewingSession?.mode ?? ""),
                       }}`,
                     )}
                   </Text>
@@ -1179,9 +1181,9 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                   webrtcStats?.nacks != null ? (
                     <Text className="text-xs text-foreground-muted">
                       {m(
-                        msg`Packets lost: ${{ lost: webrtcStats.packetsLost ?? 0 }} · Dropped: ${{
-                          dropped: webrtcStats.framesDropped ?? 0,
-                        }} · NACKs: ${{ nacks: webrtcStats.nacks ?? 0 }}`,
+                        msg`Packets lost: ${{ lost: webrtcStats.packetsLost ?? "" }} · Dropped: ${{
+                          dropped: webrtcStats.framesDropped ?? "",
+                        }} · NACKs: ${{ nacks: webrtcStats.nacks ?? "" }}`,
                       )}
                     </Text>
                   ) : null}

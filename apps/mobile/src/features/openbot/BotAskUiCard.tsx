@@ -35,12 +35,13 @@ const EMPTY_DRAFT: AskUiDraft = {
 };
 
 type ExtendedAskUiField = OpenBotAskUiField & {
-  readonly kind: string;
+  readonly kind?: string;
   readonly secret?: boolean;
   readonly isSecret?: boolean;
   readonly multiline?: boolean;
   readonly multiple?: boolean;
   readonly placeholder?: string;
+  readonly defaultValue?: string;
 };
 
 type ExtendedAskUiStatus = OpenBotAskUiRequest["status"] | "closed";
@@ -60,7 +61,7 @@ interface RequestAllowance {
 
 function resolveFieldKind(field: OpenBotAskUiField): string {
   const ext = field as ExtendedAskUiField;
-  const raw = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "text";
+  const raw = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "";
   if (ext.secret === true || ext.isSecret === true) return "password";
   if (raw === "secret" || raw === "password") return "password";
   if (raw === "textarea" || raw === "multiline" || ext.multiline === true) return "textarea";
@@ -69,6 +70,20 @@ function resolveFieldKind(field: OpenBotAskUiField): string {
   if (raw === "quick_replies" || raw === "quick-replies") return "quick_replies";
   if (raw === "choice" || raw === "multiselect") return "choice";
   return raw;
+}
+
+function fieldInitialValue(field: OpenBotAskUiField): string | undefined {
+  const ext = field as ExtendedAskUiField;
+  return typeof ext.defaultValue === "string" && ext.defaultValue.length > 0
+    ? ext.defaultValue
+    : undefined;
+}
+
+function effectiveFieldValue(draft: AskUiDraft, field: OpenBotAskUiField): string {
+  if (Object.prototype.hasOwnProperty.call(draft.values, field.id)) {
+    return draft.values[field.id] ?? "";
+  }
+  return fieldInitialValue(field) ?? "";
 }
 
 function isSecretField(field: OpenBotAskUiField): boolean {
@@ -430,12 +445,12 @@ export function BotAskUiCard({
     });
   };
 
-  const toggleMultiChoiceOption = (requestId: string, fieldId: string, option: string) => {
-    const current = parseMultiValue(draftFor(requestId).values[fieldId] ?? "");
+  const toggleMultiChoiceOption = (requestId: string, field: OpenBotAskUiField, option: string) => {
+    const current = parseMultiValue(effectiveFieldValue(draftFor(requestId), field));
     const next = current.includes(option)
       ? current.filter((item) => item !== option)
       : [...current, option];
-    updateFieldValue(requestId, fieldId, next.join("\n"));
+    updateFieldValue(requestId, field.id, next.join("\n"));
   };
 
   const updateNoteText = (requestId: string, text: string) => {
@@ -470,7 +485,13 @@ export function BotAskUiCard({
     },
   ) => {
     const draft = draftFor(req.requestId);
+    const defaultValues: Record<string, string> = {};
+    for (const field of req.fields) {
+      const initial = fieldInitialValue(field);
+      if (initial !== undefined) defaultValues[field.id] = initial;
+    }
     const mergedValues: Record<string, string> = {
+      ...defaultValues,
       ...draft.values,
       ...options?.valueOverrides,
     };
@@ -630,7 +651,7 @@ export function BotAskUiCard({
             ) : null}
 
             {req.fields.map((field) => {
-              const value = draft.values[field.id] ?? "";
+              const value = effectiveFieldValue(draft, field);
               const kind = resolveFieldKind(field);
               const options = field.options ?? [];
               const secretKey = `${req.requestId}:${field.id}`;
@@ -646,8 +667,12 @@ export function BotAskUiCard({
                   {kind === "segmented" && options.length > 0 ? (
                     options.length <= 4 ? (
                       <SegmentedControl
-                        selected={value || options[0]!}
-                        onSelect={(next) => updateFieldValue(req.requestId, field.id, next)}
+                        selected={value.length > 0 ? value : null}
+                        onSelect={(next) => {
+                          if (canRespond && !busy) {
+                            updateFieldValue(req.requestId, field.id, next);
+                          }
+                        }}
                         options={options.map((option) => ({ value: option, label: option }))}
                       />
                     ) : (
@@ -681,7 +706,7 @@ export function BotAskUiCard({
                               (other) =>
                                 other.id !== field.id &&
                                 other.required &&
-                                (draft.values[other.id] ?? "").trim().length === 0,
+                                effectiveFieldValue(draft, other).trim().length === 0,
                             );
                             if (quickSubmit && !req.danger && !otherMissing) {
                               void respond(req, quickSubmit, {
@@ -709,7 +734,7 @@ export function BotAskUiCard({
                             onPress={() => {
                               void Haptics.selectionAsync().catch(() => undefined);
                               if (multi) {
-                                toggleMultiChoiceOption(req.requestId, field.id, option);
+                                toggleMultiChoiceOption(req.requestId, field, option);
                               } else {
                                 updateFieldValue(req.requestId, field.id, option);
                               }

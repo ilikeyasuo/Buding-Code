@@ -137,6 +137,7 @@ enum HealthCatalog {
 enum HealthModuleError: Error {
   case unavailable
   case encoding
+  case unrecognizedWorkoutActivity(String)
 }
 
 final class HealthReader {
@@ -369,7 +370,8 @@ final class HealthReader {
         .compactMap { workout.statistics(for: HKQuantityType($0))?.sumQuantity()?.doubleValue(for: .meter()) }
         .first
       return [
-        HealthCatalog.readActivityNames[workout.workoutActivityType] ?? "other",
+        HealthCatalog.readActivityNames[workout.workoutActivityType]
+          ?? String(workout.workoutActivityType.rawValue),
         formatter.string(from: workout.startDate),
         HealthReader.minutes(workout.duration),
         HealthReader.json(energy.map { HealthReader.rounded($0, 0) }),
@@ -448,8 +450,23 @@ final class HealthWriter {
     store.authorizationStatus(for: type) == .sharingAuthorized
   }
 
-  private func workoutExtrasAuthorized(_ entry: HealthWriteOptions) -> Bool {
-    let activity = HealthCatalog.activities[entry.activity ?? "other"] ?? .other
+  private func resolveWorkoutActivity(_ raw: String?) throws -> HKWorkoutActivityType {
+    guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+      throw HealthModuleError.unrecognizedWorkoutActivity("")
+    }
+    if let activity = HealthCatalog.activities[name] {
+      return activity
+    }
+    if let rawCode = UInt(name), let activity = HKWorkoutActivityType(rawValue: rawCode) {
+      return activity
+    }
+    throw HealthModuleError.unrecognizedWorkoutActivity(name)
+  }
+
+  private func workoutExtrasAuthorized(
+    _ entry: HealthWriteOptions,
+    activity: HKWorkoutActivityType
+  ) -> Bool {
     if entry.energyKcal != nil, !authorized(HKQuantityType(.activeEnergyBurned)) { return false }
     if entry.distanceMeters != nil, !authorized(HKQuantityType(HealthCatalog.workoutDistance(for: activity))) {
       return false
@@ -457,8 +474,12 @@ final class HealthWriter {
     return true
   }
 
-  private func workout(_ entry: HealthWriteOptions, start: Date, end: Date) async throws {
-    let activity = HealthCatalog.activities[entry.activity ?? "other"] ?? .other
+  private func workout(
+    _ entry: HealthWriteOptions,
+    activity: HKWorkoutActivityType,
+    start: Date,
+    end: Date
+  ) async throws {
     let configuration = HKWorkoutConfiguration()
     configuration.activityType = activity
     let builder = HKWorkoutBuilder(healthStore: store, configuration: configuration, device: .local())
@@ -535,15 +556,20 @@ final class HealthWriter {
       ? HKWorkoutType.workoutType() : HealthCatalog.shareTypes([entry.type]).first
     guard let required else { return "failed" }
     guard authorized(required) else { return "denied" }
-    if entry.type == "workouts", !workoutExtrasAuthorized(entry) { return "denied" }
     do {
       if entry.type == "workouts" {
-        try await workout(entry, start: start, end: end)
+        let activity = try resolveWorkoutActivity(entry.activity)
+        guard workoutExtrasAuthorized(entry, activity: activity) else { return "denied" }
+        try await workout(entry, activity: activity, start: start, end: end)
       } else {
         guard let object = object(entry, start: start, end: end) else { return "failed" }
         try await save(object)
       }
       return "saved"
+    } catch HealthModuleError.unrecognizedWorkoutActivity(let raw) {
+      return raw.isEmpty
+        ? "error:missing_workout_activity"
+        : "error:unrecognized_workout_activity:\(raw)"
     } catch {
       return (error as? HKError)?.code == .errorAuthorizationDenied ? "denied" : "failed"
     }

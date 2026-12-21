@@ -23,6 +23,26 @@ const OPENBOT_ENTRY_KIND_ORDER: Readonly<Record<OpenBotWidgetSnapshotEntry["kind
   bot: 2,
 };
 
+const OPENBOT_WIDGET_ACCENT_HEX: Readonly<Record<string, string>> = {
+  blue: "#0284C7",
+  green: "#059669",
+  orange: "#D97706",
+  amber: "#D97706",
+  red: "#DC2626",
+  purple: "#7C3AED",
+  indigo: "#4F46E5",
+  pink: "#DB2777",
+  teal: "#0D9488",
+  gray: "#6B7280",
+};
+
+function resolveOpenBotWidgetAccentHex(accent: string | undefined): string | undefined {
+  if (!accent) return undefined;
+  const trimmed = accent.trim();
+  if (/^#[0-9a-fA-F]{6}$/u.test(trimmed)) return trimmed;
+  return OPENBOT_WIDGET_ACCENT_HEX[trimmed.toLowerCase()];
+}
+
 /** Converts OpenBot snapshot entries into serializable widget props prioritized by custom widgets, channels, then bots. */
 export function toAgentActivityOpenBotEntries(
   entries: ReadonlyArray<OpenBotWidgetSnapshotEntry>,
@@ -36,22 +56,25 @@ export function toAgentActivityOpenBotEntries(
       return right.updatedAt.localeCompare(left.updatedAt);
     })
     .slice(0, limit)
-    .map((entry) => ({
-      key: entry.key,
-      kind: entry.kind,
-      kindLabel:
-        entry.kind === "custom"
-          ? m(msg("Widget"))
-          : entry.kind === "channel"
-            ? m(msg("Channel"))
-            : m(msg("Bot")),
-      environmentLabel: entry.environmentLabel,
-      title: entry.title,
-      subtitle: entry.subtitle,
-      ...(entry.accent ? { accent: entry.accent } : {}),
-      deepLink: entry.deepLink,
-      updatedAt: entry.updatedAt,
-    }));
+    .map((entry) => {
+      const accent = resolveOpenBotWidgetAccentHex(entry.accent);
+      return {
+        key: entry.key,
+        kind: entry.kind,
+        kindLabel:
+          entry.kind === "custom"
+            ? m(msg("Widget"))
+            : entry.kind === "channel"
+              ? m(msg("Channel"))
+              : m(msg("Bot")),
+        environmentLabel: entry.environmentLabel,
+        title: entry.title,
+        subtitle: entry.subtitle,
+        ...(accent ? { accent } : {}),
+        deepLink: entry.deepLink,
+        updatedAt: entry.updatedAt,
+      };
+    });
 }
 
 type ActivityItem = RelayAgentActivityAggregateState["activities"][number];
@@ -106,6 +129,7 @@ export function buildOpenBotWidgetEntries(input: {
   const entries: OpenBotWidgetSnapshotEntry[] = [];
 
   for (const widget of input.customWidgets) {
+    const accent = resolveOpenBotWidgetAccentHex(widget.accent);
     entries.push({
       key: `${input.environmentId}/openbot:${widget.id}`,
       kind: "custom",
@@ -113,7 +137,7 @@ export function buildOpenBotWidgetEntries(input: {
       environmentLabel: input.environmentLabel,
       title: widget.name,
       subtitle: summarizeCustomWidget(widget),
-      accent: widget.accent,
+      ...(accent ? { accent } : {}),
       deepLink: openbotBotDeepLink(input.environmentId, widget.agentId),
       updatedAt: widget.updatedAt,
     });
