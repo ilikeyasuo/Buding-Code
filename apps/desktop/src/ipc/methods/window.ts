@@ -69,6 +69,7 @@ import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import { updateActiveBackgroundTrayRemoteControl } from "../../window/BackgroundTray.ts";
 import { botPanelsFor } from "../../window/BotPanels.ts";
+import { openExternalWithPreference } from "../../openbot/externalLinkOpener.ts";
 import * as RemoteDesktopCapturer from "../../window/RemoteDesktopCapturer.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -473,6 +474,14 @@ export const openExternal = DesktopIpc.makeIpcMethod({
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.openExternal")(function* (url) {
     const shell = yield* ElectronShell.ElectronShell;
+    const webUrl = ElectronShell.parseWebExternalUrl(url);
+    if (Option.isSome(webUrl)) {
+      const environment = yield* DesktopEnvironment.DesktopEnvironment;
+      return yield* openExternalWithPreference(webUrl.value, {
+        platform: environment.platform,
+        openDefaultEffect: (targetUrl) => shell.openExternal(targetUrl),
+      });
+    }
     return yield* shell.openExternal(url);
   }),
 });
@@ -868,7 +877,7 @@ export const restartAudioService = DesktopIpc.makeIpcMethod({
   handler: ElectronAudio.restart,
 });
 
-export const remoteDesktopListDisplays = DesktopIpc.makeIpcMethod({
+const remoteDesktopListDisplays = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL,
   payload: Schema.Void,
   result: DesktopRemoteDesktopDisplayInventorySchema,
@@ -877,7 +886,7 @@ export const remoteDesktopListDisplays = DesktopIpc.makeIpcMethod({
   ),
 });
 
-export const remoteDesktopGetDisplayStatus = DesktopIpc.makeIpcMethod({
+const remoteDesktopGetDisplayStatus = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL,
   payload: Schema.Void,
   result: DesktopRemoteDesktopCapturerStatusSchema,
@@ -886,7 +895,7 @@ export const remoteDesktopGetDisplayStatus = DesktopIpc.makeIpcMethod({
   ),
 });
 
-export const remoteDesktopGetStreamSource = DesktopIpc.makeIpcMethod({
+const remoteDesktopGetStreamSource = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
   payload: Schema.UndefinedOr(DesktopRemoteDesktopStreamSourceOptionsSchema),
   result: Schema.NullOr(DesktopRemoteDesktopStreamSourceSchema),
@@ -895,7 +904,7 @@ export const remoteDesktopGetStreamSource = DesktopIpc.makeIpcMethod({
   ),
 });
 
-export const remoteDesktopCaptureDisplayJpeg = DesktopIpc.makeIpcMethod({
+const remoteDesktopCaptureDisplayJpeg = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL,
   payload: Schema.UndefinedOr(DesktopRemoteDesktopCaptureJpegInputSchema),
   result: Schema.NullOr(DesktopRemoteDesktopCapturedJpegFrameSchema),
@@ -906,7 +915,7 @@ export const remoteDesktopCaptureDisplayJpeg = DesktopIpc.makeIpcMethod({
   ),
 });
 
-export const remoteDesktopSetActiveSessions = DesktopIpc.makeIpcMethod({
+const remoteDesktopSetActiveSessions = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REMOTE_DESKTOP_SET_ACTIVE_SESSIONS_CHANNEL,
   payload: DesktopRemoteDesktopTrayStateSchema,
   result: Schema.Void,

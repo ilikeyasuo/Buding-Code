@@ -81,8 +81,8 @@ import {
   writeSelectionSpeechConfig,
 } from "../../openbot/selectionSpeech.ts";
 import {
-  followWindowGlass,
   getWindowAppearanceState,
+  installWindowAppearanceListener,
   readWindowAppearancePreference,
   setWindowAppearanceGlass,
   writeWindowAppearancePreference,
@@ -815,12 +815,10 @@ export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.insta
     const savedExternalLink = yield* readExternalLinkPreference(environment.stateDir);
     setExternalLinkPreferenceCache(savedExternalLink);
     const savedAppearance = yield* readWindowAppearancePreference(environment.stateDir);
-    if (savedAppearance.transparentWindow && platform === "darwin") {
-      setWindowAppearanceGlass(true, platform, null);
-      if (typeof Electron.app?.on === "function") {
-        Electron.app.on("browser-window-created", (_event, win) => {
-          followWindowGlass(win, platform);
-        });
+    if (platform === "darwin") {
+      installWindowAppearanceListener(platform);
+      if (savedAppearance.transparentWindow) {
+        setWindowAppearanceGlass(true, platform, null);
       }
     }
     yield* Effect.sync(() => {

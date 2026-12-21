@@ -951,7 +951,7 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
             id: "target-lock",
             target: {
               windowId: 1,
-              title: label || m(msg("Desktop")),
+              title: label,
               bounds: explicit,
               covered: [],
             },
@@ -1012,7 +1012,7 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
           id: label ? `fallback:${label}` : "desktop-fallback",
           target: {
             windowId: 1,
-            title: label || m(msg("Desktop")),
+            title: label,
             bounds: fallback,
             covered: [],
           },

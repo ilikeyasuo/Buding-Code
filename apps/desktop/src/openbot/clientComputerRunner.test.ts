@@ -31,7 +31,9 @@ describe("clientComputerRunner", () => {
     expect(mapClientComputerPlatform("darwin")).toBe("darwin");
     expect(mapClientComputerPlatform("win32")).toBe("win32");
     expect(mapClientComputerPlatform("linux")).toBe("linux");
-    expect(mapClientComputerPlatform("freebsd")).toBe("linux");
+    expect(() => mapClientComputerPlatform("freebsd")).toThrow(
+      "Unsupported client computer platform: freebsd",
+    );
 
     const info = await getClientComputerMachineInfo({
       platform: "darwin",
@@ -455,6 +457,127 @@ describe("clientComputerRunner", () => {
       ["", "", "-3", "0"],
       [""],
       ["notepad", "", "120"],
+    ]);
+    for (const call of psCalls) {
+      expect(call.script).not.toContain("??");
+    }
+  });
+
+  it("translates macOS named keys and modifier combos to AppleScript key codes and Linux ydotool fallbacks", async () => {
+    const appleCalls: string[] = [];
+    const macDeps = {
+      platform: "darwin" as const,
+      home: tempDir,
+      shell: "/bin/sh",
+      acquireDisplayAwake: () => () => undefined,
+      runAppleScript: async (script: string) => {
+        appleCalls.push(script);
+        return "ok";
+      },
+    };
+
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "enter" } },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "cmd+c" } },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "key_press",
+            arguments: { key: "escape", modifiers: ["shift"] },
+          },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "forwarddelete" } },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "up" } },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "f12" } },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
+
+    expect(appleCalls).toEqual([
+      'tell application "System Events" to key code 36',
+      'tell application "System Events" to keystroke "c" using {command down}',
+      'tell application "System Events" to key code 53 using {shift down}',
+      'tell application "System Events" to key code 117',
+      'tell application "System Events" to key code 126',
+      'tell application "System Events" to key code 111',
+    ]);
+
+    const ydotoolCalls: Array<{ command: string; args: readonly string[] }> = [];
+    const linuxFallbackDeps = {
+      platform: "linux" as const,
+      home: tempDir,
+      shell: "/bin/sh",
+      acquireDisplayAwake: () => () => undefined,
+      runLinuxTool: async (command: string, args: readonly string[]) => {
+        if (command === "xdotool") {
+          throw new Error("xdotool not found");
+        }
+        ydotoolCalls.push({ command, args });
+        return "";
+      },
+    };
+
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "ctrl+enter" } },
+          linuxFallbackDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "mouse_click",
+            arguments: { x: 150, y: 260, button: "right", clicks: 2 },
+          },
+          linuxFallbackDeps,
+        )
+      ).ok,
+    ).toBe(true);
+
+    expect(ydotoolCalls).toEqual([
+      { command: "ydotool", args: ["key", "29:1", "28:1", "28:0", "29:0"] },
+      { command: "ydotool", args: ["mousemove", "--absolute", "-x", "150", "-y", "260"] },
+      { command: "ydotool", args: ["click", "--repeat", "2", "0xC1"] },
     ]);
   });
 

@@ -244,7 +244,7 @@ async function readSelectedTextForPlatform(
   return "";
 }
 
-export function cancelActiveSelectionRead(): boolean {
+function cancelActiveSelectionRead(): boolean {
   const controller = activeReadAbort;
   activeReadAbort = null;
   if (!controller) return false;

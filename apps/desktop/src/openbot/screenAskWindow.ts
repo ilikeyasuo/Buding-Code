@@ -43,7 +43,7 @@ interface FloatingReplySession {
 }
 
 const MAX_WINDOW_PICKER_ITEMS = 8;
-export const SCREEN_ASK_DRAFT_LIFETIME_MS = 60_000;
+const SCREEN_ASK_DRAFT_LIFETIME_MS = 60_000;
 const FLOATING_REPLY_WIDTH = 424;
 const FLOATING_REPLY_HEIGHT = 384;
 const FLOATING_REPLY_GAP = 14;
@@ -426,8 +426,9 @@ function buildFloatingReplyHtml(title: string): string {
       }
       for (const item of list) {
         const el = document.createElement("div");
-        el.className = "msg " + (item.role || "assistant");
-        el.textContent = String(item.text || "");
+        const role = typeof item?.role === "string" ? item.role.trim() : "";
+        el.className = role ? "msg " + role : "msg";
+        el.textContent = typeof item?.text === "string" ? item.text : "";
         container.appendChild(el);
       }
       container.scrollTop = container.scrollHeight;

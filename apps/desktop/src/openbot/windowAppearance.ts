@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { isBotPanel } from "../window/BotPanels.ts";
 
 const WINDOW_APPEARANCE_STATE_FILE = "openbot-window-appearance.json";
 const GLASS_VIBRANCY = "under-window" as const;
@@ -25,21 +26,71 @@ const encodePreference = Schema.encodeEffect(WindowAppearancePreferenceSchema);
 let transparentWindowEnabled = false;
 const trackedWindows = new Set<Electron.BrowserWindow>();
 let themeListenerInstalled = false;
+let windowCreatedListenerInstalled = false;
+
+function readNativeTheme(): Electron.NativeTheme | null {
+  try {
+    return Electron.nativeTheme ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readAllWindows(): readonly Electron.BrowserWindow[] {
+  try {
+    return typeof Electron.BrowserWindow?.getAllWindows === "function"
+      ? Electron.BrowserWindow.getAllWindows()
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function readElectronApp(): Electron.App | null {
+  try {
+    return Electron.app ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function resolveBackgroundColor(): string {
+  const nativeTheme = readNativeTheme();
   const dark =
-    typeof Electron.nativeTheme?.shouldUseDarkColors === "boolean"
-      ? Electron.nativeTheme.shouldUseDarkColors
-      : true;
+    typeof nativeTheme?.shouldUseDarkColors === "boolean" ? nativeTheme.shouldUseDarkColors : true;
   return dark ? DARK_WINDOW_BACKGROUND : LIGHT_WINDOW_BACKGROUND;
 }
 
-export function applyWindowGlass(
+function isEligibleGlassWindow(window: Electron.BrowserWindow): boolean {
+  if (window.isDestroyed() || isBotPanel(window)) return false;
+  try {
+    if (typeof window.isAlwaysOnTop === "function" && window.isAlwaysOnTop()) return false;
+    if (typeof window.isFullScreenable === "function" && !window.isFullScreenable()) return false;
+    if (typeof window.isFocusable === "function" && !window.isFocusable()) return false;
+    if (typeof window.isMinimizable === "function" && !window.isMinimizable()) return false;
+    if (typeof window.isMaximizable === "function" && !window.isMaximizable()) return false;
+    if (
+      !trackedWindows.has(window) &&
+      typeof window.getBackgroundColor === "function" &&
+      window.getBackgroundColor().toLowerCase() === "#00000000"
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function applyWindowGlass(
   window: Electron.BrowserWindow,
   enabled: boolean,
   platform: NodeJS.Platform,
 ): void {
-  if (platform !== "darwin" || window.isDestroyed()) return;
+  if (platform !== "darwin" || !isEligibleGlassWindow(window)) {
+    trackedWindows.delete(window);
+    return;
+  }
   try {
     if (typeof window.setVibrancy === "function") {
       window.setVibrancy(enabled ? GLASS_VIBRANCY : null);
@@ -53,24 +104,42 @@ export function applyWindowGlass(
 }
 
 export function followWindowGlass(window: Electron.BrowserWindow, platform: NodeJS.Platform): void {
-  if (platform !== "darwin" || window.isDestroyed()) return;
+  if (platform !== "darwin" || !isEligibleGlassWindow(window)) return;
   if (!trackedWindows.has(window)) {
     trackedWindows.add(window);
     window.once("closed", () => {
       trackedWindows.delete(window);
     });
   }
-  if (!themeListenerInstalled && typeof Electron.nativeTheme?.on === "function") {
+  const nativeTheme = readNativeTheme();
+  if (!themeListenerInstalled && typeof nativeTheme?.on === "function") {
     themeListenerInstalled = true;
-    Electron.nativeTheme.on("updated", () => {
+    nativeTheme.on("updated", () => {
       for (const win of trackedWindows) {
-        if (!win.isDestroyed()) {
-          applyWindowGlass(win, transparentWindowEnabled, platform);
+        if (!isEligibleGlassWindow(win)) {
+          trackedWindows.delete(win);
+          continue;
         }
+        applyWindowGlass(win, transparentWindowEnabled, platform);
       }
     });
   }
-  applyWindowGlass(window, transparentWindowEnabled, platform);
+  if (transparentWindowEnabled) {
+    applyWindowGlass(window, true, platform);
+  }
+}
+
+export function installWindowAppearanceListener(platform: NodeJS.Platform): void {
+  if (platform !== "darwin") return;
+  for (const win of readAllWindows()) {
+    followWindowGlass(win, platform);
+  }
+  const app = readElectronApp();
+  if (windowCreatedListenerInstalled || typeof app?.on !== "function") return;
+  windowCreatedListenerInstalled = true;
+  app.on("browser-window-created", (_event, win) => {
+    followWindowGlass(win, platform);
+  });
 }
 
 export function getWindowAppearanceState(platform: NodeJS.Platform): DesktopWindowAppearanceState {
@@ -89,13 +158,16 @@ export function setWindowAppearanceGlass(
   const supported = platform === "darwin";
   transparentWindowEnabled = supported ? enabled : false;
   if (supported) {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    installWindowAppearanceListener(platform);
+    if (mainWindow && isEligibleGlassWindow(mainWindow)) {
       followWindowGlass(mainWindow, platform);
     }
     for (const win of trackedWindows) {
-      if (!win.isDestroyed()) {
-        applyWindowGlass(win, transparentWindowEnabled, platform);
+      if (!isEligibleGlassWindow(win)) {
+        trackedWindows.delete(win);
+        continue;
       }
+      applyWindowGlass(win, transparentWindowEnabled, platform);
     }
   }
   return getWindowAppearanceState(platform);

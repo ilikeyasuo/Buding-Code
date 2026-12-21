@@ -109,7 +109,7 @@ while (true) {
 }
 `;
 
-export const TOGGLEABLE_BOT_PANEL_SURFACES: readonly Prepare["surface"][] = [
+const TOGGLEABLE_BOT_PANEL_SURFACES: readonly Prepare["surface"][] = [
   "island",
   "dock",
   "browserDock",

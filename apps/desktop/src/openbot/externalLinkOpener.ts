@@ -24,7 +24,7 @@ const ExternalLinkPreferenceJson = Schema.fromJsonString(DesktopExternalLinkPref
 const decodePreference = Schema.decodeEffect(ExternalLinkPreferenceJson);
 const encodePreference = Schema.encodeEffect(ExternalLinkPreferenceJson);
 
-export const DEFAULT_EXTERNAL_LINK_PREFERENCE: DesktopExternalLinkPreference = {
+const DEFAULT_EXTERNAL_LINK_PREFERENCE: DesktopExternalLinkPreference = {
   target: { kind: "default" },
 };
 
@@ -156,7 +156,7 @@ function startProgram(
   });
 }
 
-export function openWithXdg(target: string): Promise<void> {
+function openWithXdg(target: string): Promise<void> {
   return startProgram("xdg-open", [target], true, XDG_OPEN_ENV);
 }
 
@@ -296,15 +296,12 @@ export const openExternalWithPreference = Effect.fn("desktop.externalLinks.open"
     readonly platform: NodeJS.Platform;
     readonly preference?: DesktopExternalLinkPreference;
     readonly openDefault?: (targetUrl: string) => Promise<void>;
+    readonly openDefaultEffect?: (targetUrl: string) => Effect.Effect<boolean>;
     readonly preferChrome?: boolean;
   },
 ): Effect.fn.Return<boolean> {
   const preference = options.preference ?? cachedPreference;
   const page = webPage(url);
-  const openDefault = () =>
-    options.platform === "linux" && page
-      ? openWithXdg(page)
-      : (options.openDefault ?? ((targetUrl) => Electron.shell.openExternal(targetUrl)))(url);
 
   if (preference.target.kind === "app" && page) {
     const launched = yield* Effect.result(
@@ -322,6 +319,15 @@ export const openExternalWithPreference = Effect.fn("desktop.externalLinks.open"
       if (Result.isSuccess(launched)) return true;
     }
   }
+
+  if (options.platform !== "linux" && options.openDefaultEffect) {
+    return yield* options.openDefaultEffect(url);
+  }
+
+  const openDefault = () =>
+    options.platform === "linux" && page
+      ? openWithXdg(page)
+      : (options.openDefault ?? ((targetUrl) => Electron.shell.openExternal(targetUrl)))(url);
 
   const fallback = yield* Effect.result(
     Effect.tryPromise({

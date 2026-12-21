@@ -28,7 +28,7 @@ import * as DesktopWindow from "./DesktopWindow.ts";
 const BACKGROUND_TRAY_STATE_FILE = "background-tray.json";
 const COMPUTER_USE_TRAY_LIMIT = 10;
 
-export const REMOTE_DESKTOP_STOP_ALL_MENU_ACTION = "openbot.remote-desktop.stop-all";
+const REMOTE_DESKTOP_STOP_ALL_MENU_ACTION = "openbot.remote-desktop.stop-all";
 
 const BackgroundTrayPreferenceSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -164,7 +164,7 @@ function isElectronTraySupported(): boolean {
   }
 }
 
-export function resizeTrayIcon(
+function resizeTrayIcon(
   source: Electron.NativeImage,
   platform: NodeJS.Platform,
   options?: { readonly template?: boolean },
@@ -195,7 +195,7 @@ function createTemplateStatusIcon(platform: NodeJS.Platform): Electron.NativeIma
   return Electron.nativeImage.createEmpty();
 }
 
-export function loadTrayIconFromAssetPath(
+function loadTrayIconFromAssetPath(
   assetPath: string | null,
   platform: NodeJS.Platform,
 ): Electron.NativeImage {

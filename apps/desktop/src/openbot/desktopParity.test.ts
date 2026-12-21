@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import type * as Electron from "electron";
 import { afterEach, vi } from "vite-plus/test";
 
 import {
@@ -29,6 +30,7 @@ import {
   rememberScreenAskDraft,
 } from "./screenAskWindow.ts";
 import { redactSelectionSecrets } from "./selectionSpeech.ts";
+import { followWindowGlass, setWindowAppearanceGlass } from "./windowAppearance.ts";
 
 describe("OpenBot desktop shell parity", () => {
   afterEach(() => {
@@ -283,5 +285,73 @@ describe("OpenBot desktop shell parity", () => {
     assert.notInclude(redacted, "sk-ant-api03-1234567890abcdef");
     assert.notInclude(redacted, "supersecret");
     assert.include(redacted, "[redacted]");
+  });
+
+  it("styles main windows for glass while excluding transparent overlays and floating panels", () => {
+    const makeWindow = (overrides: {
+      alwaysOnTop?: boolean;
+      fullScreenable?: boolean;
+      focusable?: boolean;
+      backgroundColor?: string;
+    }) => {
+      const vibrancyCalls: Array<string | null> = [];
+      const backgroundCalls: string[] = [];
+      let bg = overrides.backgroundColor ?? "#111415";
+      const win = {
+        isDestroyed: () => false,
+        isAlwaysOnTop: () => overrides.alwaysOnTop ?? false,
+        isFullScreenable: () => overrides.fullScreenable ?? true,
+        isFocusable: () => overrides.focusable ?? true,
+        isMinimizable: () => overrides.fullScreenable ?? true,
+        isMaximizable: () => overrides.fullScreenable ?? true,
+        getBackgroundColor: () => bg,
+        setVibrancy: (value: string | null) => {
+          vibrancyCalls.push(value);
+        },
+        setBackgroundColor: (value: string) => {
+          bg = value;
+          backgroundCalls.push(value);
+        },
+        once: () => win,
+      };
+      return {
+        win: win as unknown as Electron.BrowserWindow,
+        vibrancyCalls,
+        backgroundCalls,
+      };
+    };
+
+    const mainWin = makeWindow({});
+    const overlayWin = makeWindow({
+      alwaysOnTop: true,
+      fullScreenable: false,
+      focusable: false,
+      backgroundColor: "#00000000",
+    });
+    const transparentWin = makeWindow({ backgroundColor: "#00000000" });
+
+    // Tracking while glass is off must not rewrite any window background.
+    setWindowAppearanceGlass(false, "darwin", null);
+    followWindowGlass(mainWin.win, "darwin");
+    followWindowGlass(overlayWin.win, "darwin");
+    followWindowGlass(transparentWin.win, "darwin");
+    assert.deepEqual(mainWin.vibrancyCalls, []);
+    assert.deepEqual(mainWin.backgroundCalls, []);
+
+    // Toggling glass ON styles main window only, never overlays or transparent helpers.
+    setWindowAppearanceGlass(true, "darwin", null);
+    assert.deepEqual(mainWin.vibrancyCalls, ["under-window"]);
+    assert.deepEqual(mainWin.backgroundCalls, ["#00000000"]);
+    assert.deepEqual(overlayWin.vibrancyCalls, []);
+    assert.deepEqual(overlayWin.backgroundCalls, []);
+    assert.deepEqual(transparentWin.vibrancyCalls, []);
+    assert.deepEqual(transparentWin.backgroundCalls, []);
+
+    // Toggling glass OFF restores main window without turning overlays opaque.
+    setWindowAppearanceGlass(false, "darwin", null);
+    assert.deepEqual(mainWin.vibrancyCalls, ["under-window", null]);
+    assert.deepEqual(mainWin.backgroundCalls, ["#00000000", "#111415"]);
+    assert.deepEqual(overlayWin.vibrancyCalls, []);
+    assert.deepEqual(overlayWin.backgroundCalls, []);
   });
 });

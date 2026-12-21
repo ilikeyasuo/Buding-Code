@@ -52,7 +52,7 @@ export function isEnabledAutostartEntry(contents: string): boolean {
   return true;
 }
 
-export function desktopEntryExec(executablePath: string): string {
+function desktopEntryExec(executablePath: string): string {
   if (/[\n\r]/.test(executablePath)) {
     throw new Error("The executable path contains a line break.");
   }
@@ -60,7 +60,7 @@ export function desktopEntryExec(executablePath: string): string {
   return quoted.replace(/\\/g, "\\\\").replace(/%/g, "%%");
 }
 
-export function renderAutostartEntry(appName: string, executablePath: string): string {
+function renderAutostartEntry(appName: string, executablePath: string): string {
   return [
     "[Desktop Entry]",
     "Type=Application",

@@ -68,7 +68,7 @@ function getNsWindow(objc: ObjcRuntime, window: BaseWindow): unknown {
   return objc.sendPointer(objc.pointerOf(handle), objc.sel("window"));
 }
 
-export function preventPanelActivation(
+function preventPanelActivation(
   window: BrowserWindow,
   platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
 ): void {
@@ -159,7 +159,7 @@ export function keepPanelStationary(
   }
 }
 
-export function showPanelWithoutAnimation(
+function showPanelWithoutAnimation(
   window: BrowserWindow,
   platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
 ): void {

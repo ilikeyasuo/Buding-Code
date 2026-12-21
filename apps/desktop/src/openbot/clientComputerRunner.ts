@@ -208,7 +208,7 @@ export function mapClientComputerPlatform(
   if (platform === "darwin" || platform === "win32" || platform === "linux") {
     return platform;
   }
-  return "linux";
+  throw new Error(`Unsupported client computer platform: ${platform}`);
 }
 
 function fail(
@@ -648,6 +648,245 @@ async function runLinuxWithFallback(
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
+const KNOWN_KEY_MODIFIERS = new Set([
+  "command",
+  "cmd",
+  "meta",
+  "super",
+  "control",
+  "ctrl",
+  "shift",
+  "alt",
+  "option",
+  "opt",
+]);
+
+function parseKeyCombo(
+  rawKey: string,
+  explicitModifiers: readonly string[],
+): { readonly key: string; readonly modifiers: readonly string[] } {
+  const trimmed = rawKey.trim();
+  const parsedModifiers: string[] = [];
+  let key = trimmed;
+
+  if (trimmed.length > 1 && trimmed.includes("+")) {
+    const endsWithPlus = trimmed.endsWith("++");
+    const rawParts = (endsWithPlus ? trimmed.slice(0, -1) : trimmed).split("+");
+    const candidateModifiers = endsWithPlus ? rawParts : rawParts.slice(0, -1);
+    const candidateKey = endsWithPlus ? "+" : (rawParts.at(-1) ?? "");
+    if (
+      candidateModifiers.length > 0 &&
+      candidateKey.length > 0 &&
+      candidateModifiers.every((part) => KNOWN_KEY_MODIFIERS.has(part.trim().toLowerCase()))
+    ) {
+      parsedModifiers.push(...candidateModifiers.map((part) => part.trim()));
+      key = candidateKey.trim() || candidateKey;
+    }
+  }
+
+  const seen = new Set<string>();
+  const modifiers: string[] = [];
+  for (const mod of [...parsedModifiers, ...explicitModifiers]) {
+    const normalized = mod.trim().toLowerCase();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    modifiers.push(normalized);
+  }
+  return { key, modifiers };
+}
+
+const MAC_KEY_CODES: Readonly<Record<string, number>> = {
+  enter: 36,
+  return: 36,
+  escape: 53,
+  esc: 53,
+  tab: 48,
+  space: 49,
+  backspace: 51,
+  delete: 51,
+  forwarddelete: 117,
+  del: 117,
+  up: 126,
+  arrowup: 126,
+  down: 125,
+  arrowdown: 125,
+  left: 123,
+  arrowleft: 123,
+  right: 124,
+  arrowright: 124,
+  home: 115,
+  end: 119,
+  pageup: 116,
+  page_up: 116,
+  pgup: 116,
+  pagedown: 121,
+  page_down: 121,
+  pgdn: 121,
+  f1: 122,
+  f2: 120,
+  f3: 99,
+  f4: 118,
+  f5: 96,
+  f6: 97,
+  f7: 98,
+  f8: 100,
+  f9: 101,
+  f10: 109,
+  f11: 103,
+  f12: 111,
+};
+
+function toMacKeyScript(key: string, modifiers: readonly string[]): string {
+  const mappedModifiers: string[] = [];
+  const seen = new Set<string>();
+  for (const mod of modifiers) {
+    const lower = mod.toLowerCase();
+    let clause: string | null = null;
+    if (lower === "command" || lower === "cmd" || lower === "meta" || lower === "super") {
+      clause = "command down";
+    } else if (lower === "shift") {
+      clause = "shift down";
+    } else if (lower === "option" || lower === "opt" || lower === "alt") {
+      clause = "option down";
+    } else if (lower === "control" || lower === "ctrl") {
+      clause = "control down";
+    }
+    if (clause && !seen.has(clause)) {
+      seen.add(clause);
+      mappedModifiers.push(clause);
+    }
+  }
+  const usingClause = mappedModifiers.length > 0 ? ` using {${mappedModifiers.join(", ")}}` : "";
+  const keyCode = MAC_KEY_CODES[key.toLowerCase()];
+  if (keyCode !== undefined) {
+    return `tell application "System Events" to key code ${keyCode}${usingClause}`;
+  }
+  return `tell application "System Events" to keystroke "${escapeAppleScriptString(key)}"${usingClause}`;
+}
+
+const LINUX_EVDEV_KEYS: Readonly<Record<string, number>> = {
+  esc: 1,
+  escape: 1,
+  "1": 2,
+  "2": 3,
+  "3": 4,
+  "4": 5,
+  "5": 6,
+  "6": 7,
+  "7": 8,
+  "8": 9,
+  "9": 10,
+  "0": 11,
+  "-": 12,
+  "=": 13,
+  backspace: 14,
+  tab: 15,
+  q: 16,
+  w: 17,
+  e: 18,
+  r: 19,
+  t: 20,
+  y: 21,
+  u: 22,
+  i: 23,
+  o: 24,
+  p: 25,
+  "[": 26,
+  "]": 27,
+  enter: 28,
+  return: 28,
+  a: 30,
+  s: 31,
+  d: 32,
+  f: 33,
+  g: 34,
+  h: 35,
+  j: 36,
+  k: 37,
+  l: 38,
+  ";": 39,
+  "'": 40,
+  "`": 41,
+  "\\": 43,
+  z: 44,
+  x: 45,
+  c: 46,
+  v: 47,
+  b: 48,
+  n: 49,
+  m: 50,
+  ",": 51,
+  ".": 52,
+  "/": 53,
+  space: 57,
+  f1: 59,
+  f2: 60,
+  f3: 61,
+  f4: 62,
+  f5: 63,
+  f6: 64,
+  f7: 65,
+  f8: 66,
+  f9: 67,
+  f10: 68,
+  f11: 87,
+  f12: 88,
+  home: 102,
+  up: 103,
+  arrowup: 103,
+  pageup: 104,
+  page_up: 104,
+  pgup: 104,
+  left: 105,
+  arrowleft: 105,
+  right: 106,
+  arrowright: 106,
+  end: 107,
+  down: 108,
+  arrowdown: 108,
+  pagedown: 109,
+  page_down: 109,
+  pgdn: 109,
+  insert: 110,
+  delete: 111,
+  forwarddelete: 111,
+  del: 111,
+};
+
+function toYdotoolKeyArgs(key: string, modifiers: readonly string[]): readonly string[] | null {
+  const lowerKey = key.toLowerCase();
+  const keyCode = LINUX_EVDEV_KEYS[lowerKey];
+  if (keyCode === undefined) return null;
+
+  const modCodes: number[] = [];
+  const seen = new Set<number>();
+  const addMod = (code: number) => {
+    if (!seen.has(code)) {
+      seen.add(code);
+      modCodes.push(code);
+    }
+  };
+  for (const mod of modifiers) {
+    const lower = mod.toLowerCase();
+    if (lower === "control" || lower === "ctrl") addMod(29);
+    else if (lower === "shift") addMod(42);
+    else if (lower === "alt" || lower === "option" || lower === "opt") addMod(56);
+    else if (lower === "command" || lower === "cmd" || lower === "meta" || lower === "super") {
+      addMod(125);
+    }
+  }
+  if (key.length === 1 && key >= "A" && key <= "Z") {
+    addMod(42);
+  }
+
+  return [
+    ...modCodes.map((code) => `${code}:1`),
+    `${keyCode}:1`,
+    `${keyCode}:0`,
+    ...[...modCodes].reverse().map((code) => `${code}:0`),
+  ];
+}
+
 function toWindowsSendKeys(key: string, modifiers: readonly string[]): string {
   const prefix = modifiers
     .map((mod) => {
@@ -656,7 +895,7 @@ function toWindowsSendKeys(key: string, modifiers: readonly string[]): string {
         return "^";
       }
       if (lower === "shift") return "+";
-      if (lower === "alt" || lower === "option") return "%";
+      if (lower === "alt" || lower === "option" || lower === "opt") return "%";
       return "";
     })
     .join("");
@@ -668,15 +907,37 @@ function toWindowsSendKeys(key: string, modifiers: readonly string[]): string {
     esc: "{ESC}",
     backspace: "{BACKSPACE}",
     delete: "{DELETE}",
+    forwarddelete: "{DELETE}",
+    del: "{DELETE}",
     up: "{UP}",
+    arrowup: "{UP}",
     down: "{DOWN}",
+    arrowdown: "{DOWN}",
     left: "{LEFT}",
+    arrowleft: "{LEFT}",
     right: "{RIGHT}",
+    arrowright: "{RIGHT}",
     home: "{HOME}",
     end: "{END}",
     pageup: "{PGUP}",
+    page_up: "{PGUP}",
+    pgup: "{PGUP}",
     pagedown: "{PGDN}",
+    page_down: "{PGDN}",
+    pgdn: "{PGDN}",
     space: " ",
+    f1: "{F1}",
+    f2: "{F2}",
+    f3: "{F3}",
+    f4: "{F4}",
+    f5: "{F5}",
+    f6: "{F6}",
+    f7: "{F7}",
+    f8: "{F8}",
+    f9: "{F9}",
+    f10: "{F10}",
+    f11: "{F11}",
+    f12: "{F12}",
   };
   const mapped = specialKeys[key.toLowerCase()] ?? escapeSendKeysLiteral(key);
   return `${prefix}${mapped}`;
@@ -692,7 +953,7 @@ function toXdotoolKey(key: string, modifiers: readonly string[]): string {
       const lower = mod.toLowerCase();
       if (lower === "control" || lower === "ctrl") return "ctrl";
       if (lower === "shift") return "shift";
-      if (lower === "alt" || lower === "option") return "alt";
+      if (lower === "alt" || lower === "option" || lower === "opt") return "alt";
       if (lower === "command" || lower === "cmd" || lower === "meta" || lower === "super") {
         return "super";
       }
@@ -707,15 +968,37 @@ function toXdotoolKey(key: string, modifiers: readonly string[]): string {
     esc: "Escape",
     backspace: "BackSpace",
     delete: "Delete",
+    forwarddelete: "Delete",
+    del: "Delete",
     up: "Up",
+    arrowup: "Up",
     down: "Down",
+    arrowdown: "Down",
     left: "Left",
+    arrowleft: "Left",
     right: "Right",
+    arrowright: "Right",
     home: "Home",
     end: "End",
     pageup: "Page_Up",
+    page_up: "Page_Up",
+    pgup: "Page_Up",
     pagedown: "Page_Down",
+    page_down: "Page_Down",
+    pgdn: "Page_Down",
     space: "space",
+    f1: "F1",
+    f2: "F2",
+    f3: "F3",
+    f4: "F4",
+    f5: "F5",
+    f6: "F6",
+    f7: "F7",
+    f8: "F8",
+    f9: "F9",
+    f10: "F10",
+    f11: "F11",
+    f12: "F12",
   };
   const mappedKey = specialKeys[key.toLowerCase()] ?? key;
   return [...mods, mappedKey].join("+");
@@ -835,7 +1118,8 @@ Write-Output (@{ deltaX = $dx; deltaY = $dy } | ConvertTo-Json -Compress)
 `;
 
 const PS_LIST_WINDOWS_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
-$filter = ($env:OPENBOT_ARG_0 ?? "").ToLowerInvariant()
+$rawFilter = if ([string]::IsNullOrEmpty($env:OPENBOT_ARG_0)) { "" } else { $env:OPENBOT_ARG_0 }
+$filter = $rawFilter.ToLowerInvariant()
 $fg = [OpenBotWin32]::GetForegroundWindow()
 $out = @()
 foreach ($proc in (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle })) {
@@ -855,8 +1139,10 @@ const PS_READ_STRUCTURED_TREE_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $target = $env:OPENBOT_ARG_0
-$query = ($env:OPENBOT_ARG_1 ?? "").ToLowerInvariant()
-$max = [Math]::Max(10, [Math]::Min(300, [int]($env:OPENBOT_ARG_2 ?? 120)))
+$rawQuery = if ([string]::IsNullOrEmpty($env:OPENBOT_ARG_1)) { "" } else { $env:OPENBOT_ARG_1 }
+$query = $rawQuery.ToLowerInvariant()
+$rawMax = if ([string]::IsNullOrEmpty($env:OPENBOT_ARG_2)) { 120 } else { [int]$env:OPENBOT_ARG_2 }
+$max = [Math]::Max(10, [Math]::Min(300, $rawMax))
 $hwnd = [OpenBotWin32]::GetForegroundWindow()
 $appName = $target
 if ($target) {
@@ -1236,38 +1522,29 @@ async function runComputerUseAction(
     }
 
     if (normalized === "key_press" || normalized === "keypress" || normalized === "hotkey") {
-      const key = typeof args.key === "string" ? args.key.trim() : "";
-      if (!key) return fail("failed", "Missing 'key' argument.");
-      const modifiers = Array.isArray(args.modifiers)
+      const rawKey = typeof args.key === "string" ? args.key.trim() : "";
+      if (!rawKey) return fail("failed", "Missing 'key' argument.");
+      const rawModifiers = Array.isArray(args.modifiers)
         ? args.modifiers.filter((item): item is string => typeof item === "string")
         : [];
+      const { key, modifiers } = parseKeyCombo(rawKey, rawModifiers);
       try {
         if (platform === "darwin") {
-          const mappedModifiers = modifiers
-            .map((mod) => {
-              const lower = mod.toLowerCase();
-              if (lower === "command" || lower === "cmd" || lower === "meta") return "command down";
-              if (lower === "shift") return "shift down";
-              if (lower === "option" || lower === "alt") return "option down";
-              if (lower === "control" || lower === "ctrl") return "control down";
-              return null;
-            })
-            .filter((item) => item !== null);
-          const usingClause =
-            mappedModifiers.length > 0 ? ` using {${mappedModifiers.join(", ")}}` : "";
-          await execAppleScript(
-            `tell application "System Events" to keystroke "${escapeAppleScriptString(key)}"${usingClause}`,
-          );
+          await execAppleScript(toMacKeyScript(key, modifiers));
         } else if (platform === "win32") {
           await execPowerShell(PS_SEND_KEYS_SCRIPT, [toWindowsSendKeys(key, modifiers)]);
         } else {
           const combo = toXdotoolKey(key, modifiers);
-          await runLinuxWithFallback(execLinux, [
+          const ydotoolArgs = toYdotoolKeyArgs(key, modifiers);
+          const attempts: Array<readonly [string, readonly string[]]> = [
             ["xdotool", ["key", "--clearmodifiers", combo]],
-            ["ydotool", ["key", combo]],
-          ]);
+          ];
+          if (ydotoolArgs !== null) {
+            attempts.push(["ydotool", ["key", ...ydotoolArgs]]);
+          }
+          await runLinuxWithFallback(execLinux, attempts);
         }
-        return { ok: true, text: `Sent keystroke "${key}".`, image: null };
+        return { ok: true, text: `Sent keystroke "${rawKey}".`, image: null };
       } catch (error) {
         return fail("failed", `Could not send keystroke: ${causeMessage(error)}`);
       }
@@ -1361,13 +1638,21 @@ async function runComputerUseAction(
           const ry = String(Math.round(y));
           const xButton = button === "right" ? "3" : button === "middle" ? "2" : "1";
           const yButton = button === "right" ? "0xC1" : button === "middle" ? "0xC2" : "0xC0";
-          await runLinuxWithFallback(execLinux, [
-            [
-              "xdotool",
-              ["mousemove", "--sync", rx, ry, "click", "--repeat", String(clicks), xButton],
-            ],
-            ["ydotool", ["click", "--repeat", String(clicks), yButton]],
-          ]);
+          try {
+            await execLinux("xdotool", [
+              "mousemove",
+              "--sync",
+              rx,
+              ry,
+              "click",
+              "--repeat",
+              String(clicks),
+              xButton,
+            ]);
+          } catch {
+            await execLinux("ydotool", ["mousemove", "--absolute", "-x", rx, "-y", ry]);
+            await execLinux("ydotool", ["click", "--repeat", String(clicks), yButton]);
+          }
         }
         return {
           ok: true,

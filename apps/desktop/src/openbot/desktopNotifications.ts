@@ -7,7 +7,7 @@ import { msg } from "gt-i18n";
 
 import { m } from "../i18n/messages.ts";
 
-export const RETAINED_NOTIFICATION_LIMIT = 50;
+const RETAINED_NOTIFICATION_LIMIT = 50;
 
 const NOTIFICATION_SETTINGS_URLS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
@@ -16,11 +16,11 @@ const NOTIFICATION_SETTINGS_URLS: Partial<Record<NodeJS.Platform, string>> = {
 
 const retained = new Set<Electron.Notification>();
 
-export function notificationSettingsUrl(platform: NodeJS.Platform): string | null {
+function notificationSettingsUrl(platform: NodeJS.Platform): string | null {
   return NOTIFICATION_SETTINGS_URLS[platform] ?? null;
 }
 
-export function releaseWhenNotificationGone(
+function releaseWhenNotificationGone(
   notification: Electron.Notification,
   release: () => void,
 ): void {
@@ -36,7 +36,7 @@ export function releaseWhenNotificationGone(
   });
 }
 
-export function showRetainedNotification(notification: Electron.Notification): void {
+function showRetainedNotification(notification: Electron.Notification): void {
   releaseWhenNotificationGone(notification, () => retained.delete(notification));
   retained.add(notification);
   for (const oldest of retained) {
@@ -57,11 +57,7 @@ export function forgetRetainedNotifications(): boolean {
   return anyRetained;
 }
 
-export function retainedNotificationCount(): number {
-  return retained.size;
-}
-
-export function isDesktopNotificationSupported(): boolean {
+function isDesktopNotificationSupported(): boolean {
   try {
     return (
       typeof Electron.Notification === "function" &&

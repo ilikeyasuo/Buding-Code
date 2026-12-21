@@ -799,11 +799,14 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
       }),
   },
   notifications: {
-    send: (input: unknown) =>
+    send: (input: unknown): Promise<boolean> =>
       ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_SEND_CHANNEL, input),
-    sendTest: () => ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_TEST_CHANNEL),
-    clearHistory: () => ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_CLEAR_HISTORY_CHANNEL),
-    openSettings: () => ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_OPEN_SETTINGS_CHANNEL),
+    sendTest: (): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_TEST_CHANNEL),
+    clearHistory: (): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_CLEAR_HISTORY_CHANNEL),
+    openSettings: (): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_NOTIFICATION_OPEN_SETTINGS_CHANNEL),
     onClick: (listener: (event: unknown) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
         if (typeof payload === "object" && payload !== null) {

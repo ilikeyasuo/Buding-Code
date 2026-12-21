@@ -1,13 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import * as Electron from "electron";
 
-export {
-  REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL,
-  REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL,
-  REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
-  REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL,
-} from "../ipc/channels.ts";
-
 const DEFAULT_WEBRTC_MAX_FPS = 60;
 const DEFAULT_FRAME_MAX_WIDTH = 1280;
 const MIN_FRAME_MAX_WIDTH = 320;
@@ -211,22 +204,20 @@ function createRemoteDesktopCapturer(
               ? String(matched.id)
               : source.id;
         const isPrimary =
-          matched !== null && primaryDisplayId !== null
-            ? matched.id === primaryDisplayId
-            : index === 0;
+          matched !== null && primaryDisplayId !== null && matched.id === primaryDisplayId;
         const name =
           source.name.trim().length > 0
             ? source.name.trim()
             : matched?.label && matched.label.trim().length > 0
               ? matched.label.trim()
-              : `Display ${index + 1}`;
+              : "";
         return {
           displayId: resolvedDisplayId,
           sourceId: source.id,
           name,
-          width: Math.max(1, Math.round(matched?.bounds.width ?? 1920)),
-          height: Math.max(1, Math.round(matched?.bounds.height ?? 1080)),
-          scaleFactor: matched?.scaleFactor ?? 1,
+          width: matched !== null ? Math.round(matched.bounds.width) : 0,
+          height: matched !== null ? Math.round(matched.bounds.height) : 0,
+          scaleFactor: matched !== null ? matched.scaleFactor : 0,
           isPrimary,
         };
       });

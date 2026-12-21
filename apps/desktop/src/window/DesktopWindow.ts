@@ -60,6 +60,8 @@ import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { installBotPanels, isBotPanel } from "./BotPanels.ts";
 import { keepBotPanelLevel } from "./BotPanelLevel.ts";
+import { openExternalWithPreference } from "../openbot/externalLinkOpener.ts";
+import { followWindowGlass } from "../openbot/windowAppearance.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -551,6 +553,7 @@ export const make = Effect.gen(function* () {
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
+      followWindowGlass(window, environment.platform);
     }
     let boundsPersistFiber: Fiber.Fiber<void, never> | undefined;
     let pendingBoundsPersistFiber: Fiber.Fiber<void, never> | undefined;
@@ -824,9 +827,19 @@ export const make = Effect.gen(function* () {
 
     // Popups from every frame in this window arrive here without a caller, so only web links
     // pass. The app opens editors and other applications over IPC.
+    const openExternalUrl = (url: string) => {
+      const webUrl = ElectronShell.parseWebExternalUrl(url);
+      if (Option.isSome(webUrl)) {
+        return openExternalWithPreference(webUrl.value, {
+          platform: environment.platform,
+          openDefaultEffect: (targetUrl) => electronShell.openExternal(targetUrl),
+        });
+      }
+      return electronShell.openExternal(url);
+    };
     const openWebLink = ({ url }: { readonly url: string }) => {
       if (Option.isSome(ElectronShell.parseWebExternalUrl(url))) {
-        void runPromise(electronShell.openExternal(url));
+        void runPromise(openExternalUrl(url));
       }
       return { action: "deny" } as const;
     };
@@ -884,7 +897,7 @@ export const make = Effect.gen(function* () {
 
       event.preventDefault();
       if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-        void runPromise(electronShell.openExternal(url));
+        void runPromise(openExternalUrl(url));
       }
     });
 
@@ -924,7 +937,7 @@ export const make = Effect.gen(function* () {
       popout.webContents.on("will-navigate", (event, url) => {
         event.preventDefault();
         if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-          void runPromise(electronShell.openExternal(url));
+          void runPromise(openExternalUrl(url));
         }
       });
       if (botPanels.attach(frameName, popout)) {
@@ -932,6 +945,9 @@ export const make = Effect.gen(function* () {
         return;
       }
       threadPopouts.set(frameName, popout);
+      if (environment.platform === "darwin") {
+        followWindowGlass(popout, environment.platform);
+      }
       // The app runs in this window's page. A covered or minimized page stops its frames,
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
