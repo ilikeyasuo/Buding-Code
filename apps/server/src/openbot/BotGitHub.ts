@@ -78,7 +78,17 @@ interface StoredGitHubRecord {
   readonly agentRepos?: Readonly<Record<string, ReadonlyArray<string>>> | undefined;
 }
 
-const DEFAULT_GITHUB_DEVICE_CLIENT_ID = "Iv23liOpenBotConnector";
+export const DEFAULT_GITHUB_DEVICE_CLIENT_ID = "Iv23lik5pzHz70cb0RUL";
+const GITHUB_DEVICE_CLIENT_ID_PATTERN = /^[A-Za-z0-9.]+$/u;
+
+export const resolveGitHubDeviceClientId = (
+  override?: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null => {
+  const candidate =
+    override?.trim() || env.OPENBOT_GITHUB_CLIENT_ID?.trim() || DEFAULT_GITHUB_DEVICE_CLIENT_ID;
+  return GITHUB_DEVICE_CLIENT_ID_PATTERN.test(candidate) ? candidate : null;
+};
 const MAX_REPO_PAGES = 5;
 const ATTACHMENT_REDIRECT_LIMIT = 3;
 const SAFE_MIRROR_HOSTS = new Set([
@@ -855,7 +865,10 @@ export const makeBotGitHub = Effect.fn("OpenBot.github")(function* (
           }
           case "startDeviceFlow": {
             yield* cancelPendingDeviceFlow();
-            const clientId = input.clientId?.trim() || DEFAULT_GITHUB_DEVICE_CLIENT_ID;
+            const clientId = resolveGitHubDeviceClientId(input.clientId);
+            if (!clientId) {
+              return yield* refused("Invalid GitHub OAuth client ID.");
+            }
             const abort = makeDeviceFlowController();
             const code = yield* requestGitHubDeviceCode({
               clientId,

@@ -43,7 +43,7 @@ const encodeUnknownJson = Schema.encodeSync(Schema.toCodecJson(Schema.Unknown));
 const runWithOwnerApproval = <A, E, R>(
   channels: OpenBotChannels["Service"],
   effect: Effect.Effect<A, E, R>,
-  decision: "approve" | "deny" = "approve",
+  decision: string = "approve",
 ) =>
   Effect.gen(function* () {
     const subscription = yield* PubSub.subscribe(channels.events);
@@ -2431,6 +2431,48 @@ echo '{"wakeAgent": false}'
             scope: "channel",
           });
           expect(badHistoryScope.isFailure).toBe(true);
+
+          // 4. messaging_change_post validates required fields (rename requires name)
+          const badChangePost = yield* runTool("messaging_change_post", {
+            connection: "missing-conn",
+            place: "77777",
+            action: "rename",
+          });
+          expect(badChangePost.isFailure).toBe(true);
+
+          // 5. list_logins returns vault logins without revealing passwords
+          const listedLogins = yield* runTool("list_logins", {});
+          expect(listedLogins.isFailure).toBe(false);
+          expect(listedLogins.result).toMatchObject({ logins: expect.any(Array) });
+
+          // 6. send_feedback + withdraw_feedback persist records with user approval
+          const sentFeedback = yield* runWithOwnerApproval(
+            channels,
+            runTool("send_feedback", {
+              kind: "bug",
+              title: "Sync stalls on reconnect",
+              text: "Expected automatic reconnect but received timeout",
+              found_by: "agent",
+              verification: "observed",
+            }),
+            "send",
+          );
+          expect(sentFeedback.isFailure).toBe(false);
+          expect(sentFeedback.result).toMatchObject({
+            status: "sent",
+            number: 1,
+          });
+
+          const withdrawnFeedback = yield* runWithOwnerApproval(
+            channels,
+            runTool("withdraw_feedback", { issue: 1 }),
+            "remove",
+          );
+          expect(withdrawnFeedback.isFailure).toBe(false);
+          expect(withdrawnFeedback.result).toMatchObject({
+            status: "withdrawn",
+            issue: 1,
+          });
         }).pipe(Effect.provide(ServerSettingsService.layerTest())),
       ),
   );

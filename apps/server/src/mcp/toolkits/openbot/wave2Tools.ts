@@ -66,7 +66,7 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
 
 const GoogleAppsUsageTool = Tool.make("google_apps_usage", {
   description:
-    "Check connected Google Apps accounts (Gmail, Google Calendar, Google Drive), agent permissions, and monthly/daily call allowance.",
+    "Check connected Google Apps accounts (Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Google Slides), agent permissions, and monthly/daily call allowance.",
   parameters: EmptyToolInput,
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -213,6 +213,211 @@ const GoogleDriveReadTool = Tool.make("google_drive_read", {
 })
   .annotate(Tool.Title, "Read Google Drive file")
   .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDocsGetTool = Tool.make("google_docs_get", {
+  description: "Read a Google Docs document by documentId via Google Docs API v1.",
+  parameters: Schema.Struct({
+    documentId: TrimmedNonEmptyString,
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Read Google Doc")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDocsCreateTool = Tool.make("google_docs_create", {
+  description: "Create a new Google Docs document with a title via Google Docs API v1.",
+  parameters: Schema.Struct({
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Create Google Doc")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDocsAppendTool = Tool.make("google_docs_append", {
+  description: "Append text to the end of a Google Docs document via Google Docs API v1.",
+  parameters: Schema.Struct({
+    documentId: TrimmedNonEmptyString,
+    text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100_000)),
+    segmentId: Schema.optional(TrimmedNonEmptyString),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Append to Google Doc")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDocsBatchUpdateTool = Tool.make("google_docs_batch_update", {
+  description:
+    "Apply one or more Google Docs API v1 batchUpdate requests (insertText, replaceAllText, formatting, etc.) to a document.",
+  parameters: Schema.Struct({
+    documentId: TrimmedNonEmptyString,
+    requests: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(100),
+    ),
+    writeControl: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Batch update Google Doc")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSheetsGetTool = Tool.make("google_sheets_get", {
+  description:
+    "Get spreadsheet metadata (sheet names, properties, optional grid data) via Google Sheets API v4.",
+  parameters: Schema.Struct({
+    spreadsheetId: TrimmedNonEmptyString,
+    ranges: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(50))),
+    includeGridData: Schema.optional(Schema.Boolean),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Get Google Sheet")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSheetsReadRangeTool = Tool.make("google_sheets_read_range", {
+  description:
+    "Read cell values from an A1 range (e.g. Sheet1!A1:D20) in a Google Sheet via Google Sheets API v4.",
+  parameters: Schema.Struct({
+    spreadsheetId: TrimmedNonEmptyString,
+    range: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    valueRenderOption: Schema.optional(
+      Schema.Literals(["FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"]),
+    ),
+    majorDimension: Schema.optional(Schema.Literals(["ROWS", "COLUMNS"])),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Read Google Sheet range")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSheetsWriteRangeTool = Tool.make("google_sheets_write_range", {
+  description: "Write cell values to an A1 range in a Google Sheet via Google Sheets API v4.",
+  parameters: Schema.Struct({
+    spreadsheetId: TrimmedNonEmptyString,
+    range: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    values: Schema.Array(Schema.Array(Schema.Unknown)).check(Schema.isMinLength(1)),
+    valueInputOption: Schema.optional(Schema.Literals(["RAW", "USER_ENTERED"])),
+    majorDimension: Schema.optional(Schema.Literals(["ROWS", "COLUMNS"])),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Write Google Sheet range")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSheetsAppendRowsTool = Tool.make("google_sheets_append_rows", {
+  description: "Append rows to a range/table in a Google Sheet via Google Sheets API v4.",
+  parameters: Schema.Struct({
+    spreadsheetId: TrimmedNonEmptyString,
+    range: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    values: Schema.Array(Schema.Array(Schema.Unknown)).check(Schema.isMinLength(1)),
+    valueInputOption: Schema.optional(Schema.Literals(["RAW", "USER_ENTERED"])),
+    insertDataOption: Schema.optional(Schema.Literals(["OVERWRITE", "INSERT_ROWS"])),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Append Google Sheet rows")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSheetsCreateTool = Tool.make("google_sheets_create", {
+  description:
+    "Create a new Google Sheets spreadsheet with a title and optional sheet tab names via Google Sheets API v4.",
+  parameters: Schema.Struct({
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    sheets: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(50))),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Create Google Sheet")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSlidesGetTool = Tool.make("google_slides_get", {
+  description: "Read a Google Slides presentation by presentationId via Google Slides API v1.",
+  parameters: Schema.Struct({
+    presentationId: TrimmedNonEmptyString,
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Read Google Slides")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSlidesCreateTool = Tool.make("google_slides_create", {
+  description: "Create a new Google Slides presentation with a title via Google Slides API v1.",
+  parameters: Schema.Struct({
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Create Google Slides")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleSlidesBatchUpdateTool = Tool.make("google_slides_batch_update", {
+  description:
+    "Apply one or more Google Slides API v1 batchUpdate requests (createSlide, insertText, createShape, replaceAllText, etc.) to a presentation.",
+  parameters: Schema.Struct({
+    presentationId: TrimmedNonEmptyString,
+    requests: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(100),
+    ),
+    writeControl: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Batch update Google Slides")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 // ── Client-Browser Hub MCP Tools ───────────────────────────────────────────────
@@ -452,6 +657,18 @@ export const OPENBOT_WAVE2_TOOLS = [
   GoogleCalendarCreateTool,
   GoogleDriveSearchTool,
   GoogleDriveReadTool,
+  GoogleDocsGetTool,
+  GoogleDocsCreateTool,
+  GoogleDocsAppendTool,
+  GoogleDocsBatchUpdateTool,
+  GoogleSheetsGetTool,
+  GoogleSheetsReadRangeTool,
+  GoogleSheetsWriteRangeTool,
+  GoogleSheetsAppendRowsTool,
+  GoogleSheetsCreateTool,
+  GoogleSlidesGetTool,
+  GoogleSlidesCreateTool,
+  GoogleSlidesBatchUpdateTool,
   ClientBrowserListTabsTool,
   ClientBrowserOpenTool,
   ClientBrowserSnapshotTool,
@@ -772,6 +989,196 @@ export const openBotWave2Handlers = {
       if (!res.ok) {
         return { ok: false, error: res.error, stopCard: res.stopCard };
       }
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_docs_get: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .docsGetDocument({
+          documentId: input.documentId,
+          agentId: callerId,
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, document: res.data };
+    }),
+  ),
+  google_docs_create: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .docsCreateDocument({
+          title: input.title,
+          agentId: callerId,
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, document: res.data };
+    }),
+  ),
+  google_docs_append: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .docsAppendDocument({
+          documentId: input.documentId,
+          text: input.text,
+          agentId: callerId,
+          ...(input.segmentId ? { segmentId: input.segmentId } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_docs_batch_update: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .docsBatchUpdate({
+          documentId: input.documentId,
+          requests: input.requests,
+          agentId: callerId,
+          ...(input.writeControl ? { writeControl: input.writeControl } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_sheets_get: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .sheetsGetSpreadsheet({
+          spreadsheetId: input.spreadsheetId,
+          agentId: callerId,
+          ...(input.ranges ? { ranges: input.ranges } : {}),
+          ...(input.includeGridData !== undefined
+            ? { includeGridData: input.includeGridData }
+            : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, spreadsheet: res.data };
+    }),
+  ),
+  google_sheets_read_range: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .sheetsReadRange({
+          spreadsheetId: input.spreadsheetId,
+          range: input.range,
+          agentId: callerId,
+          ...(input.valueRenderOption ? { valueRenderOption: input.valueRenderOption } : {}),
+          ...(input.majorDimension ? { majorDimension: input.majorDimension } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_sheets_write_range: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .sheetsWriteRange({
+          spreadsheetId: input.spreadsheetId,
+          range: input.range,
+          values: input.values,
+          agentId: callerId,
+          ...(input.valueInputOption ? { valueInputOption: input.valueInputOption } : {}),
+          ...(input.majorDimension ? { majorDimension: input.majorDimension } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_sheets_append_rows: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .sheetsAppendRows({
+          spreadsheetId: input.spreadsheetId,
+          range: input.range,
+          values: input.values,
+          agentId: callerId,
+          ...(input.valueInputOption ? { valueInputOption: input.valueInputOption } : {}),
+          ...(input.insertDataOption ? { insertDataOption: input.insertDataOption } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_sheets_create: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .sheetsCreateSpreadsheet({
+          title: input.title,
+          agentId: callerId,
+          ...(input.sheets ? { sheets: input.sheets } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, spreadsheet: res.data };
+    }),
+  ),
+  google_slides_get: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .slidesGetPresentation({
+          presentationId: input.presentationId,
+          agentId: callerId,
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, presentation: res.data };
+    }),
+  ),
+  google_slides_create: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .slidesCreatePresentation({
+          title: input.title,
+          agentId: callerId,
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, presentation: res.data };
+    }),
+  ),
+  google_slides_batch_update: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .slidesBatchUpdate({
+          presentationId: input.presentationId,
+          requests: input.requests,
+          agentId: callerId,
+          ...(input.writeControl ? { writeControl: input.writeControl } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
       return { ok: true, accountId: res.accountId, result: res.data };
     }),
   ),

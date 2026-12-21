@@ -60,7 +60,37 @@ const GOOGLE_APP_SCOPES: Readonly<Record<OpenBotGoogleApp, readonly string[]>> =
     `${GOOGLE_SCOPE_PREFIX}calendar.events`,
   ],
   drive: [`${GOOGLE_SCOPE_PREFIX}drive.readonly`, `${GOOGLE_SCOPE_PREFIX}drive.file`],
+  docs: [
+    `${GOOGLE_SCOPE_PREFIX}drive.readonly`,
+    `${GOOGLE_SCOPE_PREFIX}drive.file`,
+    `${GOOGLE_SCOPE_PREFIX}documents.readonly`,
+    `${GOOGLE_SCOPE_PREFIX}documents`,
+  ],
+  sheets: [
+    `${GOOGLE_SCOPE_PREFIX}drive.readonly`,
+    `${GOOGLE_SCOPE_PREFIX}drive.file`,
+    `${GOOGLE_SCOPE_PREFIX}spreadsheets.readonly`,
+    `${GOOGLE_SCOPE_PREFIX}spreadsheets`,
+  ],
+  slides: [
+    `${GOOGLE_SCOPE_PREFIX}drive.readonly`,
+    `${GOOGLE_SCOPE_PREFIX}drive.file`,
+    `${GOOGLE_SCOPE_PREFIX}presentations.readonly`,
+    `${GOOGLE_SCOPE_PREFIX}presentations`,
+  ],
 };
+
+const isGoogleApp = (value: unknown): value is OpenBotGoogleApp =>
+  typeof value === "string" && (OPENBOT_GOOGLE_APPS as readonly string[]).includes(value);
+
+interface MutableGoogleAppCalls {
+  gmail: number;
+  calendar: number;
+  drive: number;
+  docs: number;
+  sheets: number;
+  slides: number;
+}
 
 interface StoredGoogleAccount {
   id: string;
@@ -86,14 +116,14 @@ interface StoredGoogleAppsFile {
   accounts: StoredGoogleAccount[];
   usage: {
     month: string;
-    calls: { gmail: number; calendar: number; drive: number };
+    calls: MutableGoogleAppCalls;
     paidCredits: number;
     limitCredits: number | null;
     stopped: OpenBotGoogleAppsStop | null;
     dailyDay: string;
     dailyUsed: number;
     dailyLimit: number;
-    perAgentCalls: Record<string, { gmail: number; calendar: number; drive: number }>;
+    perAgentCalls: Record<string, MutableGoogleAppCalls>;
     perAgentDaily: Record<string, { day: string; used: number }>;
   };
   agentPolicies: Record<string, OpenBotGoogleAppsAgentPolicy>;
@@ -126,10 +156,25 @@ const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const emptyCalls = (): { gmail: number; calendar: number; drive: number } => ({
+const emptyCalls = (): MutableGoogleAppCalls => ({
   gmail: 0,
   calendar: 0,
   drive: 0,
+  docs: 0,
+  sheets: 0,
+  slides: 0,
+});
+
+const parseCallCount = (value: unknown): number =>
+  typeof value === "number" && value >= 0 ? Math.floor(value) : 0;
+
+const parseCallsRecord = (raw: Record<string, unknown>): MutableGoogleAppCalls => ({
+  gmail: parseCallCount(raw.gmail),
+  calendar: parseCallCount(raw.calendar),
+  drive: parseCallCount(raw.drive),
+  docs: parseCallCount(raw.docs),
+  sheets: parseCallCount(raw.sheets),
+  slides: parseCallCount(raw.slides),
 });
 
 const monthKey = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 7);
@@ -142,7 +187,7 @@ function googleAppsMonthEndMs(month: string): number {
 }
 
 const callTotal = (calls: OpenBotGoogleAppCalls): number =>
-  calls.gmail + calls.calendar + calls.drive;
+  calls.gmail + calls.calendar + calls.drive + calls.docs + calls.sheets + calls.slides;
 
 const allowanceFor = (paidCredits: number): number =>
   GOOGLE_APPS_FREE_CALLS + paidCredits * GOOGLE_APPS_CALLS_PER_CREDIT;
@@ -195,28 +240,12 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
   const oauth = isRecord(parsed.oauth) ? parsed.oauth : {};
   const usage = isRecord(parsed.usage) ? parsed.usage : {};
   const rawCalls = isRecord(usage.calls) ? usage.calls : {};
-  const calls = {
-    gmail:
-      typeof rawCalls.gmail === "number" && rawCalls.gmail >= 0 ? Math.floor(rawCalls.gmail) : 0,
-    calendar:
-      typeof rawCalls.calendar === "number" && rawCalls.calendar >= 0
-        ? Math.floor(rawCalls.calendar)
-        : 0,
-    drive:
-      typeof rawCalls.drive === "number" && rawCalls.drive >= 0 ? Math.floor(rawCalls.drive) : 0,
-  };
-  const perAgentCalls: Record<string, { gmail: number; calendar: number; drive: number }> = {};
+  const calls = parseCallsRecord(rawCalls);
+  const perAgentCalls: Record<string, MutableGoogleAppCalls> = {};
   if (isRecord(usage.perAgentCalls)) {
     for (const [agentId, entry] of Object.entries(usage.perAgentCalls)) {
       if (!isRecord(entry)) continue;
-      perAgentCalls[agentId] = {
-        gmail: typeof entry.gmail === "number" && entry.gmail >= 0 ? Math.floor(entry.gmail) : 0,
-        calendar:
-          typeof entry.calendar === "number" && entry.calendar >= 0
-            ? Math.floor(entry.calendar)
-            : 0,
-        drive: typeof entry.drive === "number" && entry.drive >= 0 ? Math.floor(entry.drive) : 0,
-      };
+      perAgentCalls[agentId] = parseCallsRecord(entry);
     }
   }
   const perAgentDaily: Record<string, { day: string; used: number }> = {};
@@ -236,11 +265,7 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
         typeof item.email === "string" &&
         typeof item.encryptedAccessToken === "string"
       ) {
-        const apps = Array.isArray(item.apps)
-          ? item.apps.filter(
-              (a): a is OpenBotGoogleApp => a === "gmail" || a === "calendar" || a === "drive",
-            )
-          : [];
+        const apps = Array.isArray(item.apps) ? item.apps.filter(isGoogleApp) : [];
         accounts.push({
           id: item.id,
           email: item.email,
@@ -266,7 +291,7 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
       if (!isRecord(rawPolicy)) continue;
       const rawApps = isRecord(rawPolicy.apps) ? rawPolicy.apps : {};
       const perm = (v: unknown): OpenBotGoogleAppPermission =>
-        v === "write" || v === "read" || v === "none" ? v : "read";
+        v === "write" || v === "read" || v === "none" ? v : "none";
       agentPolicies[agentId] = {
         agentId,
         enabled: rawPolicy.enabled !== false,
@@ -274,6 +299,9 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
           gmail: perm(rawApps.gmail),
           calendar: perm(rawApps.calendar),
           drive: perm(rawApps.drive),
+          docs: perm(rawApps.docs),
+          sheets: perm(rawApps.sheets),
+          slides: perm(rawApps.slides),
         },
         dailyLimit:
           typeof rawPolicy.dailyLimit === "number" && rawPolicy.dailyLimit > 0
@@ -1218,6 +1246,287 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     return out;
   });
 
+  const docsGetDocument = Effect.fn("BotGoogleApps.docsGetDocument")(function* (input: {
+    readonly documentId: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const documentId = encodeURIComponent(input.documentId);
+    return yield* googleApiRequest({
+      app: "docs",
+      method: "GET",
+      url: `https://docs.googleapis.com/v1/documents/${documentId}`,
+      calls: 1,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const docsCreateDocument = Effect.fn("BotGoogleApps.docsCreateDocument")(function* (input: {
+    readonly title: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    return yield* googleApiRequest({
+      app: "docs",
+      method: "POST",
+      url: "https://docs.googleapis.com/v1/documents",
+      body: { title: input.title },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const docsAppendDocument = Effect.fn("BotGoogleApps.docsAppendDocument")(function* (input: {
+    readonly documentId: string;
+    readonly text: string;
+    readonly segmentId?: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const documentId = encodeURIComponent(input.documentId);
+    return yield* googleApiRequest({
+      app: "docs",
+      method: "POST",
+      url: `https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`,
+      body: {
+        requests: [
+          {
+            insertText: {
+              text: input.text,
+              endOfSegmentLocation: input.segmentId ? { segmentId: input.segmentId } : {},
+            },
+          },
+        ],
+      },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const docsBatchUpdate = Effect.fn("BotGoogleApps.docsBatchUpdate")(function* (input: {
+    readonly documentId: string;
+    readonly requests: ReadonlyArray<Record<string, unknown>>;
+    readonly writeControl?: Record<string, unknown>;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const documentId = encodeURIComponent(input.documentId);
+    return yield* googleApiRequest({
+      app: "docs",
+      method: "POST",
+      url: `https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`,
+      body: {
+        requests: [...input.requests],
+        ...(input.writeControl ? { writeControl: input.writeControl } : {}),
+      },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const sheetsGetSpreadsheet = Effect.fn("BotGoogleApps.sheetsGetSpreadsheet")(function* (input: {
+    readonly spreadsheetId: string;
+    readonly ranges?: ReadonlyArray<string>;
+    readonly includeGridData?: boolean;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const spreadsheetId = encodeURIComponent(input.spreadsheetId);
+    const params = new URLSearchParams();
+    for (const range of input.ranges ?? []) {
+      params.append("ranges", range);
+    }
+    if (input.includeGridData !== undefined) {
+      params.set("includeGridData", String(input.includeGridData));
+    }
+    const qs = params.toString();
+    return yield* googleApiRequest({
+      app: "sheets",
+      method: "GET",
+      url: `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}${qs ? `?${qs}` : ""}`,
+      calls: 1,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const sheetsReadRange = Effect.fn("BotGoogleApps.sheetsReadRange")(function* (input: {
+    readonly spreadsheetId: string;
+    readonly range: string;
+    readonly valueRenderOption?: "FORMATTED_VALUE" | "UNFORMATTED_VALUE" | "FORMULA";
+    readonly majorDimension?: "ROWS" | "COLUMNS";
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const spreadsheetId = encodeURIComponent(input.spreadsheetId);
+    const range = encodeURIComponent(input.range);
+    const params = new URLSearchParams();
+    if (input.valueRenderOption) params.set("valueRenderOption", input.valueRenderOption);
+    if (input.majorDimension) params.set("majorDimension", input.majorDimension);
+    const qs = params.toString();
+    return yield* googleApiRequest({
+      app: "sheets",
+      method: "GET",
+      url: `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}${qs ? `?${qs}` : ""}`,
+      calls: 1,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const sheetsWriteRange = Effect.fn("BotGoogleApps.sheetsWriteRange")(function* (input: {
+    readonly spreadsheetId: string;
+    readonly range: string;
+    readonly values: ReadonlyArray<ReadonlyArray<unknown>>;
+    readonly valueInputOption?: "RAW" | "USER_ENTERED";
+    readonly majorDimension?: "ROWS" | "COLUMNS";
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const spreadsheetId = encodeURIComponent(input.spreadsheetId);
+    const range = encodeURIComponent(input.range);
+    const params = new URLSearchParams({
+      valueInputOption: input.valueInputOption ?? "USER_ENTERED",
+    });
+    return yield* googleApiRequest({
+      app: "sheets",
+      method: "PUT",
+      url: `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}?${params.toString()}`,
+      body: {
+        range: input.range,
+        ...(input.majorDimension ? { majorDimension: input.majorDimension } : {}),
+        values: input.values.map((row) => [...row]),
+      },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const sheetsAppendRows = Effect.fn("BotGoogleApps.sheetsAppendRows")(function* (input: {
+    readonly spreadsheetId: string;
+    readonly range: string;
+    readonly values: ReadonlyArray<ReadonlyArray<unknown>>;
+    readonly valueInputOption?: "RAW" | "USER_ENTERED";
+    readonly insertDataOption?: "OVERWRITE" | "INSERT_ROWS";
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const spreadsheetId = encodeURIComponent(input.spreadsheetId);
+    const range = encodeURIComponent(input.range);
+    const params = new URLSearchParams({
+      valueInputOption: input.valueInputOption ?? "USER_ENTERED",
+      ...(input.insertDataOption ? { insertDataOption: input.insertDataOption } : {}),
+    });
+    return yield* googleApiRequest({
+      app: "sheets",
+      method: "POST",
+      url: `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}:append?${params.toString()}`,
+      body: {
+        values: input.values.map((row) => [...row]),
+      },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const sheetsCreateSpreadsheet = Effect.fn("BotGoogleApps.sheetsCreateSpreadsheet")(
+    function* (input: {
+      readonly title: string;
+      readonly sheets?: ReadonlyArray<string>;
+      readonly agentId?: string;
+      readonly accountId?: string;
+    }) {
+      return yield* googleApiRequest({
+        app: "sheets",
+        method: "POST",
+        url: "https://sheets.googleapis.com/v4/spreadsheets",
+        body: {
+          properties: { title: input.title },
+          ...(input.sheets && input.sheets.length > 0
+            ? { sheets: input.sheets.map((title) => ({ properties: { title } })) }
+            : {}),
+        },
+        calls: 1,
+        permission: "write",
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+      });
+    },
+  );
+
+  const slidesGetPresentation = Effect.fn("BotGoogleApps.slidesGetPresentation")(function* (input: {
+    readonly presentationId: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const presentationId = encodeURIComponent(input.presentationId);
+    return yield* googleApiRequest({
+      app: "slides",
+      method: "GET",
+      url: `https://slides.googleapis.com/v1/presentations/${presentationId}`,
+      calls: 1,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const slidesCreatePresentation = Effect.fn("BotGoogleApps.slidesCreatePresentation")(
+    function* (input: {
+      readonly title: string;
+      readonly agentId?: string;
+      readonly accountId?: string;
+    }) {
+      return yield* googleApiRequest({
+        app: "slides",
+        method: "POST",
+        url: "https://slides.googleapis.com/v1/presentations",
+        body: { title: input.title },
+        calls: 1,
+        permission: "write",
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+      });
+    },
+  );
+
+  const slidesBatchUpdate = Effect.fn("BotGoogleApps.slidesBatchUpdate")(function* (input: {
+    readonly presentationId: string;
+    readonly requests: ReadonlyArray<Record<string, unknown>>;
+    readonly writeControl?: Record<string, unknown>;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const presentationId = encodeURIComponent(input.presentationId);
+    return yield* googleApiRequest({
+      app: "slides",
+      method: "POST",
+      url: `https://slides.googleapis.com/v1/presentations/${presentationId}:batchUpdate`,
+      body: {
+        requests: [...input.requests],
+        ...(input.writeControl ? { writeControl: input.writeControl } : {}),
+      },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
   return {
     snapshot,
     usage: () => usageView(options.now ? options.now() : clock.currentTimeMillisUnsafe()),
@@ -1225,6 +1534,18 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     take,
     give,
     googleApiRequest,
+    docsGetDocument,
+    docsCreateDocument,
+    docsAppendDocument,
+    docsBatchUpdate,
+    sheetsGetSpreadsheet,
+    sheetsReadRange,
+    sheetsWriteRange,
+    sheetsAppendRows,
+    sheetsCreateSpreadsheet,
+    slidesGetPresentation,
+    slidesCreatePresentation,
+    slidesBatchUpdate,
     handleOAuthCallback,
     gmailTokensForAgent,
   };

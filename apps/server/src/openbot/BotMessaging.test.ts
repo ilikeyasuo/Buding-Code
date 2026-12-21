@@ -1671,4 +1671,180 @@ describe("BotMessaging upstream OpenBot parity", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "changePost enforces Discord Manage Threads permissions and handles rename, lock, close, pin, tags, and delete",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-msg-changepost-" });
+          const calls: Array<{
+            readonly method: string;
+            readonly url: string;
+            readonly body: string;
+          }> = [];
+          const MANAGE_THREADS = (1n << 34n).toString();
+          const mockFetch: typeof fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const method = init?.method ?? "GET";
+            const body = typeof init?.body === "string" ? init.body : "";
+            calls.push({ method, url, body });
+
+            if (url === "https://discord.com/api/v10/users/@me") {
+              return makeJsonResponse({ id: "9001", username: "openbot" });
+            }
+            if (url === "https://discord.com/api/v10/channels/77777" && method === "GET") {
+              return makeJsonResponse({
+                id: "77777",
+                guild_id: "5001",
+                parent_id: "6001",
+                flags: 0,
+              });
+            }
+            if (url === "https://discord.com/api/v10/channels/6001" && method === "GET") {
+              return makeJsonResponse({
+                id: "6001",
+                guild_id: "5001",
+                flags: 1 << 4, // REQUIRE_TAG
+                available_tags: [
+                  { id: "tag-bug", name: "Bug" },
+                  { id: "tag-solved", name: "Solved" },
+                ],
+                permission_overwrites: [],
+              });
+            }
+            if (url === "https://discord.com/api/v10/guilds/5001" && method === "GET") {
+              return makeJsonResponse({ id: "5001", owner_id: "1001" });
+            }
+            if (url === "https://discord.com/api/v10/guilds/5001/roles" && method === "GET") {
+              return makeJsonResponse([
+                { id: "5001", name: "@everyone", permissions: "0" },
+                { id: "role-mod", name: "Moderator", permissions: MANAGE_THREADS },
+                { id: "role-member", name: "Member", permissions: "0" },
+              ]);
+            }
+            if (url === "https://discord.com/api/v10/guilds/5001/members/2001") {
+              return makeJsonResponse({ roles: ["role-mod"] });
+            }
+            if (url === "https://discord.com/api/v10/guilds/5001/members/3001") {
+              return makeJsonResponse({ roles: ["role-member"] });
+            }
+            if (
+              url === "https://discord.com/api/v10/channels/77777" &&
+              (method === "PATCH" || method === "DELETE")
+            ) {
+              return makeJsonResponse({ id: "77777" });
+            }
+            return makeJsonResponse({ message: "Not Found" }, 404);
+          };
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+            });
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "discord",
+              name: "Forum DC",
+              token: "dc-tok",
+              discordGuildId: "5001",
+              gatewayEnabled: false,
+            });
+            const dc = messaging.snapshot().connections.find((c) => c.platform === "discord")!;
+
+            // Non-moderator member is refused
+            const denied = yield* messaging.changePost({
+              connectionId: dc.id,
+              placeId: "77777",
+              change: { action: "lock" },
+              askerIds: ["3001"],
+            });
+            expect("error" in denied && denied.error).toContain("Manage Threads");
+
+            // Moderator with MANAGE_THREADS can rename (and secrets are redacted)
+            const renamed = yield* messaging.changePost({
+              connectionId: dc.id,
+              placeId: "77777",
+              change: { action: "rename", name: "Issue ghp_secret1234567890" },
+              askerIds: ["2001"],
+            });
+            expect(renamed).toEqual({ changed: "rename" });
+            const renamePatch = calls.find(
+              (c) => c.method === "PATCH" && c.body.includes("[redacted]"),
+            );
+            expect(renamePatch).toBeDefined();
+
+            // Lock, unlock, close, reopen, pin, unpin
+            expect(
+              yield* messaging.changePost({
+                connectionId: dc.id,
+                placeId: "77777",
+                change: { action: "lock" },
+                askerIds: ["2001"],
+              }),
+            ).toEqual({ changed: "lock" });
+            expect(
+              yield* messaging.changePost({
+                connectionId: dc.id,
+                placeId: "77777",
+                change: { action: "close" },
+              }),
+            ).toEqual({ changed: "close" });
+            expect(
+              yield* messaging.changePost({
+                connectionId: dc.id,
+                placeId: "77777",
+                change: { action: "pin" },
+              }),
+            ).toEqual({ changed: "pin" });
+            expect(calls.some((c) => c.method === "PATCH" && c.body === '{"flags":2}')).toBe(true);
+
+            // Tags: unknown tag refused, empty tags refused when forum requires tags, valid tags matched case-insensitively
+            const badTag = yield* messaging.changePost({
+              connectionId: dc.id,
+              placeId: "77777",
+              change: { action: "tags", tags: ["nonexistent"] },
+            });
+            expect("error" in badTag && badTag.error).toContain("no tag nonexistent");
+
+            const emptyTag = yield* messaging.changePost({
+              connectionId: dc.id,
+              placeId: "77777",
+              change: { action: "tags", tags: [] },
+            });
+            expect("error" in emptyTag && emptyTag.error).toContain("at least one tag");
+
+            const okTags = yield* messaging.changePost({
+              connectionId: dc.id,
+              placeId: "77777",
+              change: { action: "tags", tags: ["bug", "SOLVED"] },
+            });
+            expect(okTags).toEqual({ changed: "tags" });
+            expect(
+              calls.some(
+                (c) =>
+                  c.method === "PATCH" && c.body === '{"applied_tags":["tag-bug","tag-solved"]}',
+              ),
+            ).toBe(true);
+
+            // Delete
+            const deleted = yield* messaging.changePost({
+              connectionId: dc.id,
+              placeId: "77777",
+              change: { action: "delete" },
+            });
+            expect(deleted).toEqual({ changed: "delete" });
+            expect(
+              calls.some(
+                (c) =>
+                  c.method === "DELETE" && c.url === "https://discord.com/api/v10/channels/77777",
+              ),
+            ).toBe(true);
+          }).pipe(Effect.provide(testLayer("t3-msg-changepost-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

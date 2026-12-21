@@ -8,8 +8,19 @@ import * as Result from "effect/Result";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
-import { makeBotGitHub, OPENBOT_GITHUB_TRIGGER_EVENTS } from "./BotGitHub.ts";
+import {
+  DEFAULT_GITHUB_DEVICE_CLIENT_ID,
+  makeBotGitHub,
+  OPENBOT_GITHUB_TRIGGER_EVENTS,
+  resolveGitHubDeviceClientId,
+} from "./BotGitHub.ts";
 import { GITHUB_MCP_PROXY_TOOLS, makeGitHubMcpProxy } from "./BotGitHubMcpProxy.ts";
+
+const readGitHubClientIdEnv = () => process.env.OPENBOT_GITHUB_CLIENT_ID;
+const writeGitHubClientIdEnv = (value: string | undefined) => {
+  if (value === undefined) delete process.env.OPENBOT_GITHUB_CLIENT_ID;
+  else process.env.OPENBOT_GITHUB_CLIENT_ID = value;
+};
 
 const makeJsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -459,6 +470,70 @@ describe("BotGitHub & BotGitHubMcpProxy", () => {
             );
             expect(restCall?.redirect).toBe("error");
           }).pipe(Effect.provide(testLayer("t3-bot-github-ssrf-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "uses OpenBot's GitHub device flow client ID by default and respects OPENBOT_GITHUB_CLIENT_ID",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          expect(DEFAULT_GITHUB_DEVICE_CLIENT_ID).toBe("Iv23lik5pzHz70cb0RUL");
+          expect(resolveGitHubDeviceClientId(undefined, {})).toBe("Iv23lik5pzHz70cb0RUL");
+          expect(
+            resolveGitHubDeviceClientId(undefined, {
+              OPENBOT_GITHUB_CLIENT_ID: "Iv23liCustomEnvClient",
+            }),
+          ).toBe("Iv23liCustomEnvClient");
+          expect(
+            resolveGitHubDeviceClientId("Iv23liExplicitOverride", {
+              OPENBOT_GITHUB_CLIENT_ID: "Iv23liCustomEnvClient",
+            }),
+          ).toBe("Iv23liExplicitOverride");
+          expect(resolveGitHubDeviceClientId("invalid client id with spaces", {})).toBeNull();
+
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-github-device-" });
+          const deviceBodies: string[] = [];
+          const mockFetch: typeof fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url === "https://github.com/login/device/code") {
+              deviceBodies.push(String(init?.body ?? ""));
+              return makeJsonResponse({
+                device_code: "dev-code-1",
+                user_code: "ABCD-1234",
+                verification_uri: "https://github.com/login/device",
+                expires_in: 900,
+                interval: 60,
+              });
+            }
+            if (url === "https://github.com/login/oauth/access_token") {
+              return makeJsonResponse({ error: "authorization_pending" });
+            }
+            return makeJsonResponse({ message: "Not Found" }, 404);
+          };
+
+          const prevEnv = readGitHubClientIdEnv();
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              writeGitHubClientIdEnv(undefined);
+              const github = yield* makeBotGitHub(baseDir, () => {}, mockFetch);
+              const snap = yield* github.action({ _tag: "startDeviceFlow" });
+              expect(snap.state).toBe("pending");
+              expect(snap.userCode).toBe("ABCD-1234");
+              expect(deviceBodies[0]).toContain("client_id=Iv23lik5pzHz70cb0RUL");
+              yield* github.action({ _tag: "cancelDeviceFlow" });
+
+              writeGitHubClientIdEnv("Iv23liEnvOverride999");
+              const snapEnv = yield* github.action({ _tag: "startDeviceFlow" });
+              expect(snapEnv.state).toBe("pending");
+              expect(deviceBodies[1]).toContain("client_id=Iv23liEnvOverride999");
+              yield* github.action({ _tag: "cancelDeviceFlow" });
+            }).pipe(Effect.provide(testLayer("t3-bot-github-device-cfg-"))),
+            Effect.sync(() => writeGitHubClientIdEnv(prevEnv)),
+          );
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

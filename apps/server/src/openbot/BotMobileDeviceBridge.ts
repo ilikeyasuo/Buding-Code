@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Constant-time digest comparison requires node:crypto timingSafeEqual.
+import * as NodeCrypto from "node:crypto";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import {
   OpenBotChannelError,
   type OpenBotHealthReadSpec,
@@ -15,7 +18,20 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ServerConfig from "../config.ts";
+
+export const OPENBOT_MOBILE_BRIDGE_INSTALL_PATH = "/api/openbot/mobile-bridge/install";
+export const OPENBOT_MOBILE_BRIDGE_REDEEM_PATH = "/api/openbot/mobile-bridge/install/redeem";
+const INSTALL_TOKENS_FILE = "openbot-mobile-install-tokens.json";
+
+const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const shellQuoteSingle = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 const sha256Hex = (value: string): Effect.Effect<string> =>
@@ -23,6 +39,10 @@ const sha256Hex = (value: string): Effect.Effect<string> =>
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
     return Hex.encode(new Uint8Array(digest));
   });
+const constantTimeHexEqual = (a: string, b: string): boolean => {
+  if (a.length !== b.length) return false;
+  return NodeCrypto.timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+};
 const isoFromMs = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 const DEFAULT_MOBILE_REQUEST_TIMEOUT_MS = 180_000;
@@ -57,15 +77,110 @@ interface PendingMobileEntry {
 }
 
 interface StoredInstallToken {
+  readonly id: string;
   readonly digest: string;
   readonly label: string | null;
+  readonly hostName: string | null;
   readonly createdAt: string;
   readonly expiresAtMs: number;
   used: boolean;
 }
 
+export interface BotMobileDeviceBridgeOptions {
+  readonly stateDir?: string;
+  readonly installBaseUrl?: string;
+}
+
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const parseStoredInstallTokens = (raw: string, nowMs: number): Map<string, StoredInstallToken> => {
+  const out = new Map<string, StoredInstallToken>();
+  let parsed: unknown;
+  try {
+    parsed = decodeUnknownJson(raw);
+  } catch {
+    return out;
+  }
+  if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.tokens)) {
+    return out;
+  }
+  for (const item of parsed.tokens) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.digest !== "string" ||
+      typeof item.createdAt !== "string" ||
+      typeof item.expiresAtMs !== "number" ||
+      !Number.isFinite(item.expiresAtMs)
+    ) {
+      continue;
+    }
+    const used = item.used === true;
+    if (used || item.expiresAtMs <= nowMs) continue;
+    out.set(item.id, {
+      id: item.id,
+      digest: item.digest,
+      label: typeof item.label === "string" ? item.label : null,
+      hostName: typeof item.hostName === "string" ? item.hostName : null,
+      createdAt: item.createdAt,
+      expiresAtMs: item.expiresAtMs,
+      used,
+    });
+  }
+  return out;
+};
+
+const formatOriginFromServerConfig = (config: {
+  readonly host: string | undefined;
+  readonly port: number;
+}): string => {
+  const rawHost = config.host?.trim();
+  const host =
+    !rawHost || rawHost === "0.0.0.0" || rawHost === "::"
+      ? "127.0.0.1"
+      : rawHost.includes(":") && !rawHost.startsWith("[")
+        ? `[${rawHost}]`
+        : rawHost;
+  return `http://${host}:${config.port}`;
+};
+
+export const renderMobileBridgeInstallScript = (origin: string): string => {
+  const normalizedOrigin = origin.replace(/\/+$/u, "");
+  const redeemUrl = `${normalizedOrigin}${OPENBOT_MOBILE_BRIDGE_REDEEM_PATH}`;
+  return [
+    "#!/usr/bin/env sh",
+    "set -eu",
+    'TOKEN=""',
+    'HOST_NAME=""',
+    'while [ "$#" -gt 0 ]; do',
+    '  case "$1" in',
+    '    --token) TOKEN="${2:-}"; shift 2 ;;',
+    '    --name) HOST_NAME="${2:-}"; shift 2 ;;',
+    "    *) shift ;;",
+    "  esac",
+    "done",
+    'if [ -z "$TOKEN" ]; then',
+    '  echo "Missing required --token argument." >&2',
+    "  exit 1",
+    "fi",
+    `REDEEM_URL=${shellQuoteSingle(redeemUrl)}`,
+    'PAYLOAD="{\\"token\\":\\"$TOKEN\\"}"',
+    'if [ -n "$HOST_NAME" ]; then',
+    '  SAFE_NAME=$(printf "%s" "$HOST_NAME" | sed \'s/\\\\/\\\\\\\\/g; s/"/\\\\"/g\')',
+    '  PAYLOAD="{\\"token\\":\\"$TOKEN\\",\\"hostName\\":\\"$SAFE_NAME\\"}"',
+    "fi",
+    'RESPONSE=$(curl -fsS -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$REDEEM_URL")',
+    'case "$RESPONSE" in',
+    '  *\'"valid":true\'*) echo "OpenBot server install token redeemed successfully." ;;',
+    '  *) echo "Install token was rejected: $RESPONSE" >&2; exit 1 ;;',
+    "esac",
+    "",
+  ].join("\n");
+};
 
 export function validateHealthReadSpec(spec: OpenBotHealthReadSpec): string | null {
   if (spec.types.length === 0) return "Provide at least one Apple Health metric type.";
@@ -113,10 +228,71 @@ export function validateHealthWriteSpec(spec: OpenBotHealthWriteSpec): string | 
 
 export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")(function* (
   changed: () => void,
+  options: BotMobileDeviceBridgeOptions = {},
 ) {
   const random = yield* SecureRandom.SecureRandom;
+  const [configOpt, fsOpt, pathOpt] = yield* Effect.all([
+    Effect.serviceOption(ServerConfig.ServerConfig),
+    Effect.serviceOption(FileSystem.FileSystem),
+    Effect.serviceOption(Path.Path),
+  ]);
+  const resolvedStateDir =
+    options.stateDir ?? (Option.isSome(configOpt) ? configOpt.value.stateDir : undefined);
+  const tokensFilePath =
+    resolvedStateDir && Option.isSome(fsOpt) && Option.isSome(pathOpt)
+      ? pathOpt.value.join(resolvedStateDir, INSTALL_TOKENS_FILE)
+      : null;
+
   const pending = new Map<string, PendingMobileEntry>();
-  const installTokens = new Map<string, StoredInstallToken>();
+  const tokenLock = Semaphore.makeUnsafe(1);
+  const initialNowMs = yield* Clock.currentTimeMillis;
+  let installTokens = new Map<string, StoredInstallToken>();
+
+  if (tokensFilePath && Option.isSome(fsOpt)) {
+    const raw = yield* fsOpt.value
+      .readFileString(tokensFilePath)
+      .pipe(Effect.orElseSucceed(() => ""));
+    if (raw) {
+      installTokens = parseStoredInstallTokens(raw, initialNowMs);
+    }
+  }
+
+  const persistInstallTokens = Effect.fn("BotMobileDeviceBridge.persistInstallTokens")(function* (
+    nowMs: number,
+  ) {
+    for (const [id, token] of installTokens) {
+      if (token.expiresAtMs <= nowMs || token.used) installTokens.delete(id);
+    }
+    if (!tokensFilePath || Option.isNone(fsOpt) || Option.isNone(pathOpt) || !resolvedStateDir) {
+      return;
+    }
+    yield* fsOpt.value.makeDirectory(resolvedStateDir, { recursive: true }).pipe(Effect.ignore);
+    const payload = encodeUnknownJson({
+      version: 1,
+      tokens: [...installTokens.values()],
+    });
+    yield* writeFileStringAtomically({
+      filePath: tokensFilePath,
+      contents: `${payload}\n`,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+      Effect.provideService(Path.Path, pathOpt.value),
+      Effect.ignore,
+    );
+  });
+
+  const resolveInstallBaseUrl = (override?: string): string => {
+    const configured =
+      override?.trim() ||
+      options.installBaseUrl?.trim() ||
+      process.env.OPENBOT_INSTALL_BASE_URL?.trim() ||
+      process.env.T3_PUBLIC_URL?.trim();
+    if (configured) return configured.replace(/\/+$/u, "");
+    if (Option.isSome(configOpt)) {
+      return formatOriginFromServerConfig(configOpt.value);
+    }
+    return `http://127.0.0.1:${ServerConfig.DEFAULT_PORT}`;
+  };
 
   const snapshot = (): OpenBotMobileBridgeSnapshot => ({
     pendingRequests: [...pending.values()].map((entry) => entry.request),
@@ -207,64 +383,82 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
       readonly expiresInMinutes?: number;
       readonly installBaseUrl?: string;
     }) {
-      const nowMs = yield* Clock.currentTimeMillis;
-      for (const [id, token] of installTokens) {
-        if (token.expiresAtMs <= nowMs || token.used) installTokens.delete(id);
-      }
-      const ttlMinutes = Math.max(
-        5,
-        Math.min(30, Math.floor(input.expiresInMinutes ?? DEFAULT_INSTALL_TTL_MINUTES)),
+      return yield* tokenLock.withPermit(
+        Effect.gen(function* () {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const ttlMinutes = Math.max(
+            5,
+            Math.min(30, Math.floor(input.expiresInMinutes ?? DEFAULT_INSTALL_TTL_MINUTES)),
+          );
+          const rawToken = `${yield* random.uuidV4()}${yield* random.uuidV4()}`.replaceAll("-", "");
+          const digest = yield* sha256Hex(rawToken);
+          const expiresAtMs = nowMs + ttlMinutes * 60_000;
+          const expiresAt = isoFromMs(expiresAtMs);
+          const id = yield* random.uuidV4();
+          const hostName = input.hostName?.trim() || null;
+          installTokens.set(id, {
+            id,
+            digest,
+            label: input.label?.trim() || null,
+            hostName,
+            createdAt: isoFromMs(nowMs),
+            expiresAtMs,
+            used: false,
+          });
+          yield* persistInstallTokens(nowMs);
+          const baseUrl = resolveInstallBaseUrl(input.installBaseUrl);
+          const hostFlag = hostName ? ` --name ${shellQuoteSingle(hostName)}` : "";
+          const installScriptUrl = shellQuoteSingle(
+            `${baseUrl}${OPENBOT_MOBILE_BRIDGE_INSTALL_PATH}`,
+          );
+          const command = `curl -fsSL ${installScriptUrl} | sh -s -- --token ${rawToken}${hostFlag}`;
+          return {
+            id,
+            command,
+            expiresAt,
+            ttlMinutes,
+            oneTime: true as const,
+            safetyNotice:
+              "One-time install command valid for " +
+              `${ttlMinutes} minutes. Run as root over SSH on a Linux server or VPS; never save, share, or log this token.`,
+          };
+        }),
       );
-      const rawToken = `${yield* random.uuidV4()}${yield* random.uuidV4()}`.replaceAll("-", "");
-      const digest = yield* sha256Hex(rawToken);
-      const expiresAtMs = nowMs + ttlMinutes * 60_000;
-      const expiresAt = isoFromMs(expiresAtMs);
-      const id = yield* random.uuidV4();
-      installTokens.set(id, {
-        digest,
-        label: input.label?.trim() || null,
-        createdAt: isoFromMs(nowMs),
-        expiresAtMs,
-        used: false,
-      });
-      const baseUrl = (input.installBaseUrl?.trim() || "https://get.openbot.app").replace(
-        /\/+$/u,
-        "",
-      );
-      const hostFlag = input.hostName?.trim()
-        ? ` --name ${shellQuoteSingle(input.hostName.trim())}`
-        : "";
-      const installScriptUrl = shellQuoteSingle(`${baseUrl}/install.sh`);
-      const command = `curl -fsSL ${installScriptUrl} | sh -s -- --token ${rawToken}${hostFlag}`;
-      return {
-        id,
-        command,
-        expiresAt,
-        ttlMinutes,
-        oneTime: true as const,
-        safetyNotice:
-          "One-time install command valid for " +
-          `${ttlMinutes} minutes. Run as root over SSH on a Linux server or VPS; never save, share, or log this token.`,
-      };
     },
   );
 
   const consumeInstallToken = Effect.fn("BotMobileDeviceBridge.consumeInstallToken")(function* (
     rawToken: string,
   ) {
-    const nowMs = yield* Clock.currentTimeMillis;
-    const digest = yield* sha256Hex(rawToken.trim());
-    for (const [id, entry] of installTokens) {
-      if (entry.digest === digest) {
-        if (entry.used || entry.expiresAtMs <= nowMs) {
-          installTokens.delete(id);
-          return { valid: false as const };
+    return yield* tokenLock.withPermit(
+      Effect.gen(function* () {
+        const trimmed = rawToken.trim();
+        if (!trimmed) return { valid: false as const };
+        const nowMs = yield* Clock.currentTimeMillis;
+        const digest = yield* sha256Hex(trimmed);
+        for (const [id, entry] of installTokens) {
+          if (constantTimeHexEqual(entry.digest, digest)) {
+            if (entry.used || entry.expiresAtMs <= nowMs) {
+              installTokens.delete(id);
+              yield* persistInstallTokens(nowMs);
+              return { valid: false as const };
+            }
+            entry.used = true;
+            const result = {
+              valid: true as const,
+              id: entry.id,
+              label: entry.label,
+              hostName: entry.hostName,
+              createdAt: entry.createdAt,
+            };
+            installTokens.delete(id);
+            yield* persistInstallTokens(nowMs);
+            return result;
+          }
         }
-        entry.used = true;
-        return { valid: true as const, label: entry.label };
-      }
-    }
-    return { valid: false as const };
+        return { valid: false as const };
+      }),
+    );
   });
 
   const close = Effect.fn("BotMobileDeviceBridge.close")(function* () {
@@ -281,6 +475,9 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
     action,
     createServerInstallCommand,
     consumeInstallToken,
+    installBaseUrl: () => resolveInstallBaseUrl(),
+    renderInstallScript: (origin?: string) =>
+      renderMobileBridgeInstallScript(origin?.trim() || resolveInstallBaseUrl()),
     close,
   };
 });

@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/global-timers -- Raw TCP/TLS proxy handshake timeouts run inside Promise RelayExit callbacks outside the Effect runtime.
+import * as NodeNet from "node:net";
+import * as NodeTls from "node:tls";
 import {
   OpenBotChannelError,
   type OpenBotAgentBrowserProfile,
@@ -20,14 +23,229 @@ import {
   type BrowserProxyRecord,
   type BrowserProxyRelay,
   type OpenBotDatabase,
+  type RelayExit,
 } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import {
+  registerBrowserProfileProxyResolver,
+  type ResolvedBrowserProfileProxy,
+} from "../preview/ServerBrowserContexts.ts";
 import { runOpenBotMigrations } from "./OpenBotMigrations.ts";
 import { routineCipher } from "./routineCipher.ts";
+
+const PROXY_CONNECT_TIMEOUT_MS = 20_000;
+const PROXY_HEAD_MAX_BYTES = 64 * 1024;
+
+const formatProxyHost = (host: string): string => {
+  const unbracketed = host.replace(/^\[(.*)\]$/u, "$1");
+  return unbracketed.includes(":") ? `[${unbracketed}]` : unbracketed;
+};
+
+const httpProxyExit = (upstream: {
+  readonly scheme: "http" | "https";
+  readonly host: string;
+  readonly port: number;
+  readonly username: string | null;
+  readonly password: string | null;
+}): RelayExit => {
+  return async (target, signal) => {
+    const rawHost = upstream.host.replace(/^\[(.*)\]$/u, "$1");
+    const socket =
+      upstream.scheme === "https"
+        ? NodeTls.connect({ host: rawHost, port: upstream.port, servername: rawHost })
+        : NodeNet.connect({ host: rawHost, port: upstream.port });
+    socket.setNoDelay(true);
+    const abort = () => socket.destroy(new Error("The proxy connection was stopped."));
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      if (signal.aborted) abort();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("The HTTP proxy did not answer.")),
+          PROXY_CONNECT_TIMEOUT_MS,
+        );
+        const onConnect = () => {
+          clearTimeout(timer);
+          socket.off("error", onError);
+          resolve();
+        };
+        const onError = (error: Error) => {
+          clearTimeout(timer);
+          socket.off(upstream.scheme === "https" ? "secureConnect" : "connect", onConnect);
+          reject(error);
+        };
+        socket.once(upstream.scheme === "https" ? "secureConnect" : "connect", onConnect);
+        socket.once("error", onError);
+      });
+      const authority = `${formatProxyHost(target.host)}:${target.port}`;
+      const lines = [`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`];
+      if (upstream.username !== null) {
+        const basic = Buffer.from(`${upstream.username}:${upstream.password ?? ""}`).toString(
+          "base64",
+        );
+        lines.push(`Proxy-Authorization: Basic ${basic}`);
+      }
+      lines.push("Proxy-Connection: Keep-Alive", "", "");
+      const early = await new Promise<Buffer>((resolve, reject) => {
+        let data = Buffer.alloc(0);
+        const done = (error: Error | null, remainder?: Buffer) => {
+          socket.off("data", onData);
+          socket.off("error", onError);
+          socket.off("close", onClose);
+          clearTimeout(timer);
+          if (error) return reject(error);
+          socket.pause();
+          resolve(remainder ?? Buffer.alloc(0));
+        };
+        const onData = (chunk: Buffer) => {
+          data = Buffer.concat([data, chunk]);
+          const end = data.indexOf("\r\n\r\n");
+          if (end < 0) {
+            if (data.length > PROXY_HEAD_MAX_BYTES) {
+              done(new Error("The HTTP proxy response header was too large."));
+            }
+            return;
+          }
+          const statusLine = data.subarray(0, end).toString("latin1").split("\r\n")[0] ?? "";
+          if (!/^HTTP\/1\.[01]\s+200\b/u.test(statusLine)) {
+            done(new Error(`The HTTP proxy refused CONNECT (${statusLine.trim()}).`));
+            return;
+          }
+          done(null, data.subarray(end + 4));
+        };
+        const onError = (error: Error) => done(error);
+        const onClose = () => done(new Error("The HTTP proxy closed the connection."));
+        const timer = setTimeout(
+          () => done(new Error("The HTTP proxy did not answer.")),
+          PROXY_CONNECT_TIMEOUT_MS,
+        );
+        socket.on("data", onData);
+        socket.on("error", onError);
+        socket.on("close", onClose);
+        socket.write(lines.join("\r\n"), "latin1");
+      });
+      return { stream: socket, early };
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  };
+};
+
+const unauthSocks5Exit = (upstream: {
+  readonly host: string;
+  readonly port: number;
+}): RelayExit => {
+  return async (target, signal) => {
+    const rawHost = upstream.host.replace(/^\[(.*)\]$/u, "$1");
+    const socket = NodeNet.connect({ host: rawHost, port: upstream.port });
+    socket.setNoDelay(true);
+    const abort = () => socket.destroy(new Error("The SOCKS5 connection was stopped."));
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      if (signal.aborted) abort();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("The SOCKS5 proxy did not answer.")),
+          PROXY_CONNECT_TIMEOUT_MS,
+        );
+        socket.once("connect", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        socket.once("error", (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+      });
+      const hostBytes = Buffer.from(target.host);
+      if (hostBytes.length === 0 || hostBytes.length > 255) {
+        throw new Error("Invalid SOCKS5 target host.");
+      }
+      const portBuf = Buffer.alloc(2);
+      portBuf.writeUInt16BE(target.port);
+      const early = await new Promise<Buffer>((resolve, reject) => {
+        let data = Buffer.alloc(0);
+        let stage = 0;
+        const done = (error: Error | null) => {
+          socket.off("data", onData);
+          socket.off("error", onError);
+          socket.off("close", onClose);
+          clearTimeout(timer);
+          if (error) return reject(error);
+          socket.pause();
+          resolve(data);
+        };
+        const onData = (chunk: Buffer) => {
+          data = Buffer.concat([data, chunk]);
+          for (;;) {
+            if (stage === 0) {
+              if (data.length < 2) return;
+              if (data[0] !== 0x05 || data[1] !== 0x00) {
+                done(new Error("The SOCKS5 proxy refused unauthenticated connection."));
+                return;
+              }
+              data = data.subarray(2);
+              stage = 1;
+              socket.write(
+                Buffer.concat([
+                  Buffer.from([0x05, 0x01, 0x00, 0x03, hostBytes.length]),
+                  hostBytes,
+                  portBuf,
+                ]),
+              );
+              continue;
+            }
+            if (data.length < 5) return;
+            if (data[0] !== 0x05 || data[1] !== 0x00) {
+              done(new Error("The SOCKS5 proxy refused the request."));
+              return;
+            }
+            const addrLen =
+              data[3] === 0x01
+                ? 4
+                : data[3] === 0x04
+                  ? 16
+                  : data[3] === 0x03
+                    ? 1 + (data[4] ?? 0)
+                    : -1;
+            if (addrLen < 0) {
+              done(new Error("The SOCKS5 proxy returned an unknown address type."));
+              return;
+            }
+            const total = 4 + addrLen + 2;
+            if (data.length < total) return;
+            data = data.subarray(total);
+            done(null);
+            return;
+          }
+        };
+        const onError = (error: Error) => done(error);
+        const onClose = () => done(new Error("The SOCKS5 proxy closed the connection."));
+        const timer = setTimeout(
+          () => done(new Error("The SOCKS5 proxy did not answer.")),
+          PROXY_CONNECT_TIMEOUT_MS,
+        );
+        socket.on("data", onData);
+        socket.on("error", onError);
+        socket.on("close", onClose);
+        socket.write(Buffer.from([0x05, 0x01, 0x00]));
+      });
+      return { stream: socket, early };
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  };
+};
 
 const BROWSER_PROFILE_LIMIT = 100;
 const BROWSER_PROXY_LIMIT = 50;
@@ -51,6 +269,8 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
   changed: () => void,
 ) {
   const secrets = yield* ServerSecretStore;
+  const services = yield* Effect.context<never>();
+  const runPromise = Effect.runPromiseWith(services);
   const key = yield* secrets.getOrCreateRandom("openbot-browser-proxy-key", 32);
   const cipher = routineCipher(key);
   const profileStore = new BrowserProfileStore(database);
@@ -77,6 +297,7 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
   );
 
   const activeRelays = new Map<string, BrowserProxyRelay>();
+  let proxyRevision = 0;
 
   const releaseRelay = Effect.fn("OpenBot.browserProxyReleaseRelay")(function* (profileId: string) {
     const existing = activeRelays.get(profileId);
@@ -92,8 +313,6 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
       yield* relay.close.pipe(Effect.ignore);
     }
   });
-
-  yield* Effect.addFinalizer(() => releaseAllRelays().pipe(Effect.ignore));
 
   const toProxyView = (record: BrowserProxyRecord): OpenBotBrowserProxy =>
     record.kind === "address"
@@ -191,18 +410,70 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
     if (existing) return existing;
     const conn = connectionForProfile(profileId);
     if (!conn || conn.kind !== "address") return null;
-    if (conn.scheme !== "socks5") return null;
-    const relay = yield* openBrowserProxyRelay(
-      socksExit({
-        host: conn.host,
-        port: conn.port,
-        username: conn.username ?? "",
-        password: conn.password ?? "",
-      }),
-    ).pipe(Effect.mapError(() => refused("Could not start local browser proxy relay.")));
+    const exit: RelayExit =
+      conn.scheme === "socks5"
+        ? conn.username !== null
+          ? socksExit({
+              host: conn.host,
+              port: conn.port,
+              username: conn.username,
+              password: conn.password ?? "",
+            })
+          : unauthSocks5Exit({ host: conn.host, port: conn.port })
+        : httpProxyExit({
+            scheme: conn.scheme,
+            host: conn.host,
+            port: conn.port,
+            username: conn.username,
+            password: conn.password,
+          });
+    const relay = yield* openBrowserProxyRelay(exit).pipe(
+      Effect.mapError(() => refused("Could not start local browser proxy relay.")),
+    );
     activeRelays.set(profileId, relay);
     return relay;
   });
+
+  const resolvePlaywrightProxy = Effect.fn("OpenBot.browserProxyResolvePlaywright")(function* (
+    profileId: string,
+  ): Effect.fn.Return<ResolvedBrowserProfileProxy | null, OpenBotChannelError> {
+    const conn = connectionForProfile(profileId);
+    if (!conn || conn.kind !== "address") return null;
+    // Chromium cannot authenticate directly to SOCKS5 proxies, so route through a local HTTP relay.
+    if (conn.scheme === "socks5" && conn.username !== null) {
+      const relay = yield* openRelayForProfile(profileId);
+      if (!relay) return null;
+      return {
+        key: `${conn.proxyId}:relay:${relay.port}:v${proxyRevision}`,
+        proxy: {
+          server: `http://${relay.host}:${relay.port}`,
+          username: relay.username,
+          password: relay.password,
+        },
+        release: () => runPromise(releaseRelay(profileId).pipe(Effect.ignore)),
+      };
+    }
+    const server = `${conn.scheme}://${formatProxyHost(conn.host)}:${conn.port}`;
+    return {
+      key: `${conn.proxyId}:direct:${server}:${conn.username ?? ""}:v${proxyRevision}`,
+      proxy: {
+        server,
+        ...(conn.username !== null
+          ? { username: conn.username, password: conn.password ?? "" }
+          : {}),
+      },
+    };
+  });
+
+  const unregisterProxyResolver = registerBrowserProfileProxyResolver((profileId) =>
+    runPromise(resolvePlaywrightProxy(profileId).pipe(Effect.orElseSucceed(() => null))),
+  );
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(unregisterProxyResolver).pipe(
+      Effect.andThen(releaseAllRelays().pipe(Effect.ignore)),
+    ),
+  );
 
   const action = Effect.fn("OpenBot.browserProfilesAction")(function* (
     input: OpenBotBrowserProfilesAction,
@@ -275,6 +546,7 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
             if (!existing)
               return yield* notFound(`Browser profile "${input.profileId}" not found.`);
             yield* releaseRelay(existing.id);
+            proxyRevision += 1;
             profileStore.delete(existing.id);
             stmtAgentResetProfile.run(DateTime.formatIso(yield* DateTime.now), existing.id);
             changed();
@@ -352,6 +624,7 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
                 return yield* notFound(`Browser proxy "${input.proxyId}" not found.`);
               }
               saved = reloaded;
+              proxyRevision += 1;
               for (const [profileId, assignedProxyId] of proxyStore.assignments().entries()) {
                 if (assignedProxyId === existing.id) {
                   yield* releaseRelay(profileId);
@@ -381,6 +654,7 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
           case "deleteProxy": {
             const existing = proxyStore.get(input.proxyId);
             if (!existing) return yield* notFound(`Browser proxy "${input.proxyId}" not found.`);
+            proxyRevision += 1;
             for (const [profileId, assignedProxyId] of proxyStore.assignments().entries()) {
               if (assignedProxyId === existing.id) {
                 yield* releaseRelay(profileId);
@@ -397,6 +671,7 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
               return yield* notFound(`Browser proxy "${input.proxyId}" not found.`);
             }
             yield* releaseRelay(profile.id);
+            proxyRevision += 1;
             proxyStore.assign(profile.id, input.proxyId);
             changed();
             return { _tag: "snapshot" as const, snapshot: snapshot() };
@@ -483,6 +758,7 @@ export const makeBotBrowserProfiles = Effect.fn("OpenBot.browserProfiles")(funct
     resolveForAgent,
     connectionForProfile,
     openRelayForProfile,
+    resolvePlaywrightProxy,
     releaseRelay,
     releaseAllRelays,
   };

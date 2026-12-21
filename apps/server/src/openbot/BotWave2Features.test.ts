@@ -256,7 +256,14 @@ describe("BotGoogleApps", () => {
           _tag: "setAgentPolicy",
           agentId: "bot-readonly",
           enabled: true,
-          apps: { gmail: "read", calendar: "none", drive: "none" },
+          apps: {
+            gmail: "read",
+            calendar: "none",
+            drive: "none",
+            docs: "read",
+            sheets: "none",
+            slides: "none",
+          },
           dailyLimit: 10,
         });
         const deniedWrite = yield* gapp.take({
@@ -283,6 +290,209 @@ describe("BotGoogleApps", () => {
         // Raising limit clears stopped state
         const raised = yield* gapp.action({ _tag: "setLimit", limitCredits: 100 });
         expect(raised.snapshot.usage.stopped).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "supports Google Docs v1, Google Sheets v4, and Google Slides v1 with OAuth scopes and per-agent policies",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-gapp-office-" });
+        const requests: Array<{
+          readonly method: string;
+          readonly url: string;
+          readonly body: string;
+        }> = [];
+        const fakeFetch: typeof fetch = async (input, init) => {
+          const url = String(input);
+          const method = init?.method ?? "GET";
+          const body = typeof init?.body === "string" ? init.body : "";
+          requests.push({ method, url, body });
+          if (url.includes("docs.googleapis.com/v1/documents/doc-1:batchUpdate")) {
+            return new Response(JSON.stringify({ documentId: "doc-1", replies: [{}] }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.endsWith("docs.googleapis.com/v1/documents") && method === "POST") {
+            return new Response(JSON.stringify({ documentId: "doc-new", title: "Spec" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.includes("docs.googleapis.com/v1/documents/doc-1")) {
+            return new Response(JSON.stringify({ documentId: "doc-1", title: "Existing Doc" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.includes("sheets.googleapis.com/v4/spreadsheets/sheet-1/values/")) {
+            return new Response(
+              JSON.stringify({
+                range: "Sheet1!A1:B2",
+                values: [
+                  ["Name", "Score"],
+                  ["Ada", 99],
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.endsWith("sheets.googleapis.com/v4/spreadsheets") && method === "POST") {
+            return new Response(JSON.stringify({ spreadsheetId: "sheet-new" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.includes("sheets.googleapis.com/v4/spreadsheets/sheet-1")) {
+            return new Response(
+              JSON.stringify({ spreadsheetId: "sheet-1", properties: { title: "Budget" } }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("slides.googleapis.com/v1/presentations/pres-1:batchUpdate")) {
+            return new Response(JSON.stringify({ presentationId: "pres-1", replies: [{}] }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.endsWith("slides.googleapis.com/v1/presentations") && method === "POST") {
+            return new Response(JSON.stringify({ presentationId: "pres-new", title: "Deck" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.includes("slides.googleapis.com/v1/presentations/pres-1")) {
+            return new Response(JSON.stringify({ presentationId: "pres-1", title: "Q4 Deck" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
+        };
+
+        const gapp = yield* makeBotGoogleApps(dir, () => {}, { httpFetch: fakeFetch }).pipe(
+          Effect.provide(makeSecretLayer(dir)),
+        );
+        yield* gapp.action({
+          _tag: "setOAuthConfig",
+          clientId: "cid-office",
+        });
+        const started = yield* gapp.action({
+          _tag: "startOAuth",
+          apps: ["docs", "sheets", "slides"],
+        });
+        expect(started._tag).toBe("oauthStarted");
+        if (started._tag !== "oauthStarted") return;
+        const scopeParam = new URL(started.authUrl).searchParams.get("scope") ?? "";
+        expect(scopeParam).toContain("https://www.googleapis.com/auth/documents");
+        expect(scopeParam).toContain("https://www.googleapis.com/auth/spreadsheets");
+        expect(scopeParam).toContain("https://www.googleapis.com/auth/presentations");
+
+        yield* gapp.action({
+          _tag: "connectToken",
+          email: "office@example.com",
+          accessToken: "ya29.office-token",
+          apps: ["docs", "sheets", "slides"],
+        });
+
+        yield* gapp.action({
+          _tag: "setAgentPolicy",
+          agentId: "bot-writer",
+          enabled: true,
+          apps: {
+            gmail: "none",
+            calendar: "none",
+            drive: "none",
+            docs: "write",
+            sheets: "write",
+            slides: "read",
+          },
+        });
+
+        const docGet = yield* gapp.docsGetDocument({ documentId: "doc-1", agentId: "bot-writer" });
+        expect(docGet.ok).toBe(true);
+        const docCreate = yield* gapp.docsCreateDocument({ title: "Spec", agentId: "bot-writer" });
+        expect(docCreate.ok).toBe(true);
+        const docAppend = yield* gapp.docsAppendDocument({
+          documentId: "doc-1",
+          text: "Appended paragraph\n",
+          agentId: "bot-writer",
+        });
+        expect(docAppend.ok).toBe(true);
+        const docBatch = yield* gapp.docsBatchUpdate({
+          documentId: "doc-1",
+          requests: [{ replaceAllText: { containsText: { text: "a" }, replaceText: "b" } }],
+          agentId: "bot-writer",
+        });
+        expect(docBatch.ok).toBe(true);
+
+        const sheetGet = yield* gapp.sheetsGetSpreadsheet({
+          spreadsheetId: "sheet-1",
+          ranges: ["Sheet1!A1:B2"],
+          includeGridData: false,
+          agentId: "bot-writer",
+        });
+        expect(sheetGet.ok).toBe(true);
+        const sheetRead = yield* gapp.sheetsReadRange({
+          spreadsheetId: "sheet-1",
+          range: "Sheet1!A1:B2",
+          agentId: "bot-writer",
+        });
+        expect(sheetRead.ok).toBe(true);
+        const sheetWrite = yield* gapp.sheetsWriteRange({
+          spreadsheetId: "sheet-1",
+          range: "Sheet1!A1:B1",
+          values: [["Header1", "Header2"]],
+          agentId: "bot-writer",
+        });
+        expect(sheetWrite.ok).toBe(true);
+        const sheetAppend = yield* gapp.sheetsAppendRows({
+          spreadsheetId: "sheet-1",
+          range: "Sheet1!A:B",
+          values: [["Bob", 88]],
+          agentId: "bot-writer",
+        });
+        expect(sheetAppend.ok).toBe(true);
+        const sheetCreate = yield* gapp.sheetsCreateSpreadsheet({
+          title: "Metrics",
+          sheets: ["Summary"],
+          agentId: "bot-writer",
+        });
+        expect(sheetCreate.ok).toBe(true);
+
+        const slidesGet = yield* gapp.slidesGetPresentation({
+          presentationId: "pres-1",
+          agentId: "bot-writer",
+        });
+        expect(slidesGet.ok).toBe(true);
+        // bot-writer only has read permission on slides, so create/batchUpdate must be denied
+        const slidesDenied = yield* gapp.slidesCreatePresentation({
+          title: "Deck",
+          agentId: "bot-writer",
+        });
+        expect(slidesDenied.ok).toBe(false);
+        if (!slidesDenied.ok) {
+          expect(slidesDenied.error).toContain("write permission for Google slides");
+        }
+
+        // Without agent policy restriction, slides create & batchUpdate succeed
+        const slidesCreated = yield* gapp.slidesCreatePresentation({ title: "Deck" });
+        expect(slidesCreated.ok).toBe(true);
+        const slidesBatch = yield* gapp.slidesBatchUpdate({
+          presentationId: "pres-1",
+          requests: [{ createSlide: { objectId: "slide-2" } }],
+        });
+        expect(slidesBatch.ok).toBe(true);
+
+        const usage = gapp.usage();
+        expect(usage.calls.docs).toBe(4);
+        expect(usage.calls.sheets).toBe(5);
+        expect(usage.calls.slides).toBe(3);
+        expect(requests.some((r) => r.method === "PUT" && r.url.includes("values/Sheet1"))).toBe(
+          true,
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
@@ -565,6 +775,8 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
         expiresInMinutes: 15,
       });
       expect(install.oneTime).toBe(true);
+      expect(install.command).toContain("/api/openbot/mobile-bridge/install");
+      expect(install.command).not.toContain("get.openbot.app");
       expect(install.command).toContain("--name '$(whoami)'\\''s-box'");
       const tokenMatch = /--token\s+(\S+)/u.exec(install.command);
       expect(tokenMatch?.[1]).toBeTruthy();
@@ -572,5 +784,59 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
       expect((yield* bridge.consumeInstallToken(tokenMatch![1]!)).valid).toBe(false);
       yield* bridge.close();
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  );
+
+  it.effect(
+    "persists mobile install tokens across restarts and generates install script for configured origin",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-install-tok-" });
+          const envLayer = makeSecretLayer(dir);
+
+          const rawToken = yield* Effect.gen(function* () {
+            const bridge1 = yield* makeBotMobileDeviceBridge(() => {}, {
+              stateDir: dir,
+              installBaseUrl: "https://buding.example.test",
+            });
+            const issued = yield* bridge1.createServerInstallCommand({
+              label: "edge-node",
+              hostName: "edge-1",
+              expiresInMinutes: 15,
+            });
+            expect(issued.command).toContain(
+              "'https://buding.example.test/api/openbot/mobile-bridge/install'",
+            );
+            const script = bridge1.renderInstallScript();
+            expect(script).toContain(
+              "https://buding.example.test/api/openbot/mobile-bridge/install/redeem",
+            );
+            const match = /--token\s+(\S+)/u.exec(issued.command);
+            expect(match?.[1]).toBeTruthy();
+            yield* bridge1.close();
+            return match![1]!;
+          }).pipe(Effect.provide(envLayer));
+
+          // Simulate restart with a fresh BotMobileDeviceBridge reading the same stateDir
+          yield* Effect.gen(function* () {
+            const bridge2 = yield* makeBotMobileDeviceBridge(() => {}, { stateDir: dir });
+            const redeemed = yield* bridge2.consumeInstallToken(rawToken);
+            expect(redeemed.valid).toBe(true);
+            if (redeemed.valid) {
+              expect(redeemed.label).toBe("edge-node");
+              expect(redeemed.hostName).toBe("edge-1");
+            }
+            yield* bridge2.close();
+          }).pipe(Effect.provide(envLayer));
+
+          // A third restart confirms the consumed token stays invalidated on disk
+          yield* Effect.gen(function* () {
+            const bridge3 = yield* makeBotMobileDeviceBridge(() => {}, { stateDir: dir });
+            expect((yield* bridge3.consumeInstallToken(rawToken)).valid).toBe(false);
+            yield* bridge3.close();
+          }).pipe(Effect.provide(envLayer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

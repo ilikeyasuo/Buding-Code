@@ -747,6 +747,161 @@ const MessagingPostTool = Tool.make("messaging_post", {
   .annotate(Tool.Title, "Post external message")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const MessagingChangePostTool = Tool.make("messaging_change_post", {
+  description:
+    "Discord only: change a forum post or thread. connection (or connectionId): Discord connection id. place (or placeId): post/thread id. action: rename (with name, max 100 characters), lock, unlock, close, reopen, pin, unpin, tags (with tags: all tag names, max 5; forum posts), or delete (for good). Only the OpenBot user or a member with Manage Threads there can ask; the tool checks it.",
+  parameters: Schema.Struct({
+    connection: Schema.optional(TrimmedNonEmptyString),
+    connectionId: Schema.optional(TrimmedNonEmptyString),
+    place: Schema.optional(TrimmedNonEmptyString),
+    placeId: Schema.optional(TrimmedNonEmptyString),
+    action: Schema.Literals([
+      "rename",
+      "tags",
+      "lock",
+      "unlock",
+      "close",
+      "reopen",
+      "pin",
+      "unpin",
+      "delete",
+    ]),
+    name: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+    tags: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(100))).check(
+        Schema.isMaxLength(5),
+      ),
+    ),
+  }),
+  success: Schema.Struct({
+    changed: Schema.Literals([
+      "rename",
+      "tags",
+      "lock",
+      "unlock",
+      "close",
+      "reopen",
+      "pin",
+      "unpin",
+      "delete",
+    ]),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Change Discord post or thread")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const SendFeedbackTool = Tool.make("send_feedback", {
+  description:
+    "Preview an OpenBot bug or idea in English for public GitHub submission. OpenBot adds diagnostics. The user approves. For bugs you find, set found_by=agent and verification. Omit unknowns.",
+  parameters: Schema.Struct({
+    kind: Schema.Literals(["bug", "idea"]),
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)),
+    details: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1_000))),
+    type: Schema.optional(
+      Schema.Literals([
+        "Small improvement to an existing feature",
+        "New provider",
+        "New MCP app or connector",
+        "New feature",
+        "Change to existing behavior",
+      ]),
+    ),
+    area: Schema.optional(
+      Schema.Literals([
+        "Conversations and messages",
+        "Agents and providers",
+        "Routines and schedules",
+        "Team and shared agents",
+        "Browser",
+        "Computer use",
+        "Connectors and channels (Slack, Discord, Telegram, GitHub)",
+        "MCP apps",
+        "Skills",
+        "Memory",
+        "Files and attachments",
+        "Remote servers and remote desktop",
+        "Phone app and pairing",
+        "Voice",
+        "Updates and installation",
+        "Sign-in and account",
+        "Other",
+      ]),
+    ),
+    severity: Schema.optional(
+      Schema.Literals([
+        "Crash or the app does not start",
+        "Data loss",
+        "Blocked, with no workaround",
+        "Works, but incorrectly or slowly",
+        "Visual or text problem",
+      ]),
+    ),
+    occurrences: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+    frequency: Schema.optional(Schema.Literals(["Every time", "Sometimes", "One time only"])),
+    regression: Schema.optional(Schema.Literals(["Yes", "No", "I do not know"])),
+    verification: Schema.optional(
+      Schema.Literals(["observed", "reproduced", "at_risk", "external", "uncertain"]),
+    ),
+    operation: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
+    found_by: Schema.optional(Schema.Literals(["user", "agent"])),
+    surface: Schema.optional(Schema.Literals(["Desktop app", "Web app", "Phone app"])),
+    same_as: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Send OpenBot feedback")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const WithdrawFeedbackTool = Tool.make("withdraw_feedback", {
+  description:
+    "Remove a report that the user sent from GitHub, when they ask. The user approves first. To correct one, remove it, then send it again.",
+  parameters: Schema.Struct({
+    issue: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Withdraw OpenBot feedback")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ListLoginsTool = Tool.make("list_logins", {
+  description:
+    "List saved website login metadata (id, name, website/origin, username, hasTwoStep) from the OpenBot Vault and connected password managers without revealing passwords. Pass origin to filter for a specific site; omit origin to list all authorized vault logins.",
+  parameters: Schema.Struct({
+    origin: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
+    tabId: Schema.optional(TrimmedNonEmptyString),
+    loginId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List saved logins")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const EmailListTool = Tool.make("openbot_email_list", {
   description:
     "List email threads in a connected OpenBot Email Center mailbox. Omit accountId to use the default mailbox and folderPath to read INBOX.",
@@ -2008,6 +2163,10 @@ export const OpenBotBotToolkit = Toolkit.make(
   MessagingRememberTool,
   MessagingForgetMemoryTool,
   MessagingPostTool,
+  MessagingChangePostTool,
+  SendFeedbackTool,
+  WithdrawFeedbackTool,
+  ListLoginsTool,
   EmailListTool,
   EmailReadTool,
   EmailSendTool,

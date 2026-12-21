@@ -51,6 +51,31 @@ const stubWorkerBadges = (client: Browser | BrowserContext) => {
   };
 };
 
+export type PlaywrightProxyOption = NonNullable<
+  NonNullable<Parameters<BrowserType["launchPersistentContext"]>[1]>["proxy"]
+>;
+
+export interface ResolvedBrowserProfileProxy {
+  readonly key: string;
+  readonly proxy: PlaywrightProxyOption;
+  readonly release?: () => Promise<void>;
+}
+
+export type BrowserProfileProxyResolver = (
+  profileId: string,
+) => Promise<ResolvedBrowserProfileProxy | null>;
+
+const globalProfileProxyResolvers = new Set<BrowserProfileProxyResolver>();
+
+export function registerBrowserProfileProxyResolver(
+  resolver: BrowserProfileProxyResolver,
+): () => void {
+  globalProfileProxyResolvers.add(resolver);
+  return () => {
+    globalProfileProxyResolvers.delete(resolver);
+  };
+}
+
 interface Options {
   readonly profilesDir: string;
   readonly executable: () => Promise<string>;
@@ -68,6 +93,7 @@ interface Options {
   /** Closes the shared browser once it has held no context for this long. */
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
+  readonly resolveProfileProxy?: BrowserProfileProxyResolver;
   readonly browserType?: Pick<BrowserType, "launch" | "launchPersistentContext">;
   readonly fs?: Pick<typeof NodeFSP, "mkdir" | "rm">;
 }
@@ -138,6 +164,10 @@ export const presentAsChrome = async (
 export class ServerBrowserContexts {
   private readonly options: Options;
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
+  private readonly contextProxies = new Map<
+    string,
+    { readonly key: string | null; readonly release: (() => Promise<void>) | undefined }
+  >();
   private readonly clearing = new Map<string, Promise<void>>();
   private browser: Promise<Browser> | undefined;
   private closing: Promise<void> | undefined;
@@ -146,6 +176,19 @@ export class ServerBrowserContexts {
 
   constructor(options: Options) {
     this.options = options;
+  }
+
+  private async resolveProxyForProfile(
+    profileId: string,
+  ): Promise<ResolvedBrowserProfileProxy | null> {
+    if (this.options.resolveProfileProxy) {
+      return await this.options.resolveProfileProxy(profileId);
+    }
+    for (const resolver of globalProfileProxyResolvers) {
+      const resolved = await resolver(profileId);
+      if (resolved !== null) return resolved;
+    }
+    return null;
   }
 
   private chromium() {
@@ -245,17 +288,61 @@ export class ServerBrowserContexts {
   contextFor(profileId: string, isolationKey?: string): Promise<BrowserContext> {
     if (this.closing) return Promise.reject(new Error("The preview browser is closed."));
     const key = JSON.stringify([profileId, isolationKey ?? null]);
+    const isPersistent = isolationKey === undefined && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
     const cached = this.contexts.get(key);
-    if (cached) return cached;
+    if (cached && (!isPersistent || !this.hasProxyResolver())) return cached;
+
+    if (cached && isPersistent) {
+      return this.contextForPersistentWithProxyCheck(profileId, key, cached);
+    }
+
+    return this.openContext(profileId, isolationKey, key);
+  }
+
+  private hasProxyResolver(): boolean {
+    return this.options.resolveProfileProxy !== undefined || globalProfileProxyResolvers.size > 0;
+  }
+
+  private async contextForPersistentWithProxyCheck(
+    profileId: string,
+    key: string,
+    cached: Promise<BrowserContext>,
+  ): Promise<BrowserContext> {
+    const resolved = await this.resolveProxyForProfile(profileId);
+    const activeProxy = this.contextProxies.get(key);
+    const currentKey = activeProxy?.key ?? null;
+    const nextKey = resolved?.key ?? null;
+    if (this.contexts.get(key) === cached && currentKey === nextKey) {
+      return cached;
+    }
+    if (this.contexts.get(key) === cached) {
+      this.contexts.delete(key);
+      const stale = await cached.catch(() => undefined);
+      await stale?.close().catch(constVoid);
+    }
+    return this.openContext(profileId, undefined, key, resolved);
+  }
+
+  private openContext(
+    profileId: string,
+    isolationKey: string | undefined,
+    key: string,
+    preResolvedProxy?: ResolvedBrowserProfileProxy | null,
+  ): Promise<BrowserContext> {
     const cleared = this.clearing.get(key)?.catch(constVoid) ?? Promise.resolve();
     const pending = cleared
       .then(() => {
         if (this.closing) throw new Error("The preview browser is closed.");
-        return this.createContext(profileId, isolationKey);
+        return this.createContext(profileId, isolationKey, preResolvedProxy);
       })
-      .then(async (context) => {
+      .then(async ({ context, proxyKey, releaseProxy }) => {
+        this.contextProxies.set(key, { key: proxyKey, release: releaseProxy });
         context.on("close", () => {
-          if (this.contexts.get(key) === pending) this.contexts.delete(key);
+          if (this.contexts.get(key) === pending) {
+            this.contexts.delete(key);
+            this.contextProxies.delete(key);
+          }
+          void releaseProxy?.().catch(constVoid);
           this.options.onContextClose?.(context);
         });
         for (const page of context.pages()) await page.close().catch(constVoid);
@@ -267,29 +354,58 @@ export class ServerBrowserContexts {
       });
     this.contexts.set(key, pending);
     void pending.catch(() => {
-      if (this.contexts.get(key) === pending) this.contexts.delete(key);
+      if (this.contexts.get(key) === pending) {
+        this.contexts.delete(key);
+        this.contextProxies.delete(key);
+      }
     });
     return pending;
   }
 
-  private async createContext(profileId: string, isolationKey?: string) {
+  private async createContext(
+    profileId: string,
+    isolationKey?: string,
+    preResolvedProxy?: ResolvedBrowserProfileProxy | null,
+  ): Promise<{
+    readonly context: BrowserContext;
+    readonly proxyKey: string | null;
+    readonly releaseProxy: (() => Promise<void>) | undefined;
+  }> {
     const contextOptions = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
     if (isolationKey !== undefined || profileId === INCOGNITO_BROWSER_PROFILE_ID) {
-      return this.sharedContext(contextOptions);
+      return {
+        context: await this.sharedContext(contextOptions),
+        proxyKey: null,
+        releaseProxy: undefined,
+      };
     }
+    const resolvedProxy =
+      preResolvedProxy !== undefined
+        ? preResolvedProxy
+        : await this.resolveProxyForProfile(profileId);
     const directory = this.profileDirectory(profileId);
-    await this.fs().mkdir(directory, { recursive: true });
-    const { executable, ...options } = await this.launchOptions();
-    const chromium = this.chromium();
-    const context = await this.launch(executable, (executablePath) =>
-      chromium.launchPersistentContext(directory, {
-        ...options,
-        ...contextOptions,
-        executablePath,
-      }),
-    );
-    stubWorkerBadges(context);
-    return context;
+    try {
+      await this.fs().mkdir(directory, { recursive: true });
+      const { executable, ...options } = await this.launchOptions();
+      const chromium = this.chromium();
+      const context = await this.launch(executable, (executablePath) =>
+        chromium.launchPersistentContext(directory, {
+          ...options,
+          ...contextOptions,
+          ...(resolvedProxy ? { proxy: resolvedProxy.proxy } : {}),
+          executablePath,
+        }),
+      );
+      stubWorkerBadges(context);
+      return {
+        context,
+        proxyKey: resolvedProxy?.key ?? null,
+        releaseProxy: resolvedProxy?.release,
+      };
+    } catch (cause) {
+      await resolvedProxy?.release?.().catch(constVoid);
+      throw cause;
+    }
   }
 
   private profileDirectory(profileId: string) {
@@ -354,12 +470,17 @@ export class ServerBrowserContexts {
 
   private async dispose() {
     clearTimeout(this.idleTimer);
+    const proxyReleases = [...this.contextProxies.values()]
+      .map((entry) => entry.release)
+      .filter((fn): fn is () => Promise<void> => fn !== undefined);
     await Promise.allSettled([
       ...this.clearing.values(),
       ...[...this.contexts.values()].map(async (pending) => (await pending).close()),
+      ...proxyReleases.map((release) => release()),
     ]);
     const browser = await this.browser?.catch(() => undefined);
     await browser?.close().catch(constVoid);
     this.contexts.clear();
+    this.contextProxies.clear();
   }
 }

@@ -1,10 +1,17 @@
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const OpenBotGoogleApp = Schema.Literals(["gmail", "calendar", "drive"]);
-export type OpenBotGoogleApp = typeof OpenBotGoogleApp.Type;
+export const OPENBOT_GOOGLE_APPS = [
+  "gmail",
+  "calendar",
+  "drive",
+  "docs",
+  "sheets",
+  "slides",
+] as const;
 
-export const OPENBOT_GOOGLE_APPS = ["gmail", "calendar", "drive"] as const;
+export const OpenBotGoogleApp = Schema.Literals(OPENBOT_GOOGLE_APPS);
+export type OpenBotGoogleApp = typeof OpenBotGoogleApp.Type;
 
 export const OpenBotGoogleAppPermission = Schema.Literals(["none", "read", "write"]);
 export type OpenBotGoogleAppPermission = typeof OpenBotGoogleAppPermission.Type;
@@ -16,6 +23,9 @@ export const OpenBotGoogleAppCalls = Schema.Struct({
   gmail: Schema.Int,
   calendar: Schema.Int,
   drive: Schema.Int,
+  docs: Schema.Int,
+  sheets: Schema.Int,
+  slides: Schema.Int,
 });
 export type OpenBotGoogleAppCalls = typeof OpenBotGoogleAppCalls.Type;
 
@@ -67,6 +77,9 @@ export const OpenBotGoogleAppsAgentPermissions = Schema.Struct({
   gmail: OpenBotGoogleAppPermission,
   calendar: OpenBotGoogleAppPermission,
   drive: OpenBotGoogleAppPermission,
+  docs: OpenBotGoogleAppPermission,
+  sheets: OpenBotGoogleAppPermission,
+  slides: OpenBotGoogleAppPermission,
 });
 export type OpenBotGoogleAppsAgentPermissions = typeof OpenBotGoogleAppsAgentPermissions.Type;
 

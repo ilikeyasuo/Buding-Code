@@ -23,6 +23,10 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { OPENBOT_DASHBOARD_PAGE_PATH_PREFIX } from "./BotDashboardPages.ts";
 import { OPENBOT_GITHUB_WEBHOOK_PATH } from "./BotGitHub.ts";
 import { OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH } from "./BotGoogleApps.ts";
+import {
+  OPENBOT_MOBILE_BRIDGE_INSTALL_PATH,
+  OPENBOT_MOBILE_BRIDGE_REDEEM_PATH,
+} from "./BotMobileDeviceBridge.ts";
 import { OPENBOT_OUTLOOK_OAUTH_CALLBACK_PATH } from "./BotOutlook.ts";
 import { OPENBOT_MCP_LINK_ROUTE } from "./BotMcpAccess.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
@@ -32,6 +36,7 @@ const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/iu;
 const MCP_LINK_MAX_BYTES = 512 * 1024;
 const PUBLISHED_PAGE_FORM_MAX_BYTES = 16_384;
+const MOBILE_INSTALL_REDEEM_MAX_BYTES = 8 * 1024;
 
 const sets = [
   {
@@ -110,6 +115,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       dashboardPages,
       googleApps,
       outlook,
+      mobileBridge,
     } = yield* OpenBotChannels;
     const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
@@ -358,6 +364,106 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           status: 200,
           headers: { "cache-control": "no-store" },
         });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("GET", OPENBOT_MOBILE_BRIDGE_INSTALL_PATH, (request) =>
+      Effect.sync(() => {
+        const forwardedProto = request.headers["x-forwarded-proto"]?.split(",")[0]?.trim();
+        const forwardedHost = request.headers["x-forwarded-host"]?.split(",")[0]?.trim();
+        const hostHeader = forwardedHost || request.headers["host"]?.trim();
+        const proto =
+          forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : "http";
+        const origin = hostHeader ? `${proto}://${hostHeader}` : mobileBridge.installBaseUrl();
+        return HttpServerResponse.text(mobileBridge.renderInstallScript(origin), {
+          status: 200,
+          contentType: "text/x-shellscript; charset=utf-8",
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", OPENBOT_MOBILE_BRIDGE_REDEEM_PATH, (request) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const rateKey = `mobile-install:${Option.getOrNull(request.remoteAddress) ?? "local"}`;
+        const win = windows.get(rateKey);
+        if (win && now - win.since < 60_000) {
+          if (++win.count > 30) return answer(429);
+        } else {
+          windows.delete(rateKey);
+          if (windows.size >= 100_000) {
+            const oldest = windows.keys().next();
+            if (!oldest.done) windows.delete(oldest.value);
+          }
+          windows.set(rateKey, { since: now, count: 1 });
+        }
+
+        const headerToken = bearerToken(request.headers["authorization"]);
+        let token = headerToken ?? "";
+        let hostName: string | null = null;
+        if (!token) {
+          const length = Number(request.headers["content-length"] ?? "0");
+          if (!Number.isFinite(length) || length > MOBILE_INSTALL_REDEEM_MAX_BYTES) {
+            return answer(413);
+          }
+          const body = yield* request.arrayBuffer.pipe(
+            Effect.provideService(
+              HttpIncomingMessage.MaxBodySize,
+              ByteSize.bytes(MOBILE_INSTALL_REDEEM_MAX_BYTES),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(body) || body.value.byteLength > MOBILE_INSTALL_REDEEM_MAX_BYTES) {
+            return answer(413);
+          }
+          const rawText = Buffer.from(body.value).toString("utf8").trim();
+          const parsed = rawText
+            ? yield* Effect.try({
+                try: () => parseJsonUnknown(rawText),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null))
+            : null;
+          if (
+            parsed === null ||
+            typeof parsed !== "object" ||
+            Array.isArray(parsed) ||
+            typeof (parsed as Record<string, unknown>).token !== "string"
+          ) {
+            return HttpServerResponse.jsonUnsafe(
+              { valid: false, error: "Request body must be JSON containing a string token." },
+              { status: 400, headers: { "cache-control": "no-store" } },
+            );
+          }
+          const rec = parsed as Record<string, unknown>;
+          token = String(rec.token).trim();
+          if (typeof rec.hostName === "string" && rec.hostName.trim().length > 0) {
+            hostName = rec.hostName.trim();
+          }
+        }
+        if (!token) {
+          return HttpServerResponse.jsonUnsafe(
+            { valid: false, error: "Install token is required." },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const outcome = yield* mobileBridge.consumeInstallToken(token);
+        if (!outcome.valid) {
+          return HttpServerResponse.jsonUnsafe(
+            { valid: false, error: "Install token is invalid, expired, or already used." },
+            { status: 401, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          {
+            valid: true,
+            id: outcome.id,
+            label: outcome.label,
+            hostName: hostName ?? outcome.hostName,
+            createdAt: outcome.createdAt,
+          },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
     );
 

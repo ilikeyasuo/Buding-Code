@@ -381,45 +381,60 @@ const handlers = {
   // Models often pass a dev server as both `url` and `target`; the target knows the environment.
   preview_open: McpToolAccess.actsAsCaller(({ target, url, ...input }) =>
     Effect.gen(function* () {
+      const [openbotOpt, threadsOpt, invocationOpt] = yield* Effect.all([
+        Effect.serviceOption(OpenBotChannels),
+        Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+        Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      ]);
       let policyProfileId: string | undefined;
-      if (input.profileId === undefined) {
-        const [openbotOpt, threadsOpt, invocationOpt] = yield* Effect.all([
-          Effect.serviceOption(OpenBotChannels),
-          Effect.serviceOption(ThreadManagementService.ThreadManagementService),
-          Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-        ]);
-        if (
-          Option.isSome(openbotOpt) &&
-          Option.isSome(threadsOpt) &&
-          Option.isSome(invocationOpt) &&
-          invocationOpt.value.thread !== undefined
-        ) {
-          const shell = yield* threadsOpt.value
-            .getThreadShell(invocationOpt.value.thread.threadId)
-            .pipe(Effect.orElseSucceed(() => null));
-          const bot = shell ? openbotOpt.value.bots.forProject(shell.projectId) : undefined;
-          const agentId = bot ? bot.id : "code";
-          const sqliteProfile = openbotOpt.value.browserProfiles.resolveForAgent(agentId);
-          if (sqliteProfile.kind === "profile" && sqliteProfile.profileId) {
-            policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
-          } else if (sqliteProfile.kind === "agent" && sqliteProfile.profileId) {
-            policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
+      if (input.profileId !== undefined && Option.isSome(openbotOpt)) {
+        const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(input.profileId);
+        if (matched) {
+          policyProfileId = resolveConfiguredBrowserProfileId(matched.id);
+        }
+      } else if (
+        input.profileId === undefined &&
+        Option.isSome(openbotOpt) &&
+        Option.isSome(threadsOpt) &&
+        Option.isSome(invocationOpt) &&
+        invocationOpt.value.thread !== undefined
+      ) {
+        const shell = yield* threadsOpt.value
+          .getThreadShell(invocationOpt.value.thread.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        const bot = shell ? openbotOpt.value.bots.forProject(shell.projectId) : undefined;
+        const agentId = bot ? bot.id : "code";
+        const sqliteProfile = openbotOpt.value.browserProfiles.resolveForAgent(agentId);
+        if (sqliteProfile.kind === "profile" && sqliteProfile.profileId) {
+          policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
+        } else if (sqliteProfile.kind === "agent" && sqliteProfile.profileId) {
+          policyProfileId = resolveConfiguredBrowserProfileId(sqliteProfile.profileId);
+        } else {
+          const override = openbotOpt.value.adminPolicies
+            .agentOverrides(agentId)
+            .browserProfileId?.trim();
+          if (override) {
+            const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(override);
+            policyProfileId = resolveConfiguredBrowserProfileId(matched?.id ?? override);
           } else {
-            const override = openbotOpt.value.adminPolicies
-              .agentOverrides(agentId)
-              .browserProfileId?.trim();
-            if (override) {
-              const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(override);
-              policyProfileId = resolveConfiguredBrowserProfileId(matched?.id ?? override);
-            } else {
-              const configured = yield* readOpenBotActiveBrowserProfile(agentId);
-              if (configured && configured !== DEFAULT_BROWSER_PROFILE_ID) {
-                const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(configured);
-                policyProfileId = resolveConfiguredBrowserProfileId(matched?.id ?? configured);
-              }
+            const configured = yield* readOpenBotActiveBrowserProfile(agentId);
+            if (configured && configured !== DEFAULT_BROWSER_PROFILE_ID) {
+              const matched = openbotOpt.value.browserProfiles.findProfileByNameOrId(configured);
+              policyProfileId = resolveConfiguredBrowserProfileId(matched?.id ?? configured);
             }
           }
         }
+      }
+      const effectiveProfileId = policyProfileId ?? input.profileId;
+      if (
+        effectiveProfileId !== undefined &&
+        effectiveProfileId !== DEFAULT_BROWSER_PROFILE_ID &&
+        effectiveProfileId !== INCOGNITO_BROWSER_PROFILE_ID &&
+        Option.isSome(openbotOpt)
+      ) {
+        yield* openbotOpt.value.browserProfiles
+          .resolvePlaywrightProxy(effectiveProfileId)
+          .pipe(Effect.ignore);
       }
       const openInput = normalizePreviewOpenInput({
         ...input,

@@ -100,6 +100,24 @@ const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
 // GUILDS (1) | GUILD_MESSAGES (512) | DIRECT_MESSAGES (4096) | MESSAGE_CONTENT (32768)
 const DISCORD_GATEWAY_INTENTS = 37377;
 const DISCORD_FATAL_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
+const DISCORD_ADMINISTRATOR = 1n << 3n;
+const DISCORD_MANAGE_THREADS = 1n << 34n;
+const DISCORD_CHANNEL_FLAG_PINNED = 1 << 1;
+const DISCORD_CHANNEL_FLAG_REQUIRE_TAG = 1 << 4;
+const DISCORD_THREAD_NAME_LIMIT = 100;
+const DISCORD_POST_TAGS_LIMIT = 5;
+const DISCORD_SNOWFLAKE_PATTERN = /^[0-9]{1,32}$/u;
+
+export type DiscordPostChange =
+  | { readonly action: "rename"; readonly name: string }
+  | { readonly action: "tags"; readonly tags: ReadonlyArray<string> }
+  | {
+      readonly action: "lock" | "unlock" | "close" | "reopen" | "pin" | "unpin" | "delete";
+    };
+
+export type DiscordPostChangeResult =
+  | { readonly changed: DiscordPostChange["action"] }
+  | { readonly error: string };
 const SLACK_FATAL_AUTH_ERRORS = new Set([
   "invalid_auth",
   "not_authed",
@@ -8578,6 +8596,343 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     }
   }
 
+  const parseBigIntBitfield = (value: unknown): bigint => {
+    if (typeof value === "string" && /^[0-9]+$/u.test(value)) {
+      return BigInt(value);
+    }
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+      return BigInt(value);
+    }
+    return 0n;
+  };
+
+  const discordApiJson = Effect.fn("OpenBot.messagingDiscordApiJson")(function* (
+    conn: StoredConnection,
+    url: string,
+    init?: RequestInit,
+  ) {
+    const resp = yield* fetchWithRateLimit(conn.id, "discord", () =>
+      httpFetch(url, {
+        ...init,
+        headers: {
+          Authorization: `Bot ${conn.token}`,
+          ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+      }),
+    );
+    if (!resp) {
+      return { ok: false as const, status: 0, data: null as unknown };
+    }
+    const text = yield* Effect.tryPromise({
+      try: () => resp.text(),
+      catch: () => "",
+    }).pipe(Effect.orElseSucceed(() => ""));
+    const data = text.trim()
+      ? yield* Effect.try({
+          try: () => parseJsonUnknown(text),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null))
+      : null;
+    return { ok: resp.ok, status: resp.status, data };
+  });
+
+  const canDiscordMemberChangePosts = Effect.fn("OpenBot.messagingDiscordCanChangePosts")(
+    function* (
+      conn: StoredConnection,
+      channelData: Record<string, unknown>,
+      askerId: string,
+    ): Effect.fn.Return<{ readonly allowed: boolean; readonly error?: string }> {
+      if (!DISCORD_SNOWFLAKE_PATTERN.test(askerId)) {
+        return {
+          allowed: false,
+          error:
+            "Only the OpenBot user or a Discord member with Manage Threads there can change this post.",
+        };
+      }
+      const guildId =
+        typeof channelData.guild_id === "string" && channelData.guild_id.length > 0
+          ? channelData.guild_id
+          : (conn.discordGuildId ?? "");
+      if (!guildId) {
+        return {
+          allowed: false,
+          error: "Could not verify Discord server permissions for this thread.",
+        };
+      }
+      const guildRes = yield* discordApiJson(
+        conn,
+        `https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}`,
+      );
+      if (!guildRes.ok || !isRecord(guildRes.data)) {
+        return {
+          allowed: false,
+          error: "Could not verify Discord server permissions for this thread.",
+        };
+      }
+      if (guildRes.data.owner_id === askerId) {
+        return { allowed: true };
+      }
+
+      const [memberRes, rolesRes] = yield* Effect.all([
+        discordApiJson(
+          conn,
+          `https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/members/${encodeURIComponent(askerId)}`,
+        ),
+        discordApiJson(
+          conn,
+          `https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/roles`,
+        ),
+      ]);
+      if (
+        !memberRes.ok ||
+        !isRecord(memberRes.data) ||
+        !rolesRes.ok ||
+        !Array.isArray(rolesRes.data)
+      ) {
+        return {
+          allowed: false,
+          error: "Could not verify Discord member permissions for this thread.",
+        };
+      }
+      const memberRoles = new Set<string>(
+        Array.isArray(memberRes.data.roles)
+          ? memberRes.data.roles.filter((r): r is string => typeof r === "string")
+          : [],
+      );
+      let permissions = 0n;
+      for (const rawRole of rolesRes.data) {
+        if (!isRecord(rawRole) || typeof rawRole.id !== "string") continue;
+        if (rawRole.id === guildId || memberRoles.has(rawRole.id)) {
+          permissions |= parseBigIntBitfield(rawRole.permissions);
+        }
+      }
+      if ((permissions & DISCORD_ADMINISTRATOR) === DISCORD_ADMINISTRATOR) {
+        return { allowed: true };
+      }
+
+      // Thread permission overwrites live on the parent channel when present.
+      let overwriteSource: Record<string, unknown> = channelData;
+      const parentId =
+        typeof channelData.parent_id === "string" && channelData.parent_id.length > 0
+          ? channelData.parent_id
+          : null;
+      if (parentId) {
+        const parentRes = yield* discordApiJson(
+          conn,
+          `https://discord.com/api/v10/channels/${encodeURIComponent(parentId)}`,
+        );
+        if (parentRes.ok && isRecord(parentRes.data)) {
+          overwriteSource = parentRes.data;
+        }
+      }
+
+      const overwrites = Array.isArray(overwriteSource.permission_overwrites)
+        ? overwriteSource.permission_overwrites.filter(isRecord)
+        : [];
+      const everyoneOverwrite = overwrites.find((ow) => ow.id === guildId);
+      if (everyoneOverwrite) {
+        permissions &= ~parseBigIntBitfield(everyoneOverwrite.deny);
+        permissions |= parseBigIntBitfield(everyoneOverwrite.allow);
+      }
+      let roleDeny = 0n;
+      let roleAllow = 0n;
+      for (const ow of overwrites) {
+        if (typeof ow.id === "string" && memberRoles.has(ow.id)) {
+          roleDeny |= parseBigIntBitfield(ow.deny);
+          roleAllow |= parseBigIntBitfield(ow.allow);
+        }
+      }
+      permissions &= ~roleDeny;
+      permissions |= roleAllow;
+
+      const memberOverwrite = overwrites.find((ow) => ow.id === askerId);
+      if (memberOverwrite) {
+        permissions &= ~parseBigIntBitfield(memberOverwrite.deny);
+        permissions |= parseBigIntBitfield(memberOverwrite.allow);
+      }
+
+      if ((permissions & DISCORD_MANAGE_THREADS) === DISCORD_MANAGE_THREADS) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        error:
+          "Only the OpenBot user or a Discord member with Manage Threads there can change this post.",
+      };
+    },
+  );
+
+  const changePost = Effect.fn("OpenBot.messagingChangePost")(function* (input: {
+    readonly connectionId: string;
+    readonly placeId: string;
+    readonly change: DiscordPostChange;
+    readonly askerIds?: ReadonlyArray<string>;
+  }): Effect.fn.Return<DiscordPostChangeResult> {
+    const conn = connections.find((candidate) => candidate.id === input.connectionId);
+    if (!conn || !conn.enabled || conn.error) {
+      return { error: "The connection is not running." };
+    }
+    if (conn.platform !== "discord") {
+      return { error: "Only Discord forum posts and threads can be changed." };
+    }
+    const placeId = input.placeId.trim();
+    if (!DISCORD_SNOWFLAKE_PATTERN.test(placeId)) {
+      return { error: "Invalid Discord post or thread id." };
+    }
+
+    const channelRes = yield* discordApiJson(
+      conn,
+      `https://discord.com/api/v10/channels/${encodeURIComponent(placeId)}`,
+    );
+    if (!channelRes.ok || !isRecord(channelRes.data)) {
+      return {
+        error:
+          channelRes.status === 404
+            ? "Discord post or thread was not found."
+            : channelRes.status === 403
+              ? "OpenBot does not have permission to access this Discord post or thread."
+              : `Could not read Discord thread (HTTP ${channelRes.status}).`,
+      };
+    }
+
+    for (const askerId of input.askerIds ?? []) {
+      const check = yield* canDiscordMemberChangePosts(conn, channelRes.data, askerId);
+      if (!check.allowed) {
+        return {
+          error:
+            check.error ??
+            "Only the OpenBot user or a Discord member with Manage Threads there can change this post.",
+        };
+      }
+    }
+
+    const { change } = input;
+    if (change.action === "delete") {
+      const delRes = yield* discordApiJson(
+        conn,
+        `https://discord.com/api/v10/channels/${encodeURIComponent(placeId)}`,
+        { method: "DELETE" },
+      );
+      if (!delRes.ok) {
+        return {
+          error:
+            delRes.status === 403
+              ? "OpenBot does not have Manage Threads permission to delete this post."
+              : `Discord refused to delete this post (HTTP ${delRes.status}).`,
+        };
+      }
+      return { changed: "delete" };
+    }
+
+    let patchBody: Record<string, unknown>;
+    switch (change.action) {
+      case "rename": {
+        const safeName = redactPostText(change.name).trim();
+        if (!safeName || safeName.length > DISCORD_THREAD_NAME_LIMIT) {
+          return {
+            error: `Post name must be between 1 and ${DISCORD_THREAD_NAME_LIMIT} characters.`,
+          };
+        }
+        patchBody = { name: safeName };
+        break;
+      }
+      case "lock":
+      case "unlock":
+        patchBody = { locked: change.action === "lock" };
+        break;
+      case "close":
+      case "reopen":
+        patchBody = { archived: change.action === "close" };
+        break;
+      case "pin":
+      case "unpin": {
+        const currentFlags =
+          typeof channelRes.data.flags === "number" && Number.isFinite(channelRes.data.flags)
+            ? channelRes.data.flags
+            : 0;
+        const nextFlags =
+          change.action === "pin"
+            ? currentFlags | DISCORD_CHANNEL_FLAG_PINNED
+            : currentFlags & ~DISCORD_CHANNEL_FLAG_PINNED;
+        patchBody = { flags: nextFlags };
+        break;
+      }
+      case "tags": {
+        if (change.tags.length > DISCORD_POST_TAGS_LIMIT) {
+          return {
+            error: `At most ${DISCORD_POST_TAGS_LIMIT} tags can be applied to a forum post.`,
+          };
+        }
+        const parentId =
+          typeof channelRes.data.parent_id === "string" && channelRes.data.parent_id.length > 0
+            ? channelRes.data.parent_id
+            : null;
+        if (!parentId) {
+          return { error: "Tags can only be changed on Discord forum posts." };
+        }
+        const parentRes = yield* discordApiJson(
+          conn,
+          `https://discord.com/api/v10/channels/${encodeURIComponent(parentId)}`,
+        );
+        if (!parentRes.ok || !isRecord(parentRes.data)) {
+          return { error: "Could not read forum tags from the parent Discord channel." };
+        }
+        const availableTags = Array.isArray(parentRes.data.available_tags)
+          ? parentRes.data.available_tags
+              .filter(isRecord)
+              .filter((tag) => typeof tag.id === "string" && typeof tag.name === "string")
+              .map((tag) => ({ id: String(tag.id), name: String(tag.name) }))
+          : [];
+        const byName = new Map(availableTags.map((tag) => [tag.name.toLowerCase(), tag.id]));
+        const unknown = change.tags.filter((name) => !byName.has(name.trim().toLowerCase()));
+        const listed = availableTags.map((tag) => tag.name).join(", ") || "none";
+        if (unknown.length > 0) {
+          return {
+            error: `This forum has no tag ${unknown.join(", ")}. Its tags are: ${listed}. The post did not change.`,
+          };
+        }
+        const parentFlags =
+          typeof parentRes.data.flags === "number" && Number.isFinite(parentRes.data.flags)
+            ? parentRes.data.flags
+            : 0;
+        const requireTag = (parentFlags & DISCORD_CHANNEL_FLAG_REQUIRE_TAG) !== 0;
+        if (change.tags.length === 0 && requireTag) {
+          return {
+            error: `This forum needs at least one tag on each post. Its tags are: ${listed}. The post did not change.`,
+          };
+        }
+        const appliedTags = [
+          ...new Set(
+            change.tags.flatMap((name) => {
+              const id = byName.get(name.trim().toLowerCase());
+              return id !== undefined ? [id] : [];
+            }),
+          ),
+        ];
+        patchBody = { applied_tags: appliedTags };
+        break;
+      }
+    }
+
+    const patchRes = yield* discordApiJson(
+      conn,
+      `https://discord.com/api/v10/channels/${encodeURIComponent(placeId)}`,
+      {
+        method: "PATCH",
+        body: encodeJsonUnknown(patchBody),
+      },
+    );
+    if (!patchRes.ok) {
+      return {
+        error:
+          patchRes.status === 403
+            ? "OpenBot does not have Manage Threads permission to change this post."
+            : `Discord refused to update this post (HTTP ${patchRes.status}).`,
+      };
+    }
+    return { changed: change.action };
+  });
+
   return {
     snapshot,
     action,
@@ -8603,6 +8958,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     },
     post,
     postMessage,
+    changePost,
     recordInboundRoute,
     claimInboundRoute,
     getInboundRoute: (targetKey: string) => routes.get(targetKey) ?? null,

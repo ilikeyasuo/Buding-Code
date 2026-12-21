@@ -1,3 +1,4 @@
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import {
   BROWSER_PROFILE_NAME_MAX_LENGTH,
   BrowserProfile,
@@ -59,6 +60,7 @@ import * as PubSub from "effect/PubSub";
 import * as ServerConfig from "../../../config.ts";
 import type { ApiReferenceClient } from "../../../openbot/BotAgentExtras.ts";
 import type { EmailToolContext } from "../../../openbot/BotEmail.ts";
+import type { DiscordPostChange } from "../../../openbot/BotMessaging.ts";
 import { OpenBotChannelsApi } from "../../../openbot/OpenBotChannelsApi.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { currentBotChannel, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
@@ -86,6 +88,9 @@ import {
   OpenBotToolkit,
   ReportFailureInput,
 } from "./tools.ts";
+
+const decodeFeedbackJsonEffect = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeFeedbackJsonEffect = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -2834,6 +2839,384 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
         ...(pings.length > 0 ? { pings } : {}),
       };
+    }),
+  ),
+  messaging_change_post: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId } = caller;
+      yield* requireAgentExternalMessaging(channels, callerId);
+      const connectionId = input.connection?.trim() || input.connectionId?.trim() || "";
+      const placeId = input.place?.trim() || input.placeId?.trim() || "";
+      if (!connectionId || !placeId) {
+        return yield* invalid(
+          "Provide connection (or connectionId) and place (or placeId) for messaging_change_post.",
+        );
+      }
+      let change: DiscordPostChange;
+      if (input.action === "rename") {
+        if (!input.name) {
+          return yield* invalid("name is required when action is rename.");
+        }
+        change = { action: "rename", name: input.name };
+      } else if (input.action === "tags") {
+        if (input.tags === undefined) {
+          return yield* invalid("tags array is required when action is tags.");
+        }
+        change = { action: "tags", tags: [...input.tags] };
+      } else {
+        change = { action: input.action };
+      }
+      const activeRoute = resolveActiveMessagingRoute(channels, caller);
+      const askerIds: string[] = [];
+      if (activeRoute && activeRoute.connectionId === connectionId) {
+        if (activeRoute.platform === "discord") {
+          askerIds.push(activeRoute.senderId ?? "");
+        }
+      }
+      const result = yield* channels.messaging.changePost({
+        connectionId,
+        placeId,
+        change,
+        askerIds,
+      });
+      if ("error" in result) {
+        return yield* invalid(result.error);
+      }
+      return result;
+    }),
+  ),
+  send_feedback: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId, callerName, threadId } = caller;
+      const safeTitle = redactSecrets(input.title).trim();
+      const safeText = redactSecrets(input.text).trim();
+      const safeDetails = input.details ? redactSecrets(input.details).trim() : null;
+      const safeOperation = input.operation ? redactSecrets(input.operation).trim() : null;
+      if (!safeTitle || !safeText) {
+        return yield* invalid("title and text are required for send_feedback.");
+      }
+
+      const previewParts = [safeTitle, safeText, ...(safeDetails ? [safeDetails] : [])];
+      if (input.same_as !== undefined) {
+        previewParts.push(`Follow-up on issue #${input.same_as}`);
+      }
+      const decision = yield* channels.askUi
+        .requestInput({
+          kind: "ask_ui",
+          agentId: callerId,
+          agentName: callerName,
+          threadId,
+          title:
+            input.kind === "idea"
+              ? "Send this idea as OpenBot feedback?"
+              : "Send this bug report as OpenBot feedback?",
+          message: previewParts.join("\n\n"),
+          actions: [
+            { id: "send", label: "Send", style: "primary" },
+            { id: "not_now", label: "Not now", style: "secondary" },
+          ],
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+
+      if (decision.status !== "answered") {
+        return {
+          status: "cancelled",
+          next: "Nobody answered the card, so OpenBot did not send it. Do not send it another way.",
+        };
+      }
+      if (decision.actionId !== "send") {
+        return {
+          status: "declined",
+          next: "The user selected Not now. Confirm in one sentence that the report was not sent. Never send it another way. Continue to help the user.",
+        };
+      }
+
+      const [configOpt, fsOpt, pathOpt] = yield* Effect.all([
+        Effect.serviceOption(ServerConfig.ServerConfig),
+        Effect.serviceOption(FileSystem.FileSystem),
+        Effect.serviceOption(Path.Path),
+      ]);
+      const feedbackPath =
+        Option.isSome(configOpt) && Option.isSome(fsOpt) && Option.isSome(pathOpt)
+          ? pathOpt.value.join(configOpt.value.stateDir, "openbot-feedback.json")
+          : null;
+
+      type StoredFeedbackEntry = {
+        readonly issue: number;
+        readonly kind: "bug" | "idea";
+        readonly title: string;
+        readonly text: string;
+        readonly details: string | null;
+        readonly type: string | null;
+        readonly area: string | null;
+        readonly severity: string | null;
+        readonly occurrences: number | null;
+        readonly frequency: string | null;
+        readonly regression: string | null;
+        readonly verification: string | null;
+        readonly operation: string | null;
+        readonly foundBy: "user" | "agent" | null;
+        readonly surface: string | null;
+        readonly sameAs: number | null;
+        readonly agentId: string;
+        readonly threadId: string;
+        readonly status: "sent" | "withdrawn";
+        readonly url: string;
+        readonly createdAt: string;
+        readonly withdrawnAt: string | null;
+      };
+
+      const entries: StoredFeedbackEntry[] = [];
+      let nextIssue = 1;
+      if (feedbackPath && Option.isSome(fsOpt)) {
+        const raw = yield* fsOpt.value
+          .readFileString(feedbackPath)
+          .pipe(Effect.orElseSucceed(() => ""));
+        if (raw) {
+          const parsed = yield* decodeFeedbackJsonEffect(raw).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed) &&
+            Array.isArray((parsed as { entries?: unknown }).entries)
+          ) {
+            for (const item of (parsed as { entries: unknown[] }).entries) {
+              if (item && typeof item === "object" && !Array.isArray(item)) {
+                const entry = item as StoredFeedbackEntry;
+                entries.push(entry);
+                if (typeof entry.issue === "number" && entry.issue >= nextIssue) {
+                  nextIssue = entry.issue + 1;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const issueNumber = input.same_as ?? nextIssue;
+      const issuePrefix = input.kind === "idea" ? "[Feature]: " : "[Bug]: ";
+      const formParams = new URLSearchParams({
+        template: input.kind === "idea" ? "feature_request.yml" : "bug_report.yml",
+        title: `${issuePrefix}${safeTitle}`,
+        ...(input.kind === "idea"
+          ? {
+              proposal: safeText,
+              ...(safeDetails ? { problem: safeDetails } : {}),
+              ...(input.type ? { type: input.type } : {}),
+            }
+          : {
+              description: safeText,
+              ...(safeDetails ? { reproduction: safeDetails } : {}),
+              ...(input.area ? { area: input.area } : {}),
+              ...(input.severity ? { severity: input.severity } : {}),
+              ...(input.frequency ? { frequency: input.frequency } : {}),
+              ...(input.regression ? { regression: input.regression } : {}),
+            }),
+      });
+      const issueUrl =
+        input.same_as !== undefined
+          ? `https://github.com/openbot-hub/openbot/issues/${input.same_as}`
+          : `https://github.com/openbot-hub/openbot/issues/new?${formParams.toString()}`;
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const record: StoredFeedbackEntry = {
+        issue: issueNumber,
+        kind: input.kind,
+        title: safeTitle,
+        text: safeText,
+        details: safeDetails,
+        type: input.type ?? null,
+        area: input.area ?? null,
+        severity: input.severity ?? null,
+        occurrences: input.occurrences ?? null,
+        frequency: input.frequency ?? null,
+        regression: input.regression ?? null,
+        verification: input.verification ?? null,
+        operation: safeOperation,
+        foundBy: input.found_by ?? null,
+        surface: input.surface ?? null,
+        sameAs: input.same_as ?? null,
+        agentId: callerId,
+        threadId,
+        status: "sent",
+        url: issueUrl,
+        createdAt: nowIso,
+        withdrawnAt: null,
+      };
+      entries.push(record);
+
+      if (
+        feedbackPath &&
+        Option.isSome(configOpt) &&
+        Option.isSome(fsOpt) &&
+        Option.isSome(pathOpt)
+      ) {
+        yield* fsOpt.value
+          .makeDirectory(configOpt.value.stateDir, { recursive: true })
+          .pipe(Effect.ignore);
+        const serialized = yield* encodeFeedbackJsonEffect({
+          version: 1,
+          entries,
+        }).pipe(
+          Effect.mapError((cause) =>
+            invalid(`Could not serialize feedback record: ${String(cause)}`),
+          ),
+        );
+        yield* writeFileStringAtomically({
+          filePath: feedbackPath,
+          contents: `${serialized}\n`,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+          Effect.provideService(Path.Path, pathOpt.value),
+          Effect.mapError((cause) =>
+            invalid(`Could not persist feedback record: ${String(cause)}`),
+          ),
+        );
+      }
+
+      return {
+        status: "sent",
+        number: issueNumber,
+        url: issueUrl,
+        comment: input.same_as !== undefined,
+        next:
+          input.same_as !== undefined
+            ? "The feedback follow-up was recorded. Confirm in one short sentence."
+            : "The feedback report was recorded. Give the user the link if they want to view or submit it on GitHub.",
+      };
+    }),
+  ),
+  withdraw_feedback: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId, callerName, threadId } = caller;
+      yield* requireRequestedByPerson(
+        channels,
+        caller.scope,
+        callerId,
+        caller.turnId,
+        "remove a feedback report",
+      );
+
+      const [configOpt, fsOpt, pathOpt] = yield* Effect.all([
+        Effect.serviceOption(ServerConfig.ServerConfig),
+        Effect.serviceOption(FileSystem.FileSystem),
+        Effect.serviceOption(Path.Path),
+      ]);
+      if (Option.isNone(configOpt) || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+        return yield* invalid("Feedback storage is not available.");
+      }
+      const feedbackPath = pathOpt.value.join(configOpt.value.stateDir, "openbot-feedback.json");
+      const raw = yield* fsOpt.value
+        .readFileString(feedbackPath)
+        .pipe(Effect.orElseSucceed(() => ""));
+      const parsed = raw
+        ? yield* decodeFeedbackJsonEffect(raw).pipe(Effect.orElseSucceed(() => null))
+        : null;
+      const entries: Array<Record<string, unknown>> =
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        Array.isArray((parsed as { entries?: unknown }).entries)
+          ? (parsed as { entries: Array<Record<string, unknown>> }).entries.filter(
+              (item): item is Record<string, unknown> =>
+                item !== null && typeof item === "object" && !Array.isArray(item),
+            )
+          : [];
+
+      const matchIndex = entries.findIndex((entry) => entry.issue === input.issue);
+      if (matchIndex < 0) {
+        return yield* invalid(`No sent feedback report was found for issue #${input.issue}.`);
+      }
+      if (entries[matchIndex]!.status === "withdrawn") {
+        return {
+          status: "withdrawn",
+          issue: input.issue,
+          next: "The report was already withdrawn. Tell the user in one short sentence.",
+        };
+      }
+
+      const decision = yield* channels.askUi
+        .requestInput({
+          kind: "ask_ui",
+          agentId: callerId,
+          agentName: callerName,
+          threadId,
+          title: `Withdraw feedback report #${input.issue}?`,
+          message: `Remove feedback report #${input.issue} (${String(entries[matchIndex]!.title ?? "")})?`,
+          danger: true,
+          actions: [
+            { id: "remove", label: "Remove report", style: "danger" },
+            { id: "not_now", label: "Not now", style: "secondary" },
+          ],
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+
+      if (decision.status !== "answered") {
+        return {
+          status: "cancelled",
+          next: "Nobody answered the card, so the report was not removed.",
+        };
+      }
+      if (decision.actionId !== "remove") {
+        return {
+          status: "declined",
+          next: "The user selected Not now. The report was not removed. Do not remove it another way.",
+        };
+      }
+
+      entries[matchIndex] = {
+        ...entries[matchIndex]!,
+        status: "withdrawn",
+        withdrawnAt: DateTime.formatIso(yield* DateTime.now),
+      };
+      const serialized = yield* encodeFeedbackJsonEffect({
+        version: 1,
+        entries,
+      }).pipe(
+        Effect.mapError((cause) =>
+          invalid(`Could not serialize feedback record: ${String(cause)}`),
+        ),
+      );
+      yield* writeFileStringAtomically({
+        filePath: feedbackPath,
+        contents: `${serialized}\n`,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+        Effect.provideService(Path.Path, pathOpt.value),
+        Effect.mapError((cause) => invalid(`Could not update feedback record: ${String(cause)}`)),
+      );
+
+      return {
+        status: "withdrawn",
+        issue: input.issue,
+        next: "The report is withdrawn. Tell the user in one short sentence. If they wanted to correct it, call send_feedback with the corrected text.",
+      };
+    }),
+  ),
+  list_logins: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* currentThreadCaller();
+      if (input.origin !== undefined) {
+        const logins = yield* channels.vault
+          .lookupLoginMetadata(input.origin, callerId)
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const filtered = input.loginId
+          ? logins.filter((entry) => entry.id === input.loginId)
+          : logins;
+        return { origin: input.origin, logins: filtered };
+      }
+      if (!channels.vault.items.ready()) {
+        return yield* invalid("The Vault is currently unavailable.");
+      }
+      const items = channels.vault.items.listForAgent(callerId);
+      const filtered = input.loginId
+        ? items.logins.filter((entry) => entry.id === input.loginId)
+        : items.logins;
+      return { logins: filtered };
     }),
   ),
   openbot_email_list: McpToolAccess.readsAsCaller((input) =>
