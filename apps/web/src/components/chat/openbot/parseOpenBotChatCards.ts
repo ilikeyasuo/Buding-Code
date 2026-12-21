@@ -1,3 +1,34 @@
+import type { ExtendedChatChartPayload } from "../../charts/ChatChart";
+import type { ComposedKind, ComposedSeries } from "../../charts/ComposedChart";
+import type { RingEntry } from "../../charts/RingChart";
+import type { SunburstNode } from "../../charts/SunburstChart";
+import { isChatChartType, parseChatChart, resolveExtendedChartType } from "../../charts/chart-spec";
+import type {
+  ChartCell,
+  ChartRow,
+  ChartSeries,
+  ChatChartCell,
+  ChatChartRow,
+  ChatChartSpec,
+} from "../../charts/chart-types";
+import type { OpenBotBrowserSecretCardData } from "./BrowserSecretCard";
+import type { OpenBotChartCardData } from "./ChatChartView";
+import type { OpenBotHealthRequestCardData } from "./HealthRequestCard";
+import type { OpenBotInlineMediaCardData } from "./InlineMediaCards";
+import type { OpenBotInstructionsChangeCardData } from "./InstructionsChangeActions";
+import type { MeetTranscriptLine, OpenBotMeetTranscriptCardData } from "./MeetTranscriptCard";
+import type { OpenBotTraceWaterfallCardData, TraceSpan, TraceSpanIcon } from "./TraceWaterfall";
+
+export type {
+  OpenBotBrowserSecretCardData,
+  OpenBotChartCardData,
+  OpenBotHealthRequestCardData,
+  OpenBotInlineMediaCardData,
+  OpenBotInstructionsChangeCardData,
+  OpenBotMeetTranscriptCardData,
+  OpenBotTraceWaterfallCardData,
+};
+
 export type OpenBotChatCardPayload =
   | OpenBotSkillSuggestionCardData
   | OpenBotMarketplaceSuggestionCardData
@@ -8,7 +39,14 @@ export type OpenBotChatCardPayload =
   | OpenBotChatVisualCardData
   | OpenBotMediaApprovalCardData
   | OpenBotServerInstallCardData
-  | OpenBotGoogleAppsStopCardData;
+  | OpenBotGoogleAppsStopCardData
+  | OpenBotChartCardData
+  | OpenBotBrowserSecretCardData
+  | OpenBotHealthRequestCardData
+  | OpenBotInstructionsChangeCardData
+  | OpenBotMeetTranscriptCardData
+  | OpenBotTraceWaterfallCardData
+  | OpenBotInlineMediaCardData;
 
 export interface OpenBotSkillSuggestionCardData {
   readonly kind: "skill-suggestion";
@@ -153,9 +191,40 @@ export interface ParsedOpenBotMessageCards {
   readonly cards: ReadonlyArray<OpenBotChatCardPayload>;
 }
 
+const CHART_FENCE_LANGS = new Set([
+  "openbot-chart",
+  "chart",
+  "line",
+  "area",
+  "bar",
+  "pie",
+  "donut",
+  "doughnut",
+  "radar",
+  "funnel",
+  "scatter",
+  "heatmap",
+  "sankey",
+  "gauge",
+  "candlestick",
+  "gantt",
+]);
+
 const CARD_FENCE_RE =
-  /```(openbot-card|openbot-action|openbot-visual|html-preview|html_preview|html-render|html_render|chat-visual)\s*\n([\s\S]*?)```/giu;
+  /```(openbot-card|openbot-action|openbot-visual|openbot-chart|chart|line|area|bar|pie|donut|doughnut|radar|funnel|scatter|heatmap|sankey|gauge|candlestick|gantt|html-preview|html_preview|html-render|html_render|chat-visual)\s*\n([\s\S]*?)```/giu;
 const CARD_COMMENT_RE = /<!--\s*openbot(?:-|:)card\s*:\s*(\{[\s\S]*?\})\s*-->/giu;
+
+const TRACE_SPAN_ICONS = new Set<TraceSpanIcon>([
+  "agent",
+  "thinking",
+  "text",
+  "search",
+  "read",
+  "edit",
+  "command",
+  "web",
+  "tool",
+]);
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -183,6 +252,399 @@ function asFiniteNumber(value: unknown): number | undefined {
 
 function asBoolean(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
+}
+
+function asChartCell(value: unknown): ChartCell {
+  if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) {
+    return value;
+  }
+  return null;
+}
+
+function asChatChartCell(value: unknown): ChatChartCell {
+  if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) {
+    return value;
+  }
+  return null;
+}
+
+function parseChartRowsFromObjects(value: unknown): ChartRow[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const rows: ChartRow[] = [];
+  for (const item of value) {
+    const rec = asRecord(item);
+    if (!rec) return null;
+    const row: Record<string, ChartCell> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      row[k] = asChartCell(v);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+function parseSeriesList(value: unknown): ChartSeries[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const result: ChartSeries[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) {
+      result.push({ key: item.trim(), label: item.trim() });
+      continue;
+    }
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const key = asNonEmptyString(rec.key);
+    const label = asNonEmptyString(rec.label) ?? key;
+    if (!key || !label) continue;
+    const color = asNonEmptyString(rec.color);
+    result.push({ key, label, ...(color ? { color } : {}) });
+  }
+  return result.length > 0 ? result : null;
+}
+
+function parseSunburstNode(raw: unknown): SunburstNode | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const label = asNonEmptyString(rec.label ?? rec.name);
+  if (!label) return null;
+  const id = asNonEmptyString(rec.id);
+  const value = asFiniteNumber(rec.value);
+  const color = asNonEmptyString(rec.color);
+  const rawChildren = Array.isArray(rec.children) ? rec.children : undefined;
+  const children = rawChildren
+    ? rawChildren.map(parseSunburstNode).filter((node): node is SunburstNode => node !== null)
+    : undefined;
+  return {
+    ...(id ? { id } : {}),
+    label,
+    ...(value !== undefined ? { value } : {}),
+    ...(color ? { color } : {}),
+    ...(children && children.length > 0 ? { children } : {}),
+  };
+}
+
+export function parseOpenBotChartPayload(raw: unknown): OpenBotChartCardData | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+
+  // Support nested `spec` property.
+  const nestedSpec = asRecord(rec.spec);
+  if (nestedSpec) {
+    const inner = parseOpenBotChartPayload({
+      ...nestedSpec,
+      title: rec.title ?? nestedSpec.title,
+    });
+    if (inner) return inner;
+  }
+
+  // Support tabular DSL embedded in a JSON object `{ source: "type: bar\n..." }`.
+  const source = asNonEmptyString(rec.source);
+  if (source) {
+    const parsedSpec = parseChatChart(source, asNonEmptyString(rec.chartType ?? rec.type));
+    if (parsedSpec) {
+      const title = asNonEmptyString(rec.title) ?? (parsedSpec.title || undefined);
+      return {
+        kind: "chart",
+        ...(title ? { title } : {}),
+        chartType: parsedSpec.type,
+        payload: { kind: "spec", spec: parsedSpec },
+      };
+    }
+  }
+
+  const rawType = asNonEmptyString(rec.chartType ?? (rec.kind === "chart" ? rec.type : rec.type));
+  if (!rawType) return null;
+  const resolved = resolveExtendedChartType(rawType);
+  if (!resolved) return null;
+
+  const title = asNonEmptyString(rec.title);
+  const unit = asNonEmptyString(rec.unit) ?? "";
+
+  if (resolved === "composed") {
+    const data = parseChartRowsFromObjects(rec.data);
+    const xKey = asNonEmptyString(rec.x ?? rec.xKey);
+    const rawSeries = Array.isArray(rec.series) ? rec.series : [];
+    const series: ComposedSeries[] = [];
+    for (const item of rawSeries) {
+      const itemRec = asRecord(item);
+      if (!itemRec) continue;
+      const key = asNonEmptyString(itemRec.key);
+      const label = asNonEmptyString(itemRec.label) ?? key;
+      const rawKind = asNonEmptyString(itemRec.kind)?.toLowerCase();
+      if (!key || !label || (rawKind !== "bar" && rawKind !== "line" && rawKind !== "area")) {
+        continue;
+      }
+      const color = asNonEmptyString(itemRec.color);
+      series.push({ key, label, kind: rawKind as ComposedKind, ...(color ? { color } : {}) });
+    }
+    if (!data || !xKey || series.length === 0) return null;
+    const xLabel = asNonEmptyString(rec.xLabel);
+    const payload: ExtendedChatChartPayload = {
+      kind: "composed",
+      title: title ?? "",
+      ...(unit ? { unit } : {}),
+      xKey,
+      ...(xLabel ? { xLabel } : {}),
+      series,
+      data,
+    };
+    return { kind: "chart", ...(title ? { title } : {}), chartType: resolved, payload };
+  }
+
+  if (resolved === "sparkline") {
+    const rawValues = Array.isArray(rec.values)
+      ? rec.values
+      : Array.isArray(rec.data)
+        ? rec.data
+        : null;
+    if (!rawValues || rawValues.length === 0) return null;
+    const values: (number | null)[] = rawValues.map((item) => {
+      if (typeof item === "number" && Number.isFinite(item)) return item;
+      const obj = asRecord(item);
+      if (obj) return asFiniteNumber(obj.value ?? obj.y) ?? null;
+      return null;
+    });
+    if (!values.some((v) => v !== null)) return null;
+    const rawVariant = asNonEmptyString(rec.variant)?.toLowerCase();
+    const variant =
+      rawVariant === "line" || rawVariant === "area" || rawVariant === "bar"
+        ? rawVariant
+        : undefined;
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: resolved,
+      payload: {
+        kind: "sparkline",
+        title: title ?? "",
+        ...(unit ? { unit } : {}),
+        ...(variant ? { variant } : {}),
+        values,
+      },
+    };
+  }
+
+  if (resolved === "ring") {
+    const rawItems = Array.isArray(rec.entries)
+      ? rec.entries
+      : Array.isArray(rec.data)
+        ? rec.data
+        : null;
+    if (!rawItems) return null;
+    const entries: RingEntry[] = [];
+    for (const item of rawItems) {
+      const obj = asRecord(item);
+      if (!obj) continue;
+      const label = asNonEmptyString(obj.label ?? obj.name);
+      const val = asFiniteNumber(obj.value);
+      const max = asFiniteNumber(obj.max);
+      if (!label || val === undefined || max === undefined) continue;
+      const color = asNonEmptyString(obj.color);
+      entries.push({ label, value: val, max, ...(color ? { color } : {}) });
+    }
+    if (entries.length === 0) return null;
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: resolved,
+      payload: {
+        kind: "ring",
+        title: title ?? "",
+        ...(unit ? { unit } : {}),
+        entries,
+      },
+    };
+  }
+
+  if (resolved === "radial-bar") {
+    const data = parseChartRowsFromObjects(rec.data);
+    const xKey = asNonEmptyString(rec.x ?? rec.xKey);
+    const series = parseSeriesList(rec.series);
+    if (!data || !xKey || !series) return null;
+    const rawVariant = asNonEmptyString(rec.variant)?.toLowerCase();
+    const variant = rawVariant === "bars" || rawVariant === "rings" ? rawVariant : undefined;
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: resolved,
+      payload: {
+        kind: "radial-bar",
+        title: title ?? "",
+        ...(unit ? { unit } : {}),
+        ...(variant ? { variant } : {}),
+        xKey,
+        series,
+        data,
+      },
+    };
+  }
+
+  if (resolved === "sunburst") {
+    const root = parseSunburstNode(rec.root ?? rec.data);
+    if (!root) return null;
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: resolved,
+      payload: {
+        kind: "sunburst",
+        title: title ?? "",
+        ...(unit ? { unit } : {}),
+        root,
+      },
+    };
+  }
+
+  const specType = resolved === "trend" ? "line" : resolved;
+  if (!isChatChartType(specType)) return null;
+
+  // Format A: tabular ChatChartSpec JSON { columns: [...], rows: [[...], ...] }
+  if (Array.isArray(rec.columns) && Array.isArray(rec.rows) && rec.rows.length > 0) {
+    const columns = rec.columns.map((c) => (typeof c === "string" ? c : String(c ?? "")));
+    const rows: ChatChartRow[] = [];
+    for (const rawRow of rec.rows) {
+      if (!Array.isArray(rawRow)) return null;
+      rows.push(rawRow.map(asChatChartCell));
+    }
+    const spec: ChatChartSpec = {
+      type: specType,
+      title: title ?? "",
+      unit,
+      stacked: rec.stacked === true,
+      horizontal: rec.horizontal === true,
+      columns,
+      rows,
+    };
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: spec.type,
+      payload: { kind: "spec", spec },
+    };
+  }
+
+  // Format B: gauge shorthand { type: "gauge", value, max, label }
+  if (specType === "gauge") {
+    const value = asFiniteNumber(rec.value);
+    if (value === undefined) return null;
+    const max = asFiniteNumber(rec.max);
+    const label = asNonEmptyString(rec.label) ?? title ?? "";
+    const spec: ChatChartSpec = {
+      type: "gauge",
+      title: title ?? "",
+      unit,
+      stacked: false,
+      horizontal: false,
+      columns: max !== undefined ? [label, "Max"] : [label],
+      rows: [max !== undefined ? [value, max] : [value]],
+    };
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: "gauge",
+      payload: { kind: "spec", spec },
+    };
+  }
+
+  // Format C: sankey shorthand { type: "sankey", links: [{ source, target, value }] }
+  if (specType === "sankey" && Array.isArray(rec.links) && rec.links.length > 0) {
+    const rows: ChatChartRow[] = [];
+    for (const rawLink of rec.links) {
+      const link = asRecord(rawLink);
+      if (!link) continue;
+      const sourceId = asNonEmptyString(link.source);
+      const targetId = asNonEmptyString(link.target);
+      const value = asFiniteNumber(link.value);
+      if (sourceId && targetId && value !== undefined) {
+        rows.push([sourceId, targetId, value]);
+      }
+    }
+    if (rows.length === 0) return null;
+    const spec: ChatChartSpec = {
+      type: "sankey",
+      title: title ?? "",
+      unit,
+      stacked: false,
+      horizontal: false,
+      columns: ["Source", "Target", asNonEmptyString(rec.valueLabel) ?? "Flow"],
+      rows,
+    };
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: "sankey",
+      payload: { kind: "spec", spec },
+    };
+  }
+
+  // Format D: gantt shorthand { type: "gantt", tasks: [{ name, start, end, group? }] }
+  if (specType === "gantt" && Array.isArray(rec.tasks) && rec.tasks.length > 0) {
+    const hasGroups = rec.tasks.some((item) => Boolean(asNonEmptyString(asRecord(item)?.group)));
+    const rows: ChatChartRow[] = [];
+    for (const rawTask of rec.tasks) {
+      const task = asRecord(rawTask);
+      if (!task) continue;
+      const name = asNonEmptyString(task.name ?? task.label);
+      const start = asNonEmptyString(task.start);
+      const end = asNonEmptyString(task.end);
+      if (!name || !start || !end) continue;
+      const group = asNonEmptyString(task.group);
+      rows.push(hasGroups ? [name, start, end, group ?? ""] : [name, start, end]);
+    }
+    if (rows.length === 0) return null;
+    const spec: ChatChartSpec = {
+      type: "gantt",
+      title: title ?? "",
+      unit,
+      stacked: false,
+      horizontal: false,
+      columns: hasGroups ? ["Task", "Start", "End", "Group"] : ["Task", "Start", "End"],
+      rows,
+    };
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: "gantt",
+      payload: { kind: "spec", spec },
+    };
+  }
+
+  // Format E: object array data { type, data: [...], x, series }
+  const objRows = parseChartRowsFromObjects(rec.data);
+  if (objRows && objRows.length > 0) {
+    const xKey = asNonEmptyString(rec.x ?? rec.label ?? rec.xKey) ?? Object.keys(objRows[0]!)[0];
+    if (!xKey) return null;
+    const explicitSeries = parseSeriesList(rec.series);
+    const seriesKeys =
+      explicitSeries ??
+      Object.keys(objRows[0]!)
+        .filter((k) => k !== xKey)
+        .map((k) => ({ key: k, label: k }));
+    if (seriesKeys.length === 0) return null;
+
+    const columns = [asNonEmptyString(rec.xLabel) ?? xKey, ...seriesKeys.map((s) => s.label)];
+    const rows: ChatChartRow[] = objRows.map((row) => [
+      asChatChartCell(row[xKey]),
+      ...seriesKeys.map((s) => asChatChartCell(row[s.key])),
+    ]);
+    const spec: ChatChartSpec = {
+      type: specType,
+      title: title ?? "",
+      unit,
+      stacked: rec.stacked === true,
+      horizontal: rec.horizontal === true,
+      columns,
+      rows,
+    };
+    return {
+      kind: "chart",
+      ...(title ? { title } : {}),
+      chartType: spec.type,
+      payload: { kind: "spec", spec },
+    };
+  }
+
+  return null;
 }
 
 function parseMediaModels(
@@ -220,11 +682,253 @@ function parseMediaModels(
   return models.length > 0 ? models : undefined;
 }
 
+function parseTraceSpans(raw: unknown): ReadonlyArray<TraceSpan> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const spans: TraceSpan[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const id = asNonEmptyString(rec.id);
+    const name = asNonEmptyString(rec.name);
+    const kind = asNonEmptyString(rec.kind);
+    const start = asFiniteNumber(rec.start);
+    if (!id || !name || !kind || start === undefined) continue;
+    const parentId = rec.parentId === null ? null : (asNonEmptyString(rec.parentId) ?? null);
+    const end = rec.end === null ? null : (asFiniteNumber(rec.end) ?? null);
+    const rawIcon = asNonEmptyString(rec.icon) as TraceSpanIcon | undefined;
+    const icon = rawIcon && TRACE_SPAN_ICONS.has(rawIcon) ? rawIcon : undefined;
+    const detail = asNonEmptyString(rec.detail);
+    const failed = asBoolean(rec.failed);
+    const error = asNonEmptyString(rec.error);
+    const tokens = asFiniteNumber(rec.tokens);
+    const cachedInput = asFiniteNumber(rec.cachedInput);
+    const costUsd = asFiniteNumber(rec.costUsd);
+    spans.push({
+      id,
+      parentId,
+      name,
+      kind,
+      start,
+      end,
+      ...(icon ? { icon } : {}),
+      ...(detail ? { detail } : {}),
+      ...(failed !== undefined ? { failed } : {}),
+      ...(error ? { error } : {}),
+      ...(tokens !== undefined ? { tokens } : {}),
+      ...(cachedInput !== undefined ? { cachedInput } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    });
+  }
+  return spans.length > 0 ? spans : undefined;
+}
+
+function parseMeetLines(raw: unknown): ReadonlyArray<MeetTranscriptLine> {
+  if (!Array.isArray(raw)) return [];
+  const lines: MeetTranscriptLine[] = [];
+  for (const [idx, item] of raw.entries()) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const text = asNonEmptyString(rec.text ?? rec.body);
+    if (!text) continue;
+    const id = asNonEmptyString(rec.id) ?? `line-${idx}`;
+    const speaker = asNonEmptyString(rec.speaker) ?? "";
+    const time = asNonEmptyString(rec.time);
+    const createdAt = asNonEmptyString(rec.createdAt);
+    const isBotReply = asBoolean(rec.isBotReply ?? rec.reply);
+    lines.push({
+      id,
+      speaker,
+      text,
+      ...(time ? { time } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(isBotReply !== undefined ? { isBotReply } : {}),
+    });
+  }
+  return lines;
+}
+
 export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayload | null {
   const record = asRecord(raw);
   if (!record) return null;
   const kind = asNonEmptyString(record.kind ?? record.type)?.toLowerCase();
   if (!kind) return null;
+
+  if (kind === "chart" || kind === "openbot-chart" || kind === "openbot_chart") {
+    return parseOpenBotChartPayload(record);
+  }
+
+  if (kind === "browser-secret" || kind === "browser_secret") {
+    const requestId = asNonEmptyString(record.requestId ?? record.id);
+    const secretObj = asRecord(record.secret);
+    const method = asNonEmptyString(record.method ?? secretObj?.method);
+    if (!requestId || !method) return null;
+    const agentId = asNonEmptyString(record.agentId ?? record.botId);
+    const tabId = asNonEmptyString(record.tabId);
+    const origin = asNonEmptyString(record.origin ?? secretObj?.origin);
+    const digits = asFiniteNumber(record.digits ?? secretObj?.digits);
+    const vaultSkip = asNonEmptyString(record.vaultSkip);
+    const previewUrl = asNonEmptyString(record.previewUrl);
+    const vaultRec = asRecord(record.vault);
+    const blockedRaw = asNonEmptyString(vaultRec?.blocked);
+    const blocked = blockedRaw === "role" || blockedRaw === "version" ? blockedRaw : undefined;
+    const vault = vaultRec
+      ? {
+          server: vaultRec.server === null ? null : (asNonEmptyString(vaultRec.server) ?? null),
+          ...(blocked ? { blocked } : {}),
+        }
+      : undefined;
+    return {
+      kind: "browser-secret",
+      requestId,
+      method,
+      ...(agentId ? { agentId } : {}),
+      ...(tabId ? { tabId } : {}),
+      ...(origin ? { origin } : {}),
+      ...(digits !== undefined ? { digits } : {}),
+      ...(vaultSkip ? { vaultSkip } : {}),
+      ...(previewUrl ? { previewUrl } : {}),
+      ...(vault ? { vault } : {}),
+    };
+  }
+
+  if (kind === "health-request" || kind === "health_request") {
+    const reqObj = asRecord(record.request);
+    const action = asNonEmptyString(record.action ?? reqObj?.action);
+    const rawTypes = record.types ?? reqObj?.types ?? (reqObj?.type ? [reqObj.type] : undefined);
+    const types = asStringArray(rawTypes);
+    if (!action || !types) return null;
+    const requestId = asNonEmptyString(record.requestId ?? record.id);
+    const title = asNonEmptyString(record.title);
+    const status = asNonEmptyString(record.status);
+    const outcome = asNonEmptyString(record.outcome);
+    const error = asNonEmptyString(record.error);
+    return {
+      kind: "health-request",
+      action,
+      types,
+      ...(requestId ? { requestId } : {}),
+      ...(title ? { title } : {}),
+      ...(status ? { status } : {}),
+      ...(outcome ? { outcome } : {}),
+      ...(error ? { error } : {}),
+    };
+  }
+
+  if (kind === "instructions-change" || kind === "instructions_change") {
+    const changeObj = asRecord(record.change);
+    const before =
+      typeof (record.before ?? changeObj?.before) === "string"
+        ? String(record.before ?? changeObj?.before)
+        : undefined;
+    const after =
+      typeof (record.after ?? changeObj?.after) === "string"
+        ? String(record.after ?? changeObj?.after)
+        : undefined;
+    if (before === undefined || after === undefined) return null;
+    const agentId = asNonEmptyString(record.agentId ?? record.botId);
+    const filePath = asNonEmptyString(record.filePath ?? record.path);
+    const summary = asNonEmptyString(record.summary);
+    const status = asNonEmptyString(record.status);
+    return {
+      kind: "instructions-change",
+      before,
+      after,
+      ...(agentId ? { agentId } : {}),
+      ...(filePath ? { filePath } : {}),
+      ...(summary ? { summary } : {}),
+      ...(status ? { status } : {}),
+    };
+  }
+
+  if (kind === "meet-transcript" || kind === "meet_transcript") {
+    const callObj = asRecord(record.call);
+    const phase = asNonEmptyString(record.phase ?? callObj?.phase);
+    if (!phase) return null;
+    const callId = asNonEmptyString(record.callId ?? record.id ?? callObj?.id);
+    const title = asNonEmptyString(record.title);
+    const guest = asNonEmptyString(record.guest ?? callObj?.guest);
+    const progress = asNonEmptyString(record.progress ?? callObj?.progress);
+    const notice = asNonEmptyString(record.notice ?? callObj?.notice);
+    const startedAt = asNonEmptyString(record.startedAt ?? record.time);
+    const notes = asNonEmptyString(record.notes);
+    const lines = parseMeetLines(record.lines ?? callObj?.lines);
+    return {
+      kind: "meet-transcript",
+      phase,
+      lines,
+      ...(callId ? { callId } : {}),
+      ...(title ? { title } : {}),
+      ...(guest ? { guest } : {}),
+      ...(progress ? { progress } : {}),
+      ...(notice ? { notice } : {}),
+      ...(startedAt ? { startedAt } : {}),
+      ...(notes ? { notes } : {}),
+    };
+  }
+
+  if (kind === "trace-waterfall" || kind === "trace_waterfall" || kind === "trace") {
+    const spans = parseTraceSpans(record.spans);
+    if (!spans) return null;
+    const title = asNonEmptyString(record.title);
+    const now = asFiniteNumber(record.now);
+    return {
+      kind: "trace-waterfall",
+      spans,
+      ...(title ? { title } : {}),
+      ...(now !== undefined ? { now } : {}),
+    };
+  }
+
+  if (
+    kind === "inline-media" ||
+    kind === "inline_media" ||
+    kind === "image-generation" ||
+    kind === "video-generation" ||
+    kind === "voice-player"
+  ) {
+    const rawMediaKind =
+      kind === "image-generation"
+        ? "image"
+        : kind === "video-generation"
+          ? "video"
+          : kind === "voice-player"
+            ? "audio"
+            : asNonEmptyString(record.mediaKind ?? record.mediaType)?.toLowerCase();
+    if (rawMediaKind !== "image" && rawMediaKind !== "video" && rawMediaKind !== "audio") {
+      return null;
+    }
+    const src = asNonEmptyString(record.src ?? record.url ?? record.previewUrl);
+    const status = asNonEmptyString(record.status);
+    if (!src && !status) return null;
+    const poster = asNonEmptyString(record.poster);
+    const title = asNonEmptyString(record.title ?? record.name);
+    const prompt = asNonEmptyString(record.prompt);
+    const mimeType = asNonEmptyString(record.mimeType);
+    const resolution = asNonEmptyString(record.resolution);
+    const aspectRatio = asNonEmptyString(record.aspectRatio);
+    const durationSeconds = asFiniteNumber(record.durationSeconds ?? record.duration);
+    const peaks = Array.isArray(record.peaks)
+      ? record.peaks.filter(
+          (entry): entry is number => typeof entry === "number" && Number.isFinite(entry),
+        )
+      : undefined;
+    const error = asNonEmptyString(record.error);
+    return {
+      kind: "inline-media",
+      mediaKind: rawMediaKind,
+      ...(status ? { status } : {}),
+      ...(src ? { src } : {}),
+      ...(poster ? { poster } : {}),
+      ...(title ? { title } : {}),
+      ...(prompt ? { prompt } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(resolution ? { resolution } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
+      ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+      ...(peaks && peaks.length > 0 ? { peaks } : {}),
+      ...(error ? { error } : {}),
+    };
+  }
 
   if (kind === "skill-suggestion" || kind === "skill_suggestion") {
     const skillName = asNonEmptyString(record.skillName ?? record.name);
@@ -522,6 +1226,11 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     };
   }
 
+  // Also support chart payloads where `type` is a direct chart type (e.g. `{ type: "bar", data: [...] }`).
+  if (resolveExtendedChartType(kind)) {
+    return parseOpenBotChartPayload(record);
+  }
+
   return null;
 }
 
@@ -541,6 +1250,35 @@ function parseJsonCards(rawJson: string): ReadonlyArray<OpenBotChatCardPayload> 
   return cards;
 }
 
+function parseChartFence(lang: string, body: string): OpenBotChartCardData | null {
+  if (body.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      parsed = null;
+    }
+    if (parsed !== null) {
+      const rec = asRecord(parsed);
+      const withFenceType =
+        rec && !rec.type && !rec.chartType && lang !== "chart" && lang !== "openbot-chart"
+          ? { ...rec, chartType: lang }
+          : parsed;
+      const chartCard = parseOpenBotChartPayload(withFenceType);
+      if (chartCard) return chartCard;
+    }
+  }
+
+  const dslSpec = parseChatChart(body, lang === "openbot-chart" ? "chart" : lang);
+  if (!dslSpec) return null;
+  return {
+    kind: "chart",
+    ...(dslSpec.title ? { title: dslSpec.title } : {}),
+    chartType: dslSpec.type,
+    payload: { kind: "spec", spec: dslSpec },
+  };
+}
+
 export function parseOpenBotMessageCards(rawText: string): ParsedOpenBotMessageCards {
   if (
     !rawText.includes("```") &&
@@ -556,6 +1294,13 @@ export function parseOpenBotMessageCards(rawText: string): ParsedOpenBotMessageC
     const lang = rawLang.toLowerCase();
     const body = rawBody.trim();
     if (!body) return fullMatch;
+
+    if (CHART_FENCE_LANGS.has(lang)) {
+      const chartCard = parseChartFence(lang, body);
+      if (!chartCard) return fullMatch;
+      cards.push(chartCard);
+      return "";
+    }
 
     if (
       lang === "html-preview" ||
@@ -603,4 +1348,95 @@ export function parseOpenBotMessageCards(rawText: string): ParsedOpenBotMessageC
     text: stripped.replace(/\n{3,}/g, "\n\n").trim(),
     cards,
   };
+}
+
+/**
+ * Parse structured tool results directly into OpenBot inline chat cards without
+ * requiring markdown code fences.
+ */
+export function parseOpenBotToolResultCards(
+  toolResult: unknown,
+): ReadonlyArray<OpenBotChatCardPayload> {
+  if (toolResult === null || toolResult === undefined) return [];
+
+  if (typeof toolResult === "string") {
+    const trimmed = toolResult.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      const fromJson = parseJsonCards(trimmed);
+      if (fromJson.length > 0) return fromJson;
+    }
+    return parseOpenBotMessageCards(trimmed).cards;
+  }
+
+  if (Array.isArray(toolResult)) {
+    return toolResult.flatMap((entry) => parseOpenBotToolResultCards(entry));
+  }
+
+  const record = asRecord(toolResult);
+  if (!record) return [];
+
+  const direct = normalizeOpenBotCardPayload(record);
+  if (direct) return [direct];
+
+  const cards: OpenBotChatCardPayload[] = [];
+  if (record.card !== undefined) {
+    const card = normalizeOpenBotCardPayload(record.card);
+    if (card) cards.push(card);
+  }
+  if (Array.isArray(record.cards)) {
+    for (const item of record.cards) {
+      const card = normalizeOpenBotCardPayload(item);
+      if (card) cards.push(card);
+    }
+  }
+  if (record.chart !== undefined) {
+    const chartCard = parseOpenBotChartPayload(record.chart);
+    if (chartCard) cards.push(chartCard);
+  }
+  if (record.visual !== undefined) {
+    const vis = asRecord(record.visual);
+    const card = vis ? normalizeOpenBotCardPayload({ kind: "chat-visual", ...vis }) : null;
+    if (card) cards.push(card);
+  }
+  if (record.trace !== undefined) {
+    const trace = asRecord(record.trace);
+    const card = trace ? normalizeOpenBotCardPayload({ kind: "trace-waterfall", ...trace }) : null;
+    if (card) cards.push(card);
+  }
+  if (record.meet !== undefined) {
+    const meet = asRecord(record.meet);
+    const card = meet ? normalizeOpenBotCardPayload({ kind: "meet-transcript", ...meet }) : null;
+    if (card) cards.push(card);
+  }
+  if (record.media !== undefined) {
+    const media = asRecord(record.media);
+    const card = media ? normalizeOpenBotCardPayload({ kind: "inline-media", ...media }) : null;
+    if (card) cards.push(card);
+  }
+  if (record.secretRequest !== undefined) {
+    const secret = asRecord(record.secretRequest);
+    const card = secret ? normalizeOpenBotCardPayload({ kind: "browser-secret", ...secret }) : null;
+    if (card) cards.push(card);
+  }
+  if (record.healthRequest !== undefined) {
+    const health = asRecord(record.healthRequest);
+    const card = health ? normalizeOpenBotCardPayload({ kind: "health-request", ...health }) : null;
+    if (card) cards.push(card);
+  }
+  if (record.instructionsChange !== undefined) {
+    const change = asRecord(record.instructionsChange);
+    const card = change
+      ? normalizeOpenBotCardPayload({ kind: "instructions-change", ...change })
+      : null;
+    if (card) cards.push(card);
+  }
+
+  return cards;
+}
+
+export function extractOpenBotCardsFromToolResults(
+  results: ReadonlyArray<unknown>,
+): ReadonlyArray<OpenBotChatCardPayload> {
+  return results.flatMap((result) => parseOpenBotToolResultCards(result));
 }
