@@ -103,6 +103,8 @@ export function AgentUsageReport({
       : rankedBots.find((candidate) => candidate.botId === selectedBotId);
 
   const displayedBots = selectedBot !== undefined ? [selectedBot] : rankedBots;
+  const hasLiveAction = displayedBots.some((bot) => liveBotById.has(bot.botId));
+  const columnCount = hasLiveAction ? 8 : 7;
 
   const peak = rankedBots.reduce(
     (highest, entry) => Math.max(highest, metric === "tokens" ? entry.totalTokens : entry.costUsd),
@@ -135,7 +137,7 @@ export function AgentUsageReport({
       >
         <table className="w-full text-sm">
           <thead>
-            <tr className="border-b border-border text-right text-xs text-muted-foreground">
+            <tr className="border-b border-border text-right text-xs whitespace-nowrap text-muted-foreground">
               <th className="py-2 pr-3 pl-2 text-left font-normal">#</th>
               <th className="w-full py-2 text-left font-normal">
                 <T>Bot</T>
@@ -149,23 +151,30 @@ export function AgentUsageReport({
               <th className="hidden py-2 pl-6 font-normal sm:table-cell">
                 <T context="column heading, percentage share">Share</T>
               </th>
-              <th className="py-2 pl-6 font-normal">
+              <th className={cn("py-2 pl-6 font-normal", !hasLiveAction && "pr-2 lg:pr-0")}>
                 <T>Tokens</T>
               </th>
-              <th className="hidden py-2 pl-6 font-normal lg:table-cell">
+              <th
+                className={cn(
+                  "hidden py-2 pl-6 font-normal lg:table-cell",
+                  !hasLiveAction && "pr-2",
+                )}
+              >
                 <T>Sessions</T>
               </th>
-              <th className="py-2 pr-2 pl-4 font-normal">
-                <span className="sr-only">
-                  <T>Actions</T>
-                </span>
-              </th>
+              {hasLiveAction ? (
+                <th className="py-2 pr-2 pl-4 font-normal">
+                  <span className="sr-only">
+                    <T>Actions</T>
+                  </span>
+                </th>
+              ) : null}
             </tr>
           </thead>
           <tbody>
             {displayedBots.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-6 text-center text-muted-foreground">
+                <td colSpan={columnCount} className="py-6 text-center text-muted-foreground">
                   <T>No bot activity in this window.</T>
                 </td>
               </tr>
@@ -259,7 +268,9 @@ export function AgentUsageReport({
                       <td className={cn("hidden py-2.5 pl-6 sm:table-cell", figureClass)}>
                         {formatPercent(share, undefined, locale)}
                       </td>
-                      <td className={cn("py-2.5 pl-6", figureClass)}>
+                      <td
+                        className={cn("py-2.5 pl-6", !hasLiveAction && "pr-2 lg:pr-0", figureClass)}
+                      >
                         <div className="flex flex-col items-end">
                           <span className="text-foreground">
                             {formatTokens(bot.totalTokens, locale)}
@@ -269,26 +280,34 @@ export function AgentUsageReport({
                           </span>
                         </div>
                       </td>
-                      <td className={cn("hidden py-2.5 pl-6 lg:table-cell", figureClass)}>
+                      <td
+                        className={cn(
+                          "hidden py-2.5 pl-6 lg:table-cell",
+                          !hasLiveAction && "pr-2",
+                          figureClass,
+                        )}
+                      >
                         {formatCount(bot.sessions, locale)}
                       </td>
-                      <td className="py-2.5 pr-2 pl-4">
-                        {live !== undefined ? (
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={gt`Open chat with ${{ name: bot.botName }}`}
-                            title={gt`Open chat with ${{ name: bot.botName }}`}
-                            onClick={() => void openBotDm(live.environmentId, live.bot)}
-                          >
-                            <MessageSquareIcon aria-hidden className="size-3.5" />
-                          </Button>
-                        ) : null}
-                      </td>
+                      {hasLiveAction ? (
+                        <td className="py-2.5 pr-2 pl-4">
+                          {live !== undefined ? (
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={gt`Open chat with ${{ name: bot.botName }}`}
+                              title={gt`Open chat with ${{ name: bot.botName }}`}
+                              onClick={() => void openBotDm(live.environmentId, live.bot)}
+                            >
+                              <MessageSquareIcon aria-hidden className="size-3.5" />
+                            </Button>
+                          ) : null}
+                        </td>
+                      ) : null}
                     </tr>
                     {isSelected ? (
                       <tr className="border-b border-border/50 bg-muted/20">
-                        <td colSpan={8} className="px-4 py-4">
+                        <td colSpan={columnCount} className="px-4 py-4">
                           <div className="flex flex-col gap-4">
                             <div className="flex flex-wrap items-center justify-between gap-3">
                               <dl className="flex flex-wrap gap-x-6 gap-y-2 text-xs">
