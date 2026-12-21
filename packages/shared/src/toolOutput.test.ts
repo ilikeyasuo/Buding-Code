@@ -93,6 +93,37 @@ describe("compactDynamicToolOutput", () => {
       threadId: "known",
     });
   });
+
+  it("preserves bounded OpenBot structured card payloads over the wire", () => {
+    const chart = { type: "gauge", title: "SLO", value: 99.4, max: 100, unit: "%" };
+    expect(compactDynamicToolOutput({ chart })).toEqual({ chart });
+    expect(compactDynamicToolOutput({ structuredContent: { chart } })).toEqual({ chart });
+
+    const directCard = { kind: "setting-link", settingId: "channels", title: "Channels" };
+    expect(compactDynamicToolOutput(directCard)).toEqual(directCard);
+    expect(
+      compactDynamicToolOutput({ content: [{ type: "text", text: JSON.stringify(directCard) }] }),
+    ).toEqual(directCard);
+
+    const fencedContent = [
+      {
+        type: "text",
+        text: 'Done.\n```openbot-card\n{"kind":"setting-link","settingId":"browser"}\n```',
+      },
+    ];
+    expect(compactDynamicToolOutput({ content: fencedContent })).toEqual({
+      content: fencedContent,
+    });
+
+    const oversizedChart = {
+      chart: {
+        type: "bar",
+        title: "Huge",
+        data: Array.from({ length: 500 }, (_, i) => ({ x: `item-${i}`, y: i })),
+      },
+    };
+    expect(compactDynamicToolOutput(oversizedChart)).toBeUndefined();
+  });
 });
 
 describe("toolOutputIndicatesFailure", () => {

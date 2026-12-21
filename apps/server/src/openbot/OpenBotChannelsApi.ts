@@ -1512,7 +1512,14 @@ const make = Effect.gen(function* () {
       channels.library.snapshot(),
     ),
     libraryAction: Effect.fn("OpenBotChannelsApi.libraryAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (
+        input._tag !== "snapshot" &&
+        input._tag !== "search" &&
+        input._tag !== "preview" &&
+        input._tag !== "storage"
+      ) {
+        yield* guardSafeMode("manage");
+      }
       return yield* channels.library.action(input);
     }),
     adminPolicies: changes(
@@ -1784,7 +1791,10 @@ const make = Effect.gen(function* () {
       const effectiveMemberId =
         requestedMemberId !== undefined
           ? requestedMemberId
-          : (input._tag === "list" || input._tag === "listTokens") && viewer.admin
+          : (input._tag === "list" ||
+                input._tag === "listTokens" ||
+                input._tag === "revokeToken") &&
+              viewer.admin
             ? undefined
             : viewer.id;
       const scopedInput =

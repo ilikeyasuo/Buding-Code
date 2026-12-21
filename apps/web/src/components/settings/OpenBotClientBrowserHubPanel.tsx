@@ -313,8 +313,23 @@ export function OpenBotClientBrowserHubPanel({
                   <span className="truncate font-medium text-foreground">
                     {session.chromeKey || session.sessionId}
                   </span>
-                  <Badge size="sm" variant={session.status === "connected" ? "success" : "warning"}>
-                    {session.status === "connected" ? <T>Connected</T> : <T>Reconnecting</T>}
+                  <Badge
+                    size="sm"
+                    variant={
+                      session.status === "connected"
+                        ? "success"
+                        : session.status === "reconnecting"
+                          ? "warning"
+                          : "outline"
+                    }
+                  >
+                    {session.status === "connected" ? (
+                      <T>Connected</T>
+                    ) : session.status === "reconnecting" ? (
+                      <T>Reconnecting</T>
+                    ) : (
+                      session.status
+                    )}
                   </Badge>
                   <Badge size="sm" variant="outline">
                     <T>

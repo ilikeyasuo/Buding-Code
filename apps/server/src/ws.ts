@@ -4378,7 +4378,12 @@ const layerWsRpc = (
               ? openbotChannels.value.library
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotLibraryAction]: (input) =>
-            withChannelsMutation((api) => api.libraryAction(input), "manage"),
+            input._tag === "snapshot" ||
+            input._tag === "search" ||
+            input._tag === "preview" ||
+            input._tag === "storage"
+              ? withChannels((api) => api.libraryAction(input))
+              : withChannelsMutation((api) => api.libraryAction(input), "manage"),
           [WS_METHODS.openbotAdminPolicies]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.adminPolicies

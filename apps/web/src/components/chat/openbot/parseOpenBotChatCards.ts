@@ -1381,27 +1381,29 @@ export function parseOpenBotMessageCards(rawText: string): ParsedOpenBotMessageC
   };
 }
 
-/**
- * Parse structured tool results directly into OpenBot inline chat cards without
- * requiring markdown code fences.
- */
-export function parseOpenBotToolResultCards(
+function parseOpenBotToolResultCardsInner(
   toolResult: unknown,
+  depth: number,
 ): ReadonlyArray<OpenBotChatCardPayload> {
-  if (toolResult === null || toolResult === undefined) return [];
+  if (depth > 4 || toolResult === null || toolResult === undefined) return [];
 
   if (typeof toolResult === "string") {
     const trimmed = toolResult.trim();
     if (!trimmed) return [];
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-      const fromJson = parseJsonCards(trimmed);
-      if (fromJson.length > 0) return fromJson;
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        const nested = parseOpenBotToolResultCardsInner(parsed, depth + 1);
+        if (nested.length > 0) return nested;
+      } catch {
+        // Fall through to markdown card fence parsing.
+      }
     }
     return parseOpenBotMessageCards(trimmed).cards;
   }
 
   if (Array.isArray(toolResult)) {
-    return toolResult.flatMap((entry) => parseOpenBotToolResultCards(entry));
+    return toolResult.flatMap((entry) => parseOpenBotToolResultCardsInner(entry, depth + 1));
   }
 
   const record = asRecord(toolResult);
@@ -1410,7 +1412,26 @@ export function parseOpenBotToolResultCards(
   const direct = normalizeOpenBotCardPayload(record);
   if (direct) return [direct];
 
+  // Unwrap MCP text content blocks (`{ type: "text", text }` or `{ text: { text } }`).
+  if (record.type === "text" || (record.text !== undefined && record.kind === undefined)) {
+    const textPayload =
+      typeof record.text === "string"
+        ? record.text
+        : typeof asRecord(record.text)?.text === "string"
+          ? String(asRecord(record.text)?.text)
+          : undefined;
+    if (textPayload !== undefined) {
+      return parseOpenBotToolResultCardsInner(textPayload, depth + 1);
+    }
+  }
+
   const cards: OpenBotChatCardPayload[] = [];
+  if (record.structuredContent !== undefined) {
+    cards.push(...parseOpenBotToolResultCardsInner(record.structuredContent, depth + 1));
+  }
+  if (record.content !== undefined && cards.length === 0) {
+    cards.push(...parseOpenBotToolResultCardsInner(record.content, depth + 1));
+  }
   if (record.card !== undefined) {
     const card = normalizeOpenBotCardPayload(record.card);
     if (card) cards.push(card);
@@ -1464,6 +1485,16 @@ export function parseOpenBotToolResultCards(
   }
 
   return cards;
+}
+
+/**
+ * Parse structured tool results directly into OpenBot inline chat cards without
+ * requiring markdown code fences.
+ */
+export function parseOpenBotToolResultCards(
+  toolResult: unknown,
+): ReadonlyArray<OpenBotChatCardPayload> {
+  return parseOpenBotToolResultCardsInner(toolResult, 0);
 }
 
 export function extractOpenBotCardsFromToolResults(

@@ -300,7 +300,13 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
       return yield* refused(`Unknown action "${input.actionId}" for card ${input.requestId}.`);
     }
     const values: Record<string, string> = { ...input.values };
-    if (input.actionId !== "cancel" && input.actionId !== "_text") {
+    const normalizedActionId = input.actionId.trim().toLowerCase();
+    const skipsFieldValidation =
+      input.actionId === "_text" ||
+      normalizedActionId === "cancel" ||
+      normalizedActionId === "decline" ||
+      normalizedActionId === "dismiss";
+    if (!skipsFieldValidation) {
       for (const field of entry.request.fields) {
         const rawValue = values[field.id];
         if (field.required) {

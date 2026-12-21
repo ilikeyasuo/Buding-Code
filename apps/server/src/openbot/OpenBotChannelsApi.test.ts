@@ -2821,9 +2821,51 @@ describe("OpenBotChannelsApi", () => {
             .pipe(Effect.flip);
           expect(refusedMeetJoin.reason).toBe("refused");
 
+          // Library read-only actions stay allowed in Safe Mode, while mutations are refused.
+          const libraryStorageWhileSafe = yield* api.libraryAction({ _tag: "storage" });
+          expect(libraryStorageWhileSafe._tag).toBe("storage");
+          const refusedLibraryFolder = yield* api
+            .libraryAction({
+              _tag: "createFolder",
+              ownerId: designBot.id,
+              name: "Blocked Folder",
+            })
+            .pipe(Effect.flip);
+          expect(refusedLibraryFolder.reason).toBe("refused");
+
           // exitSafeMode remains allowed and restores normal mutations.
           const exited = yield* api.accessAction({ _tag: "exitSafeMode" });
           expect(exited.snapshot.safeMode.active).toBe(false);
+
+          // Admin can revoke any member's client browser token listed via listTokens.
+          const memberIssued = yield* api
+            .clientBrowserAction({ _tag: "issueToken", label: "Member Chrome" })
+            .pipe(
+              Effect.provideService(ChannelViewer, {
+                id: "member-browser-1",
+                name: "Member One",
+                admin: false,
+              }),
+            );
+          if (memberIssued._tag !== "issuedToken") throw new Error("Expected issuedToken");
+          const adminListed = yield* api.clientBrowserAction({ _tag: "listTokens" });
+          expect(adminListed._tag).toBe("tokens");
+          if (adminListed._tag === "tokens") {
+            expect(adminListed.tokens.some((t) => t.tokenId === memberIssued.token.tokenId)).toBe(
+              true,
+            );
+          }
+          const adminRevoked = yield* api.clientBrowserAction({
+            _tag: "revokeToken",
+            tokenId: memberIssued.token.tokenId,
+          });
+          expect(adminRevoked._tag).toBe("tokenRevoked");
+          if (adminRevoked._tag === "tokenRevoked") {
+            expect(adminRevoked.revoked).toBe(true);
+            expect(adminRevoked.tokens.some((t) => t.tokenId === memberIssued.token.tokenId)).toBe(
+              false,
+            );
+          }
 
           // RBAC: non-admin member with "none" access to designBot cannot see its channel/task hits via conversationSearch.
           yield* api.accessAction({

@@ -27,17 +27,6 @@ interface AskUiDraft {
   readonly text: string;
 }
 
-type ExtendedFieldKind =
-  | "text"
-  | "textarea"
-  | "password"
-  | "secret"
-  | "date"
-  | "segmented"
-  | "choice"
-  | "quick_replies"
-  | "select";
-
 interface ExtendedAskUiField extends Omit<OpenBotAskUiField, "kind"> {
   readonly kind: string;
   readonly secret?: boolean;
@@ -90,16 +79,34 @@ function isMultiChoiceAskUiField(field: OpenBotAskUiField): boolean {
 }
 
 function parseMultiValue(raw: string): string[] {
-  if (!raw) return [];
-  return raw
-    .split("\n")
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (entry): entry is string => typeof entry === "string" && entry.length > 0,
+        );
+      }
+    } catch {
+      // Fall through to delimiter parsing.
+    }
+  }
+  return trimmed
+    .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
 }
 
-function resolvedFieldKind(field: OpenBotAskUiField): ExtendedFieldKind {
+function serializeMultiValue(values: readonly string[]): string {
+  return values.length > 0 ? JSON.stringify(values) : "";
+}
+
+function resolvedFieldKind(field: OpenBotAskUiField): string {
   const ext = asExtendedField(field);
-  const kind = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "";
+  const raw = typeof ext.kind === "string" ? ext.kind.trim() : "";
+  const kind = raw.toLowerCase();
   if (kind === "password" || kind === "secret" || ext.secret === true || ext.sensitive === true) {
     return "password";
   }
@@ -109,7 +116,7 @@ function resolvedFieldKind(field: OpenBotAskUiField): ExtendedFieldKind {
   if (kind === "choice" || kind === "multiselect") return "choice";
   if (kind === "quick_replies" || kind === "quick-replies") return "quick_replies";
   if (kind === "select") return "select";
-  return "text";
+  return raw;
 }
 
 function askUiAllowanceKey(environmentId: EnvironmentId, req: OpenBotAskUiRequest): string | null {
@@ -327,39 +334,63 @@ export function BotAskUiCard({
     Readonly<Record<string, RequestAllowanceEntry>>
   >({});
 
-  const scopedRequests = AsyncResult.isSuccess(snapshotResult)
-    ? snapshotResult.value.pendingRequests.filter((req) =>
-        matchesScope(req, {
-          ...(threadId !== undefined ? { threadId } : {}),
-          ...(channelId !== undefined ? { channelId } : {}),
-          ...(threadIds !== undefined ? { threadIds } : {}),
-          ...(agentIds !== undefined ? { agentIds } : {}),
-        }),
-      )
+  const scope = {
+    ...(threadId !== undefined ? { threadId } : {}),
+    ...(channelId !== undefined ? { channelId } : {}),
+    ...(threadIds !== undefined ? { threadIds } : {}),
+    ...(agentIds !== undefined ? { agentIds } : {}),
+  };
+
+  const snapshotPending = AsyncResult.isSuccess(snapshotResult)
+    ? snapshotResult.value.pendingRequests
+    : [];
+  const snapshotSettled = AsyncResult.isSuccess(snapshotResult)
+    ? (snapshotResult.value.settledRequests ?? [])
     : [];
 
-  const pending: OpenBotAskUiRequest[] = [];
-  const serverSettled: SettledAskUiSummary[] = [];
-
-  for (const req of scopedRequests) {
-    const rawStatus = req.status as string;
+  const pending = snapshotPending.filter((req) => {
+    if (req.status !== "pending" || !matchesScope(req, scope)) return false;
     const expiresAtMs = Date.parse(req.expiresAt);
-    const isExpired =
-      rawStatus === "expired" ||
-      (rawStatus === "pending" && Number.isFinite(expiresAtMs) && expiresAtMs <= now);
-    if (rawStatus === "pending" && !isExpired) {
-      pending.push(req);
-    } else if (!dismissedIds.has(req.requestId)) {
-      const normalizedStatus = isExpired ? "expired" : rawStatus;
-      serverSettled.push({
-        requestId: req.requestId,
-        title: req.title,
-        agentName: req.agentName,
-        status: normalizedStatus,
-        fields: [],
-      });
-    }
-  }
+    return !Number.isFinite(expiresAtMs) || expiresAtMs > now;
+  });
+
+  const pendingIdSet = new Set(pending.map((req) => req.requestId));
+
+  const serverSettled: SettledAskUiSummary[] = snapshotSettled
+    .filter(
+      (entry) =>
+        matchesScope(entry.request, scope) &&
+        !pendingIdSet.has(entry.request.requestId) &&
+        !dismissedIds.has(entry.request.requestId),
+    )
+    .map((entry) => {
+      const fields: Array<{ readonly label: string; readonly value: string }> = [];
+      if (entry.status === "answered") {
+        const entryValues = entry.values ?? {};
+        for (const field of entry.request.fields) {
+          if (isSecretAskUiField(field)) {
+            fields.push({ label: field.label, value: MASKED_SECRET });
+            continue;
+          }
+          const rawVal = entryValues[field.id];
+          if (rawVal !== undefined && rawVal.length > 0) {
+            fields.push({
+              label: field.label,
+              value: isMultiChoiceAskUiField(field) ? parseMultiValue(rawVal).join(", ") : rawVal,
+            });
+          }
+        }
+      }
+      return {
+        requestId: entry.request.requestId,
+        title: entry.request.title,
+        agentName: entry.request.agentName,
+        status: entry.status,
+        ...(entry.actionLabel !== undefined ? { actionLabel: entry.actionLabel } : {}),
+        fields,
+        ...(entry.text !== undefined ? { note: entry.text } : {}),
+      };
+    });
 
   const nextExpiryMs = pending.reduce<number | null>((soonest, req) => {
     const parsed = Date.parse(req.expiresAt);
@@ -405,7 +436,7 @@ export function BotAskUiCard({
   const mergedSettledMap = new Map<string, SettledAskUiSummary>();
   for (const item of serverSettled) mergedSettledMap.set(item.requestId, item);
   for (const item of settledList) {
-    if (!dismissedIds.has(item.requestId)) {
+    if (!dismissedIds.has(item.requestId) && !pendingIdSet.has(item.requestId)) {
       mergedSettledMap.set(item.requestId, item);
     }
   }
@@ -437,7 +468,7 @@ export function BotAskUiCard({
     const next = current.includes(option)
       ? current.filter((item) => item !== option)
       : [...current, option];
-    updateFieldValue(requestId, fieldId, next.join("\n"));
+    updateFieldValue(requestId, fieldId, serializeMultiValue(next));
   };
 
   const updateNoteText = (requestId: string, text: string) => {
@@ -478,9 +509,13 @@ export function BotAskUiCard({
     const draft = draftFor(req.requestId);
     const mergedValues = overrideValues ? { ...draft.values, ...overrideValues } : draft.values;
     if (!isCancelAction(action)) {
-      const missing = req.fields.find(
-        (field) => field.required && (mergedValues[field.id] ?? "").trim().length === 0,
-      );
+      const missing = req.fields.find((field) => {
+        if (!field.required) return false;
+        const raw = mergedValues[field.id] ?? "";
+        return isMultiChoiceAskUiField(field)
+          ? parseMultiValue(raw).length === 0
+          : raw.trim().length === 0;
+      });
       if (missing) {
         setValidationErrors((current) => ({
           ...current,
@@ -499,7 +534,9 @@ export function BotAskUiCard({
           label: field.label,
           value: isSecretAskUiField(field)
             ? MASKED_SECRET
-            : value.split("\n").filter(Boolean).join(", "),
+            : isMultiChoiceAskUiField(field)
+              ? parseMultiValue(value).join(", ")
+              : value,
         });
       }
     }

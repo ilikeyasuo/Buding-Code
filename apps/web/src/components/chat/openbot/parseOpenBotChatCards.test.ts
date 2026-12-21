@@ -516,6 +516,46 @@ describe("parseOpenBotMessageCards", () => {
     expect(
       parseOpenBotToolResultCards(JSON.stringify({ kind: "setting-link", settingId: "channels" })),
     ).toEqual([{ kind: "setting-link", settingId: "channels" }]);
+
+    // Unwraps MCP `{ content: [{ type: "text", text }] }` (JSON or fenced) and `{ structuredContent }` envelopes.
+    expect(
+      parseOpenBotToolResultCards({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              secretRequest: {
+                requestId: "sec-mcp-1",
+                method: "password",
+                origin: "https://mcp.example.com",
+              },
+            }),
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        kind: "browser-secret",
+        requestId: "sec-mcp-1",
+        method: "password",
+        origin: "https://mcp.example.com",
+      },
+    ]);
+
+    expect(
+      parseOpenBotToolResultCards({
+        structuredContent: {
+          kind: "setting-link",
+          settingId: "browser",
+        },
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ kind: "setting-link", settingId: "browser" }),
+          },
+        ],
+      }),
+    ).toEqual([{ kind: "setting-link", settingId: "browser" }]);
   });
 
   it("ignores malformed JSON blocks without stripping them", () => {

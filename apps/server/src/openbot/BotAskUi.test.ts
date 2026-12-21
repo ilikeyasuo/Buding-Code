@@ -174,6 +174,46 @@ describe("BotAskUi", () => {
         channel: "beta",
       });
 
+      // "decline" and "dismiss" actions bypass required-field validation just like "cancel"
+      for (const exemptActionId of ["decline", "dismiss"] as const) {
+        const exemptFiber = yield* Effect.forkChild(
+          askUi.requestInput({
+            kind: "ask_ui",
+            agentId: "bot-alpha",
+            agentName: "Alpha",
+            title: "Confirm action",
+            message: "Provide reason if proceeding.",
+            fields: [
+              {
+                id: "reason",
+                label: "Reason",
+                kind: "text",
+                required: true,
+              },
+            ],
+            actions: [
+              { id: "confirm", label: "Confirm", style: "primary" },
+              { id: exemptActionId, label: exemptActionId, style: "secondary" },
+            ],
+          }),
+        );
+        yield* Effect.yieldNow;
+        const exemptReq = askUi.snapshot().pendingRequests[0]!;
+        yield* askUi.action({
+          _tag: "respond",
+          requestId: exemptReq.requestId,
+          actionId: exemptActionId,
+          values: {},
+        });
+        const exemptDecision = yield* Fiber.join(exemptFiber);
+        expect(exemptDecision).toEqual({
+          status: "answered",
+          requestId: exemptReq.requestId,
+          actionId: exemptActionId,
+          values: {},
+        });
+      }
+
       yield* askUi.close();
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
   );

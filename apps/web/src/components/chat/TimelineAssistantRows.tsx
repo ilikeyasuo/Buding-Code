@@ -29,7 +29,14 @@ import {
   parseOpenBotMessageCards,
   type OpenBotChatCardPayload,
 } from "./openbot/parseOpenBotChatCards";
-import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
+import { useProjectBot } from "../../state/botProjects";
+import {
+  readEnvironmentThreadsWithFamily,
+  readResponseSubagents,
+  readThreadTurnItems,
+  useAssistantMessageText,
+  useQuietThreadShellSelector,
+} from "../../state/entities";
 import {
   BotMessageActions,
   BotMessageReactions,
@@ -40,7 +47,6 @@ import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
-import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import {
   TimelineRowCtx,
@@ -95,6 +101,12 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.message.streaming ? ctx.threadRef : null,
     row.projectedItem?.item.id,
   );
+  const threadProjectId = useQuietThreadShellSelector(
+    ctx.threadRef,
+    (shell) => shell?.projectId ?? null,
+  );
+  const projectBot = useProjectBot(ctx.activeThreadEnvironmentId, threadProjectId);
+  const botId = projectBot?.id ?? null;
   const handleCardReply = ctx.onSendAppMessage
     ? async (replyText: string) => {
         const result = await ctx.onSendAppMessage!(replyText)
@@ -105,6 +117,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     : undefined;
   const { cardProps, sidePanel } = useOpenBotMessageCardHandlers({
     environmentId: ctx.activeThreadEnvironmentId,
+    botId,
     onReply: handleCardReply,
   });
   if (deleted) return null;
@@ -189,6 +202,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               environmentId={ctx.activeThreadEnvironmentId}
               messageId={row.message.id}
               cards={allCards}
+              botId={botId}
+              agentName={projectBot?.name ?? null}
               {...cardProps}
             />
           ) : null}

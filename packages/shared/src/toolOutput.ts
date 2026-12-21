@@ -36,6 +36,192 @@ const JSON_ENVELOPE_START = /^[\t\n\r ]*[{["]/;
 // Antigravity's terminal tool prefixes an `acp-mcp-call` result's stdout with timestamps and exit status.
 const TERMINAL_OUTPUT_MARKER = "\nCommand output:\n";
 
+const OPENBOT_CARD_ENVELOPE_KEYS = [
+  "card",
+  "cards",
+  "chart",
+  "visual",
+  "trace",
+  "meet",
+  "media",
+  "secretRequest",
+  "healthRequest",
+  "instructionsChange",
+] as const;
+
+const OPENBOT_CARD_KINDS = new Set([
+  "chart",
+  "openbot-chart",
+  "openbot_chart",
+  "browser-secret",
+  "browser_secret",
+  "health-request",
+  "health_request",
+  "instructions-change",
+  "instructions_change",
+  "meet-transcript",
+  "meet_transcript",
+  "trace-waterfall",
+  "trace_waterfall",
+  "trace",
+  "inline-media",
+  "inline_media",
+  "image-generation",
+  "video-generation",
+  "voice-player",
+  "skill-suggestion",
+  "skill_suggestion",
+  "marketplace-suggestion",
+  "marketplace_suggestion",
+  "routine",
+  "routine-schedule",
+  "routine_schedule",
+  "routine-webhook",
+  "routine_webhook",
+  "dashboard-page",
+  "dashboard_page",
+  "setting-link",
+  "setting_link",
+  "chat-visual",
+  "chat_visual",
+  "html-preview",
+  "html_preview",
+  "html-render",
+  "html_render",
+  "media-approval",
+  "media_approval",
+  "server-install",
+  "server_install",
+  "google-apps-stop",
+  "google_apps_stop",
+  "google-apps-stop-card",
+  "google_apps_stop_card",
+]);
+
+const OPENBOT_CHART_TYPES = new Set([
+  "line",
+  "area",
+  "bar",
+  "pie",
+  "donut",
+  "doughnut",
+  "radar",
+  "funnel",
+  "scatter",
+  "heatmap",
+  "sankey",
+  "gauge",
+  "candlestick",
+  "gantt",
+  "trend",
+  "composed",
+  "sparkline",
+  "ring",
+  "radial-bar",
+  "radial_bar",
+  "radialbar",
+  "sunburst",
+]);
+
+const OPENBOT_CARD_FENCE_HINT =
+  /```(?:openbot-card|openbot-action|openbot-visual|openbot-chart|chart|line|area|bar|pie|donut|doughnut|radar|funnel|scatter|heatmap|sankey|gauge|candlestick|gantt|html-preview|html_preview|html-render|html_render|chat-visual)\s*\n|<!--\s*openbot(?:-|:)card\s*:/iu;
+
+function boundedJsonValue(value: unknown, maxBytes: number): unknown {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+  if (serialized === undefined || serialized.length > maxBytes) return undefined;
+  const bytes = NON_ASCII.test(serialized)
+    ? encoder.encode(serialized).byteLength
+    : serialized.length;
+  if (bytes > maxBytes) return undefined;
+  try {
+    return JSON.parse(serialized);
+  } catch {
+    return undefined;
+  }
+}
+
+function isOpenBotCardRecord(record: Record<PropertyKey, unknown>): boolean {
+  const rawKind = typeof record.kind === "string" ? record.kind.trim().toLowerCase() : "";
+  if (rawKind && (OPENBOT_CARD_KINDS.has(rawKind) || OPENBOT_CHART_TYPES.has(rawKind))) {
+    return true;
+  }
+  const rawType = typeof record.type === "string" ? record.type.trim().toLowerCase() : "";
+  if (!rawType) return false;
+  if (OPENBOT_CARD_KINDS.has(rawType)) return true;
+  if (OPENBOT_CHART_TYPES.has(rawType)) {
+    return (
+      record.data !== undefined ||
+      record.rows !== undefined ||
+      record.values !== undefined ||
+      record.entries !== undefined ||
+      record.root !== undefined ||
+      record.links !== undefined ||
+      record.tasks !== undefined ||
+      record.value !== undefined ||
+      record.source !== undefined ||
+      record.spec !== undefined
+    );
+  }
+  return false;
+}
+
+function hasOpenBotCardEnvelopeKey(record: Record<PropertyKey, unknown>): boolean {
+  for (const key of OPENBOT_CARD_ENVELOPE_KEYS) {
+    const entry = record[key];
+    if (key === "cards") {
+      if (Array.isArray(entry) && entry.length > 0) return true;
+    } else if (Predicate.isObject(entry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function containsOpenBotCardValue(value: unknown, depth = 0): boolean {
+  if (depth > MAX_ENVELOPE_DEPTH || value === null || value === undefined) return false;
+  if (typeof value === "string") {
+    if (value.length > MAX_PARSED_BYTES) return false;
+    if (OPENBOT_CARD_FENCE_HINT.test(value)) return true;
+    if (!JSON_ENVELOPE_START.test(value)) return false;
+    try {
+      return containsOpenBotCardValue(JSON.parse(value), depth + 1);
+    } catch {
+      return false;
+    }
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0 || value.length > MAX_CONTENT_BLOCKS) return false;
+    return value.some((item) => containsOpenBotCardValue(item, depth + 1));
+  }
+  if (!Predicate.isObject(value)) return false;
+  if (isOpenBotCardRecord(value) || hasOpenBotCardEnvelopeKey(value)) return true;
+  if (typeof value.text === "string" && containsOpenBotCardValue(value.text, depth + 1)) {
+    return true;
+  }
+  if (
+    Predicate.isObject(value.text) &&
+    typeof value.text.text === "string" &&
+    containsOpenBotCardValue(value.text.text, depth + 1)
+  ) {
+    return true;
+  }
+  if (
+    value.structuredContent !== undefined &&
+    containsOpenBotCardValue(value.structuredContent, depth + 1)
+  ) {
+    return true;
+  }
+  if (value.content !== undefined && containsOpenBotCardValue(value.content, depth + 1)) {
+    return true;
+  }
+  return false;
+}
+
 interface ResultReadBudget {
   remainingBytes: number;
   remainingNodes: number;
@@ -66,6 +252,19 @@ interface CompactToolOutput {
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
   homeWidgetId?: string;
+  kind?: string;
+  card?: Record<string, unknown>;
+  cards?: Array<unknown>;
+  chart?: Record<string, unknown>;
+  visual?: Record<string, unknown>;
+  trace?: Record<string, unknown>;
+  meet?: Record<string, unknown>;
+  media?: Record<string, unknown>;
+  secretRequest?: Record<string, unknown>;
+  healthRequest?: Record<string, unknown>;
+  instructionsChange?: Record<string, unknown>;
+  structuredContent?: unknown;
+  content?: unknown;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -247,7 +446,66 @@ export function compactDynamicToolOutput(
         delete output.status;
       }
     }
+
+    for (const key of OPENBOT_CARD_ENVELOPE_KEYS) {
+      const entry = data[key];
+      const valid =
+        key === "cards" ? Array.isArray(entry) && entry.length > 0 : Predicate.isObject(entry);
+      if (!valid) continue;
+      const bounded = boundedJsonValue(entry, MAX_METADATA_BYTES);
+      if (bounded === undefined) continue;
+      if (key === "cards") {
+        if (Array.isArray(bounded)) output.cards = bounded;
+      } else if (Predicate.isObject(bounded)) {
+        output[key] = bounded as Record<string, unknown>;
+      }
+    }
   }
+
+  let mergedDirectCardKeys: string[] = [];
+  if (data !== undefined && isOpenBotCardRecord(data)) {
+    const bounded = boundedJsonValue(data, MAX_METADATA_BYTES);
+    if (Predicate.isObject(bounded)) {
+      const candidate: Record<string, unknown> = { ...output };
+      const addedKeys: string[] = [];
+      for (const [k, v] of Object.entries(bounded)) {
+        if (!(k in candidate) && v !== undefined) {
+          candidate[k] = v;
+          addedKeys.push(k);
+        }
+      }
+      if (encoder.encode(JSON.stringify(candidate)).byteLength <= MAX_METADATA_BYTES) {
+        Object.assign(output, candidate);
+        mergedDirectCardKeys = addedKeys;
+      }
+    }
+  }
+
+  const hasOpenBotCardOutput =
+    mergedDirectCardKeys.length > 0 ||
+    OPENBOT_CARD_ENVELOPE_KEYS.some((key) => output[key] !== undefined);
+
+  if (!hasOpenBotCardOutput) {
+    if (Predicate.isObject(value)) {
+      if (
+        value.structuredContent !== undefined &&
+        containsOpenBotCardValue(value.structuredContent)
+      ) {
+        const bounded = boundedJsonValue(value.structuredContent, MAX_METADATA_BYTES);
+        if (bounded !== undefined) output.structuredContent = bounded;
+      } else if (value.content !== undefined && containsOpenBotCardValue(value.content)) {
+        const bounded = boundedJsonValue(value.content, MAX_METADATA_BYTES);
+        if (bounded !== undefined) output.content = bounded;
+      }
+    } else if (typeof value === "string" && containsOpenBotCardValue(value)) {
+      const bounded = boundedJsonValue([{ type: "text", text: value }], MAX_METADATA_BYTES);
+      if (bounded !== undefined) output.content = bounded;
+    } else if (Array.isArray(value) && containsOpenBotCardValue(value)) {
+      const bounded = boundedJsonValue(value, MAX_METADATA_BYTES);
+      if (bounded !== undefined) output.content = bounded;
+    }
+  }
+
   if (Object.keys(output).length === 0) return undefined;
   const oversized = () => encoder.encode(JSON.stringify(output)).byteLength > MAX_METADATA_BYTES;
   if (!oversized()) {
@@ -266,6 +524,14 @@ export function compactDynamicToolOutput(
   if (oversized()) delete output[MCP_APP_OUTPUT_KEY];
   if (readsThread && output.thread && oversized()) {
     output.thread = { threadId: output.thread.threadId };
+  }
+  if (oversized()) {
+    for (const key of OPENBOT_CARD_ENVELOPE_KEYS) delete output[key];
+    delete output.structuredContent;
+    delete output.content;
+    for (const key of mergedDirectCardKeys) {
+      delete (output as Record<string, unknown>)[key];
+    }
   }
   return Object.keys(output).length === 0 ? undefined : output;
 }

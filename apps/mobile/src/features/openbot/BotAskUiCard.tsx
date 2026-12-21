@@ -97,11 +97,28 @@ function isMultiChoiceField(field: OpenBotAskUiField): boolean {
 }
 
 function parseMultiValue(raw: string): string[] {
-  if (!raw) return [];
-  return raw
-    .split("\n")
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (entry): entry is string => typeof entry === "string" && entry.length > 0,
+        );
+      }
+    } catch {
+      // Fall through to delimiter parsing.
+    }
+  }
+  return trimmed
+    .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+function serializeMultiValue(values: readonly string[]): string {
+  return values.length > 0 ? JSON.stringify(values) : "";
 }
 
 function formatIsoDate(offsetDays: number): string {
@@ -371,34 +388,46 @@ export function BotAskUiCard({
     ...(agentIds !== undefined ? { agentIds } : {}),
   };
 
-  const allScoped = AsyncResult.isSuccess(snapshotResult)
-    ? snapshotResult.value.pendingRequests.filter((request) => matchesScope(request, scope))
+  const snapshotPending = AsyncResult.isSuccess(snapshotResult)
+    ? snapshotResult.value.pendingRequests
+    : [];
+  const snapshotSettled = AsyncResult.isSuccess(snapshotResult)
+    ? (snapshotResult.value.settledRequests ?? [])
     : [];
 
-  const pending = allScoped.filter((request) => {
-    if (request.status !== "pending") return false;
+  const pending = snapshotPending.filter((request) => {
+    if (request.status !== "pending" || !matchesScope(request, scope)) return false;
     const expiresMs = Date.parse(request.expiresAt);
     return Number.isNaN(expiresMs) || expiresMs > nowMs;
   });
 
-  const serverSettled: SettledRecord[] = allScoped
-    .filter((request) => {
-      if (dismissedSettledIds.includes(request.requestId)) return false;
-      if (settledRecords.some((item) => item.request.requestId === request.requestId)) return false;
-      if (request.status !== "pending") return true;
-      const expiresMs = Date.parse(request.expiresAt);
-      return !Number.isNaN(expiresMs) && expiresMs <= nowMs;
+  const pendingIdSet = new Set(pending.map((request) => request.requestId));
+
+  const serverSettled: SettledRecord[] = snapshotSettled
+    .filter((entry) => {
+      if (!matchesScope(entry.request, scope)) return false;
+      if (pendingIdSet.has(entry.request.requestId)) return false;
+      if (dismissedSettledIds.includes(entry.request.requestId)) return false;
+      if (settledRecords.some((item) => item.request.requestId === entry.request.requestId)) {
+        return false;
+      }
+      return true;
     })
-    .map((request) => ({
-      request,
-      status: request.status === "pending" ? "expired" : request.status,
-      actionLabel: null,
-      values: {},
-      note: "",
+    .map((entry) => ({
+      request: entry.request,
+      status: entry.status,
+      actionLabel: entry.actionLabel ?? null,
+      values: entry.values ?? {},
+      note: entry.text ?? "",
     }));
 
   const visibleSettled = [
-    ...settledRecords.filter((item) => !dismissedSettledIds.includes(item.request.requestId)),
+    ...settledRecords.filter(
+      (item) =>
+        matchesScope(item.request, scope) &&
+        !pendingIdSet.has(item.request.requestId) &&
+        !dismissedSettledIds.includes(item.request.requestId),
+    ),
     ...serverSettled,
   ];
 
@@ -450,7 +479,7 @@ export function BotAskUiCard({
     const next = current.includes(option)
       ? current.filter((item) => item !== option)
       : [...current, option];
-    updateFieldValue(requestId, field.id, next.join("\n"));
+    updateFieldValue(requestId, field.id, serializeMultiValue(next));
   };
 
   const updateNoteText = (requestId: string, text: string) => {
@@ -496,9 +525,13 @@ export function BotAskUiCard({
       ...options?.valueOverrides,
     };
     if (!isCancelAction(action)) {
-      const missing = req.fields.find(
-        (field) => field.required && (mergedValues[field.id] ?? "").trim().length === 0,
-      );
+      const missing = req.fields.find((field) => {
+        if (!field.required) return false;
+        const raw = mergedValues[field.id] ?? "";
+        return isMultiChoiceField(field)
+          ? parseMultiValue(raw).length === 0
+          : raw.trim().length === 0;
+      });
       if (missing) {
         setValidationErrors((current) => ({
           ...current,
@@ -958,12 +991,17 @@ export function BotAskUiCard({
               />
             </View>
             {request.fields
-              .filter((field) => Boolean(values[field.id]))
+              .filter(
+                (field) =>
+                  (status === "answered" && isSecretField(field)) || Boolean(values[field.id]),
+              )
               .map((field) => {
                 const rawVal = values[field.id] ?? "";
                 const displayVal = isSecretField(field)
                   ? SECRET_MASK
-                  : rawVal.split("\n").filter(Boolean).join(", ");
+                  : isMultiChoiceField(field)
+                    ? parseMultiValue(rawVal).join(", ")
+                    : rawVal;
                 return (
                   <Text key={field.id} className="text-xs text-foreground-muted" numberOfLines={2}>
                     {`${field.label}: ${displayVal}`}

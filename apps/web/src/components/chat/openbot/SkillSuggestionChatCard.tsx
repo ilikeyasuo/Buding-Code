@@ -80,7 +80,13 @@ export function SkillSuggestionChatCard({
           : (data.action ?? gt`Save skill`);
 
   const doneLabel =
-    data.action === "update" ? gt`Updated` : data.action === "install" ? gt`Installed` : gt`Saved`;
+    data.action === "update"
+      ? gt`Updated`
+      : data.action === "install"
+        ? gt`Installed`
+        : data.action === "create"
+          ? gt`Saved`
+          : (data.action ?? "");
 
   const handleApply = async () => {
     if (status === "busy" || status === "done") return;
