@@ -128,7 +128,7 @@ object T3AgentNotifications {
     val data = LinkedHashMap<String, String>()
     data["active"] = if (active) "true" else "false"
     data["activity_active_count"] = activeCount.toString()
-    data["activity_title"] = parsed.optString("title", "Bud Code")
+    data["activity_title"] = parsed.optString("title", "")
     data["activity_body"] = parsed.optString("subtitle", "")
     if (phase.isNotBlank()) data["activity_phase"] = phase
     val deepLink = first?.optString("deepLink").orEmpty()
@@ -136,18 +136,19 @@ object T3AgentNotifications {
     if (activities != null) {
       for (index in 0 until minOf(activities.length(), 5)) {
         val row = activities.optJSONObject(index) ?: continue
-        val rowPhase = row.optString("phase")
+        val rowPhase = row.optString("phase", "")
         val rowStatus = when (rowPhase) {
           "starting" -> ActivityPhase.STARTING.status
           "running" -> ActivityPhase.RUNNING.status
           "waiting_for_approval" -> ActivityPhase.APPROVAL.status
           "waiting_for_input" -> ActivityPhase.INPUT.status
+          "stale" -> ActivityPhase.STALE.status
           "completed" -> ActivityPhase.COMPLETED.status
           "failed" -> ActivityPhase.FAILED.status
-          else -> ActivityPhase.STALE.status
+          else -> rowPhase
         }
-        val rowTitle = row.optString("threadTitle").ifBlank { row.optString("status") }
-        val rowProject = row.optString("projectTitle").ifBlank { "OpenBot" }
+        val rowTitle = row.optString("threadTitle", "").ifBlank { row.optString("status", "") }
+        val rowProject = row.optString("projectTitle", "")
         data["activity_line_$index"] = "$rowStatus\t$rowTitle\t$rowProject"
       }
     }

@@ -270,14 +270,16 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   const authModeLabel = (mode: RemoteDesktopAuthMode) => {
     if (mode === "temp_only") return m(msg("Temp code"));
     if (mode === "permanent_only") return m(msg("Permanent"));
-    return m(msg("Both"));
+    if (mode === "temp_or_permanent") return m(msg("Both"));
+    return String(mode);
   };
 
   const rotationLabel = (policy: RemoteDesktopTempCodeRotation) => {
     if (policy === "after_each_connection") return m(msg("Per session"));
     if (policy === "hourly") return m(msg("Hourly"));
     if (policy === "daily") return m(msg("Daily"));
-    return m(msg("Manual"));
+    if (policy === "manual") return m(msg("Manual"));
+    return String(policy);
   };
 
   const invokeDesktop = async (key: string, action: RemoteDesktopAction, failureTitle: string) => {

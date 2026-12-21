@@ -836,7 +836,9 @@ function QueueSheetContent(props: {
                 ? m(msg("Queued"))
                 : task.state === "waiting"
                   ? m(msg("Waiting"))
-                  : m(msg("Paused"));
+                  : task.state === "paused"
+                    ? m(msg("Paused"))
+                    : String(task.state ?? "");
             return (
               <View
                 key={task.id}
@@ -878,7 +880,9 @@ function QueueSheetContent(props: {
                       ? m(msg("Waiting for an open slot in this channel"))
                       : wait.reason === "resource"
                         ? m(msg("Waiting for a shared resource"))
-                        : m(msg("Waiting for bot to finish current task"))}
+                        : wait.reason === "agent-busy" || wait.reason === "agent-working"
+                          ? m(msg("Waiting for bot to finish current task"))
+                          : String(wait.reason ?? "")}
                   </Text>
                 ) : null}
                 <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -1208,7 +1212,7 @@ function ThreadThinkingSheetContent(props: {
         label = item.description?.trim() || item.input;
         if (item.outputIndicatesFailure && item.output) error = item.output;
       } else if (item.type === "file_change") {
-        label = `${item.operation ?? "edit"} ${item.fileName}`;
+        label = item.operation ? `${item.operation} ${item.fileName}` : item.fileName;
       } else if (item.type === "file_search") {
         label = item.pattern ? `Search: ${item.pattern}` : m(msg("File search"));
       } else if (item.type === "web_search") {

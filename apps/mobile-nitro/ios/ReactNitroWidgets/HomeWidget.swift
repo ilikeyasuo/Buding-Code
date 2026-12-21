@@ -149,7 +149,7 @@ struct HomeWidgetDesignBadgeEntry: Decodable, Sendable, Hashable {
 }
 
 struct HomeWidgetDesignChart: Decodable, Sendable, Hashable {
-  var kind: String
+  var kind: String?
   var shares: [Double]
   var labels: [String]?
   var color: String?

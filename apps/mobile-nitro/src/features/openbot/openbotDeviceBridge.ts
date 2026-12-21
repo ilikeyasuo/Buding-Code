@@ -8,6 +8,47 @@ import { msg } from "gt-i18n";
 import { m } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
 
+const ALWAYS_ALLOW_PREFIX = "t3code.openbot.device-bridge.always.";
+
+type DeviceBridgeCapability = "location" | "health_read" | "health_write";
+
+function alwaysAllowKey(
+  environmentId: string,
+  agentId: string,
+  capability: DeviceBridgeCapability,
+): string {
+  const safe = `${environmentId}.${agentId}.${capability}`.replace(/[^a-z0-9._-]/giu, "_");
+  return `${ALWAYS_ALLOW_PREFIX}${safe}`.slice(0, 120);
+}
+
+export function isDeviceBridgeAlwaysAllowed(
+  environmentId: string,
+  agentId: string,
+  capability: DeviceBridgeCapability,
+): boolean {
+  try {
+    return t3Platform().getSecureItem(alwaysAllowKey(environmentId, agentId, capability)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setDeviceBridgeAlwaysAllowed(
+  environmentId: string,
+  agentId: string,
+  capability: DeviceBridgeCapability,
+  allowed: boolean,
+): void {
+  try {
+    const key = alwaysAllowKey(environmentId, agentId, capability);
+    if (allowed) {
+      t3Platform().setSecureItem(key, "1");
+    } else {
+      t3Platform().removeSecureItem(key);
+    }
+  } catch {}
+}
+
 export interface NativeLocationResult {
   readonly ok: boolean;
   readonly location?: OpenBotMobileLocationPayload;

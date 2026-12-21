@@ -43,6 +43,7 @@ interface ExtendedAskUiField extends Omit<OpenBotAskUiField, "kind"> {
   readonly secret?: boolean;
   readonly sensitive?: boolean;
   readonly multiline?: boolean;
+  readonly multiple?: boolean;
   readonly placeholder?: string;
 }
 
@@ -50,7 +51,7 @@ interface SettledAskUiSummary {
   readonly requestId: string;
   readonly title: string;
   readonly agentName: string;
-  readonly status: "answered" | "skipped" | "expired" | "closed";
+  readonly status: string;
   readonly actionLabel?: string;
   readonly fields: ReadonlyArray<{ readonly label: string; readonly value: string }>;
   readonly note?: string;
@@ -82,17 +83,31 @@ export function isSecretAskUiField(field: OpenBotAskUiField): boolean {
   return kind === "password" || kind === "secret" || ext.secret === true || ext.sensitive === true;
 }
 
+function isMultiChoiceAskUiField(field: OpenBotAskUiField): boolean {
+  const ext = asExtendedField(field);
+  const kind = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "";
+  return ext.multiple === true || kind === "multiselect";
+}
+
+function parseMultiValue(raw: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function resolvedFieldKind(field: OpenBotAskUiField): ExtendedFieldKind {
   const ext = asExtendedField(field);
-  const kind = ext.kind.trim().toLowerCase();
+  const kind = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "";
   if (kind === "password" || kind === "secret" || ext.secret === true || ext.sensitive === true) {
     return "password";
   }
-  if (kind === "textarea" || ext.multiline === true) return "textarea";
+  if (kind === "textarea" || kind === "multiline" || ext.multiline === true) return "textarea";
   if (kind === "date") return "date";
   if (kind === "segmented") return "segmented";
-  if (kind === "choice") return "choice";
-  if (kind === "quick_replies") return "quick_replies";
+  if (kind === "choice" || kind === "multiselect") return "choice";
+  if (kind === "quick_replies" || kind === "quick-replies") return "quick_replies";
   if (kind === "select") return "select";
   return "text";
 }
@@ -177,11 +192,13 @@ function HoldConfirmButton({
   holdHint,
   disabled,
   onConfirm,
+  onFallbackPrompt,
 }: {
   readonly label: string;
   readonly holdHint: string;
   readonly disabled: boolean;
   readonly onConfirm: () => void;
+  readonly onFallbackPrompt: () => void;
 }) {
   const theme = useTheme();
   const [progress, setProgress] = useState(0);
@@ -243,7 +260,9 @@ function HoldConfirmButton({
           completedRef.current = false;
           return;
         }
-        handleCancel();
+        // VoiceOver/TalkBack and single-tap activations open a 2-step confirmation fallback.
+        stopTimer();
+        onFallbackPrompt();
       }}
       onPressStart={handleStart}
       onPressCancel={handleCancel}
@@ -297,6 +316,10 @@ export function BotAskUiCard({
   const [drafts, setDrafts] = useState<Readonly<Record<string, AskUiDraft>>>({});
   const [validationErrors, setValidationErrors] = useState<Readonly<Record<string, string>>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [confirmingAction, setConfirmingAction] = useState<{
+    readonly requestId: string;
+    readonly action: OpenBotAskUiButton;
+  } | null>(null);
   const [settledList, setSettledList] = useState<ReadonlyArray<SettledAskUiSummary>>([]);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [now, setNow] = useState(() => Date.now());
@@ -327,11 +350,7 @@ export function BotAskUiCard({
     if (rawStatus === "pending" && !isExpired) {
       pending.push(req);
     } else if (!dismissedIds.has(req.requestId)) {
-      const normalizedStatus: SettledAskUiSummary["status"] = isExpired
-        ? "expired"
-        : rawStatus === "answered" || rawStatus === "skipped" || rawStatus === "closed"
-          ? rawStatus
-          : "closed";
+      const normalizedStatus = isExpired ? "expired" : rawStatus;
       serverSettled.push({
         requestId: req.requestId,
         title: req.title,
@@ -413,6 +432,14 @@ export function BotAskUiCard({
     });
   };
 
+  const toggleMultiChoiceOption = (requestId: string, fieldId: string, option: string) => {
+    const current = parseMultiValue(draftFor(requestId).values[fieldId] ?? "");
+    const next = current.includes(option)
+      ? current.filter((item) => item !== option)
+      : [...current, option];
+    updateFieldValue(requestId, fieldId, next.join("\n"));
+  };
+
   const updateNoteText = (requestId: string, text: string) => {
     setDrafts((current) => {
       const base = current[requestId] ?? EMPTY_DRAFT;
@@ -433,6 +460,7 @@ export function BotAskUiCard({
       delete next[requestId];
       return next;
     });
+    setConfirmingAction((current) => (current?.requestId === requestId ? null : current));
   };
 
   const recordSettled = (summary: SettledAskUiSummary) => {
@@ -469,7 +497,9 @@ export function BotAskUiCard({
         values[field.id] = value;
         summaryFields.push({
           label: field.label,
-          value: isSecretAskUiField(field) ? MASKED_SECRET : value,
+          value: isSecretAskUiField(field)
+            ? MASKED_SECRET
+            : value.split("\n").filter(Boolean).join(", "),
         });
       }
     }
@@ -544,7 +574,7 @@ export function BotAskUiCard({
     clearRequest(req.requestId);
   };
 
-  const settledStatusLabel = (status: SettledAskUiSummary["status"]): string => {
+  const settledStatusLabel = (status: string): string => {
     switch (status) {
       case "answered":
         return m(msg("Answered"));
@@ -554,6 +584,8 @@ export function BotAskUiCard({
         return m(msg("Expired"));
       case "closed":
         return m(msg("Closed"));
+      default:
+        return status;
     }
   };
 
@@ -764,37 +796,62 @@ export function BotAskUiCard({
                           </View>
                         </View>
                       ) : kind === "segmented" && options.length > 0 ? (
-                        <SegmentedControl
-                          selected={value || options[0]!}
-                          onSelect={(nextVal) => {
-                            if (!canRespond || busy) return;
-                            updateFieldValue(req.requestId, field.id, nextVal);
-                          }}
-                          options={options.map((option) => ({ value: option, label: option }))}
-                        />
+                        options.length <= 4 ? (
+                          <SegmentedControl
+                            selected={value || undefined}
+                            onSelect={(nextVal) => {
+                              if (!canRespond || busy) return;
+                              updateFieldValue(req.requestId, field.id, nextVal);
+                            }}
+                            options={options.map((option) => ({ value: option, label: option }))}
+                          />
+                        ) : (
+                          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                            {options.map((option) => (
+                              <Button
+                                key={option}
+                                compact
+                                tone={value === option ? "primary" : "secondary"}
+                                label={option}
+                                disabled={!canRespond || busy}
+                                onPress={() => updateFieldValue(req.requestId, field.id, option)}
+                              />
+                            ))}
+                          </View>
+                        )
                       ) : kind === "select" || kind === "choice" || kind === "quick_replies" ? (
                         <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                          {options.map((option) => (
-                            <Button
-                              key={option}
-                              compact
-                              tone={value === option ? "primary" : "secondary"}
-                              label={option}
-                              disabled={!canRespond || busy}
-                              onPress={() => {
-                                updateFieldValue(req.requestId, field.id, option);
-                                if (
-                                  kind === "quick_replies" &&
-                                  !req.danger &&
-                                  req.fields.length === 1 &&
-                                  primaryAction &&
-                                  !requiresHoldConfirm(req, primaryAction)
-                                ) {
-                                  void respond(req, primaryAction, { [field.id]: option });
-                                }
-                              }}
-                            />
-                          ))}
+                          {options.map((option) => {
+                            const multi = kind === "choice" && isMultiChoiceAskUiField(field);
+                            const selected = multi
+                              ? parseMultiValue(value).includes(option)
+                              : value === option;
+                            return (
+                              <Button
+                                key={option}
+                                compact
+                                tone={selected ? "primary" : "secondary"}
+                                label={multi && selected ? `✓ ${option}` : option}
+                                disabled={!canRespond || busy}
+                                onPress={() => {
+                                  if (multi) {
+                                    toggleMultiChoiceOption(req.requestId, field.id, option);
+                                    return;
+                                  }
+                                  updateFieldValue(req.requestId, field.id, option);
+                                  if (
+                                    kind === "quick_replies" &&
+                                    !req.danger &&
+                                    req.fields.length === 1 &&
+                                    primaryAction &&
+                                    !requiresHoldConfirm(req, primaryAction)
+                                  ) {
+                                    void respond(req, primaryAction, { [field.id]: option });
+                                  }
+                                }}
+                              />
+                            );
+                          })}
                         </View>
                       ) : (
                         <View
@@ -855,57 +912,90 @@ export function BotAskUiCard({
                   </Text>
                 ) : null}
 
-                <View
-                  layout={{
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    justifyContent: "flex-end",
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <Button
-                    compact
-                    tone="text"
-                    label={m(msg("Skip"))}
-                    disabled={!canRespond || busy}
-                    onPress={() => void skip(req)}
-                  />
-                  {(() => {
-                    const allowKey = askUiAllowanceKey(environmentId, req);
-                    const allowAction = allowKey ? primaryAllowAction(req) : null;
-                    if (!allowAction) return null;
-                    return (
+                {confirmingAction?.requestId === req.requestId ? (
+                  <View
+                    layout={{ gap: 8, padding: 10, borderWidth: 1 }}
+                    style={{
+                      background: theme.dangerBackground,
+                      borderColor: theme.danger,
+                      cornerRadius: 8,
+                    }}
+                  >
+                    <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                      {m(msg`Confirm "${{ action: confirmingAction.action.label }}"?`)}
+                    </Text>
+                    <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 6 }}>
                       <Button
                         compact
-                        tone="secondary"
-                        label={m(msg("Allow for this request"))}
-                        disabled={!canRespond || busy}
-                        onPress={() => void allowForRequest(req, allowAction)}
+                        tone="text"
+                        label={m(msg("Cancel"))}
+                        onPress={() => setConfirmingAction(null)}
                       />
-                    );
-                  })()}
-                  {req.actions.map((action, index) =>
-                    requiresHoldConfirm(req, action) ? (
-                      <HoldConfirmButton
-                        key={action.id}
-                        label={action.label}
-                        holdHint={m(msg("Hold"))}
-                        disabled={!canRespond || busy}
-                        onConfirm={() => void respond(req, action)}
-                      />
-                    ) : (
                       <Button
-                        key={action.id}
                         compact
-                        tone={toneFor(action, index)}
-                        label={action.label}
+                        tone="danger"
                         disabled={!canRespond || busy}
-                        onPress={() => void respond(req, action)}
+                        label={m(msg("Confirm"))}
+                        onPress={() => void respond(req, confirmingAction.action)}
                       />
-                    ),
-                  )}
-                </View>
+                    </View>
+                  </View>
+                ) : (
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      justifyContent: "flex-end",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <Button
+                      compact
+                      tone="text"
+                      label={m(msg("Skip"))}
+                      disabled={!canRespond || busy}
+                      onPress={() => void skip(req)}
+                    />
+                    {(() => {
+                      const allowKey = askUiAllowanceKey(environmentId, req);
+                      const allowAction = allowKey ? primaryAllowAction(req) : null;
+                      if (!allowAction) return null;
+                      return (
+                        <Button
+                          compact
+                          tone="secondary"
+                          label={m(msg("Allow for this request"))}
+                          disabled={!canRespond || busy}
+                          onPress={() => void allowForRequest(req, allowAction)}
+                        />
+                      );
+                    })()}
+                    {req.actions.map((action, index) =>
+                      requiresHoldConfirm(req, action) ? (
+                        <HoldConfirmButton
+                          key={action.id}
+                          label={action.label}
+                          holdHint={m(msg("Hold"))}
+                          disabled={!canRespond || busy}
+                          onConfirm={() => void respond(req, action)}
+                          onFallbackPrompt={() =>
+                            setConfirmingAction({ requestId: req.requestId, action })
+                          }
+                        />
+                      ) : (
+                        <Button
+                          key={action.id}
+                          compact
+                          tone={toneFor(action, index)}
+                          label={action.label}
+                          disabled={!canRespond || busy}
+                          onPress={() => void respond(req, action)}
+                        />
+                      ),
+                    )}
+                  </View>
+                )}
               </View>
             );
           })}

@@ -41,7 +41,13 @@ export async function startLoopbackViewerProxy(
   const upstreamPath = `${parsedUpstream.pathname || "/"}${parsedUpstream.search}`;
   const token = generateProxyToken(32);
   const platform = t3Platform();
-  const sockets = new Map<string, WebSocket>();
+  const sockets = new Map<
+    string,
+    {
+      readonly ws: WebSocket;
+      readonly pendingFrames: Array<string | ArrayBuffer>;
+    }
+  >();
   let stopped = false;
 
   const handleHttpRequest = async (payload: {
@@ -112,7 +118,15 @@ export async function startLoopbackViewerProxy(
     try {
       const ws = new WebSocket(wsUrl.toString());
       ws.binaryType = "arraybuffer";
-      sockets.set(socketId, ws);
+      const entry = { ws, pendingFrames: [] as Array<string | ArrayBuffer> };
+      sockets.set(socketId, entry);
+      ws.onopen = () => {
+        if (stopped || sockets.get(socketId) !== entry) return;
+        while (entry.pendingFrames.length > 0 && ws.readyState === WebSocket.OPEN) {
+          const frame = entry.pendingFrames.shift()!;
+          ws.send(frame);
+        }
+      };
       ws.onmessage = (event) => {
         if (stopped) return;
         if (typeof event.data === "string") {
@@ -126,12 +140,14 @@ export async function startLoopbackViewerProxy(
         }
       };
       ws.onclose = (event) => {
+        entry.pendingFrames.length = 0;
         sockets.delete(socketId);
         if (!stopped) {
           platform.closeRemoteViewerProxySocket(socketId, event.code || 1000, event.reason || "");
         }
       };
       ws.onerror = () => {
+        entry.pendingFrames.length = 0;
         sockets.delete(socketId);
         if (!stopped) {
           platform.closeRemoteViewerProxySocket(socketId, 1011, "Upstream socket error");
@@ -148,15 +164,22 @@ export async function startLoopbackViewerProxy(
     readonly binaryBase64?: string;
   }) => {
     if (stopped || !payload.socketId) return;
-    const ws = sockets.get(payload.socketId);
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const entry = sockets.get(payload.socketId);
+    if (!entry) return;
+    let frame: string | ArrayBuffer | undefined;
     if (typeof payload.text === "string") {
-      ws.send(payload.text);
+      frame = payload.text;
     } else if (typeof payload.binaryBase64 === "string") {
       const decoded = Base64.decode(payload.binaryBase64);
       if (Result.isSuccess(decoded)) {
-        ws.send(new Uint8Array(decoded.success).buffer);
+        frame = new Uint8Array(decoded.success).buffer;
       }
+    }
+    if (frame === undefined) return;
+    if (entry.ws.readyState === WebSocket.OPEN) {
+      entry.ws.send(frame);
+    } else if (entry.ws.readyState === WebSocket.CONNECTING) {
+      entry.pendingFrames.push(frame);
     }
   };
 
@@ -166,10 +189,14 @@ export async function startLoopbackViewerProxy(
     readonly reason?: string;
   }) => {
     if (!payload.socketId) return;
-    const ws = sockets.get(payload.socketId);
+    const entry = sockets.get(payload.socketId);
     sockets.delete(payload.socketId);
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.close(payload.code ?? 1000, payload.reason ?? "");
+    if (!entry) return;
+    entry.pendingFrames.length = 0;
+    if (entry.ws.readyState === WebSocket.OPEN || entry.ws.readyState === WebSocket.CONNECTING) {
+      try {
+        entry.ws.close(payload.code ?? 1000, payload.reason ?? "");
+      } catch {}
     }
   };
 
@@ -206,9 +233,10 @@ export async function startLoopbackViewerProxy(
     if (stopped) return;
     stopped = true;
     platform.setRemoteViewerProxyEventListener(undefined);
-    for (const ws of sockets.values()) {
+    for (const entry of sockets.values()) {
+      entry.pendingFrames.length = 0;
       try {
-        ws.close(1001, "Proxy stopped");
+        entry.ws.close(1001, "Proxy stopped");
       } catch {}
     }
     sockets.clear();

@@ -8,7 +8,7 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
@@ -18,7 +18,9 @@ import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import {
   captureNativeLocation,
+  isDeviceBridgeAlwaysAllowed,
   readNativeHealthData,
+  setDeviceBridgeAlwaysAllowed,
   writeNativeHealthData,
 } from "./openbotDeviceBridge.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
@@ -50,21 +52,85 @@ export function BotMobileBridgeCard({
 
   const [errors, setErrors] = useState<Readonly<Record<string, RequestErrorState>>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [, setAllowanceRevision] = useState(0);
+  const autoTriedRef = useRef(new Set<string>());
 
-  if (!AsyncResult.isSuccess(snapshotResult)) return null;
+  const pending = AsyncResult.isSuccess(snapshotResult)
+    ? snapshotResult.value.pendingRequests.filter((request) => {
+        if (request.status !== "pending") return false;
+        if (threadIds && threadIds.length > 0 && request.threadId) {
+          if (threadIds.includes(request.threadId)) return true;
+        }
+        if (agentIds && agentIds.length > 0) {
+          return agentIds.includes(request.agentId);
+        }
+        return true;
+      })
+    : [];
 
-  const pending = snapshotResult.value.pendingRequests.filter((request) => {
-    if (request.status !== "pending") return false;
-    if (threadIds && threadIds.length > 0 && request.threadId) {
-      if (threadIds.includes(request.threadId)) return true;
+  const tryAutoGrant = useEffectEvent(async (req: OpenBotMobileBridgeRequest) => {
+    if (req.kind === "location") {
+      const captured = await captureNativeLocation();
+      if (!captured.ok || !captured.location) return;
+      await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMobileBridgeAction, {
+        environmentId,
+        input: {
+          _tag: "respond",
+          requestId: req.requestId,
+          status: "shared",
+          location: captured.location,
+        },
+      });
+      return;
     }
-    if (agentIds && agentIds.length > 0) {
-      return agentIds.includes(request.agentId);
+    if (req.kind === "health_read" && req.healthRead) {
+      const readResult = await readNativeHealthData(req.healthRead);
+      if (!readResult.ok) return;
+      await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMobileBridgeAction, {
+        environmentId,
+        input: {
+          _tag: "respond",
+          requestId: req.requestId,
+          status: "shared",
+          healthData: readResult.healthData,
+          ...(readResult.noData && readResult.noData.length > 0
+            ? { noData: [...readResult.noData] }
+            : {}),
+        },
+      });
+      return;
     }
-    return true;
+    if (req.kind === "health_write" && req.healthWrite && req.healthWrite.samples.length > 0) {
+      const writeResult = await writeNativeHealthData(req.healthWrite);
+      if (!writeResult.ok || !writeResult.savedCount || writeResult.savedCount <= 0) return;
+      await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMobileBridgeAction, {
+        environmentId,
+        input: {
+          _tag: "respond",
+          requestId: req.requestId,
+          status: "saved",
+          savedCount: writeResult.savedCount,
+        },
+      });
+    }
   });
 
-  if (pending.length === 0) return null;
+  useEffect(() => {
+    if (!canOperate || pending.length === 0) return;
+    let isActive = true;
+    try {
+      isActive = t3Platform().getAppState() === "active";
+    } catch {}
+    if (!isActive) return;
+    for (const req of pending) {
+      if (autoTriedRef.current.has(req.requestId)) continue;
+      if (!isDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind)) continue;
+      autoTriedRef.current.add(req.requestId);
+      void tryAutoGrant(req);
+    }
+  }, [canOperate, environmentId, pending]);
+
+  if (!AsyncResult.isSuccess(snapshotResult) || pending.length === 0) return null;
 
   const clearError = (requestId: string) => {
     setErrors((current) => {
@@ -79,7 +145,7 @@ export function BotMobileBridgeCard({
     setErrors((current) => ({ ...current, [requestId]: next }));
   };
 
-  const exec = async (requestId: string, input: OpenBotMobileBridgeAction) => {
+  const exec = async (requestId: string, input: OpenBotMobileBridgeAction): Promise<boolean> => {
     setBusyId(requestId);
     const res = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMobileBridgeAction, {
       environmentId,
@@ -87,12 +153,13 @@ export function BotMobileBridgeCard({
     }).finally(() => setBusyId(null));
     if (res._tag !== "Success") {
       reportOpenBotFailure(m(msg("Device request")), res, m);
-      return;
+      return false;
     }
     clearError(requestId);
+    return true;
   };
 
-  const handleGrant = async (req: OpenBotMobileBridgeRequest) => {
+  const handleGrant = async (req: OpenBotMobileBridgeRequest, mode: "once" | "always") => {
     if (!canOperate || busyId !== null) return;
     clearError(req.requestId);
     setBusyId(req.requestId);
@@ -107,12 +174,16 @@ export function BotMobileBridgeCard({
         });
         return;
       }
-      await exec(req.requestId, {
+      const ok = await exec(req.requestId, {
         _tag: "respond",
         requestId: req.requestId,
         status: "shared",
         location: captured.location,
       });
+      if (ok && mode === "always") {
+        setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "location", true);
+        setAllowanceRevision((rev) => rev + 1);
+      }
       return;
     }
 
@@ -131,7 +202,7 @@ export function BotMobileBridgeCard({
         });
         return;
       }
-      await exec(req.requestId, {
+      const ok = await exec(req.requestId, {
         _tag: "respond",
         requestId: req.requestId,
         status: "shared",
@@ -140,6 +211,10 @@ export function BotMobileBridgeCard({
           ? { noData: [...readResult.noData] }
           : {}),
       });
+      if (ok && mode === "always") {
+        setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "health_read", true);
+        setAllowanceRevision((rev) => rev + 1);
+      }
       return;
     }
 
@@ -157,12 +232,16 @@ export function BotMobileBridgeCard({
       });
       return;
     }
-    await exec(req.requestId, {
+    const ok = await exec(req.requestId, {
       _tag: "respond",
       requestId: req.requestId,
       status: "saved",
       savedCount: writeResult.savedCount,
     });
+    if (ok && mode === "always") {
+      setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, "health_write", true);
+      setAllowanceRevision((rev) => rev + 1);
+    }
   };
 
   const kindTitle = (kind: OpenBotMobileBridgeRequest["kind"]) => {
@@ -208,6 +287,7 @@ export function BotMobileBridgeCard({
       {pending.map((req) => {
         const busy = busyId !== null;
         const reqError = errors[req.requestId] ?? null;
+        const alwaysAllowed = isDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind);
         return (
           <View
             key={req.requestId}
@@ -277,7 +357,26 @@ export function BotMobileBridgeCard({
               </View>
             ) : null}
 
-            <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+            <View
+              layout={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                gap: 8,
+              }}
+            >
+              {alwaysAllowed ? (
+                <Button
+                  compact
+                  tone="text"
+                  disabled={busy}
+                  label={m(msg("Ask every time"))}
+                  onPress={() => {
+                    setDeviceBridgeAlwaysAllowed(environmentId, req.agentId, req.kind, false);
+                    setAllowanceRevision((rev) => rev + 1);
+                  }}
+                />
+              ) : null}
               <Button
                 compact
                 tone="danger"
@@ -293,6 +392,13 @@ export function BotMobileBridgeCard({
               />
               <Button
                 compact
+                tone="secondary"
+                disabled={!canOperate || busy}
+                label={m(msg("Always allow"))}
+                onPress={() => void handleGrant(req, "always")}
+              />
+              <Button
+                compact
                 tone="primary"
                 disabled={!canOperate || busy}
                 label={
@@ -304,7 +410,7 @@ export function BotMobileBridgeCard({
                         ? m(msg("Share location"))
                         : m(msg("Share health data"))
                 }
-                onPress={() => void handleGrant(req)}
+                onPress={() => void handleGrant(req, "once")}
               />
             </View>
           </View>

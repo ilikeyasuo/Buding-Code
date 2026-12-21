@@ -335,6 +335,51 @@ private enum T3HealthCatalog {
     "water", "caffeine", "dietaryEnergy", "protein", "carbohydrates", "fat",
   ]
 
+  static let workoutDistances: [HKQuantityTypeIdentifier] = [
+    .distanceWalkingRunning, .distanceCycling, .distanceSwimming,
+  ]
+
+  static let activities: [String: HKWorkoutActivityType] = [
+    "running": .running,
+    "walking": .walking,
+    "cycling": .cycling,
+    "swimming": .swimming,
+    "hiking": .hiking,
+    "yoga": .yoga,
+    "strengthTraining": .traditionalStrengthTraining,
+    "hiit": .highIntensityIntervalTraining,
+    "elliptical": .elliptical,
+    "rowing": .rowing,
+    "dance": .cardioDance,
+    "pilates": .pilates,
+    "tennis": .tennis,
+    "soccer": .soccer,
+    "basketball": .basketball,
+    "climbing": .climbing,
+    "crossTraining": .crossTraining,
+    "stairs": .stairClimbing,
+    "coreTraining": .coreTraining,
+    "mindAndBody": .mindAndBody,
+    "other": .other,
+  ]
+
+  static let readActivityNames: [HKWorkoutActivityType: String] = {
+    var names: [HKWorkoutActivityType: String] = [:]
+    for (name, type) in activities { names[type] = name }
+    names[.functionalStrengthTraining] = "strengthTraining"
+    names[.socialDance] = "dance"
+    names[.stairs] = "stairs"
+    return names
+  }()
+
+  static func workoutDistance(for activity: HKWorkoutActivityType) -> HKQuantityTypeIdentifier {
+    switch activity {
+    case .cycling: return .distanceCycling
+    case .swimming: return .distanceSwimming
+    default: return .distanceWalkingRunning
+    }
+  }
+
   static func readTypes(_ names: [String]) -> Set<HKObjectType> {
     var types = Set<HKObjectType>()
     for name in names {
@@ -345,7 +390,7 @@ private enum T3HealthCatalog {
       case "workouts":
         types.insert(HKWorkoutType.workoutType())
         types.insert(HKQuantityType(.activeEnergyBurned))
-        types.insert(HKQuantityType(.distanceWalkingRunning))
+        for distance in workoutDistances { types.insert(HKQuantityType(distance)) }
       default: break
       }
     }
@@ -361,7 +406,10 @@ private enum T3HealthCatalog {
       switch name {
       case "sleep": types.insert(HKCategoryType(.sleepAnalysis))
       case "mindfulMinutes": types.insert(HKCategoryType(.mindfulSession))
-      case "workouts": types.insert(HKWorkoutType.workoutType())
+      case "workouts":
+        types.insert(HKWorkoutType.workoutType())
+        types.insert(HKQuantityType(.activeEnergyBurned))
+        for distance in workoutDistances { types.insert(HKQuantityType(distance)) }
       default: break
       }
     }
@@ -402,9 +450,23 @@ enum T3HealthBridge {
     else {
       return T3LocationBridge.jsonString(["ok": false, "error": "Invalid health read options."])
     }
-    let start = T3HealthCatalog.parseDate(json["startDate"] as? String) ?? Date().addingTimeInterval(-86_400 * 7)
-    let end = T3HealthCatalog.parseDate(json["endDate"] as? String) ?? Date()
-    let groupBy = (json["groupBy"] as? String) ?? "day"
+    guard let start = T3HealthCatalog.parseDate(json["startDate"] as? String),
+      let end = T3HealthCatalog.parseDate(json["endDate"] as? String),
+      end >= start
+    else {
+      return T3LocationBridge.jsonString([
+        "ok": false,
+        "error": "Invalid or missing startDate/endDate in health read options.",
+      ])
+    }
+    guard let groupBy = json["groupBy"] as? String,
+      groupBy == "day" || groupBy == "week" || groupBy == "total"
+    else {
+      return T3LocationBridge.jsonString([
+        "ok": false,
+        "error": "Invalid or missing groupBy in health read options (expected day, week, or total).",
+      ])
+    }
     let store = HKHealthStore()
     let readSet = T3HealthCatalog.readTypes(types)
     if readSet.isEmpty {
@@ -541,7 +603,8 @@ enum T3HealthBridge {
         let fmt = ISO8601DateFormatter()
         answer["workouts"] = workouts.map { workout -> [Any] in
           [
-            String(workout.workoutActivityType.rawValue),
+            T3HealthCatalog.readActivityNames[workout.workoutActivityType]
+              ?? String(workout.workoutActivityType.rawValue),
             fmt.string(from: workout.startDate),
             Int((workout.duration / 60.0).rounded()),
           ]
@@ -621,7 +684,10 @@ enum T3HealthBridge {
         results.append("failed")
         continue
       }
-      let required: HKObjectType? = T3HealthCatalog.shareTypes([typeName]).first
+      let required: HKObjectType? =
+        typeName == "workouts"
+        ? HKWorkoutType.workoutType()
+        : T3HealthCatalog.shareTypes([typeName]).first
       guard let required else {
         results.append("unsupported")
         continue
@@ -629,6 +695,53 @@ enum T3HealthBridge {
       guard store.authorizationStatus(for: required) == .sharingAuthorized else {
         deniedCount += 1
         results.append("denied")
+        continue
+      }
+
+      if typeName == "workouts" {
+        let rawActivity = (sample["activity"] as? String ?? sample["note"] as? String)?
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let rawActivity, !rawActivity.isEmpty,
+          let activity = T3HealthCatalog.activities[rawActivity]
+            ?? UInt(rawActivity).flatMap(HKWorkoutActivityType.init(rawValue:))
+        else {
+          results.append("unsupported")
+          continue
+        }
+        let energyKcal = (sample["energyKcal"] as? NSNumber)?.doubleValue
+        let distanceMeters = (sample["distanceMeters"] as? NSNumber)?.doubleValue
+        if energyKcal != nil,
+          store.authorizationStatus(for: HKQuantityType(.activeEnergyBurned)) != .sharingAuthorized
+        {
+          deniedCount += 1
+          results.append("denied")
+          continue
+        }
+        let distanceType = HKQuantityType(T3HealthCatalog.workoutDistance(for: activity))
+        if distanceMeters != nil, store.authorizationStatus(for: distanceType) != .sharingAuthorized {
+          deniedCount += 1
+          results.append("denied")
+          continue
+        }
+        do {
+          try await Self.saveWorkout(
+            store: store,
+            activity: activity,
+            start: start,
+            end: end,
+            energyKcal: energyKcal,
+            distanceMeters: distanceMeters
+          )
+          savedCount += 1
+          results.append("saved")
+        } catch {
+          if (error as? HKError)?.code == .errorAuthorizationDenied {
+            deniedCount += 1
+            results.append("denied")
+          } else {
+            results.append("failed")
+          }
+        }
         continue
       }
 
@@ -716,6 +829,62 @@ enum T3HealthBridge {
   }
 
   #if canImport(HealthKit)
+  private static func saveWorkout(
+    store: HKHealthStore,
+    activity: HKWorkoutActivityType,
+    start: Date,
+    end: Date,
+    energyKcal: Double?,
+    distanceMeters: Double?
+  ) async throws {
+    let configuration = HKWorkoutConfiguration()
+    configuration.activityType = activity
+    let builder = HKWorkoutBuilder(healthStore: store, configuration: configuration, device: .local())
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+      builder.beginCollection(withStart: start) { _, error in
+        if let error { cont.resume(throwing: error) } else { cont.resume() }
+      }
+    }
+    var extraSamples: [HKSample] = []
+    if let kcal = energyKcal {
+      extraSamples.append(
+        HKQuantitySample(
+          type: HKQuantityType(.activeEnergyBurned),
+          quantity: HKQuantity(unit: .kilocalorie(), doubleValue: kcal),
+          start: start,
+          end: end
+        )
+      )
+    }
+    if let meters = distanceMeters {
+      extraSamples.append(
+        HKQuantitySample(
+          type: HKQuantityType(T3HealthCatalog.workoutDistance(for: activity)),
+          quantity: HKQuantity(unit: .meter(), doubleValue: meters),
+          start: start,
+          end: end
+        )
+      )
+    }
+    if !extraSamples.isEmpty {
+      try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+        builder.add(extraSamples) { _, error in
+          if let error { cont.resume(throwing: error) } else { cont.resume() }
+        }
+      }
+    }
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+      builder.endCollection(withEnd: end) { _, error in
+        if let error { cont.resume(throwing: error) } else { cont.resume() }
+      }
+    }
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+      builder.finishWorkout { _, error in
+        if let error { cont.resume(throwing: error) } else { cont.resume() }
+      }
+    }
+  }
+
   private static func rangeJson(_ stats: HKStatistics?, _ quantity: T3HealthQuantity) -> Any {
     guard let stats,
       let avg = stats.averageQuantity()?.doubleValue(for: quantity.unit),

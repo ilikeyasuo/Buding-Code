@@ -57,7 +57,7 @@ export function buildOpenBotLiveActivityRow(
     // oxlint-disable-next-line t3code/no-untranslated-copy -- product brand name
     projectTitle: input.kind === "voice" ? "OpenBot Voice" : "OpenBot",
     threadTitle: input.kind === "channel" ? `#${input.targetName}` : input.targetName,
-    modelTitle: input.botName ?? "OpenBot",
+    modelTitle: input.botName ?? "",
     phase: input.phase,
     status: input.statusText,
     updatedAt: nowIso,

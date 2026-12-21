@@ -9,6 +9,7 @@ import {
   useLayoutDirection,
   useMessages,
 } from "../../i18n/messages.ts";
+import { PresentedGroup } from "../../navigation/createSheetStackNavigator.tsx";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -74,10 +75,11 @@ export function biometricMethodLabel(
 }
 
 /**
- * Syncs native app-switcher privacy curtain and background auto-lock timers, and covers the full
- * app when Full App Lock (`protectApp`) is enabled.
+ * Syncs native app-switcher privacy curtain and background auto-lock timers, and presents a
+ * full-screen modal lock overlay when Full App Lock (`protectApp`) is enabled without unmounting
+ * `NavigationContainer` or any sibling coordinators.
  */
-export function OpenBotAppLockCoordinator({ children }: { readonly children: ReactNode }) {
+export function OpenBotAppLockCoordinator({ children }: { readonly children?: ReactNode }) {
   const state = useAtomValue(openbotAppLockAtom);
   const { config } = state;
 
@@ -99,7 +101,35 @@ export function OpenBotAppLockCoordinator({ children }: { readonly children: Rea
     });
   }, []);
 
-  return <OpenBotLockGate scope="app">{children}</OpenBotLockGate>;
+  return (
+    <>
+      {children}
+      <OpenBotAppLockOverlay />
+    </>
+  );
+}
+
+function OpenBotAppLockOverlay() {
+  const state = useAtomValue(openbotAppLockAtom);
+  const [presentNonce, setPresentNonce] = useState(0);
+  const locked = isOpenBotScopeLocked(state, "app");
+
+  if (!locked) return null;
+
+  return (
+    <PresentedGroup
+      key={presentNonce}
+      presentation="fullScreenModal"
+      detents={[]}
+      onDismiss={() => {
+        if (isOpenBotScopeLocked(appAtomRegistry.get(openbotAppLockAtom), "app")) {
+          setPresentNonce((nonce) => nonce + 1);
+        }
+      }}
+    >
+      <OpenBotLockScreen scope="app" />
+    </PresentedGroup>
+  );
 }
 
 export function OpenBotLockGate({
@@ -109,6 +139,13 @@ export function OpenBotLockGate({
   readonly scope: OpenBotLockScope;
   readonly children: ReactNode;
 }) {
+  const state = useAtomValue(openbotAppLockAtom);
+  const locked = isOpenBotScopeLocked(state, scope);
+  if (!locked) return <>{children}</>;
+  return <OpenBotLockScreen scope={scope} />;
+}
+
+function OpenBotLockScreen({ scope }: { readonly scope: OpenBotLockScope }) {
   const m = useMessages();
   const theme = useTheme();
   const direction = useLayoutDirection();
@@ -176,7 +213,7 @@ export function OpenBotLockGate({
     }
   }, [locked, canBiometric]);
 
-  if (!locked) return <>{children}</>;
+  if (!locked) return null;
 
   const expectedPinLength = state.config.pinLength ?? null;
   const maxPinLength = expectedPinLength ?? 6;

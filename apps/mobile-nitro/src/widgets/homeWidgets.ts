@@ -53,7 +53,7 @@ export const HomeWidgetDesignBlock = Schema.Union([
     label: Schema.optionalKey(Schema.String),
     value: Schema.Number,
     valueText: Schema.optionalKey(Schema.String),
-    shape: Schema.optionalKey(Schema.Literals(["bar", "ring"])),
+    shape: Schema.optionalKey(Schema.String),
     color: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
@@ -68,7 +68,7 @@ export const HomeWidgetDesignBlock = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("chart"),
-    kind: Schema.Literals(["bar", "line", "area"]),
+    kind: Schema.optionalKey(Schema.String),
     shares: Schema.Array(Schema.Number),
     labels: Schema.optionalKey(Schema.Array(Schema.String)),
     color: Schema.optionalKey(Schema.String),
@@ -76,7 +76,7 @@ export const HomeWidgetDesignBlock = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("text"),
     text: Schema.String,
-    style: Schema.optionalKey(Schema.Literals(["title", "headline", "body", "caption", "metric"])),
+    style: Schema.optionalKey(Schema.String),
     color: Schema.optionalKey(Schema.String),
   }),
 ]);
@@ -119,9 +119,8 @@ export interface EnvironmentHomeWidgets {
   readonly openbotBots?: ReadonlyArray<OpenBotBot> | null;
 }
 
-function clipWidgetText(value: string, fallback = "-"): string {
-  const trimmed = value.trim();
-  return (trimmed.length > 0 ? trimmed : fallback).slice(0, 200);
+function clipWidgetText(value: string): string {
+  return value.trim().slice(0, 200);
 }
 
 function openbotAccentToTone(accent: OpenBotCustomWidgetAccent): HomeWidgetTone {
@@ -233,16 +232,18 @@ function resolveTextValue(raw: unknown, values: Readonly<Record<string, unknown>
   return "";
 }
 
-function mapWidgetTextStyle(
-  rawStyle: unknown,
-): "title" | "headline" | "body" | "caption" | "metric" {
-  switch (rawStyle) {
+function mapWidgetTextStyle(rawStyle: unknown): string | undefined {
+  if (typeof rawStyle !== "string") return undefined;
+  const trimmed = rawStyle.trim();
+  if (trimmed.length === 0) return undefined;
+  switch (trimmed) {
     case "largeTitle":
+    case "metric":
+      return "metric";
     case "title":
     case "title2":
     case "title3":
-    case "metric":
-      return rawStyle === "metric" || rawStyle === "largeTitle" ? "metric" : "title";
+      return "title";
     case "headline":
     case "subheadline":
       return "headline";
@@ -250,8 +251,10 @@ function mapWidgetTextStyle(
     case "caption2":
     case "footnote":
       return "caption";
-    default:
+    case "body":
       return "body";
+    default:
+      return trimmed;
   }
 }
 
@@ -272,9 +275,9 @@ function collectDesignBlocks(
     if (title || subtitle) {
       out.push({
         type: "hero",
-        title: clipWidgetText(title || subtitle, ""),
-        ...(subtitle && title ? { subtitle: clipWidgetText(subtitle, "") } : {}),
-        ...(badge ? { badge: clipWidgetText(badge, "") } : {}),
+        title: clipWidgetText(title || subtitle),
+        ...(subtitle && title ? { subtitle: clipWidgetText(subtitle) } : {}),
+        ...(badge ? { badge: clipWidgetText(badge) } : {}),
         ...(color ? { color } : {}),
       });
     }
@@ -289,9 +292,9 @@ function collectDesignBlocks(
     if (value || label) {
       out.push({
         type: "metric",
-        value: clipWidgetText(value || label, ""),
-        ...(label && value ? { label: clipWidgetText(label, "") } : {}),
-        ...(detail ? { detail: clipWidgetText(detail, "") } : {}),
+        value: clipWidgetText(value || label),
+        ...(label && value ? { label: clipWidgetText(label) } : {}),
+        ...(detail ? { detail: clipWidgetText(detail) } : {}),
         ...(color ? { color } : {}),
       });
     }
@@ -307,8 +310,8 @@ function collectDesignBlocks(
         const value = resolveTextValue(item.value ?? item.detail, values);
         const color = resolveColorHex(item.color);
         return {
-          label: clipWidgetText(label || value, ""),
-          ...(value && label ? { value: clipWidgetText(value, "") } : {}),
+          label: clipWidgetText(label || value),
+          ...(value && label ? { value: clipWidgetText(value) } : {}),
           ...(color ? { color } : {}),
         };
       })
@@ -323,7 +326,7 @@ function collectDesignBlocks(
       .map((item) => {
         if (typeof item === "string") {
           const text = fillTemplateText(item, values).trim();
-          return text ? { text: clipWidgetText(text, "") } : null;
+          return text ? { text: clipWidgetText(text) } : null;
         }
         if (!isRecord(item)) return null;
         const text = resolveTextValue(item.text ?? item.label, values);
@@ -331,7 +334,7 @@ function collectDesignBlocks(
         const color = resolveColorHex(item.color);
         const background = resolveColorHex(item.background);
         return {
-          text: clipWidgetText(text, ""),
+          text: clipWidgetText(text),
           ...(color ? { color } : {}),
           ...(background ? { background } : {}),
         };
@@ -342,21 +345,25 @@ function collectDesignBlocks(
   }
 
   if (type === "progress") {
-    const currentVal = toFiniteNumber(resolveBoundValue(node.value, values)) ?? 0;
-    const maxVal = toFiniteNumber(resolveBoundValue(node.max, values)) ?? 1;
-    const share = maxVal > 0 ? Math.min(1, Math.max(0, currentVal / maxVal)) : 0;
+    const currentVal = toFiniteNumber(resolveBoundValue(node.value, values));
+    const maxVal = toFiniteNumber(resolveBoundValue(node.max, values));
+    if (currentVal === undefined || maxVal === undefined || maxVal <= 0) return;
+    const share = Math.min(1, Math.max(0, currentVal / maxVal));
     const label = resolveTextValue(node.label, values);
     const valueText =
       resolveTextValue(node.valueText, values) ||
       (maxVal !== 1 ? `${currentVal}/${maxVal}` : `${Math.round(share * 100)}%`);
-    const shape = node.shape === "ring" ? "ring" : "bar";
+    const shape =
+      typeof node.shape === "string" && node.shape.trim().length > 0
+        ? node.shape.trim()
+        : undefined;
     const color = resolveColorHex(node.color);
     out.push({
       type: "progress",
-      ...(label ? { label: clipWidgetText(label, "") } : {}),
+      ...(label ? { label: clipWidgetText(label) } : {}),
       value: share,
-      valueText: clipWidgetText(valueText, ""),
-      shape,
+      ...(valueText ? { valueText: clipWidgetText(valueText) } : {}),
+      ...(shape ? { shape } : {}),
       ...(color ? { color } : {}),
     });
     return;
@@ -376,14 +383,14 @@ function collectDesignBlocks(
         ? rawLabels
             .filter((item): item is string => typeof item === "string")
             .slice(0, 14)
-            .map((l) => clipWidgetText(fillTemplateText(l, values), ""))
+            .map((l) => clipWidgetText(fillTemplateText(l, values)))
         : undefined;
       const kind =
-        node.kind === "line" || node.kind === "area" || node.kind === "bar" ? node.kind : "bar";
+        typeof node.kind === "string" && node.kind.trim().length > 0 ? node.kind.trim() : undefined;
       const color = resolveColorHex(node.color);
       out.push({
         type: "chart",
-        kind,
+        ...(kind ? { kind } : {}),
         shares,
         ...(labels && labels.length > 0 ? { labels } : {}),
         ...(color ? { color } : {}),
@@ -400,14 +407,14 @@ function collectDesignBlocks(
     if (style === "metric") {
       out.push({
         type: "metric",
-        value: clipWidgetText(text, ""),
+        value: clipWidgetText(text),
         ...(color ? { color } : {}),
       });
     } else {
       out.push({
         type: "text",
-        text: clipWidgetText(text, ""),
-        style,
+        text: clipWidgetText(text),
+        ...(style ? { style } : {}),
         ...(color ? { color } : {}),
       });
     }
@@ -423,11 +430,12 @@ function collectDesignBlocks(
         ? new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         : new Date(parsed).toLocaleDateString([], { month: "short", day: "numeric" })
       : rawDate;
+    const style = mapWidgetTextStyle(node.style);
     const color = resolveColorHex(node.color);
     out.push({
       type: "text",
-      text: clipWidgetText(formatted, ""),
-      style: mapWidgetTextStyle(node.style),
+      text: clipWidgetText(formatted),
+      ...(style ? { style } : {}),
       ...(color ? { color } : {}),
     });
     return;
@@ -486,8 +494,8 @@ function collectDesignBlocks(
       if (left || right) {
         const prev = out.at(-1);
         const rowItem = {
-          label: clipWidgetText(left || right, ""),
-          ...(left && right ? { value: clipWidgetText(right, "") } : {}),
+          label: clipWidgetText(left || right),
+          ...(left && right ? { value: clipWidgetText(right) } : {}),
           ...(color ? { color } : {}),
         };
         if (prev?.type === "rows" && prev.items.length < 8) {
@@ -571,11 +579,14 @@ export function resolveOpenBotCustomWidgetDesign(
   }
 
   if (compacted.length === 0) {
-    compacted.push({
-      type: "hero",
-      title: clipWidgetText(widget.name),
-      color: OPENBOT_ACCENT_HEX[widget.accent],
-    });
+    const fallbackTitle = clipWidgetText(widget.name);
+    if (fallbackTitle) {
+      compacted.push({
+        type: "hero",
+        title: fallbackTitle,
+        color: OPENBOT_ACCENT_HEX[widget.accent],
+      });
+    }
   }
 
   return {
@@ -593,66 +604,89 @@ function designBlocksToHomeWidgetElements(
   for (const block of blocks) {
     if (elements.length >= 12) break;
     switch (block.type) {
-      case "hero":
-        elements.push({ type: "text", text: clipWidgetText(block.title), style: "title", tone });
-        if (block.subtitle && elements.length < 12) {
-          elements.push({
-            type: "text",
-            text: clipWidgetText(block.subtitle),
-            style: "caption",
-          });
+      case "hero": {
+        const title = clipWidgetText(block.title);
+        if (title) elements.push({ type: "text", text: title, style: "title", tone });
+        const subtitle = block.subtitle ? clipWidgetText(block.subtitle) : "";
+        if (subtitle && elements.length < 12) {
+          elements.push({ type: "text", text: subtitle, style: "caption" });
         }
-        break;
-      case "metric":
-        elements.push({ type: "text", text: clipWidgetText(block.value), style: "metric", tone });
-        if (block.label && elements.length < 12) {
-          elements.push({ type: "text", text: clipWidgetText(block.label), style: "caption" });
-        }
-        break;
-      case "rows":
-        elements.push({
-          type: "list",
-          items: block.items.slice(0, 8).map((item) => ({
-            text: clipWidgetText(item.label),
-            ...(item.value ? { detail: clipWidgetText(item.value) } : {}),
-          })),
-        });
-        break;
-      case "progress":
-        elements.push({
-          type: "gauge",
-          label: clipWidgetText(block.label ?? ""),
-          value: Math.min(1, Math.max(0, block.value)),
-          ...(block.valueText ? { valueText: clipWidgetText(block.valueText) } : {}),
-          tone,
-        });
-        break;
-      case "badges":
-        elements.push({
-          type: "text",
-          text: clipWidgetText(block.items.map((item) => item.text).join(" · ")),
-          style: "caption",
-          tone,
-        });
-        break;
-      case "chart": {
-        const spark = block.shares
-          .map((share) => {
-            const ticks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-            return ticks[Math.min(ticks.length - 1, Math.floor(share * ticks.length))] ?? "▁";
-          })
-          .join("");
-        elements.push({ type: "text", text: clipWidgetText(spark), style: "body", tone });
         break;
       }
-      case "text":
+      case "metric": {
+        const value = clipWidgetText(block.value);
+        if (value) elements.push({ type: "text", text: value, style: "metric", tone });
+        const label = block.label ? clipWidgetText(block.label) : "";
+        if (label && elements.length < 12) {
+          elements.push({ type: "text", text: label, style: "caption" });
+        }
+        break;
+      }
+      case "rows": {
+        const items = block.items
+          .slice(0, 8)
+          .map((item) => {
+            const text = clipWidgetText(item.label);
+            const detail = item.value ? clipWidgetText(item.value) : "";
+            return text ? { text, ...(detail ? { detail } : {}) } : null;
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null);
+        if (items.length > 0) elements.push({ type: "list", items });
+        break;
+      }
+      case "progress": {
+        const label = block.label ? clipWidgetText(block.label) : "";
+        const valueText = block.valueText ? clipWidgetText(block.valueText) : "";
+        if (label) {
+          elements.push({
+            type: "gauge",
+            label,
+            value: Math.min(1, Math.max(0, block.value)),
+            ...(valueText ? { valueText } : {}),
+            tone,
+          });
+        } else if (valueText) {
+          elements.push({ type: "text", text: valueText, style: "caption", tone });
+        }
+        break;
+      }
+      case "badges": {
+        const joined = clipWidgetText(block.items.map((item) => item.text).join(" · "));
+        if (joined) elements.push({ type: "text", text: joined, style: "caption", tone });
+        break;
+      }
+      case "chart": {
+        const spark = clipWidgetText(
+          block.shares
+            .map((share) => {
+              const ticks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+              return ticks[Math.min(ticks.length - 1, Math.floor(share * ticks.length))] ?? "▁";
+            })
+            .join(""),
+        );
+        if (spark) elements.push({ type: "text", text: spark, style: "body", tone });
+        break;
+      }
+      case "text": {
+        const text = clipWidgetText(block.text);
+        if (!text) break;
+        const elementStyle =
+          block.style === "headline"
+            ? ("title" as const)
+            : block.style === "title" ||
+                block.style === "body" ||
+                block.style === "caption" ||
+                block.style === "metric"
+              ? block.style
+              : undefined;
         elements.push({
           type: "text",
-          text: clipWidgetText(block.text),
-          style: block.style === "headline" ? "title" : (block.style ?? "body"),
+          text,
+          ...(elementStyle !== undefined ? { style: elementStyle } : {}),
           ...(block.style === "title" || block.style === "metric" ? { tone } : {}),
         });
         break;
+      }
     }
   }
   return elements;
@@ -663,26 +697,23 @@ export function openbotCustomWidgetToElements(
 ): ReadonlyArray<HomeWidgetElement> {
   const tone = openbotAccentToTone(widget.accent);
   switch (widget.body.layout) {
-    case "number":
+    case "number": {
+      const value = clipWidgetText(widget.body.value);
+      const caption = widget.body.caption ? clipWidgetText(widget.body.caption) : "";
       return [
-        { type: "text", text: clipWidgetText(widget.body.value), style: "metric", tone },
-        ...(widget.body.caption
-          ? [
-              {
-                type: "text" as const,
-                text: clipWidgetText(widget.body.caption),
-                style: "caption" as const,
-              },
-            ]
-          : []),
+        ...(value ? [{ type: "text" as const, text: value, style: "metric" as const, tone }] : []),
+        ...(caption ? [{ type: "text" as const, text: caption, style: "caption" as const }] : []),
       ];
+    }
     case "progress": {
       const ratio =
         widget.body.max > 0 ? Math.min(1, Math.max(0, widget.body.value / widget.body.max)) : 0;
+      const label = clipWidgetText(widget.body.caption ?? widget.name);
+      if (!label) return [];
       return [
         {
           type: "gauge",
-          label: clipWidgetText(widget.body.caption ?? widget.name),
+          label,
           value: ratio,
           valueText: clipWidgetText(`${widget.body.value}/${widget.body.max}`),
           tone,
@@ -690,21 +721,27 @@ export function openbotCustomWidgetToElements(
       ];
     }
     case "list": {
-      const items = widget.body.items.slice(0, 8).map((item) => ({
-        text: clipWidgetText(item.label || item.value),
-        ...(item.label && item.value ? { detail: clipWidgetText(item.value) } : {}),
-      }));
-      return items.length > 0
-        ? [{ type: "list", items }]
-        : [{ type: "text", text: clipWidgetText(widget.name), style: "caption" }];
+      const items = widget.body.items
+        .slice(0, 8)
+        .map((item) => {
+          const text = clipWidgetText(item.label || item.value);
+          const detail = item.label && item.value ? clipWidgetText(item.value) : "";
+          return text ? { text, ...(detail ? { detail } : {}) } : null;
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+      if (items.length > 0) return [{ type: "list", items }];
+      const fallback = clipWidgetText(widget.name);
+      return fallback ? [{ type: "text", text: fallback, style: "caption" }] : [];
     }
-    case "text":
-      return [{ type: "text", text: clipWidgetText(widget.body.text), style: "body" }];
+    case "text": {
+      const text = clipWidgetText(widget.body.text);
+      return text ? [{ type: "text", text, style: "body" }] : [];
+    }
     case "design": {
       const spec = resolveOpenBotCustomWidgetDesign(widget);
-      return spec
-        ? designBlocksToHomeWidgetElements(spec.blocks, tone)
-        : [{ type: "text", text: clipWidgetText(widget.name), style: "title", tone }];
+      if (spec) return designBlocksToHomeWidgetElements(spec.blocks, tone);
+      const fallback = clipWidgetText(widget.name);
+      return fallback ? [{ type: "text", text: fallback, style: "title", tone }] : [];
     }
   }
 }

@@ -15,6 +15,7 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -252,15 +253,23 @@ object T3AndroidDeviceBridge {
           return@post
         }
         val key = "t3_platform_location_${requestSeq.incrementAndGet()}"
-        val launcher = activity.activityResultRegistry.register(
+        val unregistered = AtomicBoolean(false)
+        var launcher: ActivityResultLauncher<Array<String>>? = null
+        fun cleanup() {
+          if (unregistered.compareAndSet(false, true)) {
+            runCatching { launcher?.unregister() }
+          }
+        }
+        launcher = activity.activityResultRegistry.register(
           key,
           ActivityResultContracts.RequestMultiplePermissions(),
         ) { results ->
+          cleanup()
           val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
           if (cont.isActive) cont.resume(granted)
         }
-        cont.invokeOnCancellation { mainHandler.post { launcher.unregister() } }
+        cont.invokeOnCancellation { mainHandler.post { cleanup() } }
         launcher.launch(
           arrayOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
