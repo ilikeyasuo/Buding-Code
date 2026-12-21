@@ -17,6 +17,9 @@ const GOOGLE_APP_NAMES: Readonly<Record<OpenBotGoogleApp, string>> = {
   gmail: msg("Gmail"),
   calendar: msg("Google Calendar"),
   drive: msg("Google Drive"),
+  docs: msg("Google Docs"),
+  sheets: msg("Google Sheets"),
+  slides: msg("Google Slides"),
 };
 
 export interface GoogleAppsStopChatCardProps {
