@@ -58,6 +58,7 @@ import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
+import { registerBrowserProfileProxyResolver } from "../preview/ServerBrowserContexts.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeCatalogContextWindowTokens,
@@ -384,6 +385,9 @@ export class OpenBotChannels extends Context.Service<
       readonly agentId: string;
       readonly inChannel?: boolean;
       readonly responseStyle?: OpenBotResponseStyle;
+      readonly messageText?: string;
+      readonly replyToMessageId?: string | null;
+      readonly memberId?: string;
     }) => Effect.Effect<ReadonlyArray<string>>;
     readonly recordMessagingPing: (input: {
       readonly connectionId: string;
@@ -1418,6 +1422,29 @@ const make = Effect.gen(function* () {
   const browserProfiles = yield* makeBotBrowserProfiles(database, () =>
     runSync(PubSub.publish(events, { type: "browserProfiles" })),
   );
+  const unregisterOpenBotProfileProxyResolver = registerBrowserProfileProxyResolver(
+    async (rawProfileId) => {
+      const trimmed = rawProfileId.trim();
+      if (!trimmed) return null;
+      const partitionPrefix = "persist:openbot-browser-profile-";
+      const normalized = trimmed.startsWith(partitionPrefix)
+        ? trimmed.slice(partitionPrefix.length)
+        : trimmed;
+      const matched = browserProfiles.findProfileByNameOrId(normalized);
+      const targetProfileId =
+        matched?.id ??
+        (normalized.startsWith("agent-")
+          ? browserProfiles.resolveForAgent(normalized.slice("agent-".length)).profileId
+          : null);
+      if (!targetProfileId) return null;
+      return await runPromise(
+        browserProfiles
+          .resolvePlaywrightProxy(targetProfileId)
+          .pipe(Effect.orElseSucceed(() => null)),
+      );
+    },
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(unregisterOpenBotProfileProxyResolver));
   const agentExtras = yield* Effect.acquireRelease(
     makeBotAgentExtras({
       stateDir: config.stateDir,
@@ -3477,11 +3504,30 @@ const make = Effect.gen(function* () {
     return { name: section.name, members };
   };
 
+  const googleApps = yield* makeBotGoogleApps(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "googleApps" })),
+    { onAudit: auditAdmin },
+  );
+  googleAppsHandle = googleApps;
+  const followUps = yield* makeBotFollowUps(database, {
+    changed: () => runSync(PubSub.publish(events, { type: "followUps" })),
+    listAgents: () => [
+      { id: "code", name: "Code" },
+      ...bots.all().map((bot) => ({ id: bot.id, name: bot.name })),
+    ],
+    listMailboxes: () => email.service.followUpMailboxes() ?? [],
+    githubAvailable: () => github.snapshot().connected,
+  });
+
   const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
     readonly threadKey: string;
     readonly agentId: string;
     readonly inChannel?: boolean;
     readonly responseStyle?: OpenBotResponseStyle;
+    readonly messageText?: string;
+    readonly replyToMessageId?: string | null;
+    readonly memberId?: string;
   }): Effect.fn.Return<ReadonlyArray<string>> {
     const bot = bots.get(input.agentId);
     if (!bot) return [];
@@ -3543,23 +3589,17 @@ const make = Effect.gen(function* () {
       const oldest = threadDeliveredContexts.keys().next().value;
       if (oldest !== undefined) threadDeliveredContexts.delete(oldest);
     }
+    if (input.inChannel !== true) {
+      const followUpGuidance = followUps.getChatGuidance(bot.id, {
+        ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+        ...(input.messageText !== undefined ? { text: input.messageText } : {}),
+        ...(input.replyToMessageId !== undefined ? { replyTo: input.replyToMessageId } : {}),
+      });
+      if (followUpGuidance !== null && followUpGuidance.length > 0) {
+        return [...blocks, followUpGuidance];
+      }
+    }
     return blocks;
-  });
-
-  const googleApps = yield* makeBotGoogleApps(
-    config.stateDir,
-    () => runSync(PubSub.publish(events, { type: "googleApps" })),
-    { onAudit: auditAdmin },
-  );
-  googleAppsHandle = googleApps;
-  const followUps = yield* makeBotFollowUps(database, {
-    changed: () => runSync(PubSub.publish(events, { type: "followUps" })),
-    listAgents: () => [
-      { id: "code", name: "Code" },
-      ...bots.all().map((bot) => ({ id: bot.id, name: bot.name })),
-    ],
-    listMailboxes: () => email.service.followUpMailboxes() ?? [],
-    githubAvailable: () => github.snapshot().connected,
   });
   const outlook = yield* makeBotOutlook(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "outlook" })),

@@ -23,11 +23,41 @@ import * as Option from "effect/Option";
 const DEFAULT_PRESENCE_TTL_MS = 90_000;
 const DEFAULT_RECONNECT_WAIT_MS = 10_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 45_000;
+const MAX_LONG_POLL_WAIT_MS = 25_000;
+const EXTENSION_TOKEN_PREFIX = "obcb_";
+
+export const OPENBOT_CLIENT_BROWSER_PATH_PREFIX = "/api/openbot/client-browser";
+export const OPENBOT_CLIENT_BROWSER_REGISTER_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/register`;
+export const OPENBOT_CLIENT_BROWSER_POLL_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/poll`;
+export const OPENBOT_CLIENT_BROWSER_RESULT_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/result`;
+export const OPENBOT_CLIENT_BROWSER_DISCONNECT_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/disconnect`;
+export const OPENBOT_CLIENT_BROWSER_TOKEN_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/token`;
 
 export interface BotClientBrowserTiming {
   readonly presenceMs?: number;
   readonly reconnectMs?: number;
   readonly commandMs?: number;
+}
+
+export interface BotClientBrowserTokenRecord {
+  readonly tokenId: string;
+  readonly label: string;
+  readonly memberId: string;
+  readonly createdAt: string;
+  readonly lastUsedAt: string | null;
+}
+
+export interface IssuedBotClientBrowserToken extends BotClientBrowserTokenRecord {
+  readonly token: string;
+}
+
+interface StoredExtensionToken {
+  readonly tokenId: string;
+  readonly hashBytes: Uint8Array;
+  readonly label: string;
+  readonly memberId: string;
+  readonly createdAt: string;
+  lastUsedAt: string | null;
 }
 
 interface SessionPresence {
@@ -51,11 +81,23 @@ interface PendingBrowserCommand {
   >;
 }
 
-const sha256HexPrefix = (value: string, length: number): Effect.Effect<string> =>
+const sha256Bytes = (value: string): Effect.Effect<Uint8Array> =>
   Effect.promise(async () => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-    return Hex.encode(new Uint8Array(digest)).slice(0, length);
+    return new Uint8Array(digest);
   });
+
+const sha256HexPrefix = (value: string, length: number): Effect.Effect<string> =>
+  sha256Bytes(value).pipe(Effect.map((bytes) => Hex.encode(bytes).slice(0, length)));
+
+const timingSafeEqualBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  }
+  return diff === 0;
+};
 
 const stableShortKey = (value: string, length: number): string => {
   let hash = 2166136261;
@@ -84,7 +126,18 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
 
   const sessions = new Map<string, SessionPresence>();
   const pending = new Map<string, PendingBrowserCommand>();
+  const pollWaiters = new Map<string, Set<Deferred.Deferred<void>>>();
+  const tokens = new Map<string, StoredExtensionToken>();
   let orderSeq = 0;
+
+  const wakePollWaiters = (sessionId: string) => {
+    const waiters = pollWaiters.get(sessionId);
+    if (!waiters) return;
+    pollWaiters.delete(sessionId);
+    for (const waiter of waiters) {
+      Deferred.doneUnsafe(waiter, Effect.void);
+    }
+  };
 
   const failPendingForSession = (
     sessionId: string,
@@ -96,6 +149,7 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
       pending.delete(id);
       Deferred.doneUnsafe(entry.deferred, Effect.succeed({ ok: false, code, error }));
     }
+    wakePollWaiters(sessionId);
   };
 
   const pruneExpired = (nowMs: number) => {
@@ -216,6 +270,7 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
       createdAt: isoFromMs(nowMs),
     };
     pending.set(requestId, { item, deferred });
+    wakePollWaiters(session.sessionId);
     changed();
 
     const outcome = yield* Deferred.await(deferred).pipe(
@@ -374,13 +429,196 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
     }
   });
 
+  const issueConnectionToken = Effect.fn("BotClientBrowser.issueConnectionToken")(function* (
+    input: { readonly label?: string; readonly memberId?: string } = {},
+  ): Effect.fn.Return<IssuedBotClientBrowserToken> {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const tokenId = yield* random.uuidV4();
+    const secretBytes = yield* Effect.sync(() => {
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      return bytes;
+    });
+    const token = `${EXTENSION_TOKEN_PREFIX}${Hex.encode(secretBytes)}`;
+    const hashBytes = yield* sha256Bytes(token);
+    const label = input.label?.trim() ?? "";
+    const memberId = input.memberId ?? OPENBOT_LOCAL_MEMBER_ID;
+    const createdAt = isoFromMs(nowMs);
+    tokens.set(tokenId, {
+      tokenId,
+      hashBytes,
+      label,
+      memberId,
+      createdAt,
+      lastUsedAt: null,
+    });
+    changed();
+    return {
+      tokenId,
+      token,
+      label,
+      memberId,
+      createdAt,
+      lastUsedAt: null,
+    };
+  });
+
+  const verifyConnectionToken = Effect.fn("BotClientBrowser.verifyConnectionToken")(function* (
+    rawToken: string,
+  ): Effect.fn.Return<{
+    readonly tokenId: string;
+    readonly memberId: string;
+    readonly label: string;
+  } | null> {
+    const trimmed = rawToken.trim();
+    if (!trimmed.startsWith(EXTENSION_TOKEN_PREFIX) || tokens.size === 0) {
+      return null;
+    }
+    const candidateHash = yield* sha256Bytes(trimmed);
+    let matched: StoredExtensionToken | null = null;
+    for (const entry of tokens.values()) {
+      if (timingSafeEqualBytes(candidateHash, entry.hashBytes)) {
+        matched = entry;
+      }
+    }
+    if (matched === null) return null;
+    matched.lastUsedAt = isoFromMs(yield* Clock.currentTimeMillis);
+    return {
+      tokenId: matched.tokenId,
+      memberId: matched.memberId,
+      label: matched.label,
+    };
+  });
+
+  const revokeConnectionToken = (tokenId: string): boolean => {
+    const deleted = tokens.delete(tokenId);
+    if (deleted) changed();
+    return deleted;
+  };
+
+  const listConnectionTokens = (memberId?: string): ReadonlyArray<BotClientBrowserTokenRecord> =>
+    [...tokens.values()]
+      .filter((entry) => !memberId || entry.memberId === memberId)
+      .map((entry) => ({
+        tokenId: entry.tokenId,
+        label: entry.label,
+        memberId: entry.memberId,
+        createdAt: entry.createdAt,
+        lastUsedAt: entry.lastUsedAt,
+      }));
+
+  const pendingCommandsFor = (
+    sessionId: string,
+    memberId?: string,
+    excludeRequestIds?: ReadonlySet<string>,
+  ): ReadonlyArray<OpenBotClientBrowserPendingCommand> =>
+    [...pending.values()]
+      .filter(
+        (entry) =>
+          entry.item.sessionId === sessionId &&
+          (!memberId || entry.item.memberId === memberId) &&
+          (!excludeRequestIds || !excludeRequestIds.has(entry.item.requestId)),
+      )
+      .map((entry) => entry.item);
+
+  const waitForPendingCommands = Effect.fn("BotClientBrowser.waitForPendingCommands")(
+    function* (input: {
+      readonly sessionId: string;
+      readonly memberId?: string;
+      readonly waitMs?: number;
+      readonly excludeRequestIds?: ReadonlyArray<string>;
+    }): Effect.fn.Return<{
+      readonly commands: ReadonlyArray<OpenBotClientBrowserPendingCommand>;
+      readonly snapshot: OpenBotClientBrowserSnapshot;
+    }> {
+      const nowMs = yield* Clock.currentTimeMillis;
+      pruneExpired(nowMs);
+      const session = sessions.get(input.sessionId);
+      if (session && (!input.memberId || session.memberId === input.memberId)) {
+        session.status = "connected";
+        session.lastSeenAt = isoFromMs(nowMs);
+        session.expiresAtMs = nowMs + presenceMs;
+        session.reconnectExpiresAtMs = null;
+      }
+      const exclude =
+        input.excludeRequestIds && input.excludeRequestIds.length > 0
+          ? new Set(input.excludeRequestIds)
+          : undefined;
+      const immediate = pendingCommandsFor(input.sessionId, input.memberId, exclude);
+      const boundedWaitMs =
+        input.waitMs !== undefined && Number.isFinite(input.waitMs)
+          ? Math.max(0, Math.min(Math.round(input.waitMs), MAX_LONG_POLL_WAIT_MS))
+          : 0;
+      if (
+        immediate.length > 0 ||
+        boundedWaitMs <= 0 ||
+        !session ||
+        (input.memberId && session.memberId !== input.memberId)
+      ) {
+        return {
+          commands: immediate,
+          snapshot: snapshot(input.memberId),
+        };
+      }
+
+      const waiter = yield* Deferred.make<void>();
+      const waiters = pollWaiters.get(input.sessionId) ?? new Set<Deferred.Deferred<void>>();
+      waiters.add(waiter);
+      pollWaiters.set(input.sessionId, waiters);
+
+      yield* Deferred.await(waiter).pipe(
+        Effect.timeoutOption(Duration.millis(boundedWaitMs)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            const current = pollWaiters.get(input.sessionId);
+            if (!current) return;
+            current.delete(waiter);
+            if (current.size === 0) pollWaiters.delete(input.sessionId);
+          }),
+        ),
+      );
+
+      const afterMs = yield* Clock.currentTimeMillis;
+      pruneExpired(afterMs);
+      const activeAfter = sessions.get(input.sessionId);
+      if (activeAfter && (!input.memberId || activeAfter.memberId === input.memberId)) {
+        activeAfter.lastSeenAt = isoFromMs(afterMs);
+        activeAfter.expiresAtMs = afterMs + presenceMs;
+      }
+      return {
+        commands: pendingCommandsFor(input.sessionId, input.memberId, exclude),
+        snapshot: snapshot(input.memberId),
+      };
+    },
+  );
+
+  const disconnectOwnedSession = Effect.fn("BotClientBrowser.disconnectOwnedSession")(function* (
+    sessionId: string,
+    memberId?: string,
+  ): Effect.fn.Return<OpenBotClientBrowserSnapshot, OpenBotChannelError> {
+    pruneExpired(yield* Clock.currentTimeMillis);
+    const existing = sessions.get(sessionId);
+    if (existing && memberId && existing.memberId !== memberId) {
+      return yield* refused("Session belongs to another member.");
+    }
+    sessions.delete(sessionId);
+    failPendingForSession(sessionId, "not-shared", "Browser session disconnected.");
+    changed();
+    return snapshot(memberId);
+  });
+
   const close = () =>
     Effect.sync(() => {
       for (const sessionId of sessions.keys()) {
         failPendingForSession(sessionId, "not-shared", "Server shutting down.");
       }
+      for (const sessionId of pollWaiters.keys()) {
+        wakePollWaiters(sessionId);
+      }
       sessions.clear();
       pending.clear();
+      pollWaiters.clear();
+      tokens.clear();
     });
 
   return {
@@ -389,6 +627,12 @@ export const makeBotClientBrowser = Effect.fn("OpenBot.clientBrowser")(function*
     resolveTabTarget,
     requestCommand,
     action,
+    issueConnectionToken,
+    verifyConnectionToken,
+    revokeConnectionToken,
+    listConnectionTokens,
+    waitForPendingCommands,
+    disconnectOwnedSession,
     close,
   };
 });

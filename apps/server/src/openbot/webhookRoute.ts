@@ -1,4 +1,11 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import {
+  AuthAccessWriteScope,
+  OPENBOT_LOCAL_MEMBER_ID,
+  OpenBotClientBrowserFailureCode,
+  OpenBotClientBrowserResultData,
+  OpenBotClientBrowserTab,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import {
   WEBHOOK_DELIVERY_BODY_BYTES_LIMIT as maxBytes,
   WebhookProtocol as protocol,
@@ -20,6 +27,13 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import {
+  OPENBOT_CLIENT_BROWSER_DISCONNECT_PATH,
+  OPENBOT_CLIENT_BROWSER_POLL_PATH,
+  OPENBOT_CLIENT_BROWSER_REGISTER_PATH,
+  OPENBOT_CLIENT_BROWSER_RESULT_PATH,
+  OPENBOT_CLIENT_BROWSER_TOKEN_PATH,
+} from "./BotClientBrowser.ts";
 import { OPENBOT_DASHBOARD_PAGE_PATH_PREFIX } from "./BotDashboardPages.ts";
 import { OPENBOT_GITHUB_WEBHOOK_PATH } from "./BotGitHub.ts";
 import { OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH } from "./BotGoogleApps.ts";
@@ -37,6 +51,44 @@ const BEARER_PATTERN = /^Bearer\s+(\S+)$/iu;
 const MCP_LINK_MAX_BYTES = 512 * 1024;
 const PUBLISHED_PAGE_FORM_MAX_BYTES = 16_384;
 const MOBILE_INSTALL_REDEEM_MAX_BYTES = 8 * 1024;
+const CLIENT_BROWSER_CONTROL_MAX_BYTES = 256 * 1024;
+const CLIENT_BROWSER_RESULT_MAX_BYTES = 2 * 1024 * 1024;
+
+const ClientBrowserRegisterBodySchema = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  sharing: Schema.Boolean,
+  tabs: Schema.Array(OpenBotClientBrowserTab),
+});
+const decodeClientBrowserRegisterBody = Schema.decodeUnknownOption(ClientBrowserRegisterBodySchema);
+
+const ClientBrowserPollBodySchema = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  waitMs: Schema.optionalKey(Schema.Int),
+  excludeRequestIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+});
+const decodeClientBrowserPollBody = Schema.decodeUnknownOption(ClientBrowserPollBodySchema);
+
+const ClientBrowserResultBodySchema = Schema.Struct({
+  requestId: TrimmedNonEmptyString,
+  sessionId: TrimmedNonEmptyString,
+  ok: Schema.Boolean,
+  result: Schema.optionalKey(OpenBotClientBrowserResultData),
+  error: Schema.optionalKey(Schema.String),
+  code: Schema.optionalKey(OpenBotClientBrowserFailureCode),
+});
+const decodeClientBrowserResultBody = Schema.decodeUnknownOption(ClientBrowserResultBodySchema);
+
+const ClientBrowserDisconnectBodySchema = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+});
+const decodeClientBrowserDisconnectBody = Schema.decodeUnknownOption(
+  ClientBrowserDisconnectBodySchema,
+);
+
+const ClientBrowserTokenBodySchema = Schema.Struct({
+  label: Schema.optionalKey(TrimmedNonEmptyString),
+});
+const decodeClientBrowserTokenBody = Schema.decodeUnknownOption(ClientBrowserTokenBodySchema);
 
 const sets = [
   {
@@ -116,6 +168,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       googleApps,
       outlook,
       mobileBridge,
+      clientBrowser,
     } = yield* OpenBotChannels;
     const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
@@ -364,6 +417,254 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           status: 200,
           headers: { "cache-control": "no-store" },
         });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    const authenticateClientBrowser = Effect.fn("OpenBotWebhookRoute.authenticateClientBrowser")(
+      function* (request: HttpServerRequest.HttpServerRequest): Effect.fn.Return<
+        | {
+            readonly ok: true;
+            readonly memberId: string;
+            readonly via: "extension-token" | "session";
+          }
+        | { readonly ok: false; readonly status: 401 | 403 }
+      > {
+        const bearer = bearerToken(request.headers["authorization"]);
+        if (bearer !== null) {
+          const verified = yield* clientBrowser.verifyConnectionToken(bearer);
+          if (verified !== null) {
+            return {
+              ok: true as const,
+              memberId: verified.memberId,
+              via: "extension-token" as const,
+            };
+          }
+        }
+        if (Option.isSome(maybeAuth)) {
+          const session = yield* maybeAuth.value
+            .authenticateHttpRequest(request)
+            .pipe(Effect.option);
+          if (Option.isSome(session)) {
+            if (!session.value.scopes.includes(AuthAccessWriteScope)) {
+              return { ok: false as const, status: 403 as const };
+            }
+            return {
+              ok: true as const,
+              memberId: OPENBOT_LOCAL_MEMBER_ID,
+              via: "session" as const,
+            };
+          }
+        }
+        return { ok: false as const, status: 401 as const };
+      },
+    );
+
+    const readJsonBody = Effect.fn("OpenBotWebhookRoute.readJsonBody")(function* (
+      request: HttpServerRequest.HttpServerRequest,
+      limitBytes: number,
+    ): Effect.fn.Return<
+      | { readonly ok: true; readonly value: unknown }
+      | { readonly ok: false; readonly status: 400 | 413 }
+    > {
+      const length = Number(request.headers["content-length"] ?? "0");
+      if (!Number.isFinite(length) || length > limitBytes) {
+        return { ok: false as const, status: 413 as const };
+      }
+      const raw = yield* request.arrayBuffer.pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(limitBytes)),
+        Effect.option,
+      );
+      if (Option.isNone(raw) || raw.value.byteLength > limitBytes) {
+        return { ok: false as const, status: 413 as const };
+      }
+      const rawText = Buffer.from(raw.value).toString("utf8").trim();
+      if (rawText.length === 0) {
+        return { ok: false as const, status: 400 as const };
+      }
+      const parsed = yield* Effect.try({
+        try: () => parseJsonUnknown(rawText),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (parsed === null) {
+        return { ok: false as const, status: 400 as const };
+      }
+      return { ok: true as const, value: parsed };
+    });
+
+    yield* router.add("POST", OPENBOT_CLIENT_BROWSER_TOKEN_PATH, (request) =>
+      Effect.gen(function* () {
+        if (Option.isNone(maybeAuth)) return answer(503);
+        const session = yield* maybeAuth.value.authenticateHttpRequest(request).pipe(Effect.option);
+        if (Option.isNone(session)) return answer(401);
+        if (!session.value.scopes.includes(AuthAccessWriteScope)) return answer(403);
+        const length = Number(request.headers["content-length"] ?? "0");
+        if (!Number.isFinite(length) || length > CLIENT_BROWSER_CONTROL_MAX_BYTES) {
+          return answer(413);
+        }
+        const raw = yield* request.arrayBuffer.pipe(
+          Effect.provideService(
+            HttpIncomingMessage.MaxBodySize,
+            ByteSize.bytes(CLIENT_BROWSER_CONTROL_MAX_BYTES),
+          ),
+          Effect.option,
+        );
+        if (Option.isNone(raw) || raw.value.byteLength > CLIENT_BROWSER_CONTROL_MAX_BYTES) {
+          return answer(413);
+        }
+        const rawText = Buffer.from(raw.value).toString("utf8").trim();
+        let label: string | undefined;
+        if (rawText.length > 0) {
+          const parsed = yield* Effect.try({
+            try: () => parseJsonUnknown(rawText),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          const decoded = parsed !== null ? decodeClientBrowserTokenBody(parsed) : Option.none();
+          if (Option.isNone(decoded)) {
+            return HttpServerResponse.jsonUnsafe(
+              { error: "Invalid token request payload." },
+              { status: 400, headers: { "cache-control": "no-store" } },
+            );
+          }
+          label = decoded.value.label;
+        }
+        const issued = yield* clientBrowser.issueConnectionToken({
+          ...(label !== undefined ? { label } : {}),
+          memberId: OPENBOT_LOCAL_MEMBER_ID,
+        });
+        return HttpServerResponse.jsonUnsafe(issued, {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", OPENBOT_CLIENT_BROWSER_REGISTER_PATH, (request) =>
+      Effect.gen(function* () {
+        const auth = yield* authenticateClientBrowser(request);
+        if (!auth.ok) return answer(auth.status);
+        const raw = yield* readJsonBody(request, CLIENT_BROWSER_CONTROL_MAX_BYTES);
+        if (!raw.ok) return answer(raw.status);
+        const decoded = decodeClientBrowserRegisterBody(raw.value);
+        if (Option.isNone(decoded)) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "Invalid register payload. Expected sessionId, sharing, and tabs." },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const outcome = yield* clientBrowser.action({
+          _tag: "setPresence",
+          sessionId: decoded.value.sessionId,
+          sharing: decoded.value.sharing,
+          tabs: decoded.value.tabs,
+          memberId: auth.memberId,
+        });
+        const session =
+          outcome.snapshot.sessions.find((entry) => entry.sessionId === decoded.value.sessionId) ??
+          null;
+        return HttpServerResponse.jsonUnsafe(
+          { ok: true, session, snapshot: outcome.snapshot },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", OPENBOT_CLIENT_BROWSER_POLL_PATH, (request) =>
+      Effect.gen(function* () {
+        const auth = yield* authenticateClientBrowser(request);
+        if (!auth.ok) return answer(auth.status);
+        const raw = yield* readJsonBody(request, CLIENT_BROWSER_CONTROL_MAX_BYTES);
+        if (!raw.ok) return answer(raw.status);
+        const decoded = decodeClientBrowserPollBody(raw.value);
+        if (
+          Option.isNone(decoded) ||
+          (decoded.value.waitMs !== undefined &&
+            (decoded.value.waitMs < 0 || decoded.value.waitMs > 25_000))
+        ) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "Invalid poll payload. Expected sessionId and optional waitMs (0..25000)." },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const polled = yield* clientBrowser.waitForPendingCommands({
+          sessionId: decoded.value.sessionId,
+          memberId: auth.memberId,
+          ...(decoded.value.waitMs !== undefined ? { waitMs: decoded.value.waitMs } : {}),
+          ...(decoded.value.excludeRequestIds !== undefined
+            ? { excludeRequestIds: decoded.value.excludeRequestIds }
+            : {}),
+        });
+        return HttpServerResponse.jsonUnsafe(
+          { commands: polled.commands, snapshot: polled.snapshot },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", OPENBOT_CLIENT_BROWSER_RESULT_PATH, (request) =>
+      Effect.gen(function* () {
+        const auth = yield* authenticateClientBrowser(request);
+        if (!auth.ok) return answer(auth.status);
+        const raw = yield* readJsonBody(request, CLIENT_BROWSER_RESULT_MAX_BYTES);
+        if (!raw.ok) return answer(raw.status);
+        const decoded = decodeClientBrowserResultBody(raw.value);
+        if (Option.isNone(decoded)) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "Invalid command result payload." },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const submitted = yield* clientBrowser.action({
+          _tag: "submitCommandResult",
+          requestId: decoded.value.requestId,
+          sessionId: decoded.value.sessionId,
+          memberId: auth.memberId,
+          ok: decoded.value.ok,
+          ...(decoded.value.result !== undefined ? { result: decoded.value.result } : {}),
+          ...(decoded.value.error !== undefined ? { error: decoded.value.error } : {}),
+          ...(decoded.value.code !== undefined ? { code: decoded.value.code } : {}),
+        });
+        const accepted = submitted._tag === "commandResultAccepted" && submitted.accepted;
+        return HttpServerResponse.jsonUnsafe(
+          accepted
+            ? { accepted: true, snapshot: submitted.snapshot }
+            : { accepted: false, error: "Pending browser command not found for this session." },
+          { status: accepted ? 200 : 404, headers: { "cache-control": "no-store" } },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("POST", OPENBOT_CLIENT_BROWSER_DISCONNECT_PATH, (request) =>
+      Effect.gen(function* () {
+        const auth = yield* authenticateClientBrowser(request);
+        if (!auth.ok) return answer(auth.status);
+        const raw = yield* readJsonBody(request, CLIENT_BROWSER_CONTROL_MAX_BYTES);
+        if (!raw.ok) return answer(raw.status);
+        const decoded = decodeClientBrowserDisconnectBody(raw.value);
+        if (Option.isNone(decoded)) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "Invalid disconnect payload. Expected sessionId." },
+            { status: 400, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const outcome = yield* clientBrowser
+          .disconnectOwnedSession(decoded.value.sessionId, auth.memberId)
+          .pipe(
+            Effect.map((snap) => ({ ok: true as const, snapshot: snap })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+          );
+        if (!outcome.ok) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: outcome.error.message },
+            {
+              status: outcome.error.reason === "refused" ? 403 : 400,
+              headers: { "cache-control": "no-store" },
+            },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          { ok: true, snapshot: outcome.snapshot },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
     );
 
