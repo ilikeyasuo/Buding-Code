@@ -320,7 +320,7 @@ export const openExternalWithPreference = Effect.fn("desktop.externalLinks.open"
     }
   }
 
-  if (options.platform !== "linux" && options.openDefaultEffect) {
+  if ((options.platform !== "linux" || !page) && options.openDefaultEffect) {
     return yield* options.openDefaultEffect(url);
   }
 

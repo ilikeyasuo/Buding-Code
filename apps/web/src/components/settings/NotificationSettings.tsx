@@ -420,13 +420,21 @@ export function NotificationSettings() {
   const desktopNotifications = readOpenBotDesktopNotificationsBridge();
 
   const handleClearHistory = async () => {
-    if (!desktopNotifications?.clearHistory || clearingHistory) return;
+    const clearHistory = desktopNotifications?.clearHistory;
+    if (!clearHistory || clearingHistory) return;
     setClearingHistory(true);
-    const ok = await desktopNotifications.clearHistory().catch(() => false);
+    const result = await settlePromise(() => clearHistory());
     setClearingHistory(false);
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not clear notification history`,
+      });
+      return;
+    }
     toastManager.add({
-      type: ok ? "success" : "info",
-      title: ok ? gt`Notification history cleared` : gt`Could not clear notification history`,
+      type: result.value ? "success" : "info",
+      title: gt`Notification history cleared`,
     });
   };
 
@@ -494,6 +502,7 @@ export function NotificationSettings() {
   const handleAddCustomRule = () => {
     const pattern = newRulePattern.trim();
     if (!pattern) return;
+    if (newRuleSound) unlockNotificationAudio();
     addCustomRule({ pattern, level: newRuleLevel, sound: newRuleSound });
     setNewRulePattern("");
   };

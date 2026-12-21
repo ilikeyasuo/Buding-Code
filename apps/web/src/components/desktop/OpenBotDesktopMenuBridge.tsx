@@ -1,4 +1,6 @@
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import type { DesktopNotificationClickEvent, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent } from "react";
@@ -12,6 +14,7 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { revealThreadPopout } from "../../threadPopoutStore";
 import { openBotDialog } from "../BotDialog";
 import { openChannelDialog } from "../channels/ChannelDialog";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
@@ -54,6 +57,7 @@ const WORKSPACE_TOOLS = new Set<OpenBotWorkspaceModal>([
 
 export function OpenBotDesktopMenuBridge() {
   const gt = useGT();
+  const navigate = useNavigate();
   const environments = useOpenBotEnvironments();
   const threads = useQuietThreadShells();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -283,13 +287,45 @@ export function OpenBotDesktopMenuBridge() {
     });
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveals the main window when the user clicks an OpenBot native desktop notification.
+  const handleNotificationClick = useEffectEvent((event: DesktopNotificationClickEvent) => {
+    const kind = event.data.kind;
+    const environmentId = event.data.environmentId as EnvironmentId | undefined;
+    const threadId = event.data.threadId as ThreadId | undefined;
+    const channelId = event.data.channelId;
+
+    if (kind === "thread" && environmentId && threadId) {
+      const threadRef = { environmentId, threadId };
+      if (revealThreadPopout(threadRef)) return;
+      window.focus();
+      void window.desktopBridge?.revealWindow?.().catch(() => undefined);
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: threadRef,
+      });
+      return;
+    }
+
+    if (kind === "channel" && environmentId && channelId) {
+      window.focus();
+      void window.desktopBridge?.revealWindow?.().catch(() => undefined);
+      void navigate({
+        to: "/channels/$environmentId/$channelId",
+        params: { environmentId, channelId },
+      });
+      return;
+    }
+
+    window.focus();
+    void window.desktopBridge?.revealWindow?.().catch(() => undefined);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveals the window and navigates to the target thread or channel when the user clicks an OpenBot native desktop notification.
   useEffect(() => {
     const bridge = readOpenBotDesktopBridge();
     const notifications = bridge?.desktopNotifications ?? bridge?.notifications;
     if (!notifications?.onClick) return;
-    return notifications.onClick(() => {
-      void window.desktopBridge?.revealWindow?.();
+    return notifications.onClick((event) => {
+      handleNotificationClick(event);
     });
   }, []);
 

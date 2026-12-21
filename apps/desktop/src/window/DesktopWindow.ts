@@ -61,7 +61,7 @@ import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { installBotPanels, isBotPanel } from "./BotPanels.ts";
 import { keepBotPanelLevel } from "./BotPanelLevel.ts";
 import { openExternalWithPreference } from "../openbot/externalLinkOpener.ts";
-import { followWindowGlass } from "../openbot/windowAppearance.ts";
+import { followWindowGlass, isWindowGlassActive } from "../openbot/windowAppearance.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -386,7 +386,11 @@ function syncWindowAppearance(
     }
 
     if (isBotPanel(window)) return;
-    window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
+    window.setBackgroundColor(
+      isWindowGlassActive(window, platform)
+        ? "#00000000"
+        : getInitialWindowBackgroundColor(shouldUseDarkColors),
+    );
     const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
     if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
       window.setTitleBarOverlay(titleBarOverlay);
@@ -553,7 +557,7 @@ export const make = Effect.gen(function* () {
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
-      followWindowGlass(window, environment.platform);
+      followWindowGlass(window, environment.platform, { explicit: true });
     }
     let boundsPersistFiber: Fiber.Fiber<void, never> | undefined;
     let pendingBoundsPersistFiber: Fiber.Fiber<void, never> | undefined;
@@ -946,7 +950,7 @@ export const make = Effect.gen(function* () {
       }
       threadPopouts.set(frameName, popout);
       if (environment.platform === "darwin") {
-        followWindowGlass(popout, environment.platform);
+        followWindowGlass(popout, environment.platform, { explicit: true });
       }
       // The app runs in this window's page. A covered or minimized page stops its frames,
       // timers and resize observers, which would freeze every pop-out it draws.

@@ -41,6 +41,7 @@ import {
   isChannelTimedMuted,
   isOnlyMyAgentsEnabled,
   matchCustomNotificationRule,
+  useBotNotificationMatrixStore,
 } from "../botNotificationMatrixStore";
 import { readOpenBotDesktopNotificationsBridge } from "../openbotDesktopBridge";
 import { useBotsSidebarStore, botItemKey } from "./sidebar/botsSidebarStore";
@@ -102,12 +103,18 @@ interface WatchedChannelEnvironment {
   readonly notifiedAt: Map<string, string>;
 }
 
+type PendingNotificationHandle = Pick<Notification, "close">;
+
+const NOOP_NOTIFICATION_HANDLE: PendingNotificationHandle = {
+  close: () => {},
+};
+
 type PendingNotification =
   | {
       readonly kind: "thread";
       readonly environmentId: EnvironmentId;
       readonly threadId: ThreadId;
-      readonly notification: Notification;
+      readonly notification: PendingNotificationHandle;
       readonly visitedAtMs: number;
     }
   | {
@@ -115,7 +122,7 @@ type PendingNotification =
       readonly environmentId: EnvironmentId;
       readonly channelId: string;
       readonly notificationKind: ThreadNotificationKind;
-      readonly notification: Notification;
+      readonly notification: PendingNotificationHandle;
     };
 
 type ToastTarget =
@@ -242,7 +249,7 @@ export function startThreadNotifications(
   const trackThreadNotification = (
     environmentId: EnvironmentId,
     thread: EnvironmentThreadShell,
-    notification: Notification,
+    notification: PendingNotificationHandle,
   ) => {
     const tag = threadNotificationTag(environmentId, thread.id);
     pending.get(tag)?.notification.close();
@@ -259,7 +266,7 @@ export function startThreadNotifications(
     environmentId: EnvironmentId,
     channelId: string,
     notificationKind: ThreadNotificationKind,
-    notification: Notification,
+    notification: PendingNotificationHandle,
   ) => {
     const tag = channelNotificationTag(environmentId, channelId);
     pending.get(tag)?.notification.close();
@@ -490,9 +497,19 @@ export function startThreadNotifications(
         .send({
           title,
           body: visibleBody,
-          silent: !allowSound,
+          silent: true,
           tag,
           data: { kind: "channel", environmentId, channelId },
+        })
+        .then((sent) => {
+          if (
+            !sent ||
+            !hasDesktopNotifications(getClientSettings().notificationMode) ||
+            (document.visibilityState === "visible" && document.hasFocus())
+          ) {
+            return;
+          }
+          trackChannelNotification(environmentId, channelId, kind, NOOP_NOTIFICATION_HANDLE);
         })
         .catch(() => undefined);
       return;
@@ -667,9 +684,19 @@ export function startThreadNotifications(
         .send({
           title,
           body: visibleBody,
-          silent: !allowSound,
+          silent: true,
           tag,
           data: { kind: "thread", environmentId, threadId: thread.id },
+        })
+        .then((sent) => {
+          if (
+            !sent ||
+            !hasDesktopNotifications(getClientSettings().notificationMode) ||
+            (document.visibilityState === "visible" && document.hasFocus())
+          ) {
+            return;
+          }
+          trackThreadNotification(environmentId, thread, NOOP_NOTIFICATION_HANDLE);
         })
         .catch(() => undefined);
       return;
@@ -1013,18 +1040,35 @@ export function startThreadNotifications(
         clearPending();
       });
     }
-    if (hasNotificationSound(nextMode)) {
-      // Electron's default autoplay policy needs no gesture, unlike browsers.
-      if (window.desktopBridge) unlockNotificationAudio();
-      document.addEventListener("pointerdown", unlockNotificationAudio);
-      document.addEventListener("keydown", unlockNotificationAudio);
-      stops.push(() => {
-        document.removeEventListener("pointerdown", unlockNotificationAudio);
-        document.removeEventListener("keydown", unlockNotificationAudio);
-      });
-    }
     stopModeListeners = () => {
       for (const stop of stops) stop();
+    };
+  };
+
+  let appliedSoundUnlock: boolean | null = null;
+  let stopSoundListeners = () => {};
+  const applySoundUnlock = () => {
+    const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+    const hasCustomSoundRule = (useBotNotificationMatrixStore.getState().customRules ?? []).some(
+      (rule) => rule.sound,
+    );
+    const nextSoundUnlock =
+      hasNotificationSound(notificationMode) ||
+      ((notificationMode !== "off" || inAppNotificationsEnabled) && hasCustomSoundRule);
+    if (nextSoundUnlock === appliedSoundUnlock) return;
+    appliedSoundUnlock = nextSoundUnlock;
+    stopSoundListeners();
+    if (!nextSoundUnlock) {
+      stopSoundListeners = () => {};
+      return;
+    }
+    // Electron's default autoplay policy needs no gesture, unlike browsers.
+    if (window.desktopBridge) unlockNotificationAudio();
+    document.addEventListener("pointerdown", unlockNotificationAudio);
+    document.addEventListener("keydown", unlockNotificationAudio);
+    stopSoundListeners = () => {
+      document.removeEventListener("pointerdown", unlockNotificationAudio);
+      document.removeEventListener("keydown", unlockNotificationAudio);
     };
   };
 
@@ -1058,9 +1102,15 @@ export function startThreadNotifications(
   const onSettings = () => {
     syncProjectScope();
     applyMode();
+    applySoundUnlock();
     syncEnvironments();
   };
   const unsubscribeSettings = subscribeClientSettings(onSettings);
+  const unsubscribeNotificationMatrix = useBotNotificationMatrixStore.subscribe(
+    (state, previous) => {
+      if (state.customRules !== previous.customRules) applySoundUnlock();
+    },
+  );
   const unsubscribeEnvironmentIds = registry.subscribe(
     environmentSummaries.environmentIdsAtom,
     () => {
@@ -1082,6 +1132,7 @@ export function startThreadNotifications(
 
   return () => {
     unsubscribeSettings();
+    unsubscribeNotificationMatrix();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();
     unsubscribeEnvironmentIds();
@@ -1092,6 +1143,7 @@ export function startThreadNotifications(
     watched.clear();
     watchedChannels.clear();
     stopModeListeners();
+    stopSoundListeners();
     closeToasts(() => true);
   };
 }

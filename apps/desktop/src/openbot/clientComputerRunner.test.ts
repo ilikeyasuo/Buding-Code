@@ -461,6 +461,21 @@ describe("clientComputerRunner", () => {
     for (const call of psCalls) {
       expect(call.script).not.toContain("??");
     }
+    const scrollCall = psCalls[5];
+    expect(scrollCall?.script).toContain(
+      "-not [string]::IsNullOrEmpty($env:OPENBOT_ARG_0) -and -not [string]::IsNullOrEmpty($env:OPENBOT_ARG_1)",
+    );
+    expect(scrollCall?.script).not.toContain('$env:OPENBOT_ARG_0 -ne ""');
+
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "ctrl+shift++" } },
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(psCalls.at(-1)?.args).toEqual(["^+{+}"]);
   });
 
   it("translates macOS named keys and modifier combos to AppleScript key codes and Linux ydotool fallbacks", async () => {
@@ -528,6 +543,22 @@ describe("clientComputerRunner", () => {
         )
       ).ok,
     ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "cmd++" } },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          { kind: "computer_use", tool: "key_press", arguments: { key: "ctrl+shift++" } },
+          macDeps,
+        )
+      ).ok,
+    ).toBe(true);
 
     expect(appleCalls).toEqual([
       'tell application "System Events" to key code 36',
@@ -536,6 +567,8 @@ describe("clientComputerRunner", () => {
       'tell application "System Events" to key code 117',
       'tell application "System Events" to key code 126',
       'tell application "System Events" to key code 111',
+      'tell application "System Events" to keystroke "+" using {command down}',
+      'tell application "System Events" to keystroke "+" using {control down, shift down}',
     ]);
 
     const ydotoolCalls: Array<{ command: string; args: readonly string[] }> = [];

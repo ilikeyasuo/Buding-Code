@@ -20,7 +20,7 @@ import {
   ComputerUseDisplayAwake,
   withoutOverlapRectangles,
 } from "../window/ComputerUseOverlay.ts";
-import { decodeMacBrowsers } from "./externalLinkOpener.ts";
+import { decodeMacBrowsers, openExternalWithPreference } from "./externalLinkOpener.ts";
 import { KeepAwake } from "./keepAwake.ts";
 import { createLinuxAutostartLoginItem, isEnabledAutostartEntry } from "./loginItem.ts";
 import {
@@ -30,7 +30,12 @@ import {
   rememberScreenAskDraft,
 } from "./screenAskWindow.ts";
 import { redactSelectionSecrets } from "./selectionSpeech.ts";
-import { followWindowGlass, setWindowAppearanceGlass } from "./windowAppearance.ts";
+import {
+  createNonGlassWindow,
+  followWindowGlass,
+  isWindowGlassActive,
+  setWindowAppearanceGlass,
+} from "./windowAppearance.ts";
 
 describe("OpenBot desktop shell parity", () => {
   afterEach(() => {
@@ -353,5 +358,46 @@ describe("OpenBot desktop shell parity", () => {
     assert.deepEqual(mainWin.backgroundCalls, ["#00000000", "#111415"]);
     assert.deepEqual(overlayWin.vibrancyCalls, []);
     assert.deepEqual(overlayWin.backgroundCalls, []);
+    assert.isFalse(isWindowGlassActive(mainWin.win, "darwin"));
+
+    // Detached non-glass windows are excluded, while explicit popouts inheriting #00000000 are tracked.
+    setWindowAppearanceGlass(true, "darwin", null);
+    assert.isTrue(isWindowGlassActive(mainWin.win, "darwin"));
+    const detachedBrowser = createNonGlassWindow(() => makeWindow({}).win);
+    followWindowGlass(detachedBrowser, "darwin");
+    assert.isFalse(isWindowGlassActive(detachedBrowser, "darwin"));
+
+    const popoutWin = makeWindow({ backgroundColor: "#00000000" });
+    followWindowGlass(popoutWin.win, "darwin", { explicit: true });
+    assert.isTrue(isWindowGlassActive(popoutWin.win, "darwin"));
+    assert.deepEqual(popoutWin.vibrancyCalls, ["under-window"]);
+
+    setWindowAppearanceGlass(false, "darwin", null);
+    assert.isFalse(isWindowGlassActive(popoutWin.win, "darwin"));
+    assert.deepEqual(popoutWin.vibrancyCalls, ["under-window", null]);
+    assert.deepEqual(popoutWin.backgroundCalls, ["#00000000", "#111415"]);
   });
+
+  it.effect("routes non-http(s) external links through openDefaultEffect on all platforms", () =>
+    Effect.gen(function* () {
+      const seen: string[] = [];
+      for (const platform of ["darwin", "win32", "linux"] as const) {
+        const result = yield* openExternalWithPreference("file:///etc/passwd", {
+          platform,
+          preference: { target: { kind: "default" } },
+          openDefaultEffect: (url) =>
+            Effect.sync(() => {
+              seen.push(`${platform}:${url}`);
+              return false;
+            }),
+        });
+        assert.isFalse(result);
+      }
+      assert.deepEqual(seen, [
+        "darwin:file:///etc/passwd",
+        "win32:file:///etc/passwd",
+        "linux:file:///etc/passwd",
+      ]);
+    }),
+  );
 });

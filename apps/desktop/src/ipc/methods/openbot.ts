@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import {
   getActiveBackgroundTray,
@@ -377,9 +378,11 @@ export const externalLinkOpen = DesktopIpc.makeIpcMethod({
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.openbot.externalLinkOpen")(function* (input) {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const electronShell = yield* ElectronShell.ElectronShell;
     return yield* openExternalWithPreference(input.url, {
       platform: environment.platform,
       preference: getExternalLinkPreferenceCache(),
+      openDefaultEffect: (targetUrl) => electronShell.openExternal(targetUrl),
       ...(input.preferChrome !== undefined ? { preferChrome: input.preferChrome } : {}),
     });
   }),

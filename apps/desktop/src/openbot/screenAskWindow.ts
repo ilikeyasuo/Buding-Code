@@ -40,6 +40,8 @@ interface FloatingReplySession {
   readonly serverId: string;
   readonly agentId: string;
   readonly messageId: string;
+  ready: boolean;
+  pendingUpdate: DesktopScreenAskRepliesUpdate | null;
 }
 
 const MAX_WINDOW_PICKER_ITEMS = 8;
@@ -692,6 +694,8 @@ export async function showScreenAskFloatingReply(
     serverId: input.serverId,
     agentId: input.agentId,
     messageId: input.messageId,
+    ready: false,
+    pendingUpdate: null,
   };
   floatingReply = session;
   win.once("closed", () => {
@@ -707,10 +711,29 @@ export async function showScreenAskFloatingReply(
   });
   const html = buildFloatingReplyHtml(input.title || m(msg("Ask Screen")));
   await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-  if (!win.isDestroyed()) {
-    win.showInactive();
+  if (floatingReply !== session || win.isDestroyed()) {
+    return false;
   }
+  session.ready = true;
+  if (session.pendingUpdate) {
+    const queued = session.pendingUpdate;
+    session.pendingUpdate = null;
+    applyFloatingReplyUpdate(session, queued);
+  }
+  win.showInactive();
   return true;
+}
+
+function applyFloatingReplyUpdate(
+  session: FloatingReplySession,
+  update: DesktopScreenAskRepliesUpdate,
+): void {
+  void session.window.webContents
+    .executeJavaScript(
+      `window.__applyScreenAskReplies && window.__applyScreenAskReplies(${JSON.stringify(update)})`,
+      false,
+    )
+    .catch(() => undefined);
 }
 
 export function publishScreenAskReplies(update: DesktopScreenAskRepliesUpdate): void {
@@ -724,12 +747,11 @@ export function publishScreenAskReplies(update: DesktopScreenAskRepliesUpdate): 
   ) {
     return;
   }
-  void session.window.webContents
-    .executeJavaScript(
-      `window.__applyScreenAskReplies && window.__applyScreenAskReplies(${JSON.stringify(update)})`,
-      false,
-    )
-    .catch(() => undefined);
+  if (!session.ready) {
+    session.pendingUpdate = update;
+    return;
+  }
+  applyFloatingReplyUpdate(session, update);
 }
 
 function parseSelectionHash(hash: string):

@@ -671,7 +671,7 @@ function parseKeyCombo(
 
   if (trimmed.length > 1 && trimmed.includes("+")) {
     const endsWithPlus = trimmed.endsWith("++");
-    const rawParts = (endsWithPlus ? trimmed.slice(0, -1) : trimmed).split("+");
+    const rawParts = (endsWithPlus ? trimmed.slice(0, -2) : trimmed).split("+");
     const candidateModifiers = endsWithPlus ? rawParts : rawParts.slice(0, -1);
     const candidateKey = endsWithPlus ? "+" : (rawParts.at(-1) ?? "");
     if (
@@ -1107,7 +1107,7 @@ Write-Output (@{ fromX = $fx; fromY = $fy; toX = $tx; toY = $ty } | ConvertTo-Js
 `;
 
 const PS_MOUSE_SCROLL_SCRIPT = `${PS_WIN32_MOUSE_TYPE}
-if ($env:OPENBOT_ARG_0 -ne "" -and $env:OPENBOT_ARG_1 -ne "") {
+if (-not [string]::IsNullOrEmpty($env:OPENBOT_ARG_0) -and -not [string]::IsNullOrEmpty($env:OPENBOT_ARG_1)) {
   [OpenBotWin32]::SetCursorPos([int]$env:OPENBOT_ARG_0, [int]$env:OPENBOT_ARG_1) | Out-Null
 }
 $dy = [int]$env:OPENBOT_ARG_2

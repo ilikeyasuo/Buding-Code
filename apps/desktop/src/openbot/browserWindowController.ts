@@ -12,6 +12,7 @@ import {
   keepPanelStationary,
   keepPanelThroughAppHide,
 } from "../window/BotPanelLevel.ts";
+import { createNonGlassWindow } from "./windowAppearance.ts";
 
 export interface OpenBotBrowserBounds {
   readonly x: number;
@@ -634,27 +635,32 @@ class OpenBotBrowserWindowController {
     );
 
     const isMac = this.#platform === "darwin";
-    const win = new Electron.BrowserWindow({
-      ...bounds,
-      minWidth: BROWSER_PIP_MIN_WIDTH,
-      minHeight: BROWSER_PIP_MIN_HEIGHT,
-      frame: false,
-      show: false,
-      resizable: true,
-      fullscreenable: false,
-      maximizable: false,
-      skipTaskbar: true,
-      alwaysOnTop: true,
-      backgroundColor: DARK_WINDOW_BG,
-      title: this.#state.botName ? `${this.#state.botName} · Browser PiP` : "OpenBot Browser PiP",
-      ...(isMac ? { type: "panel" as const } : {}),
-      webPreferences: {
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        webSecurity: true,
-      },
-    });
+    const win = createNonGlassWindow(
+      () =>
+        new Electron.BrowserWindow({
+          ...bounds,
+          minWidth: BROWSER_PIP_MIN_WIDTH,
+          minHeight: BROWSER_PIP_MIN_HEIGHT,
+          frame: false,
+          show: false,
+          resizable: true,
+          fullscreenable: false,
+          maximizable: false,
+          skipTaskbar: true,
+          alwaysOnTop: true,
+          backgroundColor: DARK_WINDOW_BG,
+          title: this.#state.botName
+            ? `${this.#state.botName} · Browser PiP`
+            : "OpenBot Browser PiP",
+          ...(isMac ? { type: "panel" as const } : {}),
+          webPreferences: {
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+            webSecurity: true,
+          },
+        }),
+    );
     managedBrowserWindows.add(win);
     win.setAlwaysOnTop(true, isMac ? "floating" : "normal");
     if (isMac) {
@@ -757,25 +763,28 @@ class OpenBotBrowserWindowController {
       workAreas,
     );
 
-    const win = new Electron.BrowserWindow({
-      ...bounds,
-      minWidth: DETACHED_BROWSER_MIN_WIDTH,
-      minHeight: DETACHED_BROWSER_MIN_HEIGHT,
-      show: false,
-      backgroundColor: DARK_WINDOW_BG,
-      autoHideMenuBar: true,
-      title: this.#state.botName
-        ? `${this.#state.botName} · OpenBot Browser`
-        : this.#state.profileName
-          ? `${this.#state.profileName} · OpenBot Browser`
-          : "OpenBot Browser",
-      webPreferences: {
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        webSecurity: true,
-      },
-    });
+    const win = createNonGlassWindow(
+      () =>
+        new Electron.BrowserWindow({
+          ...bounds,
+          minWidth: DETACHED_BROWSER_MIN_WIDTH,
+          minHeight: DETACHED_BROWSER_MIN_HEIGHT,
+          show: false,
+          backgroundColor: DARK_WINDOW_BG,
+          autoHideMenuBar: true,
+          title: this.#state.botName
+            ? `${this.#state.botName} · OpenBot Browser`
+            : this.#state.profileName
+              ? `${this.#state.profileName} · OpenBot Browser`
+              : "OpenBot Browser",
+          webPreferences: {
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+            webSecurity: true,
+          },
+        }),
+    );
     managedBrowserWindows.add(win);
 
     const surface = this.#mountSurface("window", win, partition, WINDOW_CHROME_HEIGHT);

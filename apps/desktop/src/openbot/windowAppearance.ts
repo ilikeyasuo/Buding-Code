@@ -25,8 +25,29 @@ const encodePreference = Schema.encodeEffect(WindowAppearancePreferenceSchema);
 
 let transparentWindowEnabled = false;
 const trackedWindows = new Set<Electron.BrowserWindow>();
+const nonGlassWindows = new WeakSet<Electron.BrowserWindow>();
+let creatingNonGlassWindowDepth = 0;
 let themeListenerInstalled = false;
 let windowCreatedListenerInstalled = false;
+
+export function createNonGlassWindow<T extends Electron.BrowserWindow>(create: () => T): T {
+  creatingNonGlassWindowDepth += 1;
+  try {
+    const win = create();
+    nonGlassWindows.add(win);
+    trackedWindows.delete(win);
+    return win;
+  } finally {
+    creatingNonGlassWindowDepth -= 1;
+  }
+}
+
+export function isWindowGlassActive(
+  window: Electron.BrowserWindow,
+  platform: NodeJS.Platform,
+): boolean {
+  return platform === "darwin" && transparentWindowEnabled && trackedWindows.has(window);
+}
 
 function readNativeTheme(): Electron.NativeTheme | null {
   try {
@@ -61,8 +82,11 @@ function resolveBackgroundColor(): string {
   return dark ? DARK_WINDOW_BACKGROUND : LIGHT_WINDOW_BACKGROUND;
 }
 
-function isEligibleGlassWindow(window: Electron.BrowserWindow): boolean {
-  if (window.isDestroyed() || isBotPanel(window)) return false;
+function isEligibleGlassWindow(
+  window: Electron.BrowserWindow,
+  options?: { readonly allowTransparentBackground?: boolean },
+): boolean {
+  if (window.isDestroyed() || isBotPanel(window) || nonGlassWindows.has(window)) return false;
   try {
     if (typeof window.isAlwaysOnTop === "function" && window.isAlwaysOnTop()) return false;
     if (typeof window.isFullScreenable === "function" && !window.isFullScreenable()) return false;
@@ -70,6 +94,7 @@ function isEligibleGlassWindow(window: Electron.BrowserWindow): boolean {
     if (typeof window.isMinimizable === "function" && !window.isMinimizable()) return false;
     if (typeof window.isMaximizable === "function" && !window.isMaximizable()) return false;
     if (
+      !options?.allowTransparentBackground &&
       !trackedWindows.has(window) &&
       typeof window.getBackgroundColor === "function" &&
       window.getBackgroundColor().toLowerCase() === "#00000000"
@@ -103,8 +128,17 @@ function applyWindowGlass(
   }
 }
 
-export function followWindowGlass(window: Electron.BrowserWindow, platform: NodeJS.Platform): void {
-  if (platform !== "darwin" || !isEligibleGlassWindow(window)) return;
+export function followWindowGlass(
+  window: Electron.BrowserWindow,
+  platform: NodeJS.Platform,
+  options?: { readonly explicit?: boolean },
+): void {
+  if (
+    platform !== "darwin" ||
+    !isEligibleGlassWindow(window, { allowTransparentBackground: options?.explicit === true })
+  ) {
+    return;
+  }
   if (!trackedWindows.has(window)) {
     trackedWindows.add(window);
     window.once("closed", () => {
@@ -138,6 +172,11 @@ export function installWindowAppearanceListener(platform: NodeJS.Platform): void
   if (windowCreatedListenerInstalled || typeof app?.on !== "function") return;
   windowCreatedListenerInstalled = true;
   app.on("browser-window-created", (_event, win) => {
+    if (creatingNonGlassWindowDepth > 0) {
+      nonGlassWindows.add(win);
+      trackedWindows.delete(win);
+      return;
+    }
     followWindowGlass(win, platform);
   });
 }
@@ -159,8 +198,8 @@ export function setWindowAppearanceGlass(
   transparentWindowEnabled = supported ? enabled : false;
   if (supported) {
     installWindowAppearanceListener(platform);
-    if (mainWindow && isEligibleGlassWindow(mainWindow)) {
-      followWindowGlass(mainWindow, platform);
+    if (mainWindow && isEligibleGlassWindow(mainWindow, { allowTransparentBackground: true })) {
+      followWindowGlass(mainWindow, platform, { explicit: true });
     }
     for (const win of trackedWindows) {
       if (!isEligibleGlassWindow(win)) {

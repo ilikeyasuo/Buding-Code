@@ -110,7 +110,7 @@ interface SentScreenAsk {
   readonly thumbnailUrl: string | null;
   readonly sentAt: number;
   readonly threadId: ThreadId | null;
-  readonly deliveryId: string | null;
+  readonly floatingMessageId: string;
 }
 
 const MARKUP_COLORS = [
@@ -317,8 +317,7 @@ function ScreenAskReplyView({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Push streaming and completed assistant replies into the Electron floating reply window.
   useEffect(() => {
     if (!desktopScreenAsk?.publishReplies) return;
-    const messageId = sent.deliveryId ?? trackedThreadId;
-    if (!messageId) return;
+    const messageId = sent.floatingMessageId;
     const replies: Array<{
       readonly id: string;
       readonly role: "user" | "assistant";
@@ -355,11 +354,10 @@ function ScreenAskReplyView({
     isWorking,
     replyMessage,
     sent.bot.id,
-    sent.deliveryId,
     sent.environmentId,
+    sent.floatingMessageId,
     sent.prompt,
     sent.sentAt,
-    trackedThreadId,
   ]);
 
   const closeWithFloatingReply = () => {
@@ -530,6 +528,8 @@ function ScreenAskModalContent({
   const strokeRef = useRef<ActiveStroke | null>(null);
   const paintFrameRef = useRef(0);
   const autoCapturedRef = useRef(false);
+  const userChangedEnvRef = useRef(false);
+  const userChangedBotRef = useRef(false);
 
   const providers = useAtomValue(
     envId ? serverEnvironment.providersValueAtom(envId) : EMPTY_DETAIL_ATOM,
@@ -615,9 +615,12 @@ function ScreenAskModalContent({
 
   const desktopScreenAsk =
     typeof window !== "undefined" ? window.desktopBridge?.screenAsk : undefined;
-  const draftHydratedRef = useRef(Boolean(initialDraft) || !desktopScreenAsk?.getDraft);
+  const draftHydratedRef = useRef(!desktopScreenAsk?.getDraft);
+  const isValidEnvironmentId = useStableCallback((candidate: string) =>
+    environments.some((env) => env.environmentId === candidate),
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore any persisted Screen Ask draft from Electron main process when opening without an initial draft.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore any persisted Screen Ask draft from Electron main process when opening.
   useEffect(() => {
     if (draftHydratedRef.current || !desktopScreenAsk?.getDraft) return;
     let active = true;
@@ -630,10 +633,15 @@ function ScreenAskModalContent({
         if (saved.text) {
           setQuestion((current) => (current.length > 0 ? current : saved.text));
         }
-        if (saved.serverId && !initialEnvironmentId) {
-          setSelectedEnvId((current) => current ?? (saved.serverId as EnvironmentId));
+        if (
+          saved.serverId &&
+          !initialEnvironmentId &&
+          !userChangedEnvRef.current &&
+          isValidEnvironmentId(saved.serverId)
+        ) {
+          setSelectedEnvId(saved.serverId as EnvironmentId);
         }
-        if (saved.agentId && !initialAgentId) {
+        if (saved.agentId && !initialAgentId && !userChangedBotRef.current) {
           setSelectedBotId((current) => current ?? saved.agentId);
         }
       })
@@ -643,7 +651,7 @@ function ScreenAskModalContent({
     return () => {
       active = false;
     };
-  }, [desktopScreenAsk, initialAgentId, initialEnvironmentId]);
+  }, [desktopScreenAsk, initialAgentId, initialEnvironmentId, isValidEnvironmentId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Persist Screen Ask draft text in Electron main process so closing/reopening preserves the in-progress prompt.
   useEffect(() => {
@@ -967,6 +975,42 @@ function ScreenAskModalContent({
     const sentAt = nowEpochMs();
     const isRealOpenBot = !targetBot.id.startsWith("code:");
 
+    const openFloatingReply = async (floatingMessageId: string) => {
+      if (!desktopScreenAsk?.showFloatingReply) return;
+      const bounds = selectionBounds ?? {
+        x: Math.max(40, Math.round(window.screenX + window.outerWidth / 2 - 200)),
+        y: Math.max(40, Math.round(window.screenY + 120)),
+        width: 400,
+        height: 260,
+      };
+      const shown = await desktopScreenAsk
+        .showFloatingReply({
+          serverId: envId,
+          agentId: targetBot.id,
+          messageId: floatingMessageId,
+          title: targetBot.name,
+          selection: bounds,
+        })
+        .catch(() => false);
+      if (!shown || !desktopScreenAsk.publishReplies) return;
+      await desktopScreenAsk
+        .publishReplies({
+          serverId: envId,
+          agentId: targetBot.id,
+          messageId: floatingMessageId,
+          status: "streaming",
+          replies: [
+            {
+              id: floatingMessageId,
+              role: "user",
+              text: promptText,
+              createdAt: new Date(sentAt).toISOString(),
+            },
+          ],
+        })
+        .catch(() => undefined);
+    };
+
     if (canUseExtras && isRealOpenBot) {
       const result = await runAgentExtras({
         environmentId: envId,
@@ -981,47 +1025,12 @@ function ScreenAskModalContent({
         },
       });
       if (result._tag === "Success" && result.value._tag === "screenAsk" && result.value.accepted) {
-        setSending(false);
-        const deliveryId = result.value.deliveryId ?? randomUUID();
+        const floatingMessageId = result.value.deliveryId ?? randomUUID();
         if (desktopScreenAsk?.clearDraft) {
           void desktopScreenAsk.clearDraft().catch(() => undefined);
         }
-        if (desktopScreenAsk?.showFloatingReply) {
-          const bounds = selectionBounds ?? {
-            x: Math.max(40, Math.round(window.screenX + window.outerWidth / 2 - 200)),
-            y: Math.max(40, Math.round(window.screenY + 120)),
-            width: 400,
-            height: 260,
-          };
-          void desktopScreenAsk
-            .showFloatingReply({
-              serverId: envId,
-              agentId: targetBot.id,
-              messageId: deliveryId,
-              title: targetBot.name,
-              selection: bounds,
-            })
-            .then((shown) => {
-              if (!shown || !desktopScreenAsk.publishReplies) return;
-              void desktopScreenAsk
-                .publishReplies({
-                  serverId: envId,
-                  agentId: targetBot.id,
-                  messageId: deliveryId,
-                  status: "streaming",
-                  replies: [
-                    {
-                      id: deliveryId,
-                      role: "user",
-                      text: promptText,
-                      createdAt: new Date(sentAt).toISOString(),
-                    },
-                  ],
-                })
-                .catch(() => undefined);
-            })
-            .catch(() => undefined);
-        }
+        await openFloatingReply(floatingMessageId);
+        setSending(false);
         setSent({
           environmentId: envId,
           bot: targetBot,
@@ -1029,7 +1038,7 @@ function ScreenAskModalContent({
           thumbnailUrl: exported?.dataUrl ?? null,
           sentAt,
           threadId: selectedSeat?.threads[0]?.id ?? null,
-          deliveryId: result.value.deliveryId ?? null,
+          floatingMessageId,
         });
         return;
       }
@@ -1119,50 +1128,16 @@ function ScreenAskModalContent({
       },
     });
     if (stagedId) releaseAttachmentUpload(stagedId);
-    setSending(false);
     if (turnResult._tag === "Failure") {
+      setSending(false);
       setSendError(gt`Could not send your screen question. Please try again.`);
       return;
     }
     if (desktopScreenAsk?.clearDraft) {
       void desktopScreenAsk.clearDraft().catch(() => undefined);
     }
-    if (desktopScreenAsk?.showFloatingReply) {
-      const bounds = selectionBounds ?? {
-        x: Math.max(40, Math.round(window.screenX + window.outerWidth / 2 - 200)),
-        y: Math.max(40, Math.round(window.screenY + 120)),
-        width: 400,
-        height: 260,
-      };
-      void desktopScreenAsk
-        .showFloatingReply({
-          serverId: envId,
-          agentId: targetBot.id,
-          messageId: sentMessageId,
-          title: targetBot.name,
-          selection: bounds,
-        })
-        .then((shown) => {
-          if (!shown || !desktopScreenAsk.publishReplies) return;
-          void desktopScreenAsk
-            .publishReplies({
-              serverId: envId,
-              agentId: targetBot.id,
-              messageId: sentMessageId,
-              status: "streaming",
-              replies: [
-                {
-                  id: sentMessageId,
-                  role: "user",
-                  text: promptText,
-                  createdAt: new Date(sentAt).toISOString(),
-                },
-              ],
-            })
-            .catch(() => undefined);
-        })
-        .catch(() => undefined);
-    }
+    await openFloatingReply(sentMessageId);
+    setSending(false);
     setSent({
       environmentId: envId,
       bot: targetBot,
@@ -1170,7 +1145,7 @@ function ScreenAskModalContent({
       thumbnailUrl: exported?.dataUrl ?? null,
       sentAt,
       threadId,
-      deliveryId: sentMessageId,
+      floatingMessageId: sentMessageId,
     });
   };
 
@@ -1523,6 +1498,7 @@ function ScreenAskModalContent({
                       value={envId}
                       onValueChange={(nextId) => {
                         if (nextId) {
+                          userChangedEnvRef.current = true;
                           setSelectedEnvId(nextId);
                           setSelectedBotId(null);
                         }
@@ -1547,7 +1523,10 @@ function ScreenAskModalContent({
                     value={targetBot?.id ?? ""}
                     disabled={botSeats.length === 0 || sending}
                     onValueChange={(nextBotId) => {
-                      if (nextBotId) setSelectedBotId(nextBotId);
+                      if (nextBotId) {
+                        userChangedBotRef.current = true;
+                        setSelectedBotId(nextBotId);
+                      }
                     }}
                   >
                     <SelectTrigger size="sm" aria-label={gt`Target bot`}>
