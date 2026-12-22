@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { X_AGENT_LISTING_ID } from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
 import { decodeCommand, decodePendingCommand } from "./protocol.ts";
 import {
+  OpenBotRpcClient,
+  type RpcSocketLike,
   buildWebSocketUrl,
   decodeAgentTaskMessages,
   decodeAgentTasks,
@@ -179,15 +181,150 @@ describe("browser-extension protocol & RPC decoders", () => {
 
     expect(
       decodeSidebarPins({
-        pins: [
-          { kind: "bot", id: "bot-x" },
+        items: [
+          { kind: "agent", id: "bot-x" },
           { kind: "channel", id: "ch-1" },
         ],
+        folderItems: [],
+        updatedAt: null,
       }),
     ).toEqual([
       { kind: "agent", id: "bot-x" },
       { kind: "channel", id: "ch-1" },
     ]);
+  });
+
+  it("preserves subscriptions across disconnect -> reconnect, guards stale connects, and handles array-batched frames", async () => {
+    class FakeSocket implements RpcSocketLike {
+      readyState = 0;
+      readonly sent: string[] = [];
+      private readonly openHandlers: Array<() => void> = [];
+      private readonly messageHandlers: Array<(event: { readonly data: unknown }) => void> = [];
+      private readonly errorHandlers: Array<() => void> = [];
+      private readonly closeHandlers: Array<(event: { readonly code: number }) => void> = [];
+      readonly url: string;
+
+      constructor(url: string) {
+        this.url = url;
+      }
+
+      send(data: string): void {
+        this.sent.push(data);
+      }
+
+      close(): void {
+        if (this.readyState === 3) return;
+        this.readyState = 3;
+        for (const handler of this.closeHandlers) handler({ code: 1000 });
+      }
+
+      emitOpen(): void {
+        this.readyState = 1;
+        for (const handler of this.openHandlers) handler();
+      }
+
+      emitMessage(data: string): void {
+        for (const handler of this.messageHandlers) handler({ data });
+      }
+
+      addEventListener(type: "open", listener: () => void): void;
+      addEventListener(
+        type: "message",
+        listener: (event: { readonly data: unknown }) => void,
+      ): void;
+      addEventListener(type: "error", listener: () => void): void;
+      addEventListener(type: "close", listener: (event: { readonly code: number }) => void): void;
+      addEventListener(type: string, listener: (...args: never[]) => void): void {
+        if (type === "open") this.openHandlers.push(listener as () => void);
+        else if (type === "message") {
+          this.messageHandlers.push(listener as (event: { readonly data: unknown }) => void);
+        } else if (type === "error") this.errorHandlers.push(listener as () => void);
+        else if (type === "close") {
+          this.closeHandlers.push(listener as (event: { readonly code: number }) => void);
+        }
+      }
+    }
+
+    const sockets: FakeSocket[] = [];
+    const socketWaiters: Array<(socket: FakeSocket) => void> = [];
+    const waitForSocket = (index: number): Promise<FakeSocket> =>
+      sockets[index]
+        ? Promise.resolve(sockets[index])
+        : new Promise((resolve) => {
+            socketWaiters.push(resolve);
+          });
+    const ticketResolvers: Array<(ticket: string) => void> = [];
+    const client = new OpenBotRpcClient({
+      fetch: (async () => {
+        const ticket = await new Promise<string>((resolve) => {
+          ticketResolvers.push(resolve);
+        });
+        return new Response(JSON.stringify({ ticket }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch,
+      createSocket: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        const waiter = socketWaiters.shift();
+        waiter?.(socket);
+        return socket;
+      },
+    });
+
+    const received: unknown[] = [];
+    client.subscribe("openbot.bots.subscribe", {}, (val) => received.push(val));
+
+    // Simulate fresh-install disconnect() before first connect().
+    client.disconnect();
+
+    // Start connect A, then supersede immediately with connect B.
+    const connectA = client.connect("http://localhost:3773", "token-a");
+    const connectB = client.connect("http://localhost:3773", "token-b");
+    expect(ticketResolvers).toHaveLength(2);
+
+    // Resolve stale ticket A first: must NOT open a socket.
+    ticketResolvers[0]!("ticket-a");
+    await connectA;
+    expect(sockets).toHaveLength(0);
+
+    // Resolve active ticket B: opens socket and re-sends subscription.
+    const firstSocketPromise = waitForSocket(0);
+    ticketResolvers[1]!("ticket-b");
+    const sock1 = await firstSocketPromise;
+    expect(sockets).toHaveLength(1);
+    expect(sock1.url).toContain("wsTicket=ticket-b");
+    sock1.emitOpen();
+    await connectB;
+
+    expect(sock1.sent).toHaveLength(1);
+    const firstReq = JSON.parse(sock1.sent[0]!) as { id: string; tag: string };
+    expect(firstReq.tag).toBe("openbot.bots.subscribe");
+
+    // Deliver array-batched Effect RPC Chunk frame and verify Ack is sent.
+    sock1.emitMessage(
+      JSON.stringify([
+        { _tag: "Pong" },
+        { _tag: "Chunk", requestId: firstReq.id, values: [{ bots: [] }] },
+      ]),
+    );
+    expect(received).toEqual([{ bots: [] }]);
+    expect(sock1.sent.some((frame) => JSON.parse(frame)._tag === "Ack")).toBe(true);
+
+    // Disconnect and reconnect: subscription must STILL be re-sent.
+    client.disconnect();
+    const secondSocketPromise = waitForSocket(1);
+    const reconnect = client.connect("http://localhost:3773", "token-b");
+    ticketResolvers[2]!("ticket-c");
+    const sock2 = await secondSocketPromise;
+    expect(sockets).toHaveLength(2);
+    sock2.emitOpen();
+    await reconnect;
+    expect(sock2.sent.map((f) => JSON.parse(f).tag)).toEqual(["openbot.bots.subscribe"]);
+
+    // dispose() permanently clears streams.
+    client.dispose();
   });
 });
 

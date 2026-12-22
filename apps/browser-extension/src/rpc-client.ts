@@ -379,8 +379,8 @@ export function decodeAgentTaskMessages(value: unknown): RpcAgentTaskMessage[] {
 }
 
 export function decodeSidebarPins(value: unknown): RpcSidebarPin[] {
-  if (!isDynamicRecord(value) || !Array.isArray(value.pins)) return [];
-  return value.pins.flatMap((entry): RpcSidebarPin[] => {
+  if (!isDynamicRecord(value) || !Array.isArray(value.items)) return [];
+  return value.items.flatMap((entry): RpcSidebarPin[] => {
     if (!isDynamicRecord(entry) || !isString(entry.id) || !isString(entry.kind)) return [];
     const kind =
       entry.kind === "channel"
@@ -405,15 +405,34 @@ interface ActiveStream {
   readonly onError?: (error: Error) => void;
 }
 
+export interface RpcSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(): void;
+  addEventListener(type: "open", listener: () => void): void;
+  addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
+  addEventListener(type: "error", listener: () => void): void;
+  addEventListener(type: "close", listener: (event: { readonly code: number }) => void): void;
+}
+
+export interface OpenBotRpcClientTransport {
+  readonly fetch?: typeof fetch;
+  readonly createSocket?: (url: string) => RpcSocketLike;
+}
+
+const SOCKET_OPEN_READY_STATE = 1;
 const PING_INTERVAL_MS = 10_000;
 const MIN_RECONNECT_MS = 1_500;
 const MAX_RECONNECT_MS = 15_000;
 
 export class OpenBotRpcClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly createSocket: (url: string) => RpcSocketLike;
   private serverUrl = "";
   private authToken = "";
-  private socket: WebSocket | null = null;
+  private socket: RpcSocketLike | null = null;
   private nextId = 1;
+  private connectSeq = 0;
   private readonly pendingCalls = new Map<string, PendingCall>();
   private readonly activeStreams = new Map<string, ActiveStream>();
   private pingTimer: ReturnType<typeof setInterval> | undefined;
@@ -422,6 +441,11 @@ export class OpenBotRpcClient {
   private disposed = false;
   private status: RpcConnectionStatus = { phase: "disconnected", error: "" };
   private readonly statusListeners = new Set<(status: RpcConnectionStatus) => void>();
+
+  constructor(transport?: OpenBotRpcClientTransport) {
+    this.fetchImpl = transport?.fetch ?? ((input, init) => fetch(input, init));
+    this.createSocket = transport?.createSocket ?? ((url) => new WebSocket(url));
+  }
 
   getStatus(): RpcConnectionStatus {
     return this.status;
@@ -444,6 +468,7 @@ export class OpenBotRpcClient {
   }
 
   async connect(serverUrl: string, authToken: string): Promise<void> {
+    const seq = ++this.connectSeq;
     this.serverUrl = serverUrl.trim().replace(/\/+$/u, "");
     this.authToken = authToken.trim();
     this.disposed = false;
@@ -459,10 +484,10 @@ export class OpenBotRpcClient {
 
     try {
       const ticket = await this.mintWebSocketTicket(this.serverUrl, this.authToken);
-      if (this.disposed) return;
-      await this.openSocket(buildWebSocketUrl(this.serverUrl, ticket));
+      if (this.disposed || seq !== this.connectSeq) return;
+      await this.openSocket(buildWebSocketUrl(this.serverUrl, ticket), seq);
     } catch (error) {
-      if (this.disposed) return;
+      if (this.disposed || seq !== this.connectSeq) return;
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes("HTTP 401") || message.includes("HTTP 403")) {
         const isBridgeToken = this.authToken.startsWith("obcb_");
@@ -475,11 +500,20 @@ export class OpenBotRpcClient {
         return;
       }
       this.setStatus({ phase: "error", error: message });
-      this.scheduleReconnect();
+      this.scheduleReconnect(seq);
     }
   }
 
   disconnect(): void {
+    this.connectSeq += 1;
+    this.disposed = true;
+    this.clearTimers();
+    this.closeSocket(false);
+    this.setStatus({ phase: "disconnected", error: "" });
+  }
+
+  dispose(): void {
+    this.connectSeq += 1;
     this.disposed = true;
     this.clearTimers();
     this.closeSocket(true);
@@ -487,7 +521,7 @@ export class OpenBotRpcClient {
   }
 
   call(tag: string, payload: unknown): Promise<unknown> {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+    if (!this.socket || this.socket.readyState !== SOCKET_OPEN_READY_STATE) {
       return Promise.reject(new Error("Not connected to Buding-Code server."));
     }
     const id = String(this.nextId++);
@@ -511,19 +545,19 @@ export class OpenBotRpcClient {
       ...(onError ? { onError } : {}),
     };
     this.activeStreams.set(id, stream);
-    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+    if (this.socket && this.socket.readyState === SOCKET_OPEN_READY_STATE) {
       this.sendFrame({ _tag: "Request", id, tag, payload, headers: [] });
     }
     return () => {
       if (!this.activeStreams.delete(id)) return;
-      if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+      if (this.socket && this.socket.readyState === SOCKET_OPEN_READY_STATE) {
         this.sendFrame({ _tag: "Interrupt", requestId: id });
       }
     };
   }
 
   private async mintWebSocketTicket(serverUrl: string, authToken: string): Promise<string> {
-    const response = await fetch(`${serverUrl}/api/auth/websocket-ticket`, {
+    const response = await this.fetchImpl(`${serverUrl}/api/auth/websocket-ticket`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${authToken}`,
@@ -556,14 +590,14 @@ export class OpenBotRpcClient {
     return parsed.ticket;
   }
 
-  private openSocket(wsUrl: string): Promise<void> {
+  private openSocket(wsUrl: string, seq: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(wsUrl);
+      const ws = this.createSocket(wsUrl);
       this.socket = ws;
       let opened = false;
 
       ws.addEventListener("open", () => {
-        if (this.socket !== ws) {
+        if (this.socket !== ws || seq !== this.connectSeq) {
           ws.close();
           return;
         }
@@ -585,11 +619,12 @@ export class OpenBotRpcClient {
       });
 
       ws.addEventListener("message", (event) => {
-        if (this.socket !== ws || !isString(event.data)) return;
+        if (this.socket !== ws || seq !== this.connectSeq || !isString(event.data)) return;
         this.handleFrame(event.data);
       });
 
       ws.addEventListener("error", () => {
+        if (seq !== this.connectSeq) return;
         if (!opened) {
           reject(new Error("Could not connect WebSocket to Buding-Code server."));
         }
@@ -603,6 +638,7 @@ export class OpenBotRpcClient {
           this.pendingCalls.delete(id);
           pending.reject(new Error("WebSocket connection closed."));
         }
+        if (seq !== this.connectSeq) return;
         if (!opened) {
           reject(new Error(`WebSocket closed before opening (code ${event.code}).`));
           return;
@@ -612,19 +648,26 @@ export class OpenBotRpcClient {
             phase: "error",
             error: "Connection to Buding-Code dropped. Reconnecting…",
           });
-          this.scheduleReconnect();
+          this.scheduleReconnect(seq);
         }
       });
     });
   }
 
   private handleFrame(raw: string): void {
-    let message: unknown;
+    let parsed: unknown;
     try {
-      message = JSON.parse(raw) as unknown;
+      parsed = JSON.parse(raw) as unknown;
     } catch {
       return;
     }
+    const envelopes = Array.isArray(parsed) ? parsed : [parsed];
+    for (const envelope of envelopes) {
+      this.handleEnvelope(envelope);
+    }
+  }
+
+  private handleEnvelope(message: unknown): void {
     if (!isDynamicRecord(message) || !isString(message._tag)) return;
 
     switch (message._tag) {
@@ -668,7 +711,7 @@ export class OpenBotRpcClient {
   }
 
   private sendFrame(frame: Record<string, unknown>): void {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+    if (!this.socket || this.socket.readyState !== SOCKET_OPEN_READY_STATE) return;
     this.socket.send(JSON.stringify(frame));
   }
 
@@ -713,13 +756,14 @@ export class OpenBotRpcClient {
     }
   }
 
-  private scheduleReconnect(): void {
-    if (this.disposed || !this.serverUrl || !this.authToken) return;
+  private scheduleReconnect(seq: number): void {
+    if (this.disposed || seq !== this.connectSeq || !this.serverUrl || !this.authToken) return;
     if (this.reconnectTimer !== undefined) return;
     const wait = this.reconnectDelayMs;
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, MAX_RECONNECT_MS);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
+      if (this.disposed || seq !== this.connectSeq) return;
       void this.connect(this.serverUrl, this.authToken);
     }, wait);
   }

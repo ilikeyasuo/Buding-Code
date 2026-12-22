@@ -167,6 +167,20 @@ let channelSending = false;
 let botSending = false;
 let settingsHydrated = false;
 let lastConnectedCredentials = "";
+let disconnectedCredentials: string | null = null;
+
+function clearWorkspaceData(): void {
+  unsubscribeChannel?.();
+  unsubscribeChannel = null;
+  bots = [];
+  channels = [];
+  pins = [];
+  agentTasks = [];
+  activeChannelPage = null;
+  activeBotMessages = [];
+  loadingBotMessagesFor = null;
+  lastConnectedCredentials = "";
+}
 
 const PHASE_LABELS: Record<RpcConnectionStatus["phase"], string> = {
   connected: "Connected",
@@ -801,11 +815,19 @@ async function hydrateStorage(): Promise<void> {
   }
 
   const credKey = `${config.serverUrl}|${config.authToken}`;
+  if (disconnectedCredentials !== null) {
+    if (credKey === disconnectedCredentials) {
+      render();
+      return;
+    }
+    disconnectedCredentials = null;
+  }
   if (credKey !== lastConnectedCredentials) {
     lastConnectedCredentials = credKey;
     if (config.serverUrl && config.authToken) {
       void rpc.connect(config.serverUrl, config.authToken);
     } else {
+      clearWorkspaceData();
       rpc.disconnect();
     }
   }
@@ -1049,6 +1071,8 @@ settingsConfigForm.addEventListener("submit", (event) => {
   const normalized = normalizeServerUrl(settingsServerUrl.value);
   const token = settingsAuthToken.value.trim();
   if (!normalized || !token) return;
+  disconnectedCredentials = null;
+  lastConnectedCredentials = "";
   void chrome.runtime
     .sendMessage({
       type: "connect",
@@ -1063,8 +1087,10 @@ settingsConfigForm.addEventListener("submit", (event) => {
 });
 
 settingsDisconnect.addEventListener("click", () => {
+  disconnectedCredentials = `${config.serverUrl}|${config.authToken}`;
+  clearWorkspaceData();
+  rpc.disconnect();
   void chrome.runtime.sendMessage({ type: "disconnect" }).then(() => {
-    rpc.disconnect();
     void hydrateStorage();
   });
 });
@@ -1173,7 +1199,7 @@ window.setInterval(() => {
 window.addEventListener("pagehide", () => {
   closed = true;
   unsubscribeChannel?.();
-  rpc.disconnect();
+  rpc.dispose();
 });
 
 void hydrateStorage();
