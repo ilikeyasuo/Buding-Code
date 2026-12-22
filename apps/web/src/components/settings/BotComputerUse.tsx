@@ -10,10 +10,12 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  AlertTriangleIcon,
   CameraIcon,
   CircleCheckIcon,
   ClockIcon,
   CpuIcon,
+  GlobeIcon,
   LockIcon,
   LockOpenIcon,
   MonitorIcon,
@@ -62,8 +64,29 @@ function MacSystemPermissionsSection() {
   const [permissions, setPermissions] = useState<MacSystemPermissionState | null>(null);
   const [checking, setChecking] = useState(false);
   const [openingKind, setOpeningKind] = useState<MacSystemPermissionKind | null>(null);
+  const [restarting, setRestarting] = useState(false);
   const [attempted, setAttempted] = useState<ReadonlySet<MacSystemPermissionKind>>(() => new Set());
   const [checkError, setCheckError] = useState<string | null>(null);
+
+  const needsRestart =
+    canQueryDesktopMac &&
+    attempted.has("screen-recording") &&
+    permissions !== null &&
+    !permissions.screenRecording;
+
+  const handleRestartToEnable = async () => {
+    if (!canQueryDesktopMac || !bridge || restarting) return;
+    setRestarting(true);
+    const localEnabled = bridge.getLocalEnvironmentEnabled();
+    const res = await settlePromise(() => bridge.setLocalEnvironmentEnabled(localEnabled));
+    setRestarting(false);
+    if (res._tag !== "Success") {
+      toastManager.add({
+        type: "info",
+        title: gt`Quit and reopen the app to apply Screen Recording permission`,
+      });
+    }
+  };
 
   const refreshPermissions = async () => {
     if (!canQueryDesktopMac || !bridge) return;
@@ -197,6 +220,37 @@ function MacSystemPermissionsSection() {
         <p role="alert" className="text-xs text-destructive">
           {checkError}
         </p>
+      ) : null}
+
+      {needsRestart ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+            <div className="space-y-0.5">
+              <p className="font-medium text-foreground">
+                <T>Restart required</T>
+              </p>
+              <p className="text-muted-foreground">
+                <T>
+                  macOS applies Screen Recording access after the app restarts. Restart now to
+                  enable Computer Use screenshots.
+                </T>
+              </p>
+            </div>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={restarting}
+            onClick={() => void handleRestartToEnable()}
+          >
+            <RefreshCwIcon className="size-3" aria-hidden />
+            {restarting ? <T>Restarting…</T> : <T>Restart to enable</T>}
+          </Button>
+        </div>
       ) : null}
 
       <div className="space-y-1.5">
@@ -498,6 +552,42 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
                       allowInputControl,
                     },
                   });
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <div className="flex min-w-0 items-start gap-1.5">
+                <GlobeIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <div className="space-y-0.5">
+                  <div className="font-medium text-foreground">
+                    <T>Use signed-in browser profiles</T>
+                  </div>
+                  <p className="text-muted-foreground">
+                    <T>
+                      Allow Computer Use browser sessions to reuse your existing signed-in browser
+                      profiles.
+                    </T>
+                  </p>
+                </div>
+              </div>
+              <Switch
+                checked={snapshot.browserProfileAccess}
+                disabled={!canManage || busy}
+                aria-label={gt`Use signed-in browser profiles`}
+                onCheckedChange={async (enabled) => {
+                  setBusy(true);
+                  const res = await runAction({
+                    environmentId,
+                    input: { _tag: "setBrowserProfileAccess", enabled },
+                  });
+                  setBusy(false);
+                  if (res._tag !== "Success") {
+                    toastManager.add({
+                      type: "error",
+                      title: gt`Could not update browser profile access`,
+                    });
+                  }
                 }}
               />
             </div>

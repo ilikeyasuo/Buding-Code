@@ -40,6 +40,7 @@ import {
   RefreshCwIcon,
   SendIcon,
   ShieldIcon,
+  SmartphoneIcon,
   StarIcon,
   Trash2Icon,
   UsersIcon,
@@ -119,7 +120,13 @@ const STATUS_TEXT_KEY_LABELS = {
   noAnswer: msg("No answer"),
 } as const satisfies Record<OpenBotMessagingStatusKey, string>;
 
-export type BotIntegrationsTab = "github" | "messaging" | "google-apps" | "outlook" | "meet";
+export type BotIntegrationsTab =
+  | "github"
+  | "messaging"
+  | "google-apps"
+  | "mobile-bridge"
+  | "outlook"
+  | "meet";
 
 const NONE_SELECT_VALUE = "__none__";
 const AUTO_MODEL_SELECT_VALUE = "__auto_model__";
@@ -1267,6 +1274,14 @@ export function BotIntegrationsPanel({
             <VideoIcon className="size-3" aria-hidden />
             <T>Google Meet</T>
           </Button>
+          <Button
+            size="xs"
+            variant={tab === "mobile-bridge" ? "secondary" : "ghost"}
+            onClick={() => setTab("mobile-bridge")}
+          >
+            <SmartphoneIcon className="size-3" aria-hidden />
+            <T>Mobile Bridge</T>
+          </Button>
         </div>
         <div className="flex items-center gap-1.5">
           {!canManageMessaging && !canManageGitHub ? (
@@ -1282,10 +1297,9 @@ export function BotIntegrationsPanel({
       </div>
 
       {tab === "google-apps" ? (
-        <div className="space-y-4">
-          <BotGoogleAppsPanel environmentId={environmentId} />
-          <BotMobileBridgePanel environmentId={environmentId} />
-        </div>
+        <BotGoogleAppsPanel environmentId={environmentId} />
+      ) : tab === "mobile-bridge" ? (
+        <BotMobileBridgePanel environmentId={environmentId} />
       ) : tab === "outlook" ? (
         <BotOutlookPanel environmentId={environmentId} />
       ) : tab === "meet" ? (

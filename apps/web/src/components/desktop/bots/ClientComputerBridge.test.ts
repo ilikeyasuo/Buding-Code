@@ -95,4 +95,91 @@ describe("ClientComputerBridge executeClientComputerCommand", () => {
       expect(outcome.error).toContain("desktop app");
     }
   });
+
+  it("supports typeText, keyPress, and hotkey tools with argument validation and native delegation", async () => {
+    const received: OpenBotClientComputerCommand[] = [];
+    const nativeRunner: NonNullable<DesktopBridge["clientComputer"]> = {
+      machineInfo: async () => ({
+        platform: "darwin",
+        home: "/Users/tester",
+        shell: "/bin/zsh",
+        displays: [],
+      }),
+      execute: async (command) => {
+        received.push(command);
+        return { ok: true, text: `ok:${command.kind}`, image: null };
+      },
+    };
+
+    const toolsList = await executeClientComputerCommand(
+      { kind: "computer_tools", tool: null },
+      null,
+      true,
+      noopComputerUse,
+      nativeRunner,
+    );
+    expect(toolsList.ok).toBe(true);
+    if (toolsList.ok) {
+      expect(toolsList.result.text).toContain("typeText");
+      expect(toolsList.result.text).toContain("keyPress");
+      expect(toolsList.result.text).toContain("hotkey");
+    }
+
+    const typed = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "typeText", arguments: { text: "hello world" } },
+      null,
+      true,
+      noopComputerUse,
+      nativeRunner,
+    );
+    expect(typed.ok).toBe(true);
+
+    const pressed = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "keyPress", arguments: { key: "Enter", modifiers: ["cmd"] } },
+      null,
+      true,
+      noopComputerUse,
+      nativeRunner,
+    );
+    expect(pressed.ok).toBe(true);
+
+    const combo = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "hotkey", arguments: { keys: ["cmd", "shift", "p"] } },
+      null,
+      true,
+      noopComputerUse,
+      nativeRunner,
+    );
+    expect(combo.ok).toBe(true);
+
+    expect(received).toEqual([
+      { kind: "computer_use", tool: "type_text", arguments: { text: "hello world" } },
+      { kind: "computer_use", tool: "key_press", arguments: { key: "Enter", modifiers: ["cmd"] } },
+      { kind: "computer_use", tool: "key_press", arguments: { key: "cmd+shift+p" } },
+    ]);
+
+    const invalidType = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "typeText", arguments: {} },
+      null,
+      true,
+      noopComputerUse,
+      nativeRunner,
+    );
+    expect(invalidType.ok).toBe(false);
+    if (!invalidType.ok) {
+      expect(invalidType.errorCode).toBe("failed");
+    }
+
+    const noNative = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "keyPress", arguments: { key: "Escape" } },
+      null,
+      true,
+      noopComputerUse,
+      undefined,
+    );
+    expect(noNative.ok).toBe(false);
+    if (!noNative.ok) {
+      expect(noNative.errorCode).toBe("not-shared");
+    }
+  });
 });

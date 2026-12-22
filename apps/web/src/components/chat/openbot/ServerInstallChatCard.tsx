@@ -4,6 +4,7 @@ import { CheckIcon, CopyIcon, ServerIcon, ShieldAlertIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
+import { useEnvironments } from "../../../state/environments";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { toastManager } from "../../ui/toast";
@@ -21,6 +22,7 @@ export function ServerInstallChatCard({ data }: ServerInstallChatCardProps) {
     onCopy: () => toastManager.add({ type: "success", title: gt`Install command copied` }),
   });
 
+  const { environments } = useEnvironments();
   const [expired, setExpired] = useState(
     () => typeof data.expiresAt === "number" && Date.now() >= data.expiresAt,
   );
@@ -33,9 +35,28 @@ export function ServerInstallChatCard({ data }: ServerInstallChatCardProps) {
     return () => window.clearTimeout(timer);
   }, [data.expiresAt]);
 
-  const effectiveStep = expired && (!data.step || data.step === "waiting") ? "expired" : data.step;
+  const normalizedName = data.name?.trim().toLowerCase() ?? null;
+  const normalizedUrl = data.url?.trim().toLowerCase() ?? null;
+  const matchedEnvironment = environments.find((env) => {
+    if (normalizedName && env.label.trim().toLowerCase() === normalizedName) return true;
+    if (normalizedUrl && env.displayUrl?.trim().toLowerCase() === normalizedUrl) return true;
+    return false;
+  });
 
-  const displayName = data.name ?? "";
+  const liveStep = matchedEnvironment
+    ? matchedEnvironment.connection.phase === "connected"
+      ? "connected"
+      : expired ||
+          matchedEnvironment.connection.phase === "error" ||
+          matchedEnvironment.connection.phase === "offline"
+        ? "offline"
+        : "starting"
+    : null;
+
+  const effectiveStep =
+    liveStep ?? (expired && (!data.step || data.step === "waiting") ? "expired" : data.step);
+
+  const displayName = matchedEnvironment?.label ?? data.name ?? "";
 
   const stepStatus: OpenBotCardStatus | undefined =
     effectiveStep === "connected"

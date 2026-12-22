@@ -160,6 +160,32 @@ describe("searchSettings", () => {
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
 
+  it("indexes folded OpenBot settings, exposes web docks, and fixes browser-default-profile targetId", () => {
+    const webAvailable = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: false,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+      hasMcpGatewayEnvironment: true,
+    });
+    const byId = new Map(webAvailable.map((item) => [item.id, item] as const));
+    expect(byId.get("agent-dock")?.to).toBe("/settings/appearance");
+    expect(byId.get("browser-dock")?.to).toBe("/settings/appearance");
+    expect(byId.get("browser-default-profile")?.targetId).toBe("browser");
+    expect(byId.get("mcp-access")?.targetId).toBe("mcp-access");
+    expect(byId.get("home-screen-widgets")?.targetId).toBe("home-screen-widgets");
+    expect(byId.get("agent-context-prompting")?.targetId).toBe("agent-context-prompting");
+    expect(byId.get("agent-background-compaction")?.targetId).toBe("agent-background-compaction");
+    expect(byId.get("agent-voice-gemini-live")?.targetId).toBe("agent-voice-gemini-live");
+    expect(byId.get("provider-account-pools")?.targetId).toBe("provider-account-pools");
+    expect(byId.get("mac-automation-permissions")?.targetId).toBe("mac-automation-permissions");
+    expect(byId.get("mobile-bridge")?.targetId).toBe("mobile-bridge");
+    expect(byId.get("email-center")?.targetId).toBe("email-center");
+    expect(byId.get("preferred-external-browser")?.targetId).toBe("preferred-external-browser");
+  });
+
   it("finds keybinding commands by label, command id, and default key", () => {
     expect(searchSettings("toggle sidebar")[0]?.id).toBe("keybinding-sidebar.toggle");
     expect(searchSettings("sidebar.toggle")[0]?.id).toBe("keybinding-sidebar.toggle");

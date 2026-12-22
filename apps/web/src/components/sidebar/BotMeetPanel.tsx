@@ -74,9 +74,11 @@ function isCallActive(status: OpenBotMeetCallStatus): boolean {
 export function BotMeetPanel({
   environmentId,
   label = null,
+  initialCallId = null,
 }: {
   readonly environmentId: EnvironmentId;
   readonly label?: string | null;
+  readonly initialCallId?: string | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -92,7 +94,12 @@ export function BotMeetPanel({
 
   const [calls, setCalls] = useState<readonly OpenBotMeetCall[]>([]);
   const [modelSettings, setModelSettings] = useState<OpenBotMeetModelSettings | null>(null);
-  const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
+  const [selectedCallId, setSelectedCallId] = useState<string | null>(initialCallId);
+  const [seenInitialCallId, setSeenInitialCallId] = useState<string | null>(initialCallId);
+  if (seenInitialCallId !== initialCallId) {
+    setSeenInitialCallId(initialCallId);
+    if (initialCallId) setSelectedCallId(initialCallId);
+  }
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -622,9 +629,11 @@ export function BotMeetPanel({
 export default function BotMeet({
   environments,
   close,
+  initialCallId = null,
 }: {
   readonly environments: readonly OpenBotEnvironment[];
   readonly close: () => void;
+  readonly initialCallId?: string | null;
 }) {
   return (
     <Dialog
@@ -652,6 +661,7 @@ export default function BotMeet({
                 key={environment.environmentId}
                 environmentId={environment.environmentId}
                 label={environments.length > 1 ? environment.label : null}
+                initialCallId={initialCallId}
               />
             ))}
           </div>

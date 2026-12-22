@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, OpenBotMobileBridgeRequest } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
-import { HeartPulseIcon, MapPinIcon, SmartphoneIcon, XIcon } from "lucide-react";
+import { HeartPulseIcon, MapPinIcon, QrCodeIcon, SmartphoneIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
@@ -21,6 +22,7 @@ function requestKindIcon(kind: OpenBotMobileBridgeRequest["kind"]) {
 
 export function BotMobileBridgePanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotMobileBridge({ environmentId, input: {} }),
   );
@@ -61,7 +63,7 @@ export function BotMobileBridgePanel({ environmentId }: { readonly environmentId
 
   return (
     <div className="space-y-3 rounded-lg border border-border/70 p-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
           <SmartphoneIcon className="size-3.5 text-muted-foreground" aria-hidden />
           <T>Pending mobile device requests</T>
@@ -69,6 +71,14 @@ export function BotMobileBridgePanel({ environmentId }: { readonly environmentId
             {requests.length}
           </Badge>
         </div>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => void navigate({ to: "/settings/devices", hash: "devices" })}
+        >
+          <QrCodeIcon className="size-3" aria-hidden />
+          <T>Manage paired devices</T>
+        </Button>
       </div>
       {requests.length === 0 ? (
         <p className="text-xs text-muted-foreground">

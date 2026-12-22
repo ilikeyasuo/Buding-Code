@@ -1521,7 +1521,12 @@ export function DeviceManagementSettingsPanel() {
   );
 }
 
-export function AccountDevicesSidebarButton() {
+export function AccountDevicesSidebarButton({
+  compactLabel = false,
+}: {
+  readonly compactLabel?: boolean;
+}) {
+  const gt = useGT();
   const navigate = useNavigate();
   const primaryEnvironment = usePrimaryEnvironment();
   const { environments } = useEnvironments();
@@ -1540,9 +1545,13 @@ export function AccountDevicesSidebarButton() {
     <>
       <SidebarMenu>
         <SidebarMenuItem>
-          <SidebarMenuButton onClick={() => setOpen(true)}>
+          <SidebarMenuButton
+            aria-label={compactLabel ? gt`Account & devices` : undefined}
+            title={compactLabel ? gt`Account & devices` : undefined}
+            onClick={() => setOpen(true)}
+          >
             <MonitorSmartphoneIcon />
-            <span className="truncate">
+            <span className={compactLabel ? "truncate max-md:sr-only" : "truncate"}>
               <T>Account & devices</T>
             </span>
           </SidebarMenuButton>

@@ -227,9 +227,11 @@ function EmailHtmlPreview({
 export function BotEmailConfirmCard({
   environmentId,
   agentId,
+  agentIds,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly agentId?: string | null;
+  readonly agentId?: string | null | undefined;
+  readonly agentIds?: ReadonlyArray<string> | null | undefined;
 }) {
   const gt = useGT();
   const snapshotResult = useAtomValue(serverEnvironment.openbotEmail({ environmentId, input: {} }));
@@ -249,9 +251,12 @@ export function BotEmailConfirmCard({
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
 
   const snapshot = snapshotResult.value;
-  const pending = (snapshot.pendingConfirmations ?? []).filter(
-    (confirmation) => !agentId || confirmation.agentId === agentId,
-  );
+  const agentIdSet = agentIds != null ? new Set(agentIds) : null;
+  const pending = (snapshot.pendingConfirmations ?? []).filter((confirmation) => {
+    if (agentId) return confirmation.agentId === agentId;
+    if (agentIdSet) return agentIdSet.has(confirmation.agentId);
+    return true;
+  });
   if (pending.length === 0) return null;
 
   const draftFor = (confirmation: OpenBotEmailPendingConfirmation): EmailConfirmDraft =>

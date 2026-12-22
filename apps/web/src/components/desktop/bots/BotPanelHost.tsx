@@ -1,6 +1,8 @@
 import { useParams } from "@tanstack/react-router";
+import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
 import type { DesktopBotScreens } from "@t3tools/contracts";
+import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import AgentDock from "./AgentDock";
 import { BrowserTakeoverCard } from "../../preview/BrowserTakeoverCard";
 import { islandActivities, usePanelEnvironments } from "./activity";
@@ -13,6 +15,9 @@ import {
 } from "./BrowserDock";
 import { DynamicIsland } from "./DynamicIsland";
 import { useBrowserDockPreference, useDockPreference, useIslandPreference } from "./preferences";
+
+const DISMISSED_ISLAND_KEYS_STORAGE = "t3code:openbot-island-dismissed-keys:v1";
+const DismissedIslandKeysSchema = Schema.Array(Schema.String);
 
 function Panels({
   island,
@@ -33,7 +38,11 @@ function Panels({
   const environments = usePanelEnvironments();
   const activeId = useParams({ strict: false, select: (params) => params.environmentId });
   const activeThreadId = useParams({ strict: false, select: (params) => params.threadId });
-  const [dismissed, setDismissed] = useState<readonly string[]>([]);
+  const [dismissed, setDismissed] = useLocalStorage<readonly string[], readonly string[]>(
+    DISMISSED_ISLAND_KEYS_STORAGE,
+    [],
+    DismissedIslandKeysSchema,
+  );
   const [takeover, setTakeover] = useState<string | null>(null);
   const [teachSession, setTeachSession] = useState<BrowserDockTeachSession | null>(null);
   const [dismissedBrowserKey, setDismissedBrowserKey] = useState<string | null>(null);
@@ -44,7 +53,9 @@ function Panels({
   const activities = islandActivities(ordered, preference, dismissed);
   const request = activities.find((activity) => activity.key == takeover);
   const primary =
-    displays.find((display) => display.internal) ?? displays.find((display) => display.primary);
+    displays.find((display) => display.internal) ??
+    displays.find((display) => display.primary) ??
+    displays[0];
   const browserDisplay = displays.find((display) => display.main) ?? primary ?? displays[0] ?? null;
   const autoShown =
     browserDockPreference.browserDockAutoShow &&
@@ -74,7 +85,11 @@ function Panels({
               activities={activities}
               takeOver={setTakeover}
               hide={() => update({ enabled: false })}
-              dismiss={(item) => setDismissed((previous) => [...previous.slice(-63), item.key])}
+              dismiss={(item) =>
+                setDismissed((previous) =>
+                  previous.includes(item.key) ? previous : [...previous.slice(-63), item.key],
+                )
+              }
               onToggleInlineReply={(inlineReply) => update({ inlineReply })}
             />
           ))}
@@ -136,7 +151,8 @@ export default function BotPanelHost() {
     hasDesktopPanels &&
     (island[0].enabled ||
       (dock[0].enabled && dock[0].placement == "screen") ||
-      browserDock[0].browserDockEnabled);
+      browserDock[0].browserDockEnabled ||
+      browserDock[0].browserDockAutoShow);
   const previous = useRef(native);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Return to Wayland on next launch when neither surface needs X11.
   useEffect(() => {

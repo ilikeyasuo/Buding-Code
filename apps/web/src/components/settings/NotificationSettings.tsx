@@ -15,6 +15,8 @@ import {
 import { useState } from "react";
 
 import {
+  type ActionSoundChoice,
+  type ActionSoundTheme,
   botMuteKey,
   channelMuteKey,
   isTimedMuteActive,
@@ -476,6 +478,11 @@ export function NotificationAdvancedRows() {
   );
   const soundPreset = useBotNotificationMatrixStore((state) => state.soundPreset ?? "default");
   const setSoundPreset = useBotNotificationMatrixStore((state) => state.setSoundPreset);
+  const soundFeedback = useBotNotificationMatrixStore((state) => state.soundFeedback ?? false);
+  const setSoundFeedback = useBotNotificationMatrixStore((state) => state.setSoundFeedback);
+  const soundTheme = useBotNotificationMatrixStore((state) => state.soundTheme ?? "default");
+  const setSoundTheme = useBotNotificationMatrixStore((state) => state.setSoundTheme);
+  const actionSoundValue: ActionSoundChoice = soundFeedback ? soundTheme : "off";
   const customRules = useBotNotificationMatrixStore((state) => state.customRules ?? []);
   const addCustomRule = useBotNotificationMatrixStore((state) => state.addCustomRule);
   const removeCustomRule = useBotNotificationMatrixStore((state) => state.removeCustomRule);
@@ -523,6 +530,32 @@ export function NotificationAdvancedRows() {
       case "silent":
         return gt`Silent`;
     }
+  };
+
+  const actionSoundLabel = (choice: ActionSoundChoice): string => {
+    switch (choice) {
+      case "off":
+        return gt`Off`;
+      case "default":
+        return gt`Default`;
+      case "mech":
+        return gt`Mechanical`;
+      case "bubble":
+        return gt`Bubble`;
+      case "press":
+        return gt`Press`;
+    }
+  };
+
+  const playActionSoundPreview = (choice: ActionSoundChoice) => {
+    if (choice === "off") return;
+    const presetMap: Record<ActionSoundTheme, NotificationSoundPreset> = {
+      default: "subtle",
+      mech: "ping",
+      bubble: "chime",
+      press: "default",
+    };
+    playSoundPresetPreview(presetMap[choice]);
   };
 
   const handleTestNotification = async () => {
@@ -664,6 +697,55 @@ export function NotificationAdvancedRows() {
                 <T>System settings</T>
               </Button>
             ) : null}
+          </div>
+        }
+      />
+      <SettingsRow
+        title={gt`Action sounds`}
+        description={gt`Play subtle UI feedback sounds for button presses and workspace actions.`}
+        devicePreference
+        control={
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={actionSoundValue}
+              onValueChange={(value) => {
+                if (value === "off") {
+                  setSoundFeedback(false);
+                  return;
+                }
+                if (
+                  value === "default" ||
+                  value === "mech" ||
+                  value === "bubble" ||
+                  value === "press"
+                ) {
+                  setSoundFeedback(true);
+                  setSoundTheme(value);
+                  playActionSoundPreview(value);
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="w-36" aria-label={gt`Action sounds`}>
+                <SelectValue>{actionSoundLabel(actionSoundValue)}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {(["off", "default", "mech", "bubble", "press"] as const).map((choice) => (
+                  <SelectItem key={choice} value={choice}>
+                    {actionSoundLabel(choice)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={actionSoundValue === "off"}
+              onClick={() => playActionSoundPreview(actionSoundValue)}
+            >
+              <Volume2Icon className="size-3.5" aria-hidden />
+              <T>Preview</T>
+            </Button>
           </div>
         }
       />

@@ -238,6 +238,28 @@ export function SkillSuggestionChatCard({
     void navigate({ to: "/settings/skills" });
   };
 
+  const handleSkip = async () => {
+    if (status === "busy") return;
+    if (targetBotId && data.suggestionId && canChangeSkill) {
+      setErrorText(null);
+      setStatus("busy");
+      const result = await changeSkill({
+        environmentId,
+        input: {
+          botId: targetBotId,
+          change: { _tag: "decide", suggestionId: data.suggestionId, accept: false },
+        },
+      });
+      if (result._tag !== "Success") {
+        setStatus("error");
+        setErrorText(gt`Could not skip the skill suggestion.`);
+        return;
+      }
+      setStatus("available");
+    }
+    setDismissed(true);
+  };
+
   return (
     <OpenBotChatCard
       icon={<BookOpenIcon className="size-4" />}
@@ -285,7 +307,7 @@ export function SkillSuggestionChatCard({
             size="sm"
             variant="ghost"
             disabled={status === "busy"}
-            onClick={() => setDismissed(true)}
+            onClick={() => void handleSkip()}
           >
             <T>Skip</T>
           </Button>

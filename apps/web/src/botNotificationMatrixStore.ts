@@ -4,6 +4,8 @@ import { persist } from "zustand/middleware";
 
 export type NotificationMatrixLevel = "all" | "needs-me" | "nothing";
 export type NotificationSoundPreset = "default" | "chime" | "ping" | "subtle" | "silent";
+export type ActionSoundTheme = "default" | "mech" | "bubble" | "press";
+export type ActionSoundChoice = "off" | ActionSoundTheme;
 
 export interface CustomNotificationRule {
   readonly id: string;
@@ -21,6 +23,8 @@ interface BotNotificationMatrixState {
   readonly onlyMyAgents: boolean;
   readonly showMessagePreview: boolean;
   readonly soundPreset: NotificationSoundPreset;
+  readonly soundFeedback: boolean;
+  readonly soundTheme: ActionSoundTheme;
   readonly customRules: ReadonlyArray<CustomNotificationRule>;
   readonly otherAgentKeys: ReadonlyArray<string>;
   readonly myAgentKeys: ReadonlyArray<string>;
@@ -30,6 +34,8 @@ interface BotNotificationMatrixState {
   readonly setOnlyMyAgents: (enabled: boolean) => void;
   readonly setShowMessagePreview: (enabled: boolean) => void;
   readonly setSoundPreset: (preset: NotificationSoundPreset) => void;
+  readonly setSoundFeedback: (enabled: boolean) => void;
+  readonly setSoundTheme: (theme: ActionSoundTheme) => void;
   readonly addCustomRule: (rule: Omit<CustomNotificationRule, "id">) => void;
   readonly removeCustomRule: (id: string) => void;
   readonly setBotOtherMember: (
@@ -63,6 +69,8 @@ export const useBotNotificationMatrixStore = create<BotNotificationMatrixState>(
       onlyMyAgents: false,
       showMessagePreview: true,
       soundPreset: "default",
+      soundFeedback: false,
+      soundTheme: "default",
       customRules: [],
       otherAgentKeys: [],
       myAgentKeys: [],
@@ -72,6 +80,8 @@ export const useBotNotificationMatrixStore = create<BotNotificationMatrixState>(
       setOnlyMyAgents: (enabled) => set({ onlyMyAgents: enabled }),
       setShowMessagePreview: (enabled) => set({ showMessagePreview: enabled }),
       setSoundPreset: (preset) => set({ soundPreset: preset }),
+      setSoundFeedback: (enabled) => set({ soundFeedback: enabled }),
+      setSoundTheme: (theme) => set({ soundTheme: theme }),
       addCustomRule: (rule) =>
         set((state) => ({
           customRules: [
@@ -223,6 +233,11 @@ export function getShowMessagePreview(): boolean {
 
 export function getNotificationSoundPreset(): NotificationSoundPreset {
   return useBotNotificationMatrixStore.getState().soundPreset ?? "default";
+}
+
+export function getActionSoundChoice(): ActionSoundChoice {
+  const state = useBotNotificationMatrixStore.getState();
+  return state.soundFeedback ? (state.soundTheme ?? "default") : "off";
 }
 
 export function matchCustomNotificationRule(text: string): CustomNotificationRule | null {

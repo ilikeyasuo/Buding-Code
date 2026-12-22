@@ -578,14 +578,16 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </div>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="max-md:hidden">
-        <AccountDevicesSidebarButton />
-        <Suspense fallback={null}>
-          <T3ConnectSidebarSignIn />
-        </Suspense>
-        <Suspense fallback={null}>
-          <T3ConnectSidebarAvatar />
-        </Suspense>
+      <SidebarFooter>
+        <AccountDevicesSidebarButton compactLabel={!compactSearchOpen} />
+        <div className={cn(!compactSearchOpen && "max-md:hidden")}>
+          <Suspense fallback={null}>
+            <T3ConnectSidebarSignIn />
+          </Suspense>
+          <Suspense fallback={null}>
+            <T3ConnectSidebarAvatar />
+          </Suspense>
+        </div>
       </SidebarFooter>
     </nav>
   );

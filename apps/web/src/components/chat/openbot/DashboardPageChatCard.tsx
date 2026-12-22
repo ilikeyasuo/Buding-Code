@@ -94,7 +94,12 @@ export function DashboardPageChatCard({ environmentId, data }: DashboardPageChat
           ) : null}
         </div>
       }
-      onOpen={() => openOpenBotWorkspaceModal("dashboard")}
+      onOpen={() =>
+        openOpenBotWorkspaceModal("dashboard", {
+          dashboardTab: "pages",
+          itemId: data.pageId,
+        })
+      }
       openLabel={gt`Open dashboard page ${{ title }}`}
     >
       {publicUrl ? (

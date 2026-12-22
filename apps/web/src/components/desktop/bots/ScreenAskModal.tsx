@@ -16,6 +16,7 @@ import {
   CameraIcon,
   CheckIcon,
   ClipboardPasteIcon,
+  CopyIcon,
   CropIcon,
   ExternalLinkIcon,
   EyeOffIcon,
@@ -30,7 +31,7 @@ import {
   Undo2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { useNewThreadHandler } from "../../../hooks/useHandleNewThread";
 import { useStableCallback } from "../../../hooks/useStableCallback";
@@ -50,7 +51,9 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../../state/use-orchestration-command";
 import { revealThreadPopout } from "../../../threadPopoutStore";
 import { MemberAvatar } from "../../channels/ChannelAvatar";
+import { MemberRequest } from "../../channels/ChannelRequests";
 import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
+import { BrowserTakeoverCard } from "../../preview/BrowserTakeoverCard";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../../ui/dialog";
@@ -69,11 +72,175 @@ import {
   useScreenAskState,
 } from "./screenAskStore";
 
-type MarkupTool = "arrow" | "box" | "pen" | "highlight" | "cover";
+const ChatMarkdown = lazy(() => import("../../ChatMarkdown"));
+
+type MarkupTool = "crop" | "arrow" | "box" | "pen" | "highlight" | "cover";
 
 interface CanvasPoint {
   readonly x: number;
   readonly y: number;
+}
+
+interface CropRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface ActiveCropDrag {
+  readonly pointerId: number;
+  readonly bounds: DOMRect;
+  readonly mode: "draw" | "move" | "resize";
+  readonly start: CanvasPoint;
+  readonly original: CropRect | null;
+  readonly anchor: CanvasPoint | null;
+  moved: boolean;
+}
+
+const MIN_CROP_SIDE = 16;
+const CROP_CORNER_GRAB_PX = 14;
+
+function clampInt(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function shiftCropRect(
+  rect: CropRect,
+  dx: number,
+  dy: number,
+  maxWidth: number,
+  maxHeight: number,
+): CropRect {
+  return {
+    ...rect,
+    x: clampInt(rect.x + dx, 0, Math.max(0, maxWidth - rect.width)),
+    y: clampInt(rect.y + dy, 0, Math.max(0, maxHeight - rect.height)),
+  };
+}
+
+function cropRectBetween(
+  a: CanvasPoint,
+  b: CanvasPoint,
+  maxWidth: number,
+  maxHeight: number,
+): CropRect {
+  const x1 = clampInt(Math.min(a.x, b.x), 0, maxWidth);
+  const y1 = clampInt(Math.min(a.y, b.y), 0, maxHeight);
+  const x2 = clampInt(Math.max(a.x, b.x), 0, maxWidth);
+  const y2 = clampInt(Math.max(a.y, b.y), 0, maxHeight);
+  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+}
+
+function detectCropHandle(
+  rect: CropRect | null,
+  point: CanvasPoint,
+  grabRadius: number,
+): {
+  readonly mode: "move" | "resize";
+  readonly cursor: string;
+  readonly anchor: CanvasPoint | null;
+} | null {
+  if (!rect) return null;
+  const dx = point.x - rect.x;
+  const dy = point.y - rect.y;
+  if (
+    dx < -grabRadius ||
+    dy < -grabRadius ||
+    dx > rect.width + grabRadius ||
+    dy > rect.height + grabRadius
+  ) {
+    return null;
+  }
+  const nearX = dx < rect.width / 2 ? 0 : rect.width;
+  const nearY = dy < rect.height / 2 ? 0 : rect.height;
+  if (Math.abs(dx - nearX) <= grabRadius && Math.abs(dy - nearY) <= grabRadius) {
+    return {
+      mode: "resize",
+      cursor: (nearX === 0) === (nearY === 0) ? "nwse-resize" : "nesw-resize",
+      anchor: { x: rect.x + rect.width - nearX, y: rect.y + rect.height - nearY },
+    };
+  }
+  if (dx >= 0 && dy >= 0 && dx <= rect.width && dy <= rect.height) {
+    return { mode: "move", cursor: "move", anchor: null };
+  }
+  return null;
+}
+
+function matchesAccelerator(event: KeyboardEvent, accelerator: string | null): boolean {
+  if (!accelerator) return false;
+  const parts = accelerator
+    .split("+")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length === 0) return false;
+
+  const isMac = isMacPlatform(navigator.platform);
+  let needMeta = false;
+  let needCtrl = false;
+  let needShift = false;
+  let needAlt = false;
+  let targetKey: string | null = null;
+
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (lower === "commandorcontrol" || lower === "cmdorctrl") {
+      if (isMac) needMeta = true;
+      else needCtrl = true;
+    } else if (lower === "command" || lower === "cmd" || lower === "super" || lower === "meta") {
+      needMeta = true;
+    } else if (lower === "control" || lower === "ctrl") {
+      needCtrl = true;
+    } else if (lower === "shift") {
+      needShift = true;
+    } else if (lower === "alt" || lower === "option") {
+      needAlt = true;
+    } else {
+      targetKey = lower;
+    }
+  }
+
+  if (!targetKey) return false;
+  if (event.metaKey !== needMeta) return false;
+  if (event.ctrlKey !== needCtrl) return false;
+  if (event.shiftKey !== needShift) return false;
+  if (event.altKey !== needAlt) return false;
+  return event.key.toLowerCase() === targetKey;
+}
+
+function formatAcceleratorHint(accelerator: string | null): string | null {
+  if (!accelerator || accelerator === "off") return null;
+  const isMac = isMacPlatform(navigator.platform);
+  const parts = accelerator
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  if (isMac) {
+    return parts
+      .map((part) => {
+        const lower = part.toLowerCase();
+        if (
+          lower === "commandorcontrol" ||
+          lower === "cmdorctrl" ||
+          lower === "command" ||
+          lower === "cmd"
+        )
+          return "⌘";
+        if (lower === "control" || lower === "ctrl") return "⌃";
+        if (lower === "shift") return "⇧";
+        if (lower === "alt" || lower === "option") return "⌥";
+        return part.toUpperCase();
+      })
+      .join("");
+  }
+  return parts
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (lower === "commandorcontrol" || lower === "cmdorctrl") return "Ctrl";
+      return part.length === 1 ? part.toUpperCase() : part;
+    })
+    .join("+");
 }
 
 interface ScreenMark {
@@ -200,10 +367,47 @@ function paintScreenMarks(context: CanvasRenderingContext2D, marks: readonly Scr
   context.restore();
 }
 
+function paintCropOverlay(
+  context: CanvasRenderingContext2D,
+  imageWidth: number,
+  imageHeight: number,
+  crop: CropRect,
+) {
+  context.save();
+  context.fillStyle = "rgba(0, 0, 0, 0.45)";
+  context.beginPath();
+  context.rect(0, 0, imageWidth, imageHeight);
+  context.rect(crop.x, crop.y, crop.width, crop.height);
+  context.fill("evenodd");
+
+  const strokeWidth = Math.max(2, Math.round(Math.max(imageWidth, imageHeight) / 480));
+  context.strokeStyle = "#ffffff";
+  context.lineWidth = strokeWidth;
+  context.strokeRect(crop.x, crop.y, crop.width, crop.height);
+
+  const handleSize = Math.max(8, strokeWidth * 4);
+  const half = handleSize / 2;
+  const corners = [
+    [crop.x, crop.y],
+    [crop.x + crop.width, crop.y],
+    [crop.x, crop.y + crop.height],
+    [crop.x + crop.width, crop.y + crop.height],
+  ] as const;
+  context.fillStyle = "#ffffff";
+  context.strokeStyle = "rgba(0, 0, 0, 0.7)";
+  context.lineWidth = Math.max(1, strokeWidth * 0.6);
+  for (const [cx, cy] of corners) {
+    context.fillRect(cx - half, cy - half, handleSize, handleSize);
+    context.strokeRect(cx - half, cy - half, handleSize, handleSize);
+  }
+  context.restore();
+}
+
 function renderAnnotatedCanvas(
   canvas: HTMLCanvasElement,
   image: LoadedImage,
   marks: readonly ScreenMark[],
+  crop: CropRect | null = null,
 ) {
   if (canvas.width !== image.width || canvas.height !== image.height) {
     canvas.width = image.width;
@@ -214,6 +418,9 @@ function renderAnnotatedCanvas(
   context.clearRect(0, 0, image.width, image.height);
   context.drawImage(image.element, 0, 0, image.width, image.height);
   paintScreenMarks(context, marks);
+  if (crop) {
+    paintCropOverlay(context, image.width, image.height, crop);
+  }
 }
 
 function loadImageFromDataUrl(dataUrl: string): Promise<LoadedImage | null> {
@@ -245,22 +452,32 @@ function readFileAsDataUrl(file: File): Promise<string | null> {
 function exportAnnotatedPng(
   image: LoadedImage,
   marks: readonly ScreenMark[],
+  crop: CropRect | null = null,
 ): { readonly base64: string; readonly dataUrl: string; readonly blob: Promise<Blob | null> } {
+  const sourceX = crop ? clampInt(crop.x, 0, Math.max(0, image.width - 1)) : 0;
+  const sourceY = crop ? clampInt(crop.y, 0, Math.max(0, image.height - 1)) : 0;
+  const sourceWidth = crop
+    ? Math.max(1, clampInt(crop.width, 1, image.width - sourceX))
+    : image.width;
+  const sourceHeight = crop
+    ? Math.max(1, clampInt(crop.height, 1, image.height - sourceY))
+    : image.height;
   const scale = Math.min(
     1,
-    MAX_EXPORT_DIMENSION / Math.max(1, image.width),
-    MAX_EXPORT_DIMENSION / Math.max(1, image.height),
+    MAX_EXPORT_DIMENSION / Math.max(1, sourceWidth),
+    MAX_EXPORT_DIMENSION / Math.max(1, sourceHeight),
   );
-  const outWidth = Math.max(1, Math.round(image.width * scale));
-  const outHeight = Math.max(1, Math.round(image.height * scale));
+  const outWidth = Math.max(1, Math.round(sourceWidth * scale));
+  const outHeight = Math.max(1, Math.round(sourceHeight * scale));
   const offscreen = document.createElement("canvas");
   offscreen.width = outWidth;
   offscreen.height = outHeight;
   const ctx = offscreen.getContext("2d");
   if (ctx) {
-    ctx.drawImage(image.element, 0, 0, outWidth, outHeight);
     ctx.save();
     ctx.scale(scale, scale);
+    ctx.translate(-sourceX, -sourceY);
+    ctx.drawImage(image.element, 0, 0, image.width, image.height);
     paintScreenMarks(ctx, marks);
     ctx.restore();
   }
@@ -294,25 +511,70 @@ function ScreenAskReplyView({
   const navigate = useNavigate();
   const startDraft = useNewThreadHandler();
   const seat = botSeatsOf(environment).find((entry) => entry.bot.id === sent.bot.id);
-  const trackedThreadId = sent.threadId ?? seat?.threads[0]?.id ?? null;
+  const trackedThread =
+    seat?.threads.find((thread) => thread.id === sent.threadId) ?? seat?.threads[0] ?? null;
+  const trackedThreadId = sent.threadId ?? trackedThread?.id ?? null;
   const trackedRef: ScopedThreadRef | null = trackedThreadId
     ? { environmentId: sent.environmentId, threadId: trackedThreadId }
     : null;
   const detail = useAtomValue(
     trackedRef ? environmentThreadDetails.quietThreadAtom(trackedRef) : EMPTY_DETAIL_ATOM,
   );
-  const replyMessage = detail
-    ? detail.projection.messages.findLast(
+  const canOperate = useEnvironmentScope(sent.environmentId, AuthOrchestrationOperateScope);
+  const sendTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const [followUp, setFollowUp] = useState("");
+  const [sendingFollowUp, setSendingFollowUp] = useState(false);
+  const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [pendingFollowUps, setPendingFollowUps] = useState<
+    readonly { readonly id: string; readonly text: string }[]
+  >([]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const logRef = useRef<HTMLDivElement | null>(null);
+
+  const threadMessages = detail
+    ? detail.projection.messages.filter(
         (message) =>
-          message.role === "assistant" &&
+          (message.role === "assistant" || message.role === "user") &&
           DateTime.toEpochMillis(message.updatedAt) >= sent.sentAt - 5_000,
       )
-    : undefined;
-  const activeRun = seat?.threads.find((thread) => thread.id === trackedThreadId)?.source
-    .activeRunId;
-  const isWorking = Boolean(replyMessage?.streaming || (!replyMessage && activeRun));
+    : [];
+  const latestAssistant = threadMessages.findLast((message) => message.role === "assistant");
+  const visiblePending = pendingFollowUps.filter(
+    (entry) => !threadMessages.some((msg) => msg.id === entry.id),
+  );
+  const activeRun = trackedThread?.source.activeRunId ?? null;
+  const isWorking = Boolean(
+    latestAssistant?.streaming || (!latestAssistant && activeRun) || activeRun,
+  );
+  const hasPendingRuntimeRequest = Boolean(
+    trackedThread && (trackedThread.hasPendingApprovals || trackedThread.hasPendingUserInput),
+  );
   const desktopScreenAsk =
     typeof window !== "undefined" ? window.desktopBridge?.screenAsk : undefined;
+
+  const speech = useEnvironmentSpeechInput({
+    environmentId: sent.environmentId,
+    ownerKey: `screen-ask-followup:${sent.environmentId}:${sent.bot.id}`,
+    disabled: sendingFollowUp || !canOperate || !trackedRef,
+    offerSetup: false,
+    readsActivity: false,
+    readDraft: () => ({
+      text: followUp,
+      selection: { start: followUp.length, end: followUp.length },
+    }),
+    commitDraft: (nextText) => {
+      setFollowUp(nextText);
+    },
+  });
+
+  const scrollSignal = `${threadMessages.length}:${visiblePending.length}:${latestAssistant?.text.length ?? 0}`;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep mini-chat scrolled to the newest message while streaming or sending follow-ups.
+  useEffect(() => {
+    const el = logRef.current;
+    if (!el || !scrollSignal) return;
+    el.scrollTop = el.scrollHeight;
+  }, [scrollSignal]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Push streaming and completed assistant replies into the Electron floating reply window.
   useEffect(() => {
@@ -331,15 +593,17 @@ function ScreenAskReplyView({
         createdAt: new Date(sent.sentAt).toISOString(),
       },
     ];
-    if (replyMessage && replyMessage.text.trim().length > 0) {
-      replies.push({
-        id: replyMessage.id,
-        role: "assistant",
-        text: replyMessage.text,
-        createdAt: DateTime.formatIso(replyMessage.updatedAt),
-      });
+    for (const msg of threadMessages) {
+      if (msg.role === "assistant" && msg.text.trim().length > 0) {
+        replies.push({
+          id: msg.id,
+          role: "assistant",
+          text: msg.text,
+          createdAt: DateTime.formatIso(msg.updatedAt),
+        });
+      }
     }
-    const status = isWorking ? "streaming" : replyMessage ? "done" : "streaming";
+    const status = isWorking ? "streaming" : latestAssistant ? "done" : "streaming";
     void desktopScreenAsk
       .publishReplies({
         serverId: sent.environmentId,
@@ -352,13 +616,61 @@ function ScreenAskReplyView({
   }, [
     desktopScreenAsk,
     isWorking,
-    replyMessage,
+    latestAssistant,
     sent.bot.id,
     sent.environmentId,
     sent.floatingMessageId,
     sent.prompt,
     sent.sentAt,
+    threadMessages,
   ]);
+
+  const handleCopy = async (id: string, text: string) => {
+    if (!text) return;
+    const copied = await navigator.clipboard
+      .writeText(text)
+      .then(() => true)
+      .catch(() => false);
+    if (!copied) {
+      toastManager.add({ type: "error", title: gt`Could not copy reply.` });
+      return;
+    }
+    setCopiedId(id);
+    window.setTimeout(() => {
+      setCopiedId((current) => (current === id ? null : current));
+    }, 1_600);
+  };
+
+  const handleSendFollowUp = async () => {
+    const trimmed = followUp.trim();
+    if (!trimmed || sendingFollowUp || !canOperate || !trackedRef || !trackedThread) return;
+    const messageId = newMessageId();
+    setSendingFollowUp(true);
+    setFollowUpError(null);
+    const result = await sendTurn({
+      environmentId: trackedRef.environmentId,
+      input: {
+        threadId: trackedRef.threadId,
+        message: {
+          messageId,
+          role: "user",
+          text: trimmed,
+          attachments: [],
+        },
+        modelSelection: trackedThread.modelSelection,
+        runtimeMode: trackedThread.runtimeMode,
+        interactionMode: trackedThread.interactionMode,
+        dispatchMode: sent.bot.busyMessageMode === "steer" ? "steer" : "queue",
+      },
+    });
+    setSendingFollowUp(false);
+    if (result._tag === "Failure") {
+      setFollowUpError(gt`Could not send follow-up message. Please try again.`);
+      return;
+    }
+    setFollowUp("");
+    setPendingFollowUps((current) => [...current, { id: messageId, text: trimmed }]);
+  };
 
   const closeWithFloatingReply = () => {
     void desktopScreenAsk?.closeFloatingReply?.().catch(() => undefined);
@@ -382,13 +694,13 @@ function ScreenAskReplyView({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-      <div className="flex items-start gap-3 rounded-xl border bg-muted/30 p-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+      <div className="flex shrink-0 items-start gap-3 rounded-xl border bg-muted/30 p-3">
         {sent.thumbnailUrl ? (
           <img
             src={sent.thumbnailUrl}
             alt={gt`Annotated screen capture`}
-            className="h-20 w-32 shrink-0 rounded-lg border bg-black/5 object-cover"
+            className="h-16 w-28 shrink-0 rounded-lg border bg-black/5 object-cover"
           />
         ) : null}
         <div className="min-w-0 flex-1 space-y-1">
@@ -403,34 +715,124 @@ function ScreenAskReplyView({
               className="size-4"
             />
             <span className="font-medium text-foreground">{sent.bot.name}</span>
-            <Badge variant={isWorking ? "info" : replyMessage ? "success" : "secondary"} size="sm">
-              {isWorking ? <T>Working…</T> : replyMessage ? <T>Replied</T> : <T>Sent</T>}
+            <Badge
+              variant={isWorking ? "info" : latestAssistant ? "success" : "secondary"}
+              size="sm"
+            >
+              {isWorking ? <T>Working…</T> : latestAssistant ? <T>Replied</T> : <T>Sent</T>}
             </Badge>
           </div>
-          <p className="whitespace-pre-wrap break-words text-sm">{sent.prompt}</p>
+          <p className="line-clamp-2 whitespace-pre-wrap break-words text-sm">{sent.prompt}</p>
         </div>
       </div>
 
-      <div className="flex min-h-28 flex-1 flex-col rounded-xl border bg-card p-3.5">
-        {replyMessage ? (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="font-medium text-foreground">{sent.bot.name}</span>
-              {replyMessage.streaming ? (
-                <span>
-                  <T>Streaming reply…</T>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-success">
-                  <CheckIcon className="size-3" aria-hidden />
-                  <T>Completed</T>
-                </span>
-              )}
-            </div>
-            <p className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-relaxed">
-              {replyMessage.text}
-            </p>
-          </div>
+      {trackedRef ? (
+        <div className="flex max-h-52 shrink-0 flex-col gap-2 overflow-y-auto empty:hidden">
+          <BrowserTakeoverCard
+            target={{
+              environmentId: trackedRef.environmentId,
+              threads: [{ agentId: sent.bot.id, threadId: trackedRef.threadId }],
+              members: [sent.bot],
+            }}
+          />
+          {hasPendingRuntimeRequest ? (
+            <MemberRequest threadRef={trackedRef} bot={sent.bot} />
+          ) : null}
+        </div>
+      ) : null}
+
+      <div
+        ref={logRef}
+        role="log"
+        aria-live="polite"
+        className="flex min-h-28 flex-1 flex-col gap-2.5 overflow-y-auto rounded-xl border bg-card p-3.5"
+      >
+        {threadMessages.length > 0 || visiblePending.length > 0 ? (
+          <>
+            {threadMessages.map((message, index) => {
+              const isUser = message.role === "user";
+              // Skip duplicating the initial prompt when it's already shown in the top preview card.
+              if (index === 0 && isUser && message.text.trim().endsWith(sent.prompt.trim())) {
+                return null;
+              }
+              return (
+                <div
+                  key={message.id}
+                  className={cn(
+                    "flex flex-col gap-1 rounded-xl px-3 py-2 text-sm",
+                    isUser
+                      ? "ml-auto max-w-[85%] bg-primary/10 text-foreground"
+                      : "mr-auto w-full bg-muted/40 text-foreground",
+                  )}
+                >
+                  {!isUser ? (
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="font-medium text-foreground">{sent.bot.name}</span>
+                      <div className="flex items-center gap-1.5">
+                        {message.streaming ? (
+                          <span>
+                            <T>Streaming reply…</T>
+                          </span>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1 text-success">
+                              <CheckIcon className="size-3" aria-hidden />
+                              <T>Completed</T>
+                            </span>
+                            {message.text.trim().length > 0 ? (
+                              <Button
+                                type="button"
+                                size="icon-micro"
+                                variant="ghost"
+                                aria-label={gt`Copy reply`}
+                                title={gt`Copy reply`}
+                                onClick={() => void handleCopy(message.id, message.text)}
+                              >
+                                {copiedId === message.id ? (
+                                  <CheckIcon className="size-3 text-success" aria-hidden />
+                                ) : (
+                                  <CopyIcon className="size-3" aria-hidden />
+                                )}
+                              </Button>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ) : null}
+                  {isUser ? (
+                    <p className="whitespace-pre-wrap break-words">{message.text}</p>
+                  ) : (
+                    <Suspense
+                      fallback={
+                        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                          {message.text}
+                        </p>
+                      }
+                    >
+                      <ChatMarkdown
+                        text={message.text}
+                        cwd={sent.bot.workspacePath}
+                        environmentId={sent.environmentId}
+                        threadRef={trackedRef ?? undefined}
+                        isStreaming={message.streaming}
+                        streamingId={message.id}
+                        className="text-sm leading-relaxed"
+                      />
+                    </Suspense>
+                  )}
+                </div>
+              );
+            })}
+            {visiblePending.map((entry) => (
+              <div
+                key={entry.id}
+                className="ml-auto max-w-[85%] rounded-xl bg-primary/10 px-3 py-2 text-sm text-foreground opacity-80"
+              >
+                <p className="whitespace-pre-wrap break-words">{entry.text}</p>
+              </div>
+            ))}
+          </>
         ) : (
           <div className="grid flex-1 place-content-center gap-1 text-center text-xs text-muted-foreground">
             <p className="font-medium text-foreground">
@@ -451,7 +853,61 @@ function ScreenAskReplyView({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+      {followUpError ? (
+        <p role="alert" className="text-xs text-destructive">
+          {followUpError}
+        </p>
+      ) : null}
+
+      {trackedRef && trackedThread && canOperate ? (
+        <form
+          className="flex shrink-0 items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            speech.submitAfterDictation(() => void handleSendFollowUp());
+          }}
+        >
+          <div className="min-w-0 flex-1">
+            <Textarea
+              rows={2}
+              disabled={sendingFollowUp}
+              aria-label={gt`Reply to ${{ name: sent.bot.name }}`}
+              placeholder={gt`Ask ${{ name: sent.bot.name }} a follow-up…`}
+              value={followUp}
+              onChange={(event) => {
+                setFollowUp(event.target.value);
+                if (followUpError) setFollowUpError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  speech.submitAfterDictation(() => void handleSendFollowUp());
+                }
+              }}
+            />
+          </div>
+          {speech.available ? (
+            <ComposerSpeechControls
+              size="compact"
+              state={speech.state}
+              rawAudio={speech.rawAudio}
+              disabled={sendingFollowUp}
+              download={speech.download}
+              onStart={() => void speech.start()}
+              onStop={() => void speech.stop()}
+              onCancel={speech.cancel}
+              onPrewarm={speech.prewarm}
+              onSkipPostProcessing={speech.skipPostProcessing}
+            />
+          ) : null}
+          <Button type="submit" size="sm" disabled={sendingFollowUp || !followUp.trim()}>
+            <ArrowUpIcon aria-hidden />
+            {sendingFollowUp ? <T>Sending…</T> : <T>Send</T>}
+          </Button>
+        </form>
+      ) : null}
+
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t pt-3">
         <Button type="button" size="sm" variant="ghost" onClick={askAnotherWithCleanup}>
           <RotateCcwIcon aria-hidden />
           <T>New screen ask</T>
@@ -509,6 +965,8 @@ function ScreenAskModalContent({
   const [color, setColor] = useState<string>(MARKUP_COLORS[0].hex);
   const [marks, setMarks] = useState<readonly ScreenMark[]>([]);
   const [undone, setUndone] = useState<readonly ScreenMark[]>([]);
+  const [cropRect, setCropRect] = useState<CropRect | null>(null);
+  const [canvasCursor, setCanvasCursor] = useState<string>("crosshair");
   const [loadedImage, setLoadedImage] = useState<LoadedImage | null>(null);
   const [windowTitle, setWindowTitle] = useState<string | null>(initialWindowTitle);
   const [desktopShortcut, setDesktopShortcut] = useState<string>(
@@ -526,6 +984,8 @@ function ScreenAskModalContent({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const questionRef = useRef<HTMLTextAreaElement | null>(null);
   const strokeRef = useRef<ActiveStroke | null>(null);
+  const cropDragRef = useRef<ActiveCropDrag | null>(null);
+  const liveCropRef = useRef<CropRect | null>(null);
   const paintFrameRef = useRef(0);
   const autoCapturedRef = useRef(false);
   const userChangedEnvRef = useRef(false);
@@ -575,18 +1035,25 @@ function ScreenAskModalContent({
     },
   });
 
-  const paintCurrent = useStableCallback((previewMark?: ScreenMark) => {
-    const canvas = canvasRef.current;
-    if (!canvas || !loadedImage) return;
-    renderAnnotatedCanvas(canvas, loadedImage, previewMark ? [...marks, previewMark] : marks);
-  });
+  const paintCurrent = useStableCallback(
+    (previewMark?: ScreenMark, previewCrop?: CropRect | null) => {
+      const canvas = canvasRef.current;
+      if (!canvas || !loadedImage) return;
+      renderAnnotatedCanvas(
+        canvas,
+        loadedImage,
+        previewMark ? [...marks, previewMark] : marks,
+        previewCrop !== undefined ? previewCrop : cropRect,
+      );
+    },
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Redraw the HTML canvas whenever the screenshot image or markup list changes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Redraw the HTML canvas whenever the screenshot image, markup list, or selection crop changes.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !loadedImage) return;
-    renderAnnotatedCanvas(canvas, loadedImage, marks);
-  }, [loadedImage, marks]);
+    renderAnnotatedCanvas(canvas, loadedImage, marks, cropRect);
+  }, [loadedImage, marks, cropRect]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel any pending animation frame on unmount.
   useEffect(() => () => window.cancelAnimationFrame(paintFrameRef.current), []);
@@ -609,6 +1076,7 @@ function ScreenAskModalContent({
     setLoadedImage(next);
     setMarks([]);
     setUndone([]);
+    setCropRect(null);
     setCaptureNote(null);
     setSendError(null);
   });
@@ -852,13 +1320,45 @@ function ScreenAskModalContent({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || sending || sent) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       if (
         event.target instanceof HTMLElement &&
         (event.target.isContentEditable || event.target.closest("input,textarea"))
       ) {
         return;
       }
+      const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+      const dy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
+      if ((dx || dy) && cropRect && loadedImage) {
+        event.preventDefault();
+        const step = event.altKey ? 10 : 1;
+        setCropRect((current) => {
+          if (!current) return current;
+          if (event.shiftKey) {
+            return {
+              ...current,
+              width: clampInt(
+                current.width + dx * step,
+                MIN_CROP_SIDE,
+                loadedImage.width - current.x,
+              ),
+              height: clampInt(
+                current.height + dy * step,
+                MIN_CROP_SIDE,
+                loadedImage.height - current.y,
+              ),
+            };
+          }
+          return shiftCropRect(
+            current,
+            dx * step,
+            dy * step,
+            loadedImage.width,
+            loadedImage.height,
+          );
+        });
+        return;
+      }
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key !== "z" && key !== "y") return;
       event.preventDefault();
@@ -871,7 +1371,7 @@ function ScreenAskModalContent({
       window.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [loadImageFile, redoMark, sending, sent, undoMark]);
+  }, [cropRect, loadedImage, loadImageFile, redoMark, sending, sent, undoMark]);
 
   const canvasPoint = (
     event: React.PointerEvent<HTMLCanvasElement>,
@@ -887,7 +1387,14 @@ function ScreenAskModalContent({
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (sending || !loadedImage || strokeRef.current || !event.isPrimary || event.button !== 0) {
+    if (
+      sending ||
+      !loadedImage ||
+      strokeRef.current ||
+      cropDragRef.current ||
+      !event.isPrimary ||
+      event.button !== 0
+    ) {
       return;
     }
     event.preventDefault();
@@ -895,6 +1402,23 @@ function ScreenAskModalContent({
     canvas.setPointerCapture(event.pointerId);
     const bounds = canvas.getBoundingClientRect();
     const start = canvasPoint(event, bounds);
+
+    if (tool === "crop") {
+      const scale = loadedImage.width / Math.max(1, bounds.width);
+      const grab = detectCropHandle(cropRect, start, CROP_CORNER_GRAB_PX * scale);
+      liveCropRef.current = cropRect;
+      cropDragRef.current = {
+        pointerId: event.pointerId,
+        bounds,
+        mode: grab ? grab.mode : "draw",
+        start,
+        original: cropRect,
+        anchor: grab ? grab.anchor : start,
+        moved: false,
+      };
+      return;
+    }
+
     const weight = Math.max(2, (loadedImage.width / Math.max(1, bounds.width)) * 3.2);
     strokeRef.current = {
       pointerId: event.pointerId,
@@ -909,8 +1433,50 @@ function ScreenAskModalContent({
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const activeCrop = cropDragRef.current;
+    if (activeCrop) {
+      if (activeCrop.pointerId !== event.pointerId || !loadedImage) return;
+      const point = canvasPoint(event, activeCrop.bounds);
+      const dx = point.x - activeCrop.start.x;
+      const dy = point.y - activeCrop.start.y;
+      if (!activeCrop.moved && Math.hypot(dx, dy) < 4) return;
+      activeCrop.moved = true;
+      const nextRect =
+        activeCrop.mode === "move" && activeCrop.original
+          ? shiftCropRect(activeCrop.original, dx, dy, loadedImage.width, loadedImage.height)
+          : cropRectBetween(
+              activeCrop.anchor ?? activeCrop.start,
+              point,
+              loadedImage.width,
+              loadedImage.height,
+            );
+      liveCropRef.current = nextRect;
+      if (!paintFrameRef.current) {
+        paintFrameRef.current = window.requestAnimationFrame(() => {
+          paintFrameRef.current = 0;
+          paintCurrent(undefined, liveCropRef.current);
+        });
+      }
+      return;
+    }
+
     const active = strokeRef.current;
-    if (!active || active.pointerId !== event.pointerId) return;
+    if (!active) {
+      if (tool === "crop" && loadedImage && cropRect) {
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const scale = loadedImage.width / Math.max(1, bounds.width);
+        const grab = detectCropHandle(
+          cropRect,
+          canvasPoint(event, bounds),
+          CROP_CORNER_GRAB_PX * scale,
+        );
+        setCanvasCursor(grab?.cursor ?? "crosshair");
+      } else if (canvasCursor !== "crosshair") {
+        setCanvasCursor("crosshair");
+      }
+      return;
+    }
+    if (active.pointerId !== event.pointerId) return;
     const end = canvasPoint(event, active.bounds);
     if (active.end.x === end.x && active.end.y === end.y) return;
     if (active.tool === "pen" || active.tool === "highlight") {
@@ -935,6 +1501,29 @@ function ScreenAskModalContent({
   };
 
   const finishStroke = (event: React.PointerEvent<HTMLCanvasElement>, commit: boolean) => {
+    const activeCrop = cropDragRef.current;
+    if (activeCrop) {
+      if (activeCrop.pointerId !== event.pointerId) return;
+      if (commit) handlePointerMove(event);
+      const nextCrop = liveCropRef.current;
+      cropDragRef.current = null;
+      liveCropRef.current = null;
+      window.cancelAnimationFrame(paintFrameRef.current);
+      paintFrameRef.current = 0;
+      if (
+        commit &&
+        activeCrop.moved &&
+        nextCrop &&
+        nextCrop.width >= MIN_CROP_SIDE &&
+        nextCrop.height >= MIN_CROP_SIDE
+      ) {
+        setCropRect(nextCrop);
+      } else {
+        paintCurrent();
+      }
+      return;
+    }
+
     const active = strokeRef.current;
     if (!active || active.pointerId !== event.pointerId) return;
     if (commit) handlePointerMove(event);
@@ -971,7 +1560,7 @@ function ScreenAskModalContent({
     setSending(true);
     setSendError(null);
 
-    const exported = loadedImage ? exportAnnotatedPng(loadedImage, marks) : null;
+    const exported = loadedImage ? exportAnnotatedPng(loadedImage, marks, cropRect) : null;
     const sentAt = nowEpochMs();
     const isRealOpenBot = !targetBot.id.startsWith("code:");
 
@@ -1154,6 +1743,11 @@ function ScreenAskModalContent({
     readonly label: string;
     readonly icon: typeof ArrowUpIcon;
   }> = [
+    {
+      id: "crop",
+      label: gt`Select region (move, resize, or nudge with arrow keys)`,
+      icon: CropIcon,
+    },
     { id: "arrow", label: gt`Arrow`, icon: ArrowUpIcon },
     { id: "box", label: gt`Rectangle`, icon: SquareIcon },
     { id: "pen", label: gt`Draw`, icon: PencilIcon },
@@ -1174,7 +1768,7 @@ function ScreenAskModalContent({
       ? gt`Screen capture is turned off in Computer Use settings. Paste, drop, or choose a screenshot image instead.`
       : null);
 
-  const shortcutHint = isMacPlatform(navigator.platform) ? "⌘⇧A" : "Ctrl+Shift+A";
+  const shortcutHint = formatAcceleratorHint(desktopShortcut);
 
   const handleCloseModal = () => {
     if (sent) {
@@ -1200,9 +1794,11 @@ function ScreenAskModalContent({
           <DialogTitle>
             <T>Screen Ask</T>
           </DialogTitle>
-          <Badge variant="outline" size="sm">
-            {shortcutHint}
-          </Badge>
+          {shortcutHint ? (
+            <Badge variant="outline" size="sm">
+              {shortcutHint}
+            </Badge>
+          ) : null}
           {windowTitle ? (
             <Badge variant="secondary" size="sm">
               <span className="max-w-48 truncate">{windowTitle}</span>
@@ -1387,6 +1983,23 @@ function ScreenAskModalContent({
                 </div>
 
                 <div className="flex items-center gap-1">
+                  {cropRect ? (
+                    <>
+                      <Badge variant="secondary" size="sm">
+                        {cropRect.width} × {cropRect.height}
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={sending}
+                        onClick={() => setCropRect(null)}
+                      >
+                        <XIcon aria-hidden />
+                        <T>Reset region</T>
+                      </Button>
+                    </>
+                  ) : null}
                   <Button
                     type="button"
                     size="icon-xs"
@@ -1428,7 +2041,8 @@ function ScreenAskModalContent({
                 <canvas
                   ref={canvasRef}
                   aria-label={gt`Annotated screen preview`}
-                  className="max-h-full max-w-full cursor-crosshair touch-none rounded-lg border border-border/60 shadow-xs"
+                  className="max-h-full max-w-full touch-none rounded-lg border border-border/60 shadow-xs"
+                  style={{ cursor: canvasCursor }}
                   onPointerDown={handlePointerDown}
                   onPointerMove={handlePointerMove}
                   onPointerUp={(event) => finishStroke(event, true)}
@@ -1657,14 +2271,12 @@ function ScreenAskModal() {
 }
 
 export function ScreenAskHost() {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register in-app Cmd+Shift+A / Ctrl+Shift+A shortcut and Electron desktop Screen Ask global hotkey + overlay trigger listener.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register in-app saved Screen Ask shortcut and Electron desktop Screen Ask global hotkey + overlay trigger listener.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey) return;
-      const mod = isMacPlatform(navigator.platform)
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey;
-      if (!mod || !event.shiftKey || event.key.toLowerCase() !== "a") return;
+      if (event.defaultPrevented || event.isComposing) return;
+      const savedShortcut = getScreenAskShortcutPreference();
+      if (!matchesAccelerator(event, savedShortcut)) return;
       event.preventDefault();
       toggleScreenAsk();
     };

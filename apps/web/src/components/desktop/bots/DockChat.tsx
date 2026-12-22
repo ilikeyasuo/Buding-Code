@@ -2,23 +2,28 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   AuthOrchestrationOperateScope,
+  OPENBOT_BACKUP_MODEL_LIMIT,
   type ChatAttachment,
   type EnvironmentId,
+  type ModelSelection,
   OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   type OpenBotBot,
   type ScopedThreadRef,
+  type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
 import { editOpenBotMentionDraft } from "@t3tools/shared/openbotMentionDraft";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ExternalLinkIcon,
+  GaugeIcon,
   PanelsTopLeftIcon,
   PaperclipIcon,
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  RotateCwIcon,
   ScanIcon,
   XIcon,
 } from "lucide-react";
@@ -33,6 +38,7 @@ import { useEnvironmentSpeechInput } from "../../../speech/useEnvironmentSpeechI
 import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
 import { threadEnvironment } from "../../../state/threads";
+import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../../state/use-orchestration-command";
 import { popOutThread } from "../../../threadPopoutActions";
 import { revealThreadPopout } from "../../../threadPopoutStore";
@@ -52,10 +58,12 @@ import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
 import { splitTransferredFiles } from "../../chat/workspaceFileDrop";
 import type { ComposerPromptEditorHandle } from "../../ComposerPromptEditorTiptap";
 import { BrowserTakeoverCard } from "../../preview/BrowserTakeoverCard";
+import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Checkbox } from "../../ui/checkbox";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { toastManager } from "../../ui/toast";
-import type { DockSeat } from "./activity";
+import type { BotActivity, DockSeat } from "./activity";
 import { openScreenAsk } from "./screenAskStore";
 
 const Thread = lazy(() => import("../../chat/EmbeddedThreadPane"));
@@ -70,14 +78,226 @@ function dockNewDraftKey(environmentId: EnvironmentId, botId: string) {
   return JSON.stringify(["dock-new", environmentId, botId]);
 }
 
+interface BackupModelOption {
+  readonly key: string;
+  readonly selection: ModelSelection;
+  readonly modelLabel: string;
+  readonly providerLabel: string;
+  readonly configured: boolean;
+}
+
+function sameModelChoice(a: ModelSelection, b: ModelSelection): boolean {
+  return a.instanceId === b.instanceId && a.model === b.model;
+}
+
+function buildBackupModelOptions(
+  bot: OpenBotBot,
+  currentSelection: ModelSelection,
+  providers: readonly ServerProvider[],
+): readonly BackupModelOption[] {
+  const options: BackupModelOption[] = [];
+  const seen = new Set<string>([`${currentSelection.instanceId}:${currentSelection.model}`]);
+  const providerById = new Map(providers.map((provider) => [provider.instanceId, provider]));
+
+  const pushOption = (selection: ModelSelection, configured: boolean) => {
+    const key = `${selection.instanceId}:${selection.model}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const provider = providerById.get(selection.instanceId);
+    const modelMeta = provider?.models.find((entry) => entry.slug === selection.model);
+    options.push({
+      key,
+      selection,
+      modelLabel: modelMeta?.shortName ?? modelMeta?.name ?? selection.model,
+      providerLabel: provider?.displayName ?? provider?.driver ?? selection.instanceId,
+      configured,
+    });
+  };
+
+  for (const choice of bot.backupModels?.order ?? []) {
+    pushOption(choice, true);
+  }
+
+  for (const provider of providers) {
+    if (!provider.enabled || provider.auth.status !== "authenticated") continue;
+    const preferred =
+      provider.models.find((entry) => entry.isDefault && !entry.isLegacy) ??
+      provider.models.find((entry) => !entry.isLegacy) ??
+      provider.models[0];
+    if (!preferred) continue;
+    pushOption({ instanceId: provider.instanceId, model: preferred.slug }, false);
+    if (options.length >= 6) break;
+  }
+
+  return options.slice(0, 6);
+}
+
+function DockUsageLimitRecoveryCard({
+  seat,
+  limitedActivity,
+  providers,
+  onDismiss,
+}: {
+  readonly seat: Direct;
+  readonly limitedActivity: BotActivity;
+  readonly providers: readonly ServerProvider[];
+  readonly onDismiss: (key: string) => void;
+}) {
+  const gt = useGT();
+  const { environmentId, bot } = seat;
+  const { thread } = limitedActivity;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canUpdateBot = useAtomValue(
+    serverEnvironment.updateOpenBotBot.permissionAtom(environmentId),
+  );
+  const updateBot = useAtomCommand(serverEnvironment.updateOpenBotBot, { reportFailure: false });
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const [remember, setRemember] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const options = buildBackupModelOptions(bot, thread.modelSelection, providers);
+  const canSaveBackup = canUpdateBot && !bot.id.startsWith("code:");
+
+  const handleSwitchAndRetry = async (option: BackupModelOption) => {
+    if (!canOperate || busyKey !== null) return;
+    setBusyKey(option.key);
+    setError(null);
+    if (remember && canSaveBackup) {
+      const existing = bot.backupModels?.order ?? [];
+      const nextOrder = [
+        option.selection,
+        ...existing.filter((entry) => !sameModelChoice(entry, option.selection)),
+      ].slice(0, OPENBOT_BACKUP_MODEL_LIMIT);
+      await updateBot({
+        environmentId,
+        input: {
+          botId: bot.id,
+          backupModels: {
+            automatic: bot.backupModels?.automatic ?? true,
+            order: nextOrder,
+          },
+        },
+      });
+    }
+    const result = await startTurn({
+      environmentId,
+      input: {
+        threadId: thread.id,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- Agent-facing continuation prompt stays English per docs/internals/14_i18n.md.
+          text: "Continue from where you left off.",
+          attachments: [],
+        },
+        modelSelection: option.selection,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+      },
+    });
+    setBusyKey(null);
+    if (result._tag === "Failure") {
+      setError(gt`Could not continue on the backup model.`);
+      return;
+    }
+    onDismiss(limitedActivity.key);
+    toastManager.add({
+      type: "success",
+      title: gt`Switched to ${{ model: option.modelLabel }}`,
+    });
+  };
+
+  return (
+    <section
+      aria-label={gt`Usage limit reached`}
+      className="flex flex-col gap-2 rounded-xl border border-warning/45 bg-warning/10 p-2.5 text-xs"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-start gap-2">
+          <GaugeIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+          <div className="min-w-0 space-y-0.5">
+            <p className="font-medium text-foreground">
+              <T>
+                Usage limit reached for <Var>{thread.modelSelection.model}</Var>
+              </T>
+            </p>
+            <p className="text-muted-foreground">
+              {thread.runtime?.lastError ?? (
+                <T>Pick a backup model to continue right away, or wait until the limit resets.</T>
+              )}
+            </p>
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          disabled={busyKey !== null}
+          onClick={() => onDismiss(limitedActivity.key)}
+        >
+          <T>Wait</T>
+        </Button>
+      </div>
+
+      {options.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {options.map((option) => (
+            <Button
+              key={option.key}
+              type="button"
+              size="xs"
+              variant={option.configured ? "default" : "outline"}
+              disabled={!canOperate || busyKey !== null}
+              onClick={() => void handleSwitchAndRetry(option)}
+            >
+              <RotateCwIcon aria-hidden />
+              <span className="truncate">{option.modelLabel}</span>
+              <Badge size="sm" variant="secondary">
+                {option.providerLabel}
+              </Badge>
+            </Button>
+          ))}
+        </div>
+      ) : (
+        <p className="text-muted-foreground">
+          <T>No backup models configured. Add another provider or backup model in Settings.</T>
+        </p>
+      )}
+
+      {canSaveBackup && options.length > 0 ? (
+        <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground">
+          <Checkbox
+            checked={remember}
+            disabled={busyKey !== null}
+            onCheckedChange={(checked) => setRemember(checked === true)}
+          />
+          <span>
+            <T>Remember as preferred backup model</T>
+          </span>
+        </label>
+      ) : null}
+
+      {error ? (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 function DockInlineRequests({
   seat,
   activeThreadId,
+  providers,
 }: {
   readonly seat: Direct;
   readonly activeThreadId: ThreadId | null;
+  readonly providers: readonly ServerProvider[];
 }) {
   const { environmentId, bot, threads } = seat;
+  const [dismissedLimitKeys, setDismissedLimitKeys] = useState<readonly string[]>([]);
   const targetThreads = activeThreadId
     ? threads.filter((thread) => thread.id !== activeThreadId)
     : threads;
@@ -88,10 +308,31 @@ function DockInlineRequests({
   const pendingThread = targetThreads.find(
     (thread) => thread.hasPendingApprovals || thread.hasPendingUserInput,
   );
+  const limitedActivity =
+    seat.activities.find(
+      (item) =>
+        item.mode === "limited" &&
+        !dismissedLimitKeys.includes(item.key) &&
+        (activeThreadId === null || item.thread.id === activeThreadId),
+    ) ?? null;
   const showGlobalBotCards = activeThreadId === null;
-  if (!showGlobalBotCards && takeoverThreads.length === 0 && !pendingThread) return null;
+  if (!showGlobalBotCards && takeoverThreads.length === 0 && !pendingThread && !limitedActivity)
+    return null;
   return (
-    <div className="flex max-h-56 shrink-0 flex-col gap-2 overflow-y-auto px-2 pt-2 empty:hidden">
+    <div className="flex max-h-64 shrink-0 flex-col gap-2 overflow-y-auto px-2 pt-2 empty:hidden">
+      {limitedActivity ? (
+        <DockUsageLimitRecoveryCard
+          key={limitedActivity.key}
+          seat={seat}
+          limitedActivity={limitedActivity}
+          providers={providers}
+          onDismiss={(key) =>
+            setDismissedLimitKeys((current) =>
+              current.includes(key) ? current : [...current, key],
+            )
+          }
+        />
+      ) : null}
       {takeoverThreads.length > 0 ? (
         <BrowserTakeoverCard target={{ environmentId, threads: takeoverThreads, members: [bot] }} />
       ) : null}
@@ -452,7 +693,9 @@ export default function DockChat({
         </Button>
       </header>
 
-      {seat.kind == "bot" ? <DockInlineRequests seat={seat} activeThreadId={threadId} /> : null}
+      {seat.kind == "bot" ? (
+        <DockInlineRequests seat={seat} activeThreadId={threadId} providers={providers ?? []} />
+      ) : null}
 
       <div
         className={cn(

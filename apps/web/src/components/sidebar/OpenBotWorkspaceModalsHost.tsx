@@ -1,10 +1,12 @@
 import type { EnvironmentId, OpenBotSpreadsheetFile } from "@t3tools/contracts";
-import { useRouter } from "@tanstack/react-router";
+import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T } from "gt-react";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { create } from "zustand";
 
+import { subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
 import type { BotIntegrationsTab } from "./BotIntegrations";
 import { BotMarketplace } from "../settings/BotMarketplace";
@@ -230,6 +232,36 @@ function MarketplaceModal({
   readonly environments: readonly OpenBotEnvironment[];
   readonly close: () => void;
 }) {
+  const navigate = useNavigate();
+  const [queuedPreview, setQueuedPreview] = useState<OpenBotMarketLink | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consume queued marketplace/agent-template/plugin deep links opened from chat cards or OS links while MarketplaceModal is active.
+  useEffect(() => {
+    const handleMarketUrl = (url: string) => {
+      const parsed = openBotMarketLink(url);
+      if (parsed) setQueuedPreview(parsed);
+    };
+    const unsubMarketplace = subscribeOpenBotDeepLink("marketplace", (entry) =>
+      handleMarketUrl(entry.url),
+    );
+    const unsubTemplate = subscribeOpenBotDeepLink("agent-template", (entry) =>
+      handleMarketUrl(entry.url),
+    );
+    const unsubPlugin = subscribeOpenBotDeepLink(
+      "plugin",
+      () => {
+        close();
+        void navigate({ to: "/settings/tools", hash: "openbot-plugins" });
+      },
+      { consume: false },
+    );
+    return () => {
+      unsubMarketplace();
+      unsubTemplate();
+      unsubPlugin();
+    };
+  }, [close, navigate]);
+
   return (
     <Dialog
       open
@@ -248,21 +280,32 @@ function MarketplaceModal({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-6">
-            {environments.map((environment) => (
-              <section key={environment.environmentId} className="space-y-2">
-                {environments.length > 1 ? (
-                  <h3 className="text-sm font-medium">{environment.label}</h3>
-                ) : null}
-                <BotMarketplace
-                  environmentId={environment.environmentId}
-                  botId={null}
-                  modelSelection={null}
-                  bots={AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? []}
-                  defaultOpen
-                  onInstall={close}
-                />
-              </section>
-            ))}
+            {environments.map((environment) => {
+              const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
+              return (
+                <section key={environment.environmentId} className="space-y-2">
+                  {environments.length > 1 ? (
+                    <h3 className="text-sm font-medium">{environment.label}</h3>
+                  ) : null}
+                  <BotMarketplace
+                    key={
+                      queuedPreview
+                        ? `${environment.environmentId}:${queuedPreview.link}`
+                        : environment.environmentId
+                    }
+                    environmentId={environment.environmentId}
+                    botId={null}
+                    modelSelection={null}
+                    bots={bots}
+                    {...(queuedPreview
+                      ? { incoming: { preview: queuedPreview, bots, autoOpen: true } }
+                      : {})}
+                    defaultOpen={!queuedPreview}
+                    onInstall={close}
+                  />
+                </section>
+              );
+            })}
           </div>
         </DialogPanel>
       </DialogPopup>
@@ -387,7 +430,12 @@ export function OpenBotWorkspaceModalsHost() {
           initialEnvironmentId={options?.environmentId ?? null}
         />
       ) : modal === "meet" ? (
-        <BotMeet key={session} environments={environments} close={closeOpenBotWorkspaceModal} />
+        <BotMeet
+          key={session}
+          environments={environments}
+          close={closeOpenBotWorkspaceModal}
+          initialCallId={activeItemId}
+        />
       ) : modal === "search" ? (
         <OpenBotGlobalSearchModal
           key={session}

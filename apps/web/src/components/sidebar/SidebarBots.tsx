@@ -435,7 +435,8 @@ export function BotsSidebar() {
   const [envFilter, setEnvFilter] = useState<EnvironmentId | null>(null);
   const [listFilter, setListFilter] = useState<SidebarFilter>(EMPTY_FILTER);
   const [searchQuery, setSearchQuery] = useState("");
-  const [botsExpanded, setBotsExpanded] = useState(false);
+  const botsExpanded = useBotsSidebarStore((state) => state.botsExpanded);
+  const setBotsExpanded = useBotsSidebarStore((state) => state.setBotsExpanded);
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const [folderDialog, setFolderDialog] = useState<SidebarFolderDialogRequest | null>(null);
 
@@ -1550,7 +1551,7 @@ export function BotsSidebar() {
                   type="button"
                   {...drag({ kind: "root", chatType: "bot" })}
                   aria-expanded={showBots}
-                  onClick={() => setBotsExpanded((value) => !value)}
+                  onClick={() => setBotsExpanded(!botsExpanded)}
                   className="data-[bot-drop=into]:bg-accent flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <ChevronDownIcon

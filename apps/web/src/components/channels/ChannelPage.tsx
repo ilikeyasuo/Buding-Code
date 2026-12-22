@@ -17,6 +17,7 @@ import {
   OPENBOT_LOCAL_MEMBER_ID,
   isOwnOpenBotMessage,
   type OpenBotAttachment,
+  type OpenBotChannelFolderChange,
   type OpenBotChannelTask,
   type OpenBotChannelTaskWait,
   type OpenBotBot,
@@ -32,6 +33,7 @@ import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-ta
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
+  FolderInputIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
   SearchIcon,
@@ -39,10 +41,12 @@ import {
   Share2Icon,
   UsersRoundIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type DragEvent, type ReactNode } from "react";
 
+import { cn } from "~/lib/utils";
 import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { requestConfirmDialog } from "../../confirmDialog";
+import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import { isElectron } from "../../env";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -50,6 +54,7 @@ import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelec
 import { resolveEffectiveReadAloudSettings } from "../../speech/dictatedBotReply";
 import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
+import { useEnvironments } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -64,6 +69,8 @@ import { AssistantCitationClickContext } from "../chat/AssistantCitationChip";
 import { revealCitationTarget } from "../chat/AssistantCitationSource";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
+import { resolveLocalFilePath } from "../chat/folderDrop";
+import { splitTransferredFiles } from "../chat/workspaceFileDrop";
 import { OpenBotContextMenuButton } from "../chat/openbot/OpenBotContextMenuButton";
 import { OpenBotQueueBar } from "../chat/openbot/OpenBotQueueBar";
 import { OpenBotSideQuestionSheet } from "../chat/openbot/OpenBotSideQuestionSheet";
@@ -1405,6 +1412,10 @@ function ChannelView(props: {
 
   const canDropFiles = !channel.archived && canSend;
   const showUnreadBanner = unreadAtOpen > 0 && !unreadBannerDismissed && unreadFromId !== null;
+  const clearDragOverlay = () => {
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+  };
 
   return (
     <AssistantCitationClickContext value={handleOpenChannelCitation}>
@@ -1426,8 +1437,7 @@ function ChannelView(props: {
         }}
         onDrop={(event) => {
           if (!canDropFiles) return;
-          dragDepthRef.current = 0;
-          setIsDragOver(false);
+          clearDragOverlay();
           if (event.dataTransfer.files.length === 0) return;
           event.preventDefault();
           void stageAndUploadChannelFiles({
@@ -1440,15 +1450,12 @@ function ChannelView(props: {
         }}
       >
         {isDragOver ? (
-          <div
-            data-channel-drop-overlay="true"
-            className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/70 bg-background/85 text-sm font-medium text-foreground backdrop-blur-xs"
-          >
-            <PaperclipIcon aria-hidden className="size-6 text-primary" />
-            <span>
-              <T>Drop files to attach</T>
-            </span>
-          </div>
+          <ChannelFileAndFolderDropOverlay
+            environmentId={environmentId}
+            channelId={channel.id}
+            channelName={channel.name}
+            onDropHandled={clearDragOverlay}
+          />
         ) : null}
         <WorkspacePageHeader
           electron={isElectron && !props.embedded}
@@ -1929,4 +1936,212 @@ function useWaitText(channelId: string, bots: ReadonlyArray<OpenBotBot>) {
     }
     return gt`Waiting - ${{ name }} starts when a running task ends`;
   };
+}
+
+function channelFolderBasename(folderPath: string): string {
+  const trimmed = folderPath.replace(/[\\/]+$/, "");
+  if (trimmed.length === 0) return folderPath;
+  const parts = trimmed.split(/[\\/]/);
+  return parts.at(-1) || folderPath;
+}
+
+function ChannelFileAndFolderDropOverlay(props: {
+  readonly environmentId: EnvironmentId;
+  readonly channelId: string;
+  readonly channelName: string;
+  readonly onDropHandled: () => void;
+}) {
+  const gt = useGT();
+  const canEditFolders = useAtomValue(
+    serverEnvironment.changeOpenBotChannelFolder.permissionAtom(props.environmentId),
+  );
+  const changeFolder = useAtomCommand(serverEnvironment.changeOpenBotChannelFolder, {
+    reportFailure: false,
+  });
+  const { environments } = useEnvironments();
+  const [overFolderZone, setOverFolderZone] = useState(false);
+
+  const environment = environments.find((entry) => entry.environmentId === props.environmentId);
+  const getPathForFile = window.desktopBridge?.getPathForFile;
+  const canDropLocalFolder =
+    getPathForFile !== undefined &&
+    environment !== undefined &&
+    isDesktopLocalConnectionTarget(environment.entry.target);
+
+  if (!canEditFolders || !canDropLocalFolder) {
+    return (
+      <div
+        data-channel-drop-overlay="true"
+        className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/70 bg-background/85 text-sm font-medium text-foreground backdrop-blur-xs"
+      >
+        <PaperclipIcon aria-hidden className="size-6 text-primary" />
+        <span>
+          <T>Drop files to attach</T>
+        </span>
+      </div>
+    );
+  }
+
+  const mutateFolder = (
+    change:
+      | { readonly _tag: "add"; readonly path: string }
+      | { readonly _tag: "remove"; readonly path: string },
+  ) =>
+    changeFolder({
+      environmentId: props.environmentId,
+      input: { channelId: props.channelId, change },
+    });
+
+  const reportOutcome = (change: OpenBotChannelFolderChange) => {
+    const folder = channelFolderBasename(change.path);
+    switch (change._tag) {
+      case "replaced":
+        toastManager.add({
+          type: "success",
+          title: gt`Added ${{ folder }} to ${{ channel: props.channelName }}`,
+        });
+        return;
+      case "added": {
+        const { replaced } = change;
+        const id = toastManager.add({
+          type: "success",
+          title: gt`Added ${{ folder }} to ${{ channel: props.channelName }}`,
+          actionProps: {
+            children: gt`Undo`,
+            onClick: () => {
+              toastManager.close(id);
+              void (async () => {
+                await mutateFolder({ _tag: "remove", path: change.path });
+                for (const previous of replaced) {
+                  await mutateFolder({ _tag: "add", path: previous });
+                }
+              })();
+            },
+          },
+        });
+        return;
+      }
+      case "removed":
+        toastManager.add({
+          type: "info",
+          title: gt`Removed ${{ folder }} from ${{ channel: props.channelName }}`,
+        });
+        return;
+      case "covered":
+        toastManager.add({
+          type: "info",
+          title:
+            change.folder === change.path
+              ? gt`${{ folder }} is already added`
+              : gt`${{ folder }} is in ${{ parent: channelFolderBasename(change.folder) }}, which is already added`,
+        });
+        return;
+      case "refused":
+        toastManager.add({
+          type: "error",
+          title:
+            change.refusal === "outside" || change.refusal === "root"
+              ? gt`Choose a subfolder of the workspace, the shared folder or an added folder.`
+              : change.refusal === "limit"
+                ? gt`This channel has reached its folder limit`
+                : change.refusal === "protected"
+                  ? gt`You cannot add ${{ folder }}: it holds app data or member workspaces`
+                  : gt`${{ folder }} is not a folder on this computer`,
+        });
+        return;
+    }
+  };
+
+  const grantFolders = async (folders: ReadonlyArray<File>) => {
+    for (const folder of folders) {
+      const folderPath = resolveLocalFilePath(folder, getPathForFile);
+      if (folderPath === null) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not read the folder path.`,
+        });
+        continue;
+      }
+      const result = await mutateFolder({ _tag: "add", path: folderPath });
+      if (result._tag !== "Success") {
+        reportChannelFailure(gt`Could not change the folders.`, result);
+        continue;
+      }
+      reportOutcome(result.value);
+    }
+  };
+
+  const handleFolderZoneDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    setOverFolderZone(true);
+  };
+
+  const handleFolderZoneDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "copy";
+    setOverFolderZone(true);
+  };
+
+  const handleFolderZoneDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    setOverFolderZone(false);
+  };
+
+  const handleFolderZoneDrop = (event: DragEvent<HTMLDivElement>) => {
+    setOverFolderZone(false);
+    if (!event.dataTransfer.types.includes("Files")) return;
+    const { folders } = splitTransferredFiles(event.dataTransfer);
+    // Non-folder drops bubble to the channel drop handler so file attachments still work.
+    if (folders.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    props.onDropHandled();
+    void grantFolders(folders);
+  };
+
+  return (
+    <div
+      data-channel-drop-overlay="true"
+      className="pointer-events-none absolute inset-2 z-40 grid grid-cols-1 gap-2 sm:grid-cols-2"
+    >
+      <div className="flex items-center justify-center rounded-2xl border-2 border-dashed border-primary/60 bg-primary/[0.035] p-4">
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-full border border-primary/25 bg-background/95 px-4 py-2.5 text-sm font-medium text-foreground shadow-lg"
+        >
+          <PaperclipIcon className="size-4 shrink-0 text-primary" aria-hidden />
+          <T>Drop files to attach</T>
+        </div>
+      </div>
+      <div
+        data-channel-folder-drop-zone="true"
+        data-dragging={overFolderZone ? "" : undefined}
+        onDragEnter={handleFolderZoneDragEnter}
+        onDragOver={handleFolderZoneDragOver}
+        onDragLeave={handleFolderZoneDragLeave}
+        onDrop={handleFolderZoneDrop}
+        className={cn(
+          "pointer-events-auto flex items-center justify-center rounded-2xl border-2 border-dashed p-4 transition-colors",
+          overFolderZone
+            ? "border-primary bg-primary/[0.1]"
+            : "border-primary/45 bg-background/75 backdrop-blur-xs",
+        )}
+      >
+        <div
+          role="status"
+          className="pointer-events-none flex items-center gap-2 rounded-full border border-primary/25 bg-background/95 px-4 py-2.5 text-sm font-medium text-foreground shadow-lg"
+        >
+          <FolderInputIcon className="size-4 shrink-0 text-primary" aria-hidden />
+          <T>
+            Drop folder to grant <Var>{props.channelName}</Var> access
+          </T>
+        </div>
+      </div>
+    </div>
+  );
 }

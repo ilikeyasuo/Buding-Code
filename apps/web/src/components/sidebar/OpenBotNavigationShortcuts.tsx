@@ -8,17 +8,22 @@ import { useEffect, useEffectEvent } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
+import { isTerminalFocused } from "../../lib/terminalFocus";
 import { isMacPlatform } from "../../lib/utils";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { openBotDialog } from "../BotDialog";
 import { toastManager } from "../ui/toast";
 import { useBotDirectMessages } from "./botDirectMessages";
 import { botItemKey, channelItemKey, useBotsSidebarStore } from "./botsSidebarStore";
-import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
-import { WORKSPACE_RAIL_ITEMS } from "./SidebarBots";
+import {
+  openOpenBotWorkspaceModal,
+  useActiveOpenBotWorkspaceModal,
+} from "./OpenBotWorkspaceModalsHost";
+import { useSidebarSection, WORKSPACE_RAIL_ITEMS } from "./SidebarBots";
 
 type SidebarNavEntry =
   | {
@@ -71,29 +76,80 @@ function isPrevNextAgentShortcut(event: KeyboardEvent): -1 | 1 | null {
   return event.key === "ArrowUp" ? -1 : 1;
 }
 
+const DIGIT_CODE_RE = /^(?:Digit|Numpad)([1-9])$/u;
+
+function digitCodeIndex(event: KeyboardEvent): number | null {
+  const match = DIGIT_CODE_RE.exec(event.code);
+  if (!match) return null;
+  return Number.parseInt(match[1]!, 10) - 1;
+}
+
 function digitShortcutIndex(event: KeyboardEvent): number | null {
   if (event.altKey || event.shiftKey || !isPrimaryModPressed(event)) return null;
-  if (!/^[1-9]$/u.test(event.key)) return null;
-  return Number.parseInt(event.key, 10) - 1;
+  return digitCodeIndex(event);
+}
+
+function serverSwitchShortcutIndex(event: KeyboardEvent): number | null {
+  const mac = isMacPlatform(navigator.platform);
+  if (mac) {
+    if (!event.metaKey || !event.ctrlKey || event.altKey || event.shiftKey) return null;
+  } else {
+    if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return null;
+  }
+  return digitCodeIndex(event);
+}
+
+function isNewAgentShortcut(event: KeyboardEvent): boolean {
+  if (!event.shiftKey || event.altKey || !isPrimaryModPressed(event)) return false;
+  return event.code === "KeyE";
+}
+
+function isFocusComposerShortcut(event: KeyboardEvent): boolean {
+  return (
+    event.code === "Escape" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
+  );
+}
+
+function isShowShortcutsShortcut(event: KeyboardEvent): boolean {
+  if (event.altKey || event.shiftKey || !isPrimaryModPressed(event)) return false;
+  return event.code === "Slash";
 }
 
 function isStopAllAgentsShortcut(event: KeyboardEvent): boolean {
   if (event.altKey || event.shiftKey || !isPrimaryModPressed(event)) return false;
-  return event.key === ".";
+  return event.code === "Period" || event.key === ".";
 }
 
 function historyDirectionForShortcut(event: KeyboardEvent): -1 | 1 | null {
   const mac = isMacPlatform(navigator.platform);
   if (mac) {
     if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null;
-    if (event.key === "[") return -1;
-    if (event.key === "]") return 1;
+    if (event.code === "BracketLeft" || event.key === "[") return -1;
+    if (event.code === "BracketRight" || event.key === "]") return 1;
     return null;
   }
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
-  if (event.key === "ArrowLeft") return -1;
-  if (event.key === "ArrowRight") return 1;
+  if (event.code === "ArrowLeft" || event.key === "ArrowLeft") return -1;
+  if (event.code === "ArrowRight" || event.key === "ArrowRight") return 1;
   return null;
+}
+
+function focusVisibleComposer(doc: Document): boolean {
+  const candidates = [
+    '[data-workspace-area="composer"] [contenteditable="true"]',
+    '[data-workspace-area="composer"] textarea',
+    "[data-channel-composer] textarea",
+    'main [contenteditable="true"]',
+    "main textarea",
+  ];
+  for (const selector of candidates) {
+    const el = doc.querySelector<HTMLElement>(selector);
+    if (el && el.offsetParent !== null) {
+      el.focus();
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Global OpenBot navigation, Cmd+1..9 switcher, Stop All Agents, and history shortcuts. */
@@ -102,6 +158,8 @@ export function OpenBotNavigationShortcuts() {
   const view = useOwnerWindow();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const { section: sidebarSection } = useSidebarSection();
+  const activeWorkspaceModal = useActiveOpenBotWorkspaceModal();
   const environments = useOpenBotEnvironments();
   const threads = useQuietThreadShells();
   const botDms = useBotDirectMessages();
@@ -111,6 +169,26 @@ export function OpenBotNavigationShortcuts() {
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const computerUseAction = useAtomCommand(serverEnvironment.openbotComputerUseAction, {
     reportFailure: false,
+  });
+
+  const isBotsSurface = useEffectEvent((): boolean => {
+    if (activeWorkspaceModal !== null) return true;
+    if (sidebarSection === "bots") return true;
+    if (pathname.startsWith("/channels/")) return true;
+    const threadMatch = /^\/([^/]+)\/([^/]+)/.exec(pathname);
+    if (threadMatch) {
+      const envId = decodeURIComponent(threadMatch[1]!);
+      const threadId = decodeURIComponent(threadMatch[2]!);
+      const activeThread = threads.find(
+        (thread) => thread.environmentId === envId && thread.id === threadId,
+      );
+      if (activeThread) {
+        const env = environments.find((candidate) => candidate.environmentId === envId);
+        const bots = env ? (AsyncResult.getOrElse(env.bots, () => null)?.bots ?? []) : [];
+        if (bots.some((bot) => bot.projectId === activeThread.projectId)) return true;
+      }
+    }
+    return false;
   });
 
   const buildOrderedEntries = (): readonly SidebarNavEntry[] => {
@@ -209,24 +287,53 @@ export function OpenBotNavigationShortcuts() {
     if (target) openEntry(target);
   });
 
-  const switchByDigit = useEffectEvent((index: number) => {
+  const switchByDigit = useEffectEvent((index: number): boolean => {
     if (workspaceRailPinned) {
       const railItem = WORKSPACE_RAIL_ITEMS[index];
       if (railItem) {
         openOpenBotWorkspaceModal(railItem.modal);
-        return;
+        return true;
       }
     }
     const ordered = buildOrderedEntries();
     const target = ordered[index];
     if (target) {
       openEntry(target);
-      return;
+      return true;
     }
     const fallbackRail = WORKSPACE_RAIL_ITEMS[index];
     if (fallbackRail && environments.length > 0) {
       openOpenBotWorkspaceModal(fallbackRail.modal);
+      return true;
     }
+    return false;
+  });
+
+  const switchServerByDigit = useEffectEvent((index: number): boolean => {
+    const targetEnv = environments[index];
+    if (!targetEnv) return false;
+    const ordered = buildOrderedEntries();
+    const firstForEnv = ordered.find((item) => item.environmentId === targetEnv.environmentId);
+    if (firstForEnv) {
+      openEntry(firstForEnv);
+      return true;
+    }
+    toastManager.add({
+      type: "info",
+      title: gt`Switched to ${{ environment: targetEnv.label }}`,
+    });
+    return true;
+  });
+
+  const openNewBot = useEffectEvent((): boolean => {
+    const targetEnv = environments[0];
+    if (!targetEnv) return false;
+    openBotDialog({ kind: "create", environmentId: targetEnv.environmentId });
+    return true;
+  });
+
+  const openShortcutsSettings = useEffectEvent(() => {
+    void navigate({ to: "/settings/keybindings" });
   });
 
   const stopAllAgents = useEffectEvent(async () => {
@@ -274,8 +381,45 @@ export function OpenBotNavigationShortcuts() {
         return;
       }
 
+      if (isModalBlockingNavigation(view.document)) return;
+      if (isTerminalFocused(view.document)) return;
+
+      if (isFocusComposerShortcut(event)) {
+        if (focusVisibleComposer(view.document)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+
+      const onBotsSurface = isBotsSurface();
+
+      const serverIndex = serverSwitchShortcutIndex(event);
+      if (serverIndex !== null && onBotsSurface) {
+        if (switchServerByDigit(serverIndex)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+
+      if (isNewAgentShortcut(event) && onBotsSurface && !isEditableTarget(event.target)) {
+        if (openNewBot()) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+
+      if (isShowShortcutsShortcut(event) && onBotsSurface && !isEditableTarget(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        openShortcutsSettings();
+        return;
+      }
+
       const historyDir = historyDirectionForShortcut(event);
-      if (historyDir !== null && !isEditableTarget(event.target)) {
+      if (historyDir !== null && onBotsSurface && !isEditableTarget(event.target)) {
         event.preventDefault();
         event.stopPropagation();
         if (historyDir < 0) view.history.back();
@@ -284,14 +428,14 @@ export function OpenBotNavigationShortcuts() {
       }
 
       const digitIndex = digitShortcutIndex(event);
-      if (digitIndex !== null) {
-        event.preventDefault();
-        event.stopPropagation();
-        switchByDigit(digitIndex);
+      if (digitIndex !== null && onBotsSurface) {
+        if (switchByDigit(digitIndex)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
         return;
       }
 
-      if (isModalBlockingNavigation(view.document)) return;
       const direction = isPrevNextAgentShortcut(event);
       if (direction === null) return;
       event.preventDefault();

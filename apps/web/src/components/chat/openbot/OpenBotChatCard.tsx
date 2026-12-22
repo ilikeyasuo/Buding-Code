@@ -2,7 +2,9 @@ import { T } from "gt-react";
 import { AlertTriangleIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
 
+import { createDeferredStorage } from "../../../lib/storage";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Spinner } from "../../ui/spinner";
@@ -23,16 +25,27 @@ interface SuggestionDismissalState {
   readonly setDismissed: (key: string, value: boolean) => void;
 }
 
-const useSuggestionDismissalStore = create<SuggestionDismissalState>((set) => ({
-  dismissed: {},
-  setDismissed: (key, value) =>
-    set((state) => ({
-      dismissed: {
-        ...state.dismissed,
-        [key]: value,
-      },
-    })),
-}));
+const dismissalStorage = createDeferredStorage<string>(globalThis.localStorage, (value) => value);
+
+const useSuggestionDismissalStore = create<SuggestionDismissalState>()(
+  persist(
+    (set) => ({
+      dismissed: {},
+      setDismissed: (key, value) =>
+        set((state) => ({
+          dismissed: {
+            ...state.dismissed,
+            [key]: value,
+          },
+        })),
+    }),
+    {
+      name: "t3code:openbot-suggestion-dismissals:v1",
+      storage: createJSONStorage(() => dismissalStorage),
+      partialize: (state) => ({ dismissed: state.dismissed }),
+    },
+  ),
+);
 
 export function useSuggestionDismissed(key: string): readonly [boolean, (value: boolean) => void] {
   const dismissed = useSuggestionDismissalStore((state) => state.dismissed[key] === true);

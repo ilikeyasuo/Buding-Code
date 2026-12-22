@@ -1,4 +1,4 @@
-import { T, useGT } from "gt-react";
+import { T } from "gt-react";
 
 import { BotEmailPanel } from "../sidebar/BotEmail";
 import { BotGoogleAppsPanel } from "../sidebar/BotGoogleAppsPanel";
@@ -11,7 +11,6 @@ import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
 export function ExternalChannelsSettingsPanel() {
-  const gt = useGT();
   const setting = useSearchableSetting();
   const { environment } = useSettingsScope();
   const connected =
@@ -47,11 +46,23 @@ export function ExternalChannelsSettingsPanel() {
               </T>
             }
           >
-            <div className="space-y-4 p-4">
+            <div className="p-4">
               <BotGoogleAppsPanel
                 key={environment.environmentId}
                 environmentId={environment.environmentId}
               />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            {...setting("mobile-bridge")}
+            description={
+              <T>
+                Review pending phone location and health bridge requests and manage paired mobile
+                devices.
+              </T>
+            }
+          >
+            <div className="p-4">
               <BotMobileBridgePanel
                 key={`mobile-bridge:${environment.environmentId}`}
                 environmentId={environment.environmentId}
@@ -91,7 +102,7 @@ export function ExternalChannelsSettingsPanel() {
             </div>
           </SettingsSection>
           <SettingsSection
-            title={gt`Email Center`}
+            {...setting("email-center")}
             description={
               <T>
                 Connect IMAP/SMTP mailboxes, sync folders, organize tags and rules, and manage

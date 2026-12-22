@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { CheckIcon, PuzzleIcon, StoreIcon } from "lucide-react";
 import { useState } from "react";
@@ -29,6 +30,7 @@ export function MarketplaceSuggestionChatCard({
   botId,
 }: MarketplaceSuggestionChatCardProps) {
   const gt = useGT();
+  const navigate = useNavigate();
   const [dismissed, setDismissed] = useSuggestionDismissed(`market:${cardKey}`);
   const [status, setStatus] = useState<"available" | "busy" | "done" | "error">("available");
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -60,18 +62,18 @@ export function MarketplaceSuggestionChatCard({
   }
 
   const openPreview = () => {
-    if (data.shareUrl) {
-      enqueueOpenBotDeepLink(
-        data.itemKind === "plugin" || data.itemKind === "app"
-          ? { kind: "plugin", slug: data.appId, url: data.shareUrl }
-          : { kind: "marketplace", url: data.shareUrl },
-      );
-    } else if (data.itemKind === "plugin" || data.itemKind === "app") {
+    const isPluginKind = data.itemKind === "plugin" || data.itemKind === "app";
+    if (isPluginKind) {
       enqueueOpenBotDeepLink({
         kind: "plugin",
         slug: data.appId,
-        url: `https://openbot.run/plugins/${encodeURIComponent(data.appId)}`,
+        url: data.shareUrl || `https://openbot.run/plugins/${encodeURIComponent(data.appId)}`,
       });
+      void navigate({ to: "/settings/tools", hash: "openbot-plugins" });
+      return;
+    }
+    if (data.shareUrl) {
+      enqueueOpenBotDeepLink({ kind: "marketplace", url: data.shareUrl });
     }
     openOpenBotWorkspaceModal("marketplace");
   };

@@ -1,4 +1,7 @@
-import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  derivePendingThreadRequests,
+  userInputDraftKey,
+} from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
   type DesktopBotDisplay,
@@ -26,10 +29,12 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useComposerDraftStore } from "../../../composerDraftStore";
 import { cn, newMessageId } from "../../../lib/utils";
 import { usePendingUserInputQuestionIndex } from "../../../questionAttachments";
+import { derivePendingApprovals } from "../../../session-logic";
 import { useQuietThreadProjection } from "../../../state/entities";
 import { useEnvironments } from "../../../state/environments";
 import { useEnvironmentScope } from "../../../state/session";
 import { threadEnvironment } from "../../../state/threads";
+import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../../state/use-orchestration-command";
 import { revealThreadPopout } from "../../../threadPopoutStore";
 import { MemberAvatar } from "../../channels/ChannelAvatar";
@@ -58,8 +63,30 @@ const statusIcon = {
   question: MessageCircleIcon,
   approval: ShieldCheckIcon,
   takeover: MonitorIcon,
+  limited: CircleAlertIcon,
   failed: CircleAlertIcon,
 };
+
+const APPROVAL_TRUNCATION_CHARS = 500;
+
+function isSecretQuestion(question: {
+  readonly id: string;
+  readonly header?: string | undefined;
+  readonly question: string;
+  readonly isSecret?: boolean | undefined;
+}): boolean {
+  if ("isSecret" in question && question.isSecret === true) return true;
+  return false;
+}
+
+function isTruncatedApproval(approval: {
+  readonly detail?: string | null | undefined;
+  readonly truncated?: boolean | undefined;
+}): boolean {
+  if ("truncated" in approval && approval.truncated === true) return true;
+  const detail = approval.detail ?? "";
+  return detail.length > APPROVAL_TRUNCATION_CHARS || detail.includes("[truncated]");
+}
 
 function useActivityLabel(mode: ActivityMode | "idle") {
   const gt = useGT();
@@ -76,6 +103,8 @@ function useActivityLabel(mode: ActivityMode | "idle") {
       return gt`Approval needed`;
     case "takeover":
       return gt`Take over`;
+    case "limited":
+      return gt`Usage limit`;
     case "failed":
       return gt`Failed`;
   }
@@ -212,7 +241,15 @@ function StopButton({ item, close }: { readonly item: BotActivity; readonly clos
   );
 }
 
-function Reply({ item, close }: { readonly item: BotActivity; readonly close: () => void }) {
+function Reply({
+  item,
+  close,
+  onTypingChange,
+}: {
+  readonly item: BotActivity;
+  readonly close: () => void;
+  readonly onTypingChange?: ((typing: boolean) => void) | undefined;
+}) {
   const gt = useGT();
   const { thread } = item;
   const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
@@ -238,7 +275,10 @@ function Reply({ item, close }: { readonly item: BotActivity; readonly close: ()
     });
     setBusy(false);
     if (result._tag == "Failure") setRetry(messageId);
-    else close();
+    else {
+      onTypingChange?.(false);
+      close();
+    }
   };
   const label = gt`Reply to ${{ name: item.bot.name }}`;
   return (
@@ -256,9 +296,15 @@ function Reply({ item, close }: { readonly item: BotActivity; readonly close: ()
             placeholder={label}
             disabled={busy}
             value={text}
+            onFocus={() => onTypingChange?.(true)}
+            onBlur={(event) => {
+              if (!event.target.value.trim()) onTypingChange?.(false);
+            }}
             onChange={(event) => {
-              setText(event.target.value);
+              const nextValue = event.target.value;
+              setText(nextValue);
               setRetry(null);
+              onTypingChange?.(nextValue.trim().length > 0);
             }}
           />
         </div>
@@ -275,14 +321,100 @@ function Reply({ item, close }: { readonly item: BotActivity; readonly close: ()
   );
 }
 
+function IslandApprovalPanel({
+  threadRef,
+  item,
+  close,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly item: BotActivity;
+  readonly close: () => void;
+}) {
+  const gt = useGT();
+  const projection = useQuietThreadProjection(threadRef);
+  const canRespond = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
+  const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
+  const [declining, setDeclining] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pendingApproval = projection
+    ? (derivePendingApprovals(derivePendingThreadRequests(projection.projection).approvals)[0] ??
+      null)
+    : null;
+
+  if (pendingApproval && isTruncatedApproval(pendingApproval)) {
+    const decline = async () => {
+      if (!canRespond || declining) return;
+      setDeclining(true);
+      setError(null);
+      const res = await respond({
+        environmentId: threadRef.environmentId,
+        input: {
+          threadId: threadRef.threadId,
+          requestId: pendingApproval.requestId,
+          decision: "cancel",
+        },
+      });
+      setDeclining(false);
+      if (res._tag === "Failure") {
+        setError(gt`Could not decline the approval.`);
+      } else {
+        close();
+      }
+    };
+    return (
+      <div className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs">
+        <p className="font-medium text-foreground">
+          <T>Approval preview is truncated. Review the full request in chat before approving.</T>
+        </p>
+        {pendingApproval.detail ? (
+          <p className="max-h-20 overflow-y-auto whitespace-pre-wrap break-words font-mono text-2xs text-muted-foreground">
+            {pendingApproval.detail.slice(0, APPROVAL_TRUNCATION_CHARS)}…
+          </p>
+        ) : null}
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={!canRespond || declining}
+            onClick={() => void decline()}
+          >
+            <T>Decline</T>
+          </Button>
+        </div>
+        {error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <Suspense
+      fallback={
+        <p role="status" className="text-xs">
+          <T>Loading request…</T>
+        </p>
+      }
+    >
+      <MemberRequest threadRef={threadRef} bot={item.bot} />
+      {item.thread.pendingSubagentRequest && <ChildApprovals threadRef={threadRef} />}
+    </Suspense>
+  );
+}
+
 function IslandQuestionPanel({
   threadRef,
   item,
   inlineReply,
+  onTypingChange,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly item: BotActivity;
   readonly inlineReply: boolean;
+  readonly onTypingChange?: ((typing: boolean) => void) | undefined;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = threadRef;
@@ -312,6 +444,19 @@ function IslandQuestionPanel({
 
   const pendingInput = requests.activePendingUserInput;
   const question = progress?.activeQuestion ?? null;
+  const hasPendingSecret = Boolean(
+    projection?.projection.visibleTurnItems.some(
+      (entry) => entry.item.type === "secret_request" && entry.item.secretStatus === "pending",
+    ),
+  );
+
+  if (hasPendingSecret) {
+    return (
+      <div className="rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs text-foreground">
+        <T>This request asks for a secret value. Open chat to respond safely.</T>
+      </div>
+    );
+  }
 
   if (!pendingInput || !progress || !question) {
     return (
@@ -324,6 +469,15 @@ function IslandQuestionPanel({
       >
         <MemberRequest threadRef={threadRef} bot={item.bot} />
       </Suspense>
+    );
+  }
+
+  const containsSecretQuestion = pendingInput.questions.some((entry) => isSecretQuestion(entry));
+  if (containsSecretQuestion) {
+    return (
+      <div className="rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs text-foreground">
+        <T>This question asks for sensitive input. Open chat to answer privately.</T>
+      </div>
     );
   }
 
@@ -446,12 +600,15 @@ function IslandQuestionPanel({
                   aria-label={gt`Type your answer`}
                   placeholder={gt`Type your answer…`}
                   value={progress.customAnswer}
-                  onChange={(event) =>
-                    requests.onChangeActivePendingUserInputCustomAnswer(
-                      question.id,
-                      event.target.value,
-                    )
-                  }
+                  onFocus={() => onTypingChange?.(true)}
+                  onBlur={(event) => {
+                    if (!event.target.value.trim()) onTypingChange?.(false);
+                  }}
+                  onChange={(event) => {
+                    const nextVal = event.target.value;
+                    requests.onChangeActivePendingUserInputCustomAnswer(question.id, nextVal);
+                    onTypingChange?.(nextVal.trim().length > 0);
+                  }}
                 />
               </div>
             ) : null}
@@ -493,6 +650,7 @@ function IslandDetails({
   inlineReply,
   onToggleInlineReply,
   onSelectActivity,
+  onTypingChange,
   close,
   dismiss,
   takeOver,
@@ -501,7 +659,8 @@ function IslandDetails({
   readonly activities: readonly BotActivity[];
   readonly inlineReply: boolean;
   readonly onToggleInlineReply?: ((enabled: boolean) => void) | undefined;
-  readonly onSelectActivity: (key: string) => void;
+  readonly onSelectActivity: (activity: BotActivity) => void;
+  readonly onTypingChange?: ((typing: boolean) => void) | undefined;
   readonly close: () => void;
   readonly dismiss: (item: BotActivity) => void;
   readonly takeOver: (key: string) => void;
@@ -513,7 +672,7 @@ function IslandDetails({
     const { thread, channel } = item;
     const ref = { environmentId: thread.environmentId, threadId: thread.id };
     close();
-    if (item.mode == "failed") dismiss(item);
+    if (item.mode == "failed" || item.mode == "limited") dismiss(item);
     if (item.mode == "message" && thread.source.latestVisibleMessage) {
       jump({ ...ref, messageId: thread.source.latestVisibleMessage.id });
     }
@@ -542,7 +701,7 @@ function IslandDetails({
     const nextIndex =
       (currentActivityIndex + delta + navigableActivities.length) % navigableActivities.length;
     const target = navigableActivities[nextIndex];
-    if (target) onSelectActivity(target.key);
+    if (target) onSelectActivity(target);
   };
 
   const count =
@@ -629,7 +788,12 @@ function IslandDetails({
 
       {mode == "question" ? (
         <>
-          <IslandQuestionPanel threadRef={ref} item={item} inlineReply={inlineReply} />
+          <IslandQuestionPanel
+            threadRef={ref}
+            item={item}
+            inlineReply={inlineReply}
+            onTypingChange={onTypingChange}
+          />
           {thread.pendingSubagentRequest ? (
             <Suspense>
               <ChildApprovals threadRef={ref} />
@@ -637,26 +801,21 @@ function IslandDetails({
           ) : null}
         </>
       ) : mode == "approval" ? (
-        <Suspense
-          fallback={
-            <p role="status" className="text-xs">
-              <T>Loading request…</T>
-            </p>
-          }
-        >
-          <MemberRequest threadRef={ref} bot={item.bot} />
-          {thread.pendingSubagentRequest && <ChildApprovals threadRef={ref} />}
-        </Suspense>
+        <IslandApprovalPanel threadRef={ref} item={item} close={close} />
       ) : (
         <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-sm">
           {mode == "failed"
             ? (thread.runtime?.lastError ?? gt`Thread failed`)
-            : mode == "takeover"
-              ? item.takeover?.origin
-              : thread.source.latestVisibleMessage?.text.slice(0, 600)}
+            : mode == "limited"
+              ? (thread.runtime?.lastError ?? gt`Usage limit reached. Open chat to switch models.`)
+              : mode == "takeover"
+                ? item.takeover?.origin
+                : thread.source.latestVisibleMessage?.text.slice(0, 600)}
         </p>
       )}
-      {mode == "message" && inlineReply ? <Reply item={item} close={close} /> : null}
+      {mode == "message" && inlineReply ? (
+        <Reply item={item} close={close} onTypingChange={onTypingChange} />
+      ) : null}
       <footer className="flex flex-wrap items-center justify-end gap-2">
         <span className="mr-auto text-xs text-muted-foreground">
           {mode == "message"
@@ -678,7 +837,7 @@ function IslandDetails({
             <MessageSquareReplyIcon aria-hidden />
           </Button>
         ) : null}
-        {mode == "failed" && (
+        {(mode == "failed" || mode == "limited") && (
           <Button
             size="xs"
             variant="ghost"
@@ -697,7 +856,11 @@ function IslandDetails({
         )}
         <Button size="xs" variant="outline" onClick={() => open(item)}>
           <ExternalLinkIcon aria-hidden />
-          {mode == "takeover" ? gt`Take over` : mode == "failed" ? gt`Open details` : gt`Open chat`}
+          {mode == "takeover"
+            ? gt`Take over`
+            : mode == "failed" || mode == "limited"
+              ? gt`Open details`
+              : gt`Open chat`}
         </Button>
       </footer>
     </div>
@@ -723,22 +886,70 @@ export function DynamicIsland({
 }) {
   const gt = useGT();
   const [held, setHeld] = useState<string | null>(null);
+  const [heldSnapshot, setHeldSnapshot] = useState<BotActivity | null>(null);
   const [keyboard, setKeyboard] = useState<string | null>(null);
+  const [typing, setTyping] = useState(false);
   const [hover, setHover] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  const pendingFocusFieldRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const clear = () => window.clearTimeout(timer.current);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Each display owns its hover timer until it is disconnected.
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const close = () => {
     clear();
+    pendingFocusFieldRef.current = null;
     setKeyboard(null);
+    setTyping(false);
     setHeld(null);
+    setHeldSnapshot(null);
     setHover(false);
   };
+  const holdActivity = (target: BotActivity) => {
+    setHeld(target.key);
+    setHeldSnapshot(target);
+  };
   const inlineReply = islandInlineReply(preference);
-  const locked = activities.find((candidate) => candidate.key == held);
+  const liveMatch = held ? activities.find((candidate) => candidate.key == held) : undefined;
+  const sameThreadMatch =
+    !liveMatch && heldSnapshot
+      ? activities.find(
+          (candidate) =>
+            candidate.thread.environmentId == heldSnapshot.thread.environmentId &&
+            candidate.thread.id == heldSnapshot.thread.id &&
+            candidate.mode == heldSnapshot.mode,
+        )
+      : undefined;
+  // Snapshot active BotActivity while typing so incoming messages never collapse or wipe the draft reply.
+  const locked =
+    liveMatch ??
+    (typing && heldSnapshot ? heldSnapshot : sameThreadMatch) ??
+    (held && typing && heldSnapshot ? heldSnapshot : undefined);
   const item = locked ?? activities[0];
   const expanded = locked != null;
+  const keyboardActive = expanded && keyboard !== null && (keyboard == locked.key || typing);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-focus clicked text input after native BotPanelWindow promotes keyboard focus.
+  useEffect(() => {
+    if (!keyboardActive) return;
+    const field = pendingFocusFieldRef.current;
+    if (!field || !field.isConnected) return;
+    let cancelled = false;
+    const focusField = () => {
+      if (cancelled || !field.isConnected) return;
+      if (field.ownerDocument.activeElement !== field) {
+        field.focus();
+      }
+    };
+    const frame = window.requestAnimationFrame(() => {
+      focusField();
+      window.setTimeout(focusField, 40);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [keyboardActive]);
+
   const items = item ? [item] : [];
   if (item?.mode == "working") {
     for (const candidate of activities) {
@@ -756,7 +967,7 @@ export function DynamicIsland({
     clear();
     if (!item) void window.desktopBridge?.revealWindow();
     else if (expanded) close();
-    else setHeld(item.key);
+    else holdActivity(item);
   };
   if (!item && !preference.idle) return null;
   const notch = display.notch;
@@ -765,7 +976,7 @@ export function DynamicIsland({
     <BotPanelWindow
       surface="island"
       displayId={display.id}
-      keyboard={expanded && keyboard == locked.key}
+      keyboard={keyboardActive}
       haptics={preference.haptics}
       onBlur={close}
       onClose={hide}
@@ -810,17 +1021,29 @@ export function DynamicIsland({
         onMouseEnter={() => {
           clear();
           setHover(true);
-          if (item && !expanded) timer.current = window.setTimeout(() => setHeld(item.key), 300);
+          if (item && !expanded) timer.current = window.setTimeout(() => holdActivity(item), 300);
         }}
         onMouseLeave={(event) => {
           clear();
           const doc = event.currentTarget.ownerDocument;
           timer.current = window.setTimeout(() => {
-            if (!doc.activeElement?.matches("input,textarea,[contenteditable]")) close();
+            if (!typing && !doc.activeElement?.matches("input,textarea,[contenteditable]")) close();
           }, 100);
         }}
-        onPointerDownCapture={() => {
-          if (expanded) setKeyboard(locked.key);
+        onPointerDownCapture={(event) => {
+          if (!expanded) return;
+          const target = event.target;
+          const textField =
+            target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+              ? target
+              : target instanceof HTMLElement
+                ? target.closest<HTMLInputElement | HTMLTextAreaElement>("input,textarea")
+                : null;
+          if (textField) {
+            pendingFocusFieldRef.current = textField;
+            setTyping(true);
+          }
+          setKeyboard(locked.key);
         }}
         onKeyDown={(event) => {
           if (event.key == "Escape") close();
@@ -837,14 +1060,16 @@ export function DynamicIsland({
         {expanded && (
           <div className="min-h-0 w-full overflow-y-auto p-3">
             <IslandDetails
-              key={locked.key}
+              key={`${locked.thread.environmentId}:${locked.thread.id}:${locked.mode}`}
               items={items}
               activities={activities}
               inlineReply={inlineReply}
               onToggleInlineReply={onToggleInlineReply}
-              onSelectActivity={(nextKey) => {
-                setHeld(nextKey);
-                if (keyboard) setKeyboard(nextKey);
+              onTypingChange={setTyping}
+              onSelectActivity={(nextItem) => {
+                setTyping(false);
+                holdActivity(nextItem);
+                if (keyboard) setKeyboard(nextItem.key);
               }}
               dismiss={dismiss}
               takeOver={takeOver}
