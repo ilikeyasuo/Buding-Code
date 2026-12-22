@@ -246,7 +246,7 @@ function vaultInstruction(vault: OpenBotVaultInstructionContext): string | null 
     "At a checkout or address form, call list_vault_items, use the item that fits the request, ask when more than one fits, and follow the browser guidance.",
     "Save contact info that the user asks you to keep with save_vault_item kind=contact, and a website password that the user pasted with kind=login. When you turn on two-step verification on a site for the user, choose the authenticator-app method, save the setup key that the site shows with its QR code as twoStepKey on that site's Vault login, then enter the setup code with submit_secret method=authenticator and that loginId.",
     vault.link
-      ? "The user connected Link: to pay, you can call openbot_browser.request_link_payment, and the user approves the payment in Link."
+      ? "The user connected Link: to pay, you can call request_link_payment, and the user approves the payment in Link."
       : "",
     nearInstruction,
     noCard,

@@ -59,6 +59,8 @@ export interface BotLibraryRoot {
 export interface BotLibraryOptions {
   readonly stateDir: string;
   readonly roots: readonly BotLibraryRoot[] | (() => readonly BotLibraryRoot[]);
+  readonly cacheDirs?: readonly string[];
+  readonly logDirs?: readonly string[];
   readonly changed?: () => void;
   readonly now?: () => number;
 }
@@ -376,10 +378,24 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
       if (!real) continue;
       const excludedRealPaths: string[] = [];
       for (const excluded of root.excludedFolders ?? []) {
+        const trimmed = excluded.trim();
+        if (!trimmed) continue;
+        const candidateExcluded = path.isAbsolute(trimmed)
+          ? path.resolve(trimmed)
+          : path.resolve(configuredPath, trimmed);
         const resolvedExcluded = yield* fs
-          .realPath(path.resolve(excluded))
-          .pipe(Effect.orElseSucceed(() => path.resolve(excluded)));
+          .realPath(candidateExcluded)
+          .pipe(Effect.orElseSucceed(() => candidateExcluded));
         excludedRealPaths.push(resolvedExcluded);
+        if (!path.isAbsolute(trimmed) && real !== configuredPath) {
+          const fromReal = path.resolve(real, trimmed);
+          const resolvedFromReal = yield* fs
+            .realPath(fromReal)
+            .pipe(Effect.orElseSucceed(() => fromReal));
+          if (!excludedRealPaths.includes(resolvedFromReal)) {
+            excludedRealPaths.push(resolvedFromReal);
+          }
+        }
       }
       resolved.push({
         ownerId: root.ownerId,
@@ -411,6 +427,9 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     return false;
   };
 
+  const isExcluded = (root: ResolvedRoot, realTarget: string): boolean =>
+    root.excludedRealPaths.some((excluded) => isPathWithin(path, excluded, realTarget));
+
   const resolveWithinAllowedRoots = Effect.fn("OpenBot.libraryResolveWithinRoots")(function* (
     candidatePath: string,
     allowedRoots: readonly ResolvedRoot[],
@@ -430,7 +449,7 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     if (isRestrictedInternalPath(realTarget)) return null;
 
     for (const root of matchingLexical) {
-      if (isPathWithin(path, root.realPath, realTarget)) {
+      if (isPathWithin(path, root.realPath, realTarget) && !isExcluded(root, realTarget)) {
         return { root, realTarget };
       }
     }
@@ -463,9 +482,6 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     const hiddenSet = new Set(state.hiddenIds);
     const validFolderIds = new Set(state.folders.map((folder) => folder.id));
     const entriesById = new Map<string, OpenBotLibraryEntry>();
-
-    const isExcluded = (root: ResolvedRoot, realPath: string): boolean =>
-      root.excludedRealPaths.some((excluded) => isPathWithin(path, excluded, realPath));
 
     const walk: (
       root: ResolvedRoot,
@@ -670,11 +686,7 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     placement: Readonly<Record<string, string>>,
   ): boolean => {
     if (entry.ownerId === targetOwnerId) return true;
-    if (
-      SHARED_OWNER_IDS.has(entry.ownerId) ||
-      entry.source === "attachment" ||
-      entry.source === "generated"
-    ) {
+    if (SHARED_OWNER_IDS.has(entry.ownerId)) {
       const currentFolderId = placement[entry.id];
       if (!currentFolderId) return true;
       const currentFolder = folders.find((f) => f.id === currentFolderId);
@@ -902,25 +914,97 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
   }) {
     return yield* lock.withPermit(
       Effect.gen(function* () {
-        const saved =
-          input.folders !== undefined
-            ? { folders: input.folders, placement: input.placement ?? {} }
-            : deletedBranches.get(input.folderId);
+        const externalPayload = input.folders !== undefined;
+        const saved = externalPayload
+          ? { folders: input.folders, placement: input.placement ?? {} }
+          : deletedBranches.get(input.folderId);
         if (!saved || saved.folders.length === 0) {
           return yield* notFound(`Deleted folder "${input.folderId}" cannot be restored.`);
         }
         const existingIds = new Set(state.folders.map((f) => f.id));
-        const toAdd = saved.folders.filter((folder) => !existingIds.has(folder.id));
+        const seenNewIds = new Set<string>();
+        const toAdd: OpenBotLibraryFolder[] = [];
+        for (const folder of saved.folders) {
+          if (existingIds.has(folder.id)) continue;
+          if (seenNewIds.has(folder.id)) {
+            return yield* refused(`Duplicate folder id "${folder.id}" in restore request.`);
+          }
+          const validName = yield* validateFolderName(folder.name);
+          seenNewIds.add(folder.id);
+          toAdd.push(
+            folder.parentId === undefined
+              ? { id: folder.id, ownerId: folder.ownerId, name: validName }
+              : {
+                  id: folder.id,
+                  ownerId: folder.ownerId,
+                  name: validName,
+                  parentId: folder.parentId,
+                },
+          );
+        }
         if (state.folders.length + toAdd.length > OPENBOT_LIBRARY_LIMITS.folders) {
           return yield* refused("Library folder limit reached.");
         }
         const nextFolders = [...state.folders, ...toAdd];
+        const byId = new Map(nextFolders.map((f) => [f.id, f] as const));
+        for (const folder of toAdd) {
+          if (folder.parentId !== undefined) {
+            const parent = byId.get(folder.parentId);
+            if (!parent) {
+              return yield* notFound(`Parent folder "${folder.parentId}" not found.`);
+            }
+            if (parent.ownerId !== folder.ownerId) {
+              return yield* refused("Cannot nest a folder under another owner's folder.");
+            }
+          }
+          const visited = new Set<string>();
+          let cursor: OpenBotLibraryFolder | undefined = folder;
+          let depth = 0;
+          while (cursor) {
+            if (visited.has(cursor.id)) {
+              return yield* refused("Folder hierarchy cannot contain a cycle.");
+            }
+            visited.add(cursor.id);
+            depth += 1;
+            if (depth > OPENBOT_LIBRARY_LIMITS.levels) {
+              return yield* refused(
+                `Library folders can be nested at most ${OPENBOT_LIBRARY_LIMITS.levels} levels deep.`,
+              );
+            }
+            cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+          }
+          const dup = checkDuplicateSibling(
+            nextFolders,
+            folder.ownerId,
+            folder.parentId,
+            folder.name,
+            folder.id,
+          );
+          if (dup) return yield* dup;
+        }
         const validIds = new Set(nextFolders.map((f) => f.id));
         const nextPlacement: Record<string, string> = { ...state.placement };
+        const entriesById =
+          externalPayload && Object.keys(saved.placement).length > 0
+            ? (yield* scanEntries()).entriesById
+            : null;
         for (const [fileId, folderId] of Object.entries(saved.placement)) {
-          if (validIds.has(folderId) && !(fileId in nextPlacement)) {
-            nextPlacement[fileId] = folderId;
+          if (!validIds.has(folderId) || fileId in nextPlacement) continue;
+          if (entriesById) {
+            const targetFolder = byId.get(folderId);
+            const entry = entriesById.get(fileId);
+            if (
+              targetFolder &&
+              entry &&
+              !canPlaceEntryInFolder(entry, targetFolder.ownerId, nextFolders, nextPlacement)
+            ) {
+              return yield* refused("Cannot place a file into another owner's folder.");
+            }
           }
+          nextPlacement[fileId] = folderId;
+        }
+        if (Object.keys(nextPlacement).length > OPENBOT_LIBRARY_LIMITS.placements) {
+          return yield* refused("Library placement limit reached.");
         }
         deletedBranches.delete(input.folderId);
         yield* persistState({
@@ -1369,6 +1453,60 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     return buildStorageBreakdown(entries);
   });
 
+  const configuredCacheDirs = (): readonly string[] =>
+    options.cacheDirs ?? [path.join(options.stateDir, "caches")];
+
+  const configuredLogDirs = (): readonly string[] =>
+    options.logDirs ?? [path.join(options.stateDir, "logs")];
+
+  const measureDirectoryFiles = Effect.fn("OpenBot.libraryMeasureDir")(function* (
+    dirs: readonly string[],
+    recursive: boolean,
+  ): Effect.fn.Return<{
+    readonly bytes: number;
+    readonly fileCount: number;
+    readonly path: string | null;
+  }> {
+    let bytes = 0;
+    let fileCount = 0;
+    let firstRealPath: string | null = null;
+
+    const visit: (rootReal: string, dir: string, depth: number) => Effect.Effect<void> = Effect.fn(
+      "OpenBot.libraryMeasureDirVisit",
+    )(function* (rootReal: string, dir: string, depth: number) {
+      if (depth > MAX_SCAN_DEPTH) return;
+      const names = yield* fs
+        .readDirectory(dir)
+        .pipe(Effect.orElseSucceed(() => [] as readonly string[]));
+      for (const name of names) {
+        const candidate = path.join(dir, name);
+        const real = yield* fs
+          .realPath(candidate)
+          .pipe(Effect.orElseSucceed(() => null as string | null));
+        if (!real || !isPathWithin(path, rootReal, real)) continue;
+        const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => null));
+        if (!info) continue;
+        if (info.type === "File") {
+          bytes += Number(info.size);
+          fileCount += 1;
+        } else if (recursive && info.type === "Directory") {
+          yield* visit(rootReal, real, depth + 1);
+        }
+      }
+    });
+
+    for (const dir of dirs) {
+      const real = yield* fs
+        .realPath(path.resolve(dir))
+        .pipe(Effect.orElseSucceed(() => null as string | null));
+      if (!real) continue;
+      if (firstRealPath === null) firstRealPath = real;
+      yield* visit(real, real, 0);
+    }
+
+    return { bytes, fileCount, path: firstRealPath };
+  });
+
   const storageOverview = Effect.fn("OpenBot.libraryStorageOverview")(function* (input?: {
     readonly scope?: string | undefined;
     readonly refresh?: boolean | undefined;
@@ -1401,12 +1539,40 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
               : (rootByOwner.get(entry.ownerId)?.label ?? entry.ownerId),
         bytes: 0,
         fileCount: 0,
-        clearable: entry.ownerId === "attachments",
+        clearable: false,
         path: rootByOwner.get(entry.ownerId)?.realPath ?? null,
       };
       existing.bytes += entry.sizeBytes;
       existing.fileCount += 1;
       categoryBuckets.set(categoryId, existing);
+    }
+    let extraBytes = 0;
+    let extraFiles = 0;
+    if (scope === "host") {
+      const cachesStats = yield* measureDirectoryFiles(configuredCacheDirs(), true);
+      if (cachesStats.path !== null || cachesStats.fileCount > 0) {
+        categoryBuckets.set("caches", {
+          label: "Caches",
+          bytes: cachesStats.bytes,
+          fileCount: cachesStats.fileCount,
+          clearable: true,
+          path: cachesStats.path,
+        });
+        extraBytes += cachesStats.bytes;
+        extraFiles += cachesStats.fileCount;
+      }
+      const logsStats = yield* measureDirectoryFiles(configuredLogDirs(), false);
+      if (logsStats.path !== null || logsStats.fileCount > 0) {
+        categoryBuckets.set("logs", {
+          label: "Logs",
+          bytes: logsStats.bytes,
+          fileCount: logsStats.fileCount,
+          clearable: true,
+          path: logsStats.path,
+        });
+        extraBytes += logsStats.bytes;
+        extraFiles += logsStats.fileCount;
+      }
     }
     const categories: OpenBotStorageCategory[] = [...categoryBuckets.entries()].map(
       ([id, bucket]) => ({
@@ -1432,8 +1598,8 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     return {
       scannedAt: nowIso(),
       scope,
-      totalBytes: filtered.reduce((sum, entry) => sum + entry.sizeBytes, 0),
-      totalFiles: filtered.length,
+      totalBytes: filtered.reduce((sum, entry) => sum + entry.sizeBytes, 0) + extraBytes,
+      totalFiles: filtered.length + extraFiles,
       categories,
       disk,
     };
@@ -1443,46 +1609,75 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     readonly categoryId: string;
     readonly scope?: string | undefined;
   }) {
-    if (input.categoryId !== "attachments") {
+    if (input.categoryId !== "caches" && input.categoryId !== "logs") {
       return yield* refused(
         `Storage category "${input.categoryId}" cannot be cleared automatically.`,
       );
     }
     return yield* lock.withPermit(
       Effect.gen(function* () {
-        const { allowedRoots, entries } = yield* scanEntries(true);
-        const targets = entries.filter((entry) => entry.ownerId === "attachments");
         let removedFiles = 0;
         let freedBytes = 0;
-        const removedIds: string[] = [];
-        for (const entry of targets) {
-          const verified = yield* resolveWithinAllowedRoots(entry.absolutePath, allowedRoots);
-          if (!verified) continue;
-          const removed = yield* fs.remove(verified.realTarget, { force: true }).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          );
-          if (removed) {
-            removedFiles += 1;
-            freedBytes += entry.sizeBytes;
-            removedIds.push(entry.id);
+        if (input.categoryId === "logs") {
+          for (const dir of configuredLogDirs()) {
+            const realDir = yield* fs
+              .realPath(path.resolve(dir))
+              .pipe(Effect.orElseSucceed(() => null as string | null));
+            if (!realDir) continue;
+            const names = yield* fs
+              .readDirectory(realDir)
+              .pipe(Effect.orElseSucceed(() => [] as readonly string[]));
+            for (const name of names) {
+              const candidate = path.join(realDir, name);
+              const lstat = yield* fs.lstat(candidate).pipe(Effect.orElseSucceed(() => null));
+              if (!lstat || lstat.type !== "File") continue;
+              const realTarget = yield* fs
+                .realPath(candidate)
+                .pipe(Effect.orElseSucceed(() => null as string | null));
+              if (!realTarget || !isPathWithin(path, realDir, realTarget)) continue;
+              const removed = yield* fs.remove(realTarget, { force: true }).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+              if (removed) {
+                removedFiles += 1;
+                freedBytes += Number(lstat.size);
+              }
+            }
+          }
+        } else {
+          for (const dir of configuredCacheDirs()) {
+            const realDir = yield* fs
+              .realPath(path.resolve(dir))
+              .pipe(Effect.orElseSucceed(() => null as string | null));
+            if (!realDir) continue;
+            const names = yield* fs
+              .readDirectory(realDir)
+              .pipe(Effect.orElseSucceed(() => [] as readonly string[]));
+            for (const name of names) {
+              const candidate = path.join(realDir, name);
+              const lstat = yield* fs.lstat(candidate).pipe(Effect.orElseSucceed(() => null));
+              if (!lstat || lstat.type === "SymbolicLink") continue;
+              const realTarget = yield* fs
+                .realPath(candidate)
+                .pipe(Effect.orElseSucceed(() => null as string | null));
+              if (!realTarget || !isPathWithin(path, realDir, realTarget)) continue;
+              const stats =
+                lstat.type === "Directory"
+                  ? yield* measureDirectoryFiles([realTarget], true)
+                  : { bytes: Number(lstat.size), fileCount: 1 };
+              const removed = yield* fs.remove(realTarget, { recursive: true, force: true }).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+              if (removed) {
+                removedFiles += Math.max(1, stats.fileCount);
+                freedBytes += stats.bytes;
+              }
+            }
           }
         }
-        if (removedIds.length > 0) {
-          const gone = new Set(removedIds);
-          yield* persistState({
-            ...state,
-            revision: state.revision + 1,
-            placement: Object.fromEntries(
-              Object.entries(state.placement).filter(([fileId]) => !gone.has(fileId)),
-            ),
-            starredIds: state.starredIds.filter((id) => !gone.has(id)),
-            registeredEntries: state.registeredEntries.filter((entry) => !gone.has(entry.id)),
-            hiddenIds: state.hiddenIds.filter((id) => !gone.has(id)),
-          });
-        } else {
-          invalidateScanCache();
-        }
+        invalidateScanCache();
         return { categoryId: input.categoryId, removedFiles, freedBytes };
       }),
     );
@@ -1492,6 +1687,16 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     readonly categoryId: string;
     readonly scope?: string | undefined;
   }) {
+    if (input.categoryId === "caches" || input.categoryId === "logs") {
+      const dirs = input.categoryId === "caches" ? configuredCacheDirs() : configuredLogDirs();
+      for (const dir of dirs) {
+        const real = yield* fs
+          .realPath(path.resolve(dir))
+          .pipe(Effect.orElseSucceed(() => null as string | null));
+        if (real) return { path: real };
+      }
+      return yield* notFound(`Storage location "${input.categoryId}" is not available.`);
+    }
     const allowedRoots = yield* resolveAllowedRoots();
     const targetOwner = input.categoryId.startsWith("agent:")
       ? input.categoryId.slice("agent:".length)

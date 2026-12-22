@@ -1,4 +1,5 @@
 import {
+  OPENBOT_LOCAL_MEMBER_ID,
   OpenBotFollowUpItemAction,
   OpenBotFollowUpSource,
   OpenBotFollowUpTopic,
@@ -11,6 +12,8 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ChannelViewer } from "../../../openbot/AgentAccessStore.ts";
+import type { FollowUpViewerContext } from "../../../openbot/BotFollowUps.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 
 const v92Dependencies = [
@@ -35,16 +38,44 @@ const resolveCallerContext = Effect.fn("OpenBotV92Tools.resolveCallerContext")(f
   const callerId = threadScope.openbotBotId ?? "code";
   const callerName = channels.bots.get(callerId)?.name ?? "Assistant";
   const threadId = threadScope.thread.threadId;
-  const turnId = threadScope.openbotRunId ?? null;
+  const link = channels.links.byT3Thread(threadId);
+  const inChannel =
+    threadScope.openbotChannel === true ||
+    (link !== undefined && channels.service.store.channelForThread(link.openbotThreadId) !== null);
+  const activeTurn = channels.activeTurnMeta(threadId);
+  const turnId = activeTurn?.turnId ?? threadScope.openbotRunId ?? null;
   const deliveries = turnId !== null ? channels.mailbox.findDeliveriesByTurn(callerId, turnId) : [];
   const inExternalChat =
     channels.externalImBridge.findActiveRun(callerId, threadId) !== null ||
     deliveries.some(
       ({ delivery }) =>
         channels.externalImBridge.statusMessageIdFor(`delivery:${delivery.id}`) !== null ||
+        channels.messaging.getInboundRoute(`delivery:${delivery.id}`) !== null ||
         delivery.id.startsWith("messaging:"),
     );
-  return { channels, callerId, callerName, threadId, inExternalChat };
+  const channelViewer = yield* ChannelViewer;
+  const requesterIds = activeTurn?.requesterIds ?? [];
+  const memberId =
+    activeTurn?.requesterId ??
+    (channelViewer.id && channelViewer.id !== OPENBOT_LOCAL_MEMBER_ID
+      ? channelViewer.id
+      : OPENBOT_LOCAL_MEMBER_ID);
+  const followUpViewer: FollowUpViewerContext = {
+    memberId,
+    allowedAgentIds: [callerId],
+    manageableAgentIds: [callerId],
+    isOwner: memberId === OPENBOT_LOCAL_MEMBER_ID && channelViewer.admin,
+  };
+  return {
+    channels,
+    callerId,
+    callerName,
+    threadId,
+    inChannel,
+    inExternalChat,
+    requesterIds,
+    followUpViewer,
+  };
 });
 
 // ── Proactive Follow-Ups MCP Tools ─────────────────────────────────────────────
@@ -253,8 +284,14 @@ const OpenBotV92Toolkit = Toolkit.make(...OPENBOT_V92_TOOLS);
 export const openBotV92Handlers = {
   openbot_follow_ups_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
-      const snap = channels.followUps.snapshot();
+      const { channels, inChannel, inExternalChat, requesterIds, followUpViewer } =
+        yield* resolveCallerContext();
+      if (inChannel || inExternalChat || requesterIds.length > 1) {
+        return yield* invalid(
+          "Proactive follow-ups are private to a single user's direct OpenBot chat.",
+        );
+      }
+      const snap = channels.followUps.snapshot(followUpViewer);
       const items =
         input.includeClosed === true
           ? snap.items
@@ -269,44 +306,65 @@ export const openBotV92Handlers = {
   ),
   openbot_follow_ups_create: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* resolveCallerContext();
+      const { channels, callerId, inChannel, inExternalChat, requesterIds, followUpViewer } =
+        yield* resolveCallerContext();
+      if (inChannel || inExternalChat || requesterIds.length > 1) {
+        return yield* invalid(
+          "Proactive follow-ups are private to a single user's direct OpenBot chat.",
+        );
+      }
       return yield* channels.followUps
-        .action({
-          _tag: "createItem",
-          agentId: callerId,
-          topic: input.topic,
-          title: input.title,
-          reason: input.reason,
-          ...(input.evidence !== undefined ? { evidence: input.evidence } : {}),
-          ...(input.draft !== undefined ? { draft: input.draft } : {}),
-          ...(input.dueAt !== undefined ? { dueAt: input.dueAt } : {}),
-          ...(input.source !== undefined ? { source: input.source } : {}),
-          ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
-        })
+        .action(
+          {
+            _tag: "createItem",
+            agentId: callerId,
+            topic: input.topic,
+            title: input.title,
+            reason: input.reason,
+            ...(input.evidence !== undefined ? { evidence: input.evidence } : {}),
+            ...(input.draft !== undefined ? { draft: input.draft } : {}),
+            ...(input.dueAt !== undefined ? { dueAt: input.dueAt } : {}),
+            ...(input.source !== undefined ? { source: input.source } : {}),
+            ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+          },
+          followUpViewer,
+        )
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),
   ),
   openbot_follow_ups_update: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
+      const { channels, inChannel, inExternalChat, requesterIds, followUpViewer } =
+        yield* resolveCallerContext();
+      if (inChannel || inExternalChat || requesterIds.length > 1) {
+        return yield* invalid(
+          "Proactive follow-ups are private to a single user's direct OpenBot chat.",
+        );
+      }
       if (input.snoozeUntil) {
         return yield* channels.followUps
-          .action({
-            _tag: "snoozeItem",
-            id: input.id,
-            until: input.snoozeUntil,
-          })
+          .action(
+            {
+              _tag: "snoozeItem",
+              id: input.id,
+              until: input.snoozeUntil,
+            },
+            followUpViewer,
+          )
           .pipe(Effect.mapError((err) => failed(err.message)));
       }
       if (!input.action) {
         return yield* invalid("Provide either action or snoozeUntil.");
       }
       return yield* channels.followUps
-        .action({
-          _tag: "itemAction",
-          id: input.id,
-          action: input.action,
-        })
+        .action(
+          {
+            _tag: "itemAction",
+            id: input.id,
+            action: input.action,
+          },
+          followUpViewer,
+        )
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),
   ),

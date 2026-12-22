@@ -1339,4 +1339,95 @@ describe("OpenBot Vault and CRM", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "backs ephemeral link_card_* registrations in memory with agentId, merchant origin, and TTL enforcement",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-link-card-" });
+          let nowMs = 1_700_000_000_000;
+
+          yield* Effect.gen(function* () {
+            const vault = yield* makeBotVault(baseDir, () => {}, { now: () => nowMs });
+
+            // 1. Registered Link card without virtual PAN returns explicit refusal (not unknown card)
+            vault.registerLinkPaymentCard({
+              cardId: "link_card_nopan",
+              agentId: "bot-alpha",
+              merchantName: "Acme Cloud",
+              merchantUrl: "https://acme.example.com/checkout",
+              amount: 4900,
+              currency: "USD",
+            });
+            const noPanErr = yield* vault
+              .resolveZeroExposureCard({
+                itemId: "link_card_nopan",
+                website: "https://acme.example.com",
+                agentId: "bot-alpha",
+              })
+              .pipe(Effect.flip);
+            expect(noPanErr.message).toContain("live Stripe Link virtual card details");
+
+            // 2. Registered Link card with virtual secret resolves for matching agent & origin
+            vault.registerLinkPaymentCard({
+              cardId: "link_card_live1",
+              agentId: "bot-alpha",
+              merchantName: "Acme Cloud",
+              merchantUrl: "https://acme.example.com/checkout",
+              amount: 4900,
+              currency: "USD",
+              ttlMs: 60_000,
+              secret: {
+                number: "4242424242424242",
+                nameOnCard: "Ada Lovelace",
+                expMonth: 12,
+                expYear: 2029,
+                securityCode: "737",
+                brand: "visa",
+              },
+            });
+            const resolved = yield* vault.resolveZeroExposureCard({
+              itemId: "link_card_live1",
+              website: "https://acme.example.com",
+              agentId: "bot-alpha",
+            });
+            expect(resolved.itemId).toBe("link_card_live1");
+            expect(resolved.last4).toBe("4242");
+            expect(resolved.injectValues.number).toBe("4242424242424242");
+
+            // 3. Rejects wrong agentId and mismatched origin
+            const wrongAgent = yield* vault
+              .resolveZeroExposureCard({
+                itemId: "link_card_live1",
+                website: "https://acme.example.com",
+                agentId: "bot-beta",
+              })
+              .pipe(Effect.flip);
+            expect(wrongAgent.reason).toBe("refused");
+
+            const wrongOrigin = yield* vault
+              .resolveZeroExposureCard({
+                itemId: "link_card_live1",
+                website: "https://attacker.example",
+                agentId: "bot-alpha",
+              })
+              .pipe(Effect.flip);
+            expect(wrongOrigin.reason).toBe("refused");
+
+            // 4. Rejects after TTL expiry
+            nowMs += 61_000;
+            const expired = yield* vault
+              .resolveZeroExposureCard({
+                itemId: "link_card_live1",
+                website: "https://acme.example.com",
+                agentId: "bot-alpha",
+              })
+              .pipe(Effect.flip);
+            expect(expired.reason).toBe("refused");
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

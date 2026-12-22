@@ -67,16 +67,34 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
     deliveries.some(
       ({ delivery }) =>
         channels.externalImBridge.statusMessageIdFor(`delivery:${delivery.id}`) !== null ||
+        channels.messaging.getInboundRoute(`delivery:${delivery.id}`) !== null ||
         delivery.id.startsWith("messaging:"),
     );
-  const requestedByOwnerOrAdmin =
-    !inChannel &&
-    invocation.client?.linked !== true &&
-    !deliveries.some(({ delivery }) => delivery.sender.kind !== "user");
   const viewerId = activeTurn?.requesterId ?? null;
   const requesterIds = activeTurn?.requesterIds ?? [];
   const fromRoutineOrWorkflow =
     activeTurn !== null && (activeTurn.source === "routine" || activeTurn.source === "workflow");
+  const channelViewer = yield* ChannelViewer;
+  const isOrgOwnerOrAdmin =
+    viewerId === null ||
+    viewerId === OPENBOT_LOCAL_MEMBER_ID ||
+    channels.extensions
+      .snapshot()
+      .orgs.some((org) =>
+        org.members.some(
+          (member) =>
+            member.id === viewerId && (member.role === "owner" || member.role === "admin"),
+        ),
+      );
+  const requestedByOwnerOrAdmin =
+    !inChannel &&
+    !inExternalChat &&
+    !fromRoutineOrWorkflow &&
+    invocation.client?.linked !== true &&
+    requesterIds.length <= 1 &&
+    channelViewer.admin &&
+    isOrgOwnerOrAdmin &&
+    !deliveries.some(({ delivery }) => delivery.sender.kind !== "user");
   return {
     channels,
     threadId,
@@ -1929,6 +1947,7 @@ export const openBotWave2Handlers = {
       const issued = yield* channels.mobileBridge
         .createServerInstallCommand({
           name,
+          requireRemote: true,
           ...(input.label ? { label: input.label } : {}),
           ...(input.expiresInMinutes !== undefined
             ? { expiresInMinutes: input.expiresInMinutes }

@@ -1,6 +1,7 @@
 import {
   isOpenBotSettingLinkId,
   isOpenBotWorkThreadId,
+  OPENBOT_LOCAL_MEMBER_ID,
   OPENBOT_SETTING_LINK_ROUTES,
   OPENBOT_SETTING_LINK_SCOPES,
   openbotSettingLinkItemType,
@@ -12,6 +13,7 @@ import {
   TrimmedNonEmptyString,
   type OpenBotSettingLinkId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Random from "effect/Random";
 import * as PubSub from "effect/PubSub";
@@ -28,14 +30,18 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { mcpServerVariableRecord } from "@t3tools/contracts";
-import { redactSecrets } from "@t3tools/openbot-vendor";
+import { redactSecrets, type ChannelMessage } from "@t3tools/openbot-vendor";
 import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
+import * as ServerConfig from "../../../config.ts";
+import { ChannelViewer } from "../../../openbot/AgentAccessStore.ts";
 import type { BotAskUi } from "../../../openbot/BotAskUi.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpClientOAuth from "../../McpClientOAuth.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { loadCaller } from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 
 const extraDependencies = [
@@ -394,6 +400,7 @@ function performHttpCall(
     }
 
     const response = yield* client.execute(request).pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       Effect.mapError((cause) => new ExtraHttpError({ message: stated(cause) })),
       Effect.timeoutOption(Duration.millis(options.timeoutMs)),
       Effect.flatMap((opt) =>
@@ -408,6 +415,11 @@ function performHttpCall(
         ),
       ),
     );
+    if (response.status >= 300 && response.status < 400) {
+      return yield* new ExtraHttpError({
+        message: `HTTP ${response.status} redirect was blocked for security reasons.`,
+      });
+    }
 
     let collected = 0;
     const chunks: Uint8Array[] = [];
@@ -1760,6 +1772,7 @@ const ShowSettingTool = Tool.make("openbot_show_setting", {
     query: Schema.String,
     settingId: Schema.optional(OpenBotSettingLinkIdSchema),
     card: Schema.optional(OpenBotSettingLinkChatCard),
+    cardPosted: Schema.optional(Schema.Boolean),
     matches: Schema.Array(
       Schema.Struct({
         id: Schema.String,
@@ -2669,56 +2682,150 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
       }),
     ),
 
-    openbot_show_setting: McpToolAccess.readsAsCaller((input) => {
-      if (input.settingId !== undefined) {
-        const card = resolveSettingLinkCard(input.settingId);
-        const pageMatches = searchSettingsCatalog(input.query ?? card.title, input.limit ?? 8);
-        return Effect.succeed({
-          query: input.query ?? input.settingId,
-          settingId: input.settingId,
-          card,
-          matches: [
-            {
-              id: card.settingId,
-              title: card.title,
-              route: card.route,
-              description: card.description,
-              settingId: card.settingId,
-              itemType: card.itemType,
-            },
-            ...pageMatches.filter((m) => m.route !== card.route),
-          ].slice(0, input.limit ?? 8),
+    openbot_show_setting: McpToolAccess.readsAsCaller((input) =>
+      Effect.gen(function* () {
+        const emitSettingCard = Effect.fn("OpenBotExtraTools.emitSettingCard")(function* (
+          card: OpenBotSettingLinkChatCard,
+        ) {
+          const scopeOpt = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+          const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+          if (Option.isNone(scopeOpt) || Option.isNone(channelsOpt)) return false;
+          const scope = scopeOpt.value;
+          const channels = channelsOpt.value;
+          const threadId = scope.thread?.threadId;
+          if (!threadId) return false;
+          const agentId = scope.openbotBotId ?? "code";
+          const agentName = scope.openbotBotId
+            ? (channels.bots?.get?.(scope.openbotBotId)?.name ?? agentId)
+            : undefined;
+          const cardJson = encodeUnknownJsonSync({
+            kind: "setting-link",
+            settingId: card.settingId,
+            route: card.route,
+            title: card.title,
+            note: card.description,
+            ...(scope.openbotBotId ? { agentId: scope.openbotBotId } : {}),
+            ...(agentName ? { agentName } : {}),
+          });
+          const text = `${card.title}\n\n\`\`\`openbot-card\n${cardJson}\n\`\`\``;
+          const linked = channels.links?.byT3Thread?.(threadId);
+          const channelId = linked
+            ? (channels.service?.store?.channelForThread?.(linked.openbotThreadId) ?? null)
+            : null;
+          if (channelId && channels.service?.store && channels.events) {
+            const existingMessages = channels.service.store.messages(channelId);
+            const turnId = scope.openbotRunId;
+            const activeAssignment = channels.service.store
+              .assignmentsInStates(channelId, ["starting", "running"])
+              .find((assignment) => assignment.agentId === agentId);
+            const taskId = activeAssignment?.taskId ?? linked?.openbotThreadId ?? threadId;
+            const alreadyPosted = existingMessages.some(
+              (msg) =>
+                msg.message.itemType === card.itemType &&
+                (turnId ? msg.message.turnId === turnId : msg.taskId === taskId),
+            );
+            if (alreadyPosted) return true;
+            const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+            const idSuffix = Option.isSome(randomOpt)
+              ? yield* randomOpt.value.uuidV4()
+              : `${yield* Random.nextIntBetween(0x1000_0000, 0x7fff_ffff)}`;
+            const id = `setting-link-${idSuffix}`;
+            const createdAt = DateTime.formatIso(yield* DateTime.now);
+            const actor = channels.service.agentActor?.(agentId) ?? {
+              id: agentId,
+              name: agentName ?? agentId,
+            };
+            const sysMessage: ChannelMessage = {
+              id,
+              channelId,
+              taskId,
+              author: { kind: "agent", id: actor.id, name: actor.name },
+              sequence: 0,
+              superseded: false,
+              message: {
+                id,
+                text,
+                author: "system",
+                source: "system",
+                createdAt,
+                status: "completed",
+                itemType: card.itemType,
+                ...(turnId ? { turnId } : {}),
+              },
+            };
+            const updated = channels.service.store.update(channels.service.store.get(channelId), {
+              messages: [sysMessage],
+            });
+            yield* PubSub.publish(channels.events, {
+              type: "changed",
+              channelId,
+              revision: updated.revision,
+              messagesOnly: true,
+            });
+            return true;
+          }
+          const task = channels.agentTasks?.getByThreadId?.(threadId) ?? null;
+          if (task && channels.agentTasks?.recordAssistantMessage) {
+            channels.agentTasks.recordAssistantMessage(task.id, text);
+            return true;
+          }
+          return false;
         });
-      }
-      const query = input.query ?? "settings";
-      const canonicalId = findBestCanonicalSettingLink(query);
-      const card = canonicalId ? resolveSettingLinkCard(canonicalId) : undefined;
-      const matches = searchSettingsCatalog(query, input.limit ?? 8);
-      if (canonicalId && isOpenBotSettingLinkId(query.trim()) && card) {
-        return Effect.succeed({
+
+        if (input.settingId !== undefined) {
+          const card = resolveSettingLinkCard(input.settingId);
+          const cardPosted = yield* emitSettingCard(card).pipe(Effect.orElseSucceed(() => false));
+          const pageMatches = searchSettingsCatalog(input.query ?? card.title, input.limit ?? 8);
+          return {
+            query: input.query ?? input.settingId,
+            settingId: input.settingId,
+            card,
+            cardPosted,
+            matches: [
+              {
+                id: card.settingId,
+                title: card.title,
+                route: card.route,
+                description: card.description,
+                settingId: card.settingId,
+                itemType: card.itemType,
+              },
+              ...pageMatches.filter((m) => m.route !== card.route),
+            ].slice(0, input.limit ?? 8),
+          };
+        }
+        const query = input.query ?? "settings";
+        const canonicalId = findBestCanonicalSettingLink(query);
+        const card = canonicalId ? resolveSettingLinkCard(canonicalId) : undefined;
+        const matches = searchSettingsCatalog(query, input.limit ?? 8);
+        if (canonicalId && isOpenBotSettingLinkId(query.trim()) && card) {
+          const cardPosted = yield* emitSettingCard(card).pipe(Effect.orElseSucceed(() => false));
+          return {
+            query,
+            settingId: canonicalId,
+            card,
+            cardPosted,
+            matches: [
+              {
+                id: card.settingId,
+                title: card.title,
+                route: card.route,
+                description: card.description,
+                settingId: card.settingId,
+                itemType: card.itemType,
+              },
+              ...matches,
+            ].slice(0, input.limit ?? 8),
+          };
+        }
+        return {
           query,
-          settingId: canonicalId,
-          card,
-          matches: [
-            {
-              id: card.settingId,
-              title: card.title,
-              route: card.route,
-              description: card.description,
-              settingId: card.settingId,
-              itemType: card.itemType,
-            },
-            ...matches,
-          ].slice(0, input.limit ?? 8),
-        });
-      }
-      return Effect.succeed({
-        query,
-        ...(canonicalId ? { settingId: canonicalId } : {}),
-        ...(card ? { card } : {}),
-        matches,
-      });
-    }),
+          ...(canonicalId ? { settingId: canonicalId } : {}),
+          ...(card ? { card } : {}),
+          matches,
+        };
+      }),
+    ),
 
     openbot_test_mcp_server: McpToolAccess.readsAsCaller((input) =>
       Effect.gen(function* () {
@@ -2736,6 +2843,18 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         let probeHeaders: Record<string, string> | undefined;
 
         if (probeUrl === undefined && probeCommand === undefined && input.serverId !== undefined) {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+          const callerId = scope.openbotBotId ?? "code";
+          if (
+            Option.isSome(channelsOpt) &&
+            channelsOpt.value.mcpAccess?.canAgentUseServer &&
+            !channelsOpt.value.mcpAccess.canAgentUseServer(input.serverId, callerId)
+          ) {
+            return yield* invalid(
+              `Agent "${callerId}" is not authorized to access MCP server "${input.serverId}".`,
+            );
+          }
           const settingsOption = yield* Effect.serviceOption(ServerSettingsService);
           if (Option.isNone(settingsOption)) {
             return {
@@ -3275,30 +3394,91 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         const pathApi = pathOpt.value;
         const callerId = scope.openbotBotId ?? "code";
         const bot = scope.openbotBotId ? channels.bots.get(scope.openbotBotId) : null;
+        let workspaceRoot = bot?.workspacePath?.trim() ?? "";
+        if (!workspaceRoot && !scope.openbotBotId) {
+          const callerOpt = yield* loadCaller().pipe(Effect.option);
+          const threadShell = Option.isSome(callerOpt) ? callerOpt.value.caller : undefined;
+          if (threadShell?.worktreePath) {
+            workspaceRoot = threadShell.worktreePath;
+          } else if (threadShell?.projectId !== undefined) {
+            const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+            if (Option.isSome(projectStoreOpt)) {
+              const project = yield* projectStoreOpt.value
+                .get(threadShell.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none()));
+              if (Option.isSome(project) && project.value.workspaceRoot) {
+                workspaceRoot = project.value.workspaceRoot;
+              }
+            }
+          }
+          if (!workspaceRoot) {
+            const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+            if (Option.isSome(configOpt) && configOpt.value.cwd) {
+              workspaceRoot = configOpt.value.cwd;
+            }
+          }
+        }
         const allowedRoots = [
-          ...(bot?.workspacePath ? [bot.workspacePath] : []),
+          ...(workspaceRoot ? [workspaceRoot] : []),
           ...(bot?.additionalFolders ?? []),
+          ...(channels.folders?.sharedRoot ? [channels.folders.sharedRoot] : []),
         ];
+        if (allowedRoots.length === 0) {
+          return yield* invalid("Cannot attach files without an authorized workspace root.");
+        }
+        const isWithin = (root: string, target: string): boolean => {
+          const rel = pathApi.relative(root, target);
+          return (
+            rel === "" ||
+            (rel !== ".." &&
+              !rel.startsWith(`..${pathApi.sep}`) &&
+              !rel.startsWith("../") &&
+              !rel.startsWith("..\\") &&
+              !pathApi.isAbsolute(rel))
+          );
+        };
+        const resolvedRoots: string[] = [];
+        for (const root of allowedRoots) {
+          const resolvedRoot = yield* fsApi
+            .realPath(pathApi.resolve(root))
+            .pipe(Effect.orElseSucceed(() => pathApi.resolve(root)));
+          resolvedRoots.push(resolvedRoot);
+        }
+        const excludedRealPaths: string[] = [];
+        for (const excluded of bot?.excludedFolders ?? []) {
+          const trimmed = excluded.trim();
+          if (!trimmed) continue;
+          const candidateExcluded =
+            pathApi.isAbsolute(trimmed) || !workspaceRoot
+              ? pathApi.resolve(trimmed)
+              : pathApi.resolve(workspaceRoot, trimmed);
+          const resolvedExcluded = yield* fsApi
+            .realPath(candidateExcluded)
+            .pipe(Effect.orElseSucceed(() => candidateExcluded));
+          excludedRealPaths.push(resolvedExcluded);
+        }
         const resolvedPaths: string[] = [];
         for (const raw of input.paths) {
           const candidate =
-            pathApi.isAbsolute(raw) || !bot?.workspacePath
+            pathApi.isAbsolute(raw) || !workspaceRoot
               ? pathApi.resolve(raw)
-              : pathApi.resolve(bot.workspacePath, raw);
-          if (allowedRoots.length > 0) {
-            const inside = allowedRoots.some((root) => {
-              const rel = pathApi.relative(pathApi.resolve(root), candidate);
-              return rel === "" || (!rel.startsWith("..") && !pathApi.isAbsolute(rel));
-            });
-            if (!inside) {
-              return yield* invalid(`File path escapes authorized workspace folders: ${raw}`);
-            }
+              : pathApi.resolve(workspaceRoot, raw);
+          const realTarget = yield* fsApi
+            .realPath(candidate)
+            .pipe(Effect.mapError(() => invalid(`File not found: ${raw}`)));
+          if (!resolvedRoots.some((root) => isWithin(root, realTarget))) {
+            return yield* invalid(`File path escapes authorized workspace folders: ${raw}`);
           }
-          const exists = yield* fsApi.exists(candidate).pipe(Effect.orElseSucceed(() => false));
-          if (!exists) {
-            return yield* invalid(`File not found: ${raw}`);
+          if (excludedRealPaths.some((excluded) => isWithin(excluded, realTarget))) {
+            return yield* invalid(`File path is inside an excluded folder: ${raw}`);
           }
-          resolvedPaths.push(candidate);
+          const stat = yield* fsApi
+            .stat(realTarget)
+            .pipe(Effect.mapError(() => invalid(`Could not stat file: ${raw}`)));
+          if (stat.type !== "File") {
+            return yield* invalid(`Only regular files can be attached: ${raw}`);
+          }
+          resolvedPaths.push(realTarget);
         }
         const attached = yield* channels.mailbox
           .prepareImportedAttachments(resolvedPaths, [])
@@ -3494,6 +3674,7 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
 
     list_capture_sources: McpToolAccess.readsAsCaller(() =>
       Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
         const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
         if (Option.isNone(channelsOpt)) {
           return yield* invalid("OpenBot is not available on this host.");
@@ -3505,7 +3686,15 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
             frontmost: null as string | null,
           })),
         );
-        const devices = channels.clientComputer.snapshot().devices;
+        const threadId = scope.thread?.threadId;
+        const turnMeta = threadId ? (channels.activeTurnMeta?.(threadId) ?? null) : null;
+        const channelViewer = yield* ChannelViewer;
+        const devices =
+          scope.openbotChannel === true || (turnMeta && turnMeta.requesterIds.length > 1)
+            ? []
+            : channels.clientComputer.snapshot(
+                turnMeta?.requesterId ?? (channelViewer.id || OPENBOT_LOCAL_MEMBER_ID),
+              ).devices;
         const displays = devices.flatMap((device) =>
           (device.displays ?? []).map((display) => ({
             id: `${device.id}:${display.id}`,
@@ -3699,9 +3888,18 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         const suffix = Option.isSome(randomOpt)
           ? (yield* randomOpt.value.uuidV4()).replaceAll("-", "").slice(0, 16)
           : `${(yield* Random.nextIntBetween(0x1000_0000, 0x7fff_ffff)).toString(16)}${(yield* Random.nextIntBetween(0x1000_0000, 0x7fff_ffff)).toString(16)}`;
+        const cardId = `link_card_${suffix}`;
+        channels.vault.registerLinkPaymentCard?.({
+          cardId,
+          agentId,
+          merchantName: input.merchantName,
+          merchantUrl: parsedUrl.href,
+          amount: input.amount,
+          currency,
+        });
         return {
           approved: true as const,
-          cardId: `link_card_${suffix}`,
+          cardId,
           amount: input.amount,
           currency,
           merchantName: input.merchantName,

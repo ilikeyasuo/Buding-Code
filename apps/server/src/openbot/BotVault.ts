@@ -66,9 +66,46 @@ import { routineCipher } from "./routineCipher.ts";
 
 const DEFAULT_SECRET_APPROVAL_TIMEOUT_MS = 120_000;
 const VAULT_SECRET_TTL_MS = 30 * 60_000;
+const LINK_CARD_TTL_MS = 15 * 60_000;
 const VAULT_SECRET_CLEANUP_INTERVAL = Duration.minutes(15);
 export const VAULT_CSV_LIMIT = 4 * 1024 * 1024;
 const PROTON_PASS_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+export interface RegisterLinkPaymentCardInput {
+  readonly cardId: string;
+  readonly agentId: string;
+  readonly merchantName: string;
+  readonly merchantUrl: string;
+  readonly amount: number;
+  readonly currency: string;
+  readonly ttlMs?: number;
+  readonly secret?: {
+    readonly number: string;
+    readonly nameOnCard: string;
+    readonly expMonth: number;
+    readonly expYear: number;
+    readonly securityCode: string;
+    readonly brand?: OpenBotVaultCardBrand | null;
+    readonly last4?: string;
+  };
+}
+
+interface EphemeralLinkCard {
+  readonly cardId: string;
+  readonly agentId: string;
+  readonly merchantName: string;
+  readonly merchantUrl: string;
+  readonly merchantOrigin: string;
+  readonly amount: number;
+  readonly currency: string;
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
+  readonly secret?: RegisterLinkPaymentCardInput["secret"];
+  readonly approvedFrames: Map<string, Set<string>>;
+}
+
+const isLinkCardId = (itemId: string): boolean =>
+  itemId.startsWith("link_card_") || itemId.startsWith("link:");
 
 const runProtonPassCliStream = (baseEnv: NodeJS.ProcessEnv): ProtonPassCliRunner => {
   return (executable, args, runOpts) => {
@@ -862,10 +899,47 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   yield* passwordManagers.load();
 
   const pendingRequests = new Map<string, PendingSecretEntry>();
+  const linkPaymentCards = new Map<string, EphemeralLinkCard>();
   const vaultSecretsDir = path.join(stateDir, "vault-secrets");
 
   const nowMs = (): number =>
     options?.now ? options.now() : DateTime.toEpochMillis(DateTime.nowUnsafe());
+
+  const pruneExpiredLinkCards = (): void => {
+    const now = nowMs();
+    for (const [id, entry] of linkPaymentCards) {
+      if (entry.expiresAtMs <= now) {
+        linkPaymentCards.delete(id);
+      }
+    }
+  };
+
+  const registerLinkPaymentCard = (input: RegisterLinkPaymentCardInput): void => {
+    pruneExpiredLinkCards();
+    const now = nowMs();
+    const ttlMs = Math.max(1_000, Math.min(60 * 60_000, input.ttlMs ?? LINK_CARD_TTL_MS));
+    const merchantOrigin = normalizeOrigin(input.merchantUrl);
+    linkPaymentCards.set(input.cardId, {
+      cardId: input.cardId,
+      agentId: input.agentId,
+      merchantName: input.merchantName,
+      merchantUrl: input.merchantUrl,
+      merchantOrigin,
+      amount: input.amount,
+      currency: input.currency,
+      createdAtMs: now,
+      expiresAtMs: now + ttlMs,
+      ...(input.secret !== undefined ? { secret: input.secret } : {}),
+      approvedFrames: new Map(),
+    });
+  };
+
+  const getLinkPaymentCard = (cardId: string, agentId: string): EphemeralLinkCard | null => {
+    pruneExpiredLinkCards();
+    const entry = linkPaymentCards.get(cardId);
+    if (!entry || entry.agentId !== agentId) return null;
+    return entry;
+  };
 
   const cleanupExpiredSecrets = Effect.fn("OpenBot.cleanupExpiredVaultSecrets")(function* (
     maxAgeMs = VAULT_SECRET_TTL_MS,
@@ -912,6 +986,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         );
       }
       pendingRequests.clear();
+      linkPaymentCards.clear();
       yield* fs.remove(vaultSecretsDir, { recursive: true, force: true }).pipe(Effect.ignore);
     }),
   );
@@ -1239,6 +1314,70 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   ): Effect.fn.Return<ZeroExposureCardResolution, OpenBotChannelError> {
     const page = normalizeOrigin(input.website);
     const frames = input.frames && input.frames.length > 0 ? input.frames : [page];
+
+    if (input.itemId && isLinkCardId(input.itemId)) {
+      pruneExpiredLinkCards();
+      const entry = linkPaymentCards.get(input.itemId);
+      if (!entry) {
+        return yield* refused(
+          "Link has no approved card with this id. Call request_link_payment first.",
+        );
+      }
+      if (entry.agentId !== input.agentId) {
+        return yield* refused("Link card is not accessible to this agent.");
+      }
+      if (!page || !websiteMatchesOrigin({ url: entry.merchantUrl, autofill: "anywhere" }, page)) {
+        return yield* refused(
+          `Link card is only approved for ${entry.merchantOrigin}, not ${page || input.website}.`,
+        );
+      }
+      if (!entry.secret) {
+        return yield* refused(
+          `Link payment for ${entry.merchantName} was approved, but live Stripe Link virtual card details are unavailable on this host. Complete checkout with request_takeover or use a saved Vault card.`,
+        );
+      }
+      const unapprovedFrames = frames.filter(
+        (frame) =>
+          frame !== page &&
+          !websiteMatchesOrigin({ url: entry.merchantUrl, autofill: "anywhere" }, frame) &&
+          entry.approvedFrames.get(page)?.has(frame) !== true,
+      );
+      if (unapprovedFrames.length > 0) {
+        yield* requestSecretApproval({
+          kind: "card",
+          agentId: input.agentId,
+          website: page,
+          itemId: entry.cardId,
+          label: `Link card for ${entry.merchantName}`,
+          reason:
+            input.reason ??
+            `Allow filling Link virtual card into payment frames (${unapprovedFrames.join(", ")}) on ${page}`,
+          fields: ["number", "nameOnCard", "expMonth", "expYear", "securityCode"],
+          ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        });
+        const approvedForPage = entry.approvedFrames.get(page) ?? new Set<string>();
+        for (const frame of unapprovedFrames) approvedForPage.add(frame);
+        entry.approvedFrames.set(page, approvedForPage);
+      }
+      const digits = entry.secret.number.replace(/[^0-9]/gu, "");
+      return {
+        itemId: entry.cardId,
+        website: page,
+        label: `Link (${entry.merchantName})`,
+        brand: entry.secret.brand ?? null,
+        last4: entry.secret.last4 ?? digits.slice(-4),
+        expMonth: entry.secret.expMonth,
+        expYear: entry.secret.expYear,
+        injectValues: {
+          number: entry.secret.number,
+          nameOnCard: entry.secret.nameOnCard,
+          expMonth: entry.secret.expMonth,
+          expYear: entry.secret.expYear,
+          securityCode: entry.secret.securityCode,
+        },
+      };
+    }
+
     const agentCards = service.items.listForAgent(input.agentId).cards;
 
     let candidate = input.itemId
@@ -1972,6 +2111,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "linkAccountDisconnect": {
+        linkPaymentCards.clear();
         yield* persistLinkAccount({ ...DISCONNECTED_OPENBOT_LINK_ACCOUNT });
         yield* audit({
           actor: "owner",
@@ -2004,6 +2144,8 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     passwordManagers,
     protonPass,
     linkAccountStatus: (): OpenBotLinkAccountStatus => linkAccountState,
+    registerLinkPaymentCard,
+    getLinkPaymentCard,
     snapshot,
     action,
     requestSecretApproval,

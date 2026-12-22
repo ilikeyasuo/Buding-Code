@@ -2068,13 +2068,17 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     };
   };
 
-  const requireNotStopped = () =>
+  const requireNotStopped = (agentId?: string) =>
     emergencyStopped
       ? Effect.fail(refused("Computer Use is paused by Emergency Stop. Resume in Settings → Bots."))
-      : Effect.void;
+      : agentId && stoppedAgents.has(agentId)
+        ? Effect.fail(refused("Computer Use was stopped for this agent."))
+        : Effect.void;
 
-  const requireInputControl = Effect.fn("OpenBot.computerUseRequireInput")(function* () {
-    yield* requireNotStopped();
+  const requireInputControl = Effect.fn("OpenBot.computerUseRequireInput")(function* (
+    agentId?: string,
+  ) {
+    yield* requireNotStopped(agentId);
     if (!settings.enabled || !settings.allowInputControl) {
       return yield* refused("Desktop input control is disabled. Enable it in Settings → Bots.");
     }
@@ -2162,8 +2166,9 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
 
   const captureScreen = Effect.fn("OpenBot.computerUseCapture")(function* (
     input: CaptureScreenInput = {},
+    callOptions?: CuaCallOptions,
   ) {
-    yield* requireNotStopped();
+    yield* requireNotStopped(callOptions?.agentId);
     if (!settings.enabled || !settings.allowScreenCapture) {
       return yield* refused(
         "Screen capture is disabled. Enable Computer Use & Screen Capture in Settings → Bots.",
@@ -2452,7 +2457,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     input: ReadStructuredTreeInput = {},
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireNotStopped();
+    yield* requireNotStopped(callOptions?.agentId);
     if (!settings.enabled) {
       return yield* refused("Computer Use is disabled. Enable it in Settings → Bots.");
     }
@@ -2483,7 +2488,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     app: string,
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireInputControl();
+    yield* requireInputControl(callOptions?.agentId);
     const appName = app.trim();
     if (!appName) return yield* refused("Application name is required.");
     if (settings.targetApp && settings.targetApp !== appName) {
@@ -2523,7 +2528,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     text: string,
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireInputControl();
+    yield* requireInputControl(callOptions?.agentId);
     const bounded = text.slice(0, 1000);
     if (cuaDriverAvailable) {
       const outcome = yield* tryCuaCall(
@@ -2575,7 +2580,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     modifiers?: readonly string[],
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireInputControl();
+    yield* requireInputControl(callOptions?.agentId);
     const trimmed = key.slice(0, 32);
     if (!trimmed) return yield* refused("Key is required.");
     if (cuaDriverAvailable) {
@@ -2633,7 +2638,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     input: MouseClickInput,
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireInputControl();
+    yield* requireInputControl(callOptions?.agentId);
     yield* assertFiniteNumber(input.x, "x");
     yield* assertFiniteNumber(input.y, "y");
     const clicks = input.clicks ?? 1;
@@ -2719,7 +2724,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     input: MouseMoveInput,
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireInputControl();
+    yield* requireInputControl(callOptions?.agentId);
     yield* assertFiniteNumber(input.x, "x");
     yield* assertFiniteNumber(input.y, "y");
     if (cuaDriverAvailable) {
@@ -2786,7 +2791,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     input: MouseDragInput,
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireInputControl();
+    yield* requireInputControl(callOptions?.agentId);
     yield* assertFiniteNumber(input.fromX, "fromX");
     yield* assertFiniteNumber(input.fromY, "fromY");
     yield* assertFiniteNumber(input.toX, "toX");
@@ -2879,7 +2884,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     input: MouseScrollInput,
     callOptions?: CuaCallOptions,
   ) {
-    yield* requireInputControl();
+    yield* requireInputControl(callOptions?.agentId);
     yield* assertFiniteNumber(input.x, "x");
     yield* assertFiniteNumber(input.y, "y");
     yield* assertFiniteNumber(input.deltaX, "deltaX");
