@@ -160,8 +160,8 @@ function asOpenBotSection(value: string | null | undefined): OpenBotHubSection |
 
 const OPENBOT_SCHEME = /^openbot:\/*/i;
 
-/** Custom schemes (`t3nitro`, `t3nitro-dev`, `t3code`, `t3code-dev`, `t3code-preview`) and hosted universal links. */
-const APP_SCHEME = /^(?:t3nitro(?:-dev)?|t3code(?:-dev|-preview)?):\/*/i;
+/** Custom schemes (`t3nitro`, `t3nitro-dev`, `budcode`, `budcode-dev`, `budcode-preview`, `t3code`, `t3code-dev`, `t3code-preview`) and hosted universal links. */
+const APP_SCHEME = /^(?:t3nitro(?:-dev)?|(?:budcode|t3code)(?:-dev|-preview)?):\/*/i;
 const HOSTED_UNIVERSAL_LINK = /^https:\/\/app\.t3\.codes(?:\/|$|\?|#)/i;
 const IGNORED_LIFECYCLE_LINK =
   /:\/\/(?:expo-development-client|expo-sharing|incoming-share)(?:\/|$|\?|#)/i;
@@ -301,6 +301,27 @@ export function parseAppLink(href: string): AppLink | null {
         return { kind: "settings", screen: { name: "AddEnvironment", pairingUrl } };
       }
       return { kind: "settings", screen: { name: "OpenBot", openbot: trimmed } };
+    }
+    if (head === "invite") {
+      const pairingUrl = obQuery.get("pairingUrl")?.trim() || obQuery.get("url")?.trim();
+      if (pairingUrl) {
+        return { kind: "settings", screen: { name: "AddEnvironment", pairingUrl } };
+      }
+      const token = decode(obSegments[1])?.trim() || obQuery.get("token")?.trim() || "";
+      if (!token) return null;
+      return { kind: "settings", screen: { name: "OpenBot", openbot: trimmed } };
+    }
+    if (head === "near-signature") {
+      const nonce = obQuery.get("nonce")?.trim() ?? "";
+      const data = obQuery.get("data")?.trim() ?? "";
+      if (!nonce || !data) return null;
+      const environmentId = obQuery.get("environmentId")?.trim();
+      return {
+        kind: "openbot-section",
+        ...(environmentId ? { environmentId } : undefined),
+        section: "extensions",
+        openbot: trimmed,
+      };
     }
     if (head === "plugins" && obSegments.length >= 2) {
       const environmentId = obQuery.get("environmentId")?.trim();

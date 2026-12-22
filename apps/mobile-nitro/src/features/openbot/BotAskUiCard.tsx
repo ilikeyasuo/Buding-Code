@@ -2,9 +2,12 @@ import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  OpenBotAskUiAutoAnswer,
   OpenBotAskUiButton,
   OpenBotAskUiField,
   OpenBotAskUiRequest,
+  OpenBotAskUiResponder,
+  OpenBotAskUiValue,
   ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -46,6 +49,8 @@ interface SettledAskUiSummary {
   readonly actionLabel?: string;
   readonly fields: ReadonlyArray<{ readonly label: string; readonly value: string }>;
   readonly note?: string;
+  readonly outcome?: string;
+  readonly respondedBy?: OpenBotAskUiResponder;
 }
 
 const EMPTY_DRAFT: AskUiDraft = {
@@ -123,6 +128,44 @@ function parseMultiValue(raw: string): string[] {
 
 function serializeMultiValue(values: readonly string[]): string {
   return values.length > 0 ? JSON.stringify(values) : "";
+}
+
+/**
+ * Serializes draft field values into canonical `OpenBotAskUiValue` payloads, emitting `string[]`
+ * for multi-select fields instead of a JSON-encoded string.
+ */
+export function buildAskUiSubmitValues(
+  fields: ReadonlyArray<OpenBotAskUiField>,
+  rawValues: Readonly<Record<string, string>>,
+): Record<string, OpenBotAskUiValue> {
+  const values: Record<string, OpenBotAskUiValue> = {};
+  for (const field of fields) {
+    const raw = rawValues[field.id];
+    if (raw === undefined || raw.length === 0) continue;
+    if (isMultiChoiceAskUiField(field)) {
+      const selected = parseMultiValue(raw);
+      if (selected.length > 0) values[field.id] = selected;
+    } else {
+      values[field.id] = raw;
+    }
+  }
+  return values;
+}
+
+export function autoAnswerRemainingSeconds(
+  autoAnswer: OpenBotAskUiAutoAnswer | undefined,
+  nowMs: number,
+): number | null {
+  if (!autoAnswer || autoAnswer.done) return null;
+  const targetMs = Date.parse(autoAnswer.at);
+  if (!Number.isFinite(targetMs)) return null;
+  return Math.max(0, Math.ceil((targetMs - nowMs) / 1_000));
+}
+
+function formatResponderLabel(responder: OpenBotAskUiResponder | undefined): string | null {
+  if (!responder) return null;
+  const label = responder.name?.trim() || responder.email?.trim() || responder.id.trim();
+  return label.length > 0 ? label : null;
 }
 
 function resolvedFieldKind(field: OpenBotAskUiField): string {
@@ -204,16 +247,28 @@ function isCancelAction(action: OpenBotAskUiButton): boolean {
   return normalized === "cancel" || normalized === "decline" || normalized === "dismiss";
 }
 
-function toneFor(action: OpenBotAskUiButton, index: number): "primary" | "secondary" | "danger" {
+export function toneFor(
+  action: OpenBotAskUiButton,
+  index: number,
+): "primary" | "secondary" | "danger" | "text" {
   if (action.style === "danger") return "danger";
   if (action.style === "primary") return "primary";
   if (action.style === "secondary") return "secondary";
+  if (action.style === "ghost") return "text";
   return index === 0 ? "primary" : "secondary";
 }
 
-function requiresHoldConfirm(req: OpenBotAskUiRequest, action: OpenBotAskUiButton): boolean {
-  if (isCancelAction(action)) return false;
-  return req.danger || action.style === "danger";
+export function requiresHoldConfirm(req: OpenBotAskUiRequest, action: OpenBotAskUiButton): boolean {
+  if (action.confirm === true) return true;
+  if (action.confirm === false) return false;
+  if (req.fields.length > 0) return false;
+  if (action.style === "danger") return true;
+  return (
+    req.danger &&
+    !isCancelAction(action) &&
+    action.style !== "secondary" &&
+    action.style !== "ghost"
+  );
 }
 
 function formatDateDisplay(iso: string): string {
@@ -226,12 +281,14 @@ function HoldConfirmButton({
   label,
   holdHint,
   disabled,
+  holdMs = HOLD_CONFIRM_MS,
   onConfirm,
   onFallbackPrompt,
 }: {
   readonly label: string;
   readonly holdHint: string;
   readonly disabled: boolean;
+  readonly holdMs?: number;
   readonly onConfirm: () => void;
   readonly onFallbackPrompt: () => void;
 }) {
@@ -269,7 +326,7 @@ function HoldConfirmButton({
     impactHaptic();
     if (timerRef.current !== null) clearInterval(timerRef.current);
     timerRef.current = setInterval(() => {
-      const ratio = Math.min(1, (Date.now() - startRef.current) / HOLD_CONFIRM_MS);
+      const ratio = Math.min(1, (Date.now() - startRef.current) / Math.max(1, holdMs));
       setProgress(ratio);
       if (ratio >= 1 && !completedRef.current) {
         completedRef.current = true;
@@ -414,6 +471,8 @@ export function BotAskUiCard({
           }
         }
       }
+      const outcome = entry.outcome ?? entry.request.outcome;
+      const respondedBy = entry.respondedBy ?? entry.request.respondedBy;
       return {
         requestId: entry.request.requestId,
         title: entry.request.title,
@@ -422,8 +481,20 @@ export function BotAskUiCard({
         ...(entry.actionLabel !== undefined ? { actionLabel: entry.actionLabel } : {}),
         fields,
         ...(entry.text !== undefined ? { note: entry.text } : {}),
+        ...(outcome !== undefined ? { outcome } : {}),
+        ...(respondedBy !== undefined ? { respondedBy } : {}),
       };
     });
+
+  const hasActiveAutoAnswer = pending.some(
+    (req) => req.autoAnswer !== undefined && !req.autoAnswer.done,
+  );
+
+  useEffect(() => {
+    if (!hasActiveAutoAnswer) return;
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [hasActiveAutoAnswer]);
 
   const nextExpiryMs = pending.reduce<number | null>((soonest, req) => {
     const parsed = Date.parse(req.expiresAt);
@@ -566,19 +637,18 @@ export function BotAskUiCard({
         return;
       }
     }
-    const values: Record<string, string> = {};
+    const values = buildAskUiSubmitValues(req.fields, mergedValues);
     const summaryFields: Array<{ readonly label: string; readonly value: string }> = [];
     for (const field of req.fields) {
-      const value = mergedValues[field.id];
-      if (value !== undefined && value.length > 0) {
-        values[field.id] = value;
+      const submitted = values[field.id];
+      if (submitted !== undefined) {
         summaryFields.push({
           label: field.label,
           value: isSecretAskUiField(field)
             ? MASKED_SECRET
-            : isMultiChoiceAskUiField(field)
-              ? parseMultiValue(value).join(", ")
-              : value,
+            : typeof submitted === "string"
+              ? submitted
+              : submitted.join(", "),
         });
       }
     }
@@ -704,6 +774,12 @@ export function BotAskUiCard({
             const busy = submittingId !== null;
             const validationError = validationErrors[req.requestId] ?? null;
             const primaryAction = primaryAllowAction(req);
+            const autoRemaining = autoAnswerRemainingSeconds(req.autoAnswer, now);
+            const autoActionLabel = req.autoAnswer
+              ? (req.actions.find((action) => action.id === req.autoAnswer?.actionId)?.label ??
+                req.autoAnswer.actionId)
+              : null;
+            const responderLabel = formatResponderLabel(req.respondedBy);
 
             return (
               <View key={req.requestId} layout={{ gap: 8 }}>
@@ -725,7 +801,43 @@ export function BotAskUiCard({
                       {req.message}
                     </Text>
                   ) : null}
+                  {req.outcome ? (
+                    <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                      {m(msg`Outcome: ${{ outcome: req.outcome }}`)}
+                    </Text>
+                  ) : null}
+                  {responderLabel ? (
+                    <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                      {m(msg`Responded by ${{ responder: responderLabel }}`)}
+                    </Text>
+                  ) : null}
+                  {req.autoAnswer && autoActionLabel ? (
+                    <Text fontSize={12} fontWeight="medium" color={theme.primaryText}>
+                      {req.autoAnswer.done
+                        ? m(msg`Auto-answered: ${{ action: autoActionLabel }}`)
+                        : autoRemaining !== null && autoRemaining > 0
+                          ? m(
+                              msg`Auto-selecting "${{ action: autoActionLabel }}" in ${{ seconds: autoRemaining }}s`,
+                            )
+                          : m(msg`Auto-selecting "${{ action: autoActionLabel }}"…`)}
+                    </Text>
+                  ) : null}
                 </View>
+
+                {req.preview ? (
+                  <View
+                    layout={{ padding: 8, borderWidth: 1 }}
+                    style={{
+                      background: theme.subtle,
+                      borderColor: theme.border,
+                      cornerRadius: 8,
+                    }}
+                  >
+                    <Text fontSize={12} color={theme.foreground} numberOfLines={0}>
+                      {req.preview}
+                    </Text>
+                  </View>
+                ) : null}
 
                 {req.steps.length > 0 ? (
                   <View layout={{ gap: 4 }}>
@@ -961,7 +1073,7 @@ export function BotAskUiCard({
                   );
                 })}
 
-                {req.kind === "ask_ui" ? (
+                {req.kind === "ask_ui" && req.allowText !== false ? (
                   <View
                     layout={{
                       paddingLeft: 10,
@@ -1057,6 +1169,7 @@ export function BotAskUiCard({
                           label={action.label}
                           holdHint={m(msg("Hold"))}
                           disabled={!canRespond || busy}
+                          holdMs={req.confirmHold ?? HOLD_CONFIRM_MS}
                           onConfirm={() => void respond(req, action)}
                           onFallbackPrompt={() =>
                             setConfirmingAction({ requestId: req.requestId, action })
@@ -1121,6 +1234,16 @@ export function BotAskUiCard({
               }
             />
           </View>
+          {settled.outcome ? (
+            <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+              {m(msg`Outcome: ${{ outcome: settled.outcome }}`)}
+            </Text>
+          ) : null}
+          {formatResponderLabel(settled.respondedBy) ? (
+            <Text fontSize={11} color={theme.secondary} numberOfLines={1}>
+              {m(msg`Responded by ${{ responder: formatResponderLabel(settled.respondedBy)! }}`)}
+            </Text>
+          ) : null}
           {settled.fields.length > 0 ? (
             <View layout={{ gap: 2 }}>
               {settled.fields.map((field) => (

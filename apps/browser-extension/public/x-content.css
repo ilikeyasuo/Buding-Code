@@ -55,7 +55,7 @@ html body [data-openbot-x-reply="blocked"]::before {
 html body [data-openbot-x-reply="armed"] {
   animation:
     openbot-x-tint 720ms cubic-bezier(0.4, 0, 0.2, 1) both,
-    openbot-x-drift 3.2s 720ms ease-in-out infinite alternate;
+    openbot-x-drift 3.2s 720ms ease-in-out 1 alternate both;
 }
 
 html body [data-openbot-x-reply="armed"]::before {
@@ -70,7 +70,7 @@ html body [data-openbot-x-reply="armed"]::after {
   border: 1.5px solid rgb(236 72 153 / 0.6);
   border-radius: inherit;
   pointer-events: none;
-  animation: openbot-x-ring 2.4s 720ms ease-out infinite both;
+  animation: openbot-x-ring 2.4s 720ms ease-out 1 both;
 }
 
 html body [data-openbot-x-reply="armed"]:active {

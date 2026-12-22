@@ -1398,6 +1398,43 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
               ) : null}
             </View>
           ) : null}
+
+          {snapshot.assistance.routines.length > 0 ? (
+            <View
+              layout={{ gap: 8, padding: 10 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
+            >
+              <View layout={{ gap: 2 }}>
+                <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                  {m(msg("Independent routines"))}
+                </Text>
+                <Text color={theme.secondary} fontSize={12} numberOfLines={0}>
+                  {m(
+                    msg("Scheduled routines on this bot run independently of proactive check-ins."),
+                  )}
+                </Text>
+              </View>
+              {snapshot.assistance.routines.map((routine) => (
+                <View
+                  key={routine.id}
+                  layout={{ gap: 2, padding: 8 }}
+                  style={{ background: theme.screen, cornerRadius: 8 }}
+                >
+                  <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                    {routine.name}
+                  </Text>
+                  <Text color={theme.secondary} fontSize={11} numberOfLines={0}>
+                    {routine.expression
+                      ? `${routine.id} · ${routine.expression} · ${routine.timezone}`
+                      : `${routine.id} · ${routine.timezone}`}
+                  </Text>
+                  <Text color={theme.secondary} fontSize={11}>
+                    {m(msg`Next run: ${{ date: formatShortTime(routine.nextRunAt) }}`)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
 

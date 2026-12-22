@@ -118,6 +118,7 @@ import {
   environmentThreadDetails,
   environmentThreadShells,
   projectAtomOrNone,
+  sendMessage,
   threadEnvironment,
   threadStateAtom,
   unconfirmedEnvironmentAtom,
@@ -2129,6 +2130,14 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       workspaceRoot: cwd,
       canQuote,
       onQuote: (citation) => insertComposerCitation(threadRef, citation),
+      onSendCardReply: canQuoteBase
+        ? async (replyText) => {
+            const trimmed = replyText.trim();
+            if (!trimmed) return false;
+            const result = await sendMessage({ ...threadRef, text: trimmed });
+            return result !== null && result._tag === "Success";
+          }
+        : undefined,
       copyWorkRow: (request, onCopied) => {
         let coordinator = workRowCopyRef.current;
         if (coordinator === null) {
@@ -2167,7 +2176,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           input: { threadId },
         }),
     }),
-    [canQuote, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
+    [canQuote, canQuoteBase, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
   );
 
   const listAnchor =

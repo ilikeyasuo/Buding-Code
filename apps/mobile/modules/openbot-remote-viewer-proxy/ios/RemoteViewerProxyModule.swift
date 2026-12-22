@@ -283,6 +283,8 @@ final class RemoteViewerServer {
     }
     peer.headers = headers
     guard !token.isEmpty, peer.target.hasPrefix("/\(token)/") else { return reject(peer, status: 404) }
+    let relativeTarget = peer.target.dropFirst(token.count + 1)
+    guard isSafeRelativeTarget(relativeTarget) else { return reject(peer, status: 403) }
     guard methods.contains(peer.method) else { return reject(peer, status: 405) }
     guard headers["transfer-encoding"] == nil else { return reject(peer, status: 411) }
     if let upgrade = headers["upgrade"],
@@ -569,6 +571,17 @@ private func headEnd(_ bytes: [UInt8]) -> Int? {
     return index + 4
   }
   return nil
+}
+
+private func isSafeRelativeTarget<S: StringProtocol>(_ target: S) -> Bool {
+  guard target.hasPrefix("/"),
+    !target.hasPrefix("//"),
+    !target.hasPrefix("/\\"),
+    !target.hasPrefix("\\")
+  else { return false }
+  return !target.unicodeScalars.contains { scalar in
+    scalar == "\\" || scalar.value < 0x20 || scalar.value == 0x7f
+  }
 }
 
 private func isToken<S: StringProtocol>(_ value: S) -> Bool {

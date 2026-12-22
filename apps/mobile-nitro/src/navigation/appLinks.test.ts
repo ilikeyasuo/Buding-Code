@@ -53,6 +53,29 @@ describe("parseAppLink", () => {
       kind: "settings",
       screen: { name: "OpenBot", openbot: "openbot://join/invite-1" },
     });
+    expect(parseAppLink("openbot://invite/tok-1")).toEqual({
+      kind: "settings",
+      screen: { name: "OpenBot", openbot: "openbot://invite/tok-1" },
+    });
+    expect(parseAppLink("openbot://invite?token=tok-2")).toEqual({
+      kind: "settings",
+      screen: { name: "OpenBot", openbot: "openbot://invite?token=tok-2" },
+    });
+    expect(parseAppLink("openbot://invite")).toBeNull();
+    expect(parseAppLink("openbot://near-signature?nonce=n1&data=sig1")).toEqual({
+      kind: "openbot-section",
+      section: "extensions",
+      openbot: "openbot://near-signature?nonce=n1&data=sig1",
+    });
+    expect(parseAppLink("openbot://near-signature?nonce=n1&data=sig1&environmentId=env-2")).toEqual(
+      {
+        kind: "openbot-section",
+        environmentId: "env-2",
+        section: "extensions",
+        openbot: "openbot://near-signature?nonce=n1&data=sig1&environmentId=env-2",
+      },
+    );
+    expect(parseAppLink("openbot://near-signature?nonce=n1")).toBeNull();
     const pluginLink = parseAppLink("openbot://plugins/weather");
     expect(pluginLink).toEqual({
       kind: "openbot-section",

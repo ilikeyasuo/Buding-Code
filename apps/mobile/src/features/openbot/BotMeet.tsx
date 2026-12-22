@@ -22,6 +22,7 @@ import { reportOpenBotFailure } from "./openbotHelpers";
 export function BotMeetPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const meetLiveResult = useAtomValue(serverEnvironment.openbotMeet({ environmentId, input: {} }));
   const canOperate = useAtomValue(
     serverEnvironment.openbotMeetAction.permissionAtom(environmentId),
   );
@@ -30,6 +31,7 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
   });
 
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  const liveSnapshot = AsyncResult.getOrElse(meetLiveResult, () => null);
 
   const [busy, setBusy] = useState(false);
   const [calls, setCalls] = useState<readonly OpenBotMeetCall[]>([]);
@@ -114,6 +116,20 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
     };
   }, [environmentId, runAction]);
 
+  const visibleCalls = (() => {
+    const base = liveSnapshot ? liveSnapshot.calls : calls;
+    if (includeEnded) return base;
+    return base.filter(
+      (call) =>
+        call.status === "joining" || call.status === "waiting-admit" || call.status === "joined",
+    );
+  })();
+  const effectiveModelSettings = modelSettings ?? liveSnapshot?.modelSettings ?? null;
+  const activeSelectedCall = selectedCall
+    ? (liveSnapshot?.calls.find((call) => call.id === selectedCall.id) ?? selectedCall)
+    : null;
+  const isLoaded = loadedOnce || liveSnapshot !== null;
+
   const handleJoin = async () => {
     if (!effectiveAgentId || !codeOrUrl.trim()) return;
     const res = await exec({
@@ -121,7 +137,7 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
       agentId: effectiveAgentId,
       codeOrUrl: codeOrUrl.trim(),
       ...(guestName.trim() ? { guestName: guestName.trim() } : {}),
-      ...(modelSettings?.modelId ? { modelId: modelSettings.modelId } : {}),
+      ...(effectiveModelSettings?.modelId ? { modelId: effectiveModelSettings.modelId } : {}),
     });
     if (res && res._tag === "call") {
       setCodeOrUrl("");
@@ -228,7 +244,7 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
             <Button
               size="compact"
               tone="secondary"
-              label={loadedOnce ? m(msg("Refresh calls")) : m(msg("Load calls"))}
+              label={isLoaded ? m(msg("Refresh calls")) : m(msg("Load calls"))}
               disabled={busy}
               onPress={() => void refreshCalls()}
             />
@@ -236,18 +252,18 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
         </View>
       </SettingsSection>
 
-      {modelSettings ? (
+      {effectiveModelSettings ? (
         <SettingsSection title={m(msg("Meet model settings"))}>
           <View className="gap-2 px-4 py-3">
             <Text className="text-xs text-foreground-muted">
-              {m(msg`Current model: ${{ model: modelSettings.modelId }}`)}
+              {m(msg`Current model: ${{ model: effectiveModelSettings.modelId }}`)}
             </Text>
             <View className="flex-row flex-wrap gap-1.5">
-              {modelSettings.available.map((modelId) => (
+              {effectiveModelSettings.available.map((modelId) => (
                 <Button
                   key={modelId}
                   size="compact"
-                  tone={modelSettings.modelId === modelId ? "primary" : "secondary"}
+                  tone={effectiveModelSettings.modelId === modelId ? "primary" : "secondary"}
                   label={modelId}
                   disabled={!canOperate || busy}
                   onPress={() => void handleSelectModel(modelId)}
@@ -269,14 +285,14 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
           }}
         />
         <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
-          {calls.length === 0 ? (
+          {visibleCalls.length === 0 ? (
             <Text className="text-xs text-foreground-muted">
-              {loadedOnce
+              {isLoaded
                 ? m(msg("No Meet calls found."))
                 : m(msg("Tap Load calls to view active and recent calls."))}
             </Text>
           ) : (
-            calls.map((call) => (
+            visibleCalls.map((call) => (
               <View key={call.id} className="gap-1.5 rounded-xl border border-border bg-card p-3">
                 <Text className="text-sm font-medium text-foreground">
                   {`${call.code} · ${botNameById.get(call.agentId) ?? call.agentId}`}
@@ -311,15 +327,15 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
         </View>
       </SettingsSection>
 
-      {selectedCall ? (
-        <SettingsSection title={m(msg`Transcript · ${{ code: selectedCall.code }}`)}>
+      {activeSelectedCall ? (
+        <SettingsSection title={m(msg`Transcript · ${{ code: activeSelectedCall.code }}`)}>
           <View className="gap-2 px-4 py-3">
-            {selectedCall.transcript.length === 0 ? (
+            {activeSelectedCall.transcript.length === 0 ? (
               <Text className="text-xs text-foreground-muted">
                 {m(msg("No transcript entries yet."))}
               </Text>
             ) : (
-              selectedCall.transcript.map((entry) => (
+              activeSelectedCall.transcript.map((entry) => (
                 <View key={entry.id} className="gap-0.5 border-b border-border-subtle pb-1.5">
                   <Text className="text-xs font-medium text-foreground">
                     {`${entry.speaker}${entry.isAgent ? ` · ${m(msg("Agent"))}` : ""}`}

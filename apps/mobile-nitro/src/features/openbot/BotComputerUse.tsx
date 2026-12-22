@@ -150,6 +150,44 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
           />
         </View>
 
+        {snapshot?.restartRequired || snapshot?.status === "restart-required" ? (
+          <View
+            layout={{ gap: 4, padding: 12, borderWidth: 1 }}
+            style={{ background: theme.subtle, borderColor: theme.border, cornerRadius: 12 }}
+          >
+            <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+              {m(msg("Restart required"))}
+            </Text>
+            <Text color={theme.secondary} fontSize={12} numberOfLines={0}>
+              {snapshot.statusMessage ??
+                m(
+                  msg(
+                    "Permissions were updated on the host. Restart the T3 Code host app or server for Computer Use changes to take effect.",
+                  ),
+                )}
+            </Text>
+          </View>
+        ) : null}
+
+        {snapshot?.waylandInputRefused ? (
+          <View
+            layout={{ gap: 4, padding: 12, borderWidth: 1 }}
+            style={{ background: theme.subtle, borderColor: theme.border, cornerRadius: 12 }}
+          >
+            <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+              {m(msg("Wayland input control refused"))}
+            </Text>
+            <Text color={theme.secondary} fontSize={12} numberOfLines={0}>
+              {snapshot.statusMessage ??
+                m(
+                  msg(
+                    "The Wayland compositor refused synthetic mouse/keyboard input. Switch to an X11 session or enable compositor remote-desktop portal access.",
+                  ),
+                )}
+            </Text>
+          </View>
+        ) : null}
+
         {snapshot?.emergencyStopped ? (
           <View
             layout={{ gap: 8, padding: 12 }}
@@ -286,6 +324,40 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
                     enabled: true,
                     allowScreenCapture: snapshot.allowScreenCapture,
                     allowInputControl: !snapshot.allowInputControl,
+                  });
+                }}
+              />
+            </View>
+
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <View layout={{ flex: 1, gap: 2 }}>
+                <Text color={theme.foreground} fontSize={13}>
+                  {m(msg("Use signed-in browser profiles"))}
+                </Text>
+                <Text color={theme.secondary} fontSize={12} numberOfLines={0}>
+                  {m(
+                    msg(
+                      "Allow Computer Use browser sessions to reuse your existing signed-in browser profiles.",
+                    ),
+                  )}
+                </Text>
+              </View>
+              <Button
+                compact
+                tone={snapshot.browserProfileAccess ? "primary" : "secondary"}
+                label={snapshot.browserProfileAccess ? m(msg("On")) : m(msg("Off"))}
+                disabled={busy || !canManage}
+                onPress={() => {
+                  void dispatch({
+                    _tag: "setBrowserProfileAccess",
+                    enabled: !snapshot.browserProfileAccess,
                   });
                 }}
               />

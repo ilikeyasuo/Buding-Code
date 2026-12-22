@@ -35,8 +35,10 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
   const m = useMessages();
   const theme = useTheme();
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const meetLiveResult = useAtomValue(serverEnvironment.openbotMeet({ environmentId, input: {} }));
   const canManage = useAtomValue(serverEnvironment.openbotMeetAction.permissionAtom(environmentId));
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  const liveSnapshot = AsyncResult.getOrElse(meetLiveResult, () => null);
 
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -73,10 +75,18 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
     return res.value;
   };
 
-  const refreshAll = async (showEnded = includeEnded) => {
+  const refreshModelSettings = async (callId: string | null) => {
+    const res = await exec({ _tag: "getModelSettings", callId });
+    if (res && res._tag === "modelSettings") {
+      setModelSettings(res.settings);
+    }
+  };
+
+  const refreshAll = async (showEnded = includeEnded, modelCallId?: string | null) => {
+    const targetCallId = modelCallId === undefined ? selectedCallId : modelCallId;
     const [callsRes, settingsRes] = await Promise.all([
       exec({ _tag: "listCalls", includeEnded: showEnded }),
-      exec({ _tag: "getModelSettings", callId: null }),
+      exec({ _tag: "getModelSettings", callId: targetCallId }),
     ]);
     if (callsRes && callsRes._tag === "calls") {
       setCalls(callsRes.calls);
@@ -93,10 +103,18 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
   };
 
   const refreshCall = async (callId: string) => {
-    const res = await exec({ _tag: "getCall", callId });
-    if (res && res._tag === "call") {
-      setSelectedCall(res.call);
-      setCalls((prev) => prev.map((entry) => (entry.id === res.call.id ? res.call : entry)));
+    const [callRes, settingsRes] = await Promise.all([
+      exec({ _tag: "getCall", callId }),
+      exec({ _tag: "getModelSettings", callId }),
+    ]);
+    if (callRes && callRes._tag === "call") {
+      setSelectedCall(callRes.call);
+      setCalls((prev) =>
+        prev.map((entry) => (entry.id === callRes.call.id ? callRes.call : entry)),
+      );
+    }
+    if (settingsRes && settingsRes._tag === "modelSettings") {
+      setModelSettings(settingsRes.settings);
     }
   };
 
@@ -126,6 +144,17 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
       active = false;
     };
   }, [environmentId]);
+
+  const visibleCalls = (() => {
+    const base = liveSnapshot ? liveSnapshot.calls : calls;
+    if (includeEnded) return base;
+    return base.filter((call) => isActiveStatus(call.status));
+  })();
+  const effectiveModelSettings = modelSettings ?? liveSnapshot?.modelSettings ?? null;
+  const activeSelectedCall = selectedCallId
+    ? (liveSnapshot?.calls.find((call) => call.id === selectedCallId) ?? selectedCall)
+    : selectedCall;
+  const isLoaded = loaded || liveSnapshot !== null;
 
   const effectiveAgentId = bots.some((bot) => bot.id === joinAgentId)
     ? joinAgentId
@@ -157,7 +186,7 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
       agentId: effectiveAgentId,
       codeOrUrl: codeOrUrl.trim(),
       ...(guestName.trim() ? { guestName: guestName.trim() } : {}),
-      ...(modelSettings?.modelId ? { modelId: modelSettings.modelId } : {}),
+      ...(effectiveModelSettings?.modelId ? { modelId: effectiveModelSettings.modelId } : {}),
     });
     if (res && res._tag === "call") {
       setCodeOrUrl("");
@@ -165,7 +194,7 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
       setJoinRev((r) => r + 1);
       setSelectedCallId(res.call.id);
       setSelectedCall(res.call);
-      await refreshAll(includeEnded);
+      await refreshAll(includeEnded, res.call.id);
     }
   };
 
@@ -178,10 +207,10 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
   };
 
   const handleAppendTranscript = async () => {
-    if (!selectedCall || !txSpeaker.trim() || !txText.trim()) return;
+    if (!activeSelectedCall || !txSpeaker.trim() || !txText.trim()) return;
     const res = await exec({
       _tag: "appendTranscript",
-      callId: selectedCall.id,
+      callId: activeSelectedCall.id,
       speaker: txSpeaker.trim(),
       text: txText.trim(),
       isAgent: txIsAgent,
@@ -221,7 +250,9 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
               {m(msg("Google Meet"))}
             </Text>
             <Text color={theme.secondary} fontSize={12}>
-              {loaded ? m(msg`${{ count: calls.length }} calls`) : m(msg("Loading calls…"))}
+              {isLoaded
+                ? m(msg`${{ count: visibleCalls.length }} calls`)
+                : m(msg("Loading calls…"))}
             </Text>
           </View>
           <View layout={{ flexDirection: "row", gap: 6 }}>
@@ -247,7 +278,7 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
         </View>
       </View>
 
-      {modelSettings ? (
+      {effectiveModelSettings ? (
         <View
           layout={{ gap: 8, padding: 10 }}
           style={{ background: theme.subtle, cornerRadius: 10 }}
@@ -256,18 +287,18 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
             {m(msg("Voice & transcription model"))}
           </Text>
           <Text color={theme.secondary} fontSize={12}>
-            {`${m(msg("Current"))}: ${modelSettings.modelId} (${m(msg("Default"))}: ${modelSettings.defaultModelId})`}
+            {`${m(msg("Current"))}: ${effectiveModelSettings.modelId} (${m(msg("Default"))}: ${effectiveModelSettings.defaultModelId})`}
           </Text>
-          {canManage && modelSettings.available.length > 0 ? (
+          {canManage && effectiveModelSettings.available.length > 0 ? (
             <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {modelSettings.available.map((modelId) => (
+              {effectiveModelSettings.available.map((modelId) => (
                 <Button
                   key={modelId}
                   compact
-                  tone={modelSettings.modelId === modelId ? "primary" : "secondary"}
+                  tone={effectiveModelSettings.modelId === modelId ? "primary" : "secondary"}
                   disabled={busy}
                   label={modelId}
-                  onPress={() => void handleSetModel(null, modelId)}
+                  onPress={() => void handleSetModel(selectedCallId, modelId)}
                 />
               ))}
             </View>
@@ -285,7 +316,7 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
                 tone="secondary"
                 disabled={busy || !customModelId.trim()}
                 label={m(msg("Set"))}
-                onPress={() => void handleSetModel(null, customModelId)}
+                onPress={() => void handleSetModel(selectedCallId, customModelId)}
               />
             </View>
           ) : null}
@@ -340,7 +371,7 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
         </View>
       ) : null}
 
-      {selectedCall ? (
+      {activeSelectedCall ? (
         <View
           layout={{ gap: 8, padding: 10 }}
           style={{ background: theme.subtle, cornerRadius: 10 }}
@@ -355,10 +386,10 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
           >
             <View layout={{ flex: 1, gap: 2 }}>
               <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
-                {`${selectedCall.code} · ${statusLabel(selectedCall.status)}`}
+                {`${activeSelectedCall.code} · ${statusLabel(activeSelectedCall.status)}`}
               </Text>
               <Text color={theme.secondary} fontSize={11}>
-                {`${agentName(selectedCall.agentId)} · ${selectedCall.guestName} · ${selectedCall.modelId}`}
+                {`${agentName(activeSelectedCall.agentId)} · ${activeSelectedCall.guestName} · ${activeSelectedCall.modelId}`}
               </Text>
             </View>
             <View layout={{ flexDirection: "row", gap: 6 }}>
@@ -367,15 +398,15 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
                 tone="secondary"
                 disabled={busy}
                 label={m(msg("Sync"))}
-                onPress={() => void refreshCall(selectedCall.id)}
+                onPress={() => void refreshCall(activeSelectedCall.id)}
               />
-              {canManage && isActiveStatus(selectedCall.status) ? (
+              {canManage && isActiveStatus(activeSelectedCall.status) ? (
                 <Button
                   compact
                   tone="danger"
                   disabled={busy}
                   label={m(msg("Leave"))}
-                  onPress={() => void handleLeave(selectedCall.id)}
+                  onPress={() => void handleLeave(activeSelectedCall.id)}
                 />
               ) : null}
               <Button
@@ -385,27 +416,28 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
                 onPress={() => {
                   setSelectedCallId(null);
                   setSelectedCall(null);
+                  void refreshModelSettings(null);
                 }}
               />
             </View>
           </View>
 
-          {selectedCall.error ? (
+          {activeSelectedCall.error ? (
             <Text color={theme.danger} fontSize={12}>
-              {selectedCall.error}
+              {activeSelectedCall.error}
             </Text>
           ) : null}
 
           <View layout={{ gap: 6 }}>
             <Text color={theme.secondary} fontSize={12} fontWeight="semibold">
-              {`${m(msg("Live transcript"))} (${selectedCall.transcript.length})`}
+              {`${m(msg("Live transcript"))} (${activeSelectedCall.transcript.length})`}
             </Text>
-            {selectedCall.transcript.length === 0 ? (
+            {activeSelectedCall.transcript.length === 0 ? (
               <Text color={theme.secondary} fontSize={12}>
                 {m(msg("No transcript lines yet."))}
               </Text>
             ) : (
-              selectedCall.transcript.slice(-40).map((entry) => (
+              activeSelectedCall.transcript.slice(-40).map((entry) => (
                 <View
                   key={entry.id}
                   layout={{ gap: 2, padding: 8 }}
@@ -467,12 +499,12 @@ export function BotMeet({ environmentId }: { readonly environmentId: Environment
         <Text color={theme.secondary} fontSize={12} fontWeight="semibold">
           {m(msg("Calls"))}
         </Text>
-        {calls.length === 0 ? (
+        {visibleCalls.length === 0 ? (
           <Text color={theme.secondary} fontSize={12}>
             {m(msg("No Google Meet calls recorded."))}
           </Text>
         ) : (
-          calls.map((call) => (
+          visibleCalls.map((call) => (
             <Pressable
               key={call.id}
               onPress={() => {

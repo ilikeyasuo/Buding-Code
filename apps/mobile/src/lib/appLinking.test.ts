@@ -23,6 +23,11 @@ describe("shouldHandleAppLink", () => {
     expect(shouldHandleAppLink("openbot://bots/env-1/bot-4", false)).toBe(true);
     expect(shouldHandleAppLink("openbot://sections/tasks", false)).toBe(true);
     expect(shouldHandleAppLink("openbot://join/invite-123", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://invite/tok-123", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://invite?token=tok-123", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://invite", false)).toBe(false);
+    expect(shouldHandleAppLink("openbot://near-signature?nonce=n1&data=sig1", false)).toBe(true);
+    expect(shouldHandleAppLink("openbot://near-signature?nonce=n1", false)).toBe(false);
     expect(shouldHandleAppLink("openbot://connect/pair-123", false)).toBe(true);
     expect(shouldHandleAppLink("openbot://plugins/acme/weather", false)).toBe(true);
     expect(shouldHandleAppLink("openbot://templates/research-bot", false)).toBe(true);
@@ -57,9 +62,18 @@ describe("shouldHandleAppLink", () => {
     expect(
       openBotMarketLink(decodeURIComponent(templateSlugPath.split("?openbot=")[1] ?? "")),
     ).not.toBeNull();
+    expect(openBotSettingsPath("invite/tok-123")).toEqual(
+      `settings/bots?openbot=${encodeURIComponent("openbot://invite/tok-123")}`,
+    );
+    expect(openBotSettingsPath("invite?token=tok-456")).toEqual(
+      `settings/bots?openbot=${encodeURIComponent("openbot://invite?token=tok-456")}`,
+    );
+    expect(openBotSettingsPath("near-signature?nonce=n1&data=sig1")).toEqual(
+      `settings/bots/section/default/extensions?openbot=${encodeURIComponent("openbot://near-signature?nonce=n1&data=sig1")}`,
+    );
     expect(openBotSettingsPath("threads/env/task")).toEqual("threads/env/task");
   });
-  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
+  it.each(["t3code://", "budcode://"])("ignores scheme-only URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
   });
 

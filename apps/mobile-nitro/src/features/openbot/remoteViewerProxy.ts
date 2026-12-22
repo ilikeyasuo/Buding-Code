@@ -2,6 +2,8 @@ import * as Base64 from "effect/encoding/Base64";
 import * as Result from "effect/Result";
 
 import { t3Platform } from "../../platform/native.ts";
+import { resolveProxyUpstreamUrl } from "./remoteViewerProxyUrl.ts";
+export { resolveProxyUpstreamUrl };
 
 const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const MAX_PENDING_WS_FRAMES = 64;
@@ -19,13 +21,6 @@ function generateProxyToken(length = 32): string {
     out += TOKEN_ALPHABET[bytes[i]! % TOKEN_ALPHABET.length]!;
   }
   return out;
-}
-
-function stripTokenPrefix(target: string, token: string): string {
-  const prefix = `/${token}`;
-  if (target.startsWith(`${prefix}/`)) return target.slice(prefix.length);
-  if (target === prefix) return "/";
-  return target;
 }
 
 export interface LoopbackViewerProxyHandle {
@@ -66,8 +61,13 @@ export async function startLoopbackViewerProxy(
     readonly bodyBase64?: string;
   }) => {
     if (stopped || !payload.requestId || !payload.target) return;
-    const relativeTarget = stripTokenPrefix(payload.target, token);
-    const targetUrl = new URL(relativeTarget, origin).toString();
+    const targetUrl = resolveProxyUpstreamUrl(payload.target, token, origin, "http");
+    if (targetUrl === null) {
+      if (!stopped) {
+        platform.respondRemoteViewerProxy(payload.requestId, 403, "{}", "");
+      }
+      return;
+    }
     const method = payload.method ?? "GET";
     const forwardHeaders: Record<string, string> = {};
     for (const [key, value] of Object.entries(payload.headers ?? {})) {
@@ -120,11 +120,13 @@ export async function startLoopbackViewerProxy(
   const handleSocketOpen = (payload: { readonly socketId?: string; readonly target?: string }) => {
     if (stopped || !payload.socketId || !payload.target) return;
     const socketId = payload.socketId;
-    const relativeTarget = stripTokenPrefix(payload.target, token);
-    const wsUrl = new URL(relativeTarget, origin);
-    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+    const wsTargetUrl = resolveProxyUpstreamUrl(payload.target, token, origin, "ws");
+    if (wsTargetUrl === null) {
+      platform.closeRemoteViewerProxySocket(socketId, 1008, "Forbidden target");
+      return;
+    }
     try {
-      const ws = new WebSocket(wsUrl.toString());
+      const ws = new WebSocket(wsTargetUrl);
       ws.binaryType = "arraybuffer";
       const entry = {
         ws,

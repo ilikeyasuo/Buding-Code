@@ -78,6 +78,10 @@ const EMPTY_DELETED_IDS: ReadonlySet<MessageId> = new Set();
 export function useDeletedBotMessageIds(): ReadonlySet<MessageId> {
   return use(BotActions)?.deletedMessageIds ?? EMPTY_DELETED_IDS;
 }
+
+export function useActiveBotId(): string | null {
+  return use(BotActions)?.botId ?? null;
+}
 type Props = {
   thread: ScopedThreadRef | null;
   projectId: ProjectId | null;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { X_AGENT_LISTING_ID } from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
 import { decodeCommand, decodePendingCommand } from "./protocol.ts";
+import { readAsks, writeAsks } from "./storage.ts";
 import {
   OpenBotRpcClient,
   type RpcSocketLike,
@@ -94,6 +95,64 @@ describe("browser-extension protocol & RPC decoders", () => {
         cause: [{ _tag: "Fail", error: { message: "Permission denied" } }],
       }),
     ).toBe("Permission denied");
+
+    expect(
+      decodeCommand({
+        kind: "run_script",
+        tabId: "tab-1",
+        steps: [{ action: "snapshot" }],
+      }),
+    ).toEqual({
+      kind: "run_script",
+      tabId: "tab-1",
+      steps: [{ action: "snapshot" }],
+    });
+    expect(() => decodeCommand({ kind: "evaluate", tabId: "tab-1", expression: "1+1" })).toThrow(
+      /Unsupported client-browser command kind/u,
+    );
+    expect(() =>
+      decodeCommand({
+        kind: "run_script",
+        tabId: "tab-1",
+        steps: [{ action: "evaluate", expression: "1+1" }],
+      }),
+    ).toThrow(/Unsupported run_script step action/u);
+  });
+
+  it("preserves run_script approval asks across writeAsks and readAsks", async () => {
+    const store: Record<string, unknown> = {};
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        local: {
+          get: async (key: string) => ({ [key]: store[key] }),
+          set: async (entries: Record<string, unknown>) => {
+            Object.assign(store, entries);
+          },
+          remove: async (key: string) => {
+            delete store[key];
+          },
+        },
+      },
+    };
+    try {
+      const ask = {
+        id: "ask-script-1",
+        agentName: "Atlas",
+        site: "https://example.com",
+        kind: "site" as const,
+        action: "run_script" as const,
+        detail: "Run 3 browser steps",
+      };
+      await writeAsks([ask]);
+      await expect(readAsks()).resolves.toEqual([ask]);
+    } finally {
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
   });
 
   it("decodes bots, channels, channel pages, tasks, messages, and pins", () => {

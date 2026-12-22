@@ -108,7 +108,7 @@ export function AgentActivityWidget(
   const linkTarget = rows[0]?.deepLink ?? openbotShown[0]?.deepLink ?? null;
   const deepLink =
     linkTarget && linkTarget.startsWith("/") && !linkTarget.startsWith("//")
-      ? `t3code://${linkTarget.slice(1)}`
+      ? `budcode://${linkTarget.slice(1)}`
       : null;
 
   const background = accessory ? "clear" : isLightScheme ? "#ffffff" : "#1c1c1e";

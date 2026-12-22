@@ -861,6 +861,7 @@ function ChannelView(props: {
     onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
     onTogglePin: togglePin,
     onJumpToMessage: triggerJumpToMessage,
+    onSendCardReply: (replyText: string) => onSend(replyText, []),
     loadOlder: () => void loadOlder(),
   });
   useLayoutEffect(() => {
@@ -870,6 +871,7 @@ function ChannelView(props: {
       onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
       onTogglePin: togglePin,
       onJumpToMessage: triggerJumpToMessage,
+      onSendCardReply: (replyText: string) => onSend(replyText, []),
       loadOlder: () => void loadOlder(),
     };
   });
@@ -881,6 +883,7 @@ function ChannelView(props: {
       onTogglePin: (entry) => timelineHandlersRef.current.onTogglePin(entry),
       pinnedIds: pinnedIdSet,
       onJumpToMessage: (messageId) => timelineHandlersRef.current.onJumpToMessage(messageId),
+      onSendCardReply: (replyText) => timelineHandlersRef.current.onSendCardReply(replyText),
     }),
     [pinnedIdSet],
   );

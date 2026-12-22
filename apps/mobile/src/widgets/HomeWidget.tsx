@@ -101,7 +101,7 @@ export function HomeWidget(
   const rootBg = bgStops[0] ?? defaultBg;
   const deepLink =
     item?.link && item.link.startsWith("/") && !item.link.startsWith("//")
-      ? `t3code://${item.link.slice(1)}`
+      ? `budcode://${item.link.slice(1)}`
       : null;
 
   const rootModifiers = [
