@@ -393,6 +393,63 @@ describe("BotWidgets", () => {
             } finally {
               yield* checkedWidgets.close();
             }
+
+            // defaultReadPicture confines reads to agent workspace / stateDir and rejects arbitrary host paths
+            const outsideDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-widget-outside-" });
+            const outsidePng = `${outsideDir}/secret.png`;
+            yield* fs.writeFile(outsidePng, Buffer.from(ONE_PIXEL_PNG_BASE64, "base64"));
+            const wsDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-widget-ws-" });
+            const confinedWidgets = yield* makeBotWidgets({
+              stateDir,
+              workspaceForAgent: (agentId) => (agentId === "bot-alpha" ? wsDir : undefined),
+            });
+            try {
+              confinedWidgets.bindCapture(() =>
+                Effect.succeed(`data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`),
+              );
+              const escapedRes = yield* confinedWidgets.runTool(
+                {
+                  action: "preview",
+                  design: pictureDesign(),
+                  pictures: { bg: outsidePng },
+                },
+                { agentId: "bot-alpha", threadId: "thread-escape" },
+              );
+              expect(escapedRes.success).toBe(false);
+
+              const noWorkspaceRes = yield* confinedWidgets.runTool(
+                {
+                  action: "preview",
+                  design: pictureDesign(),
+                  pictures: { bg: validPng },
+                },
+                { agentId: "bot-no-ws", threadId: "thread-no-ws" },
+              );
+              expect(noWorkspaceRes.success).toBe(false);
+
+              // Default mayUse rejects empty ownerIds (no authz inversion bypass)
+              const createdForOwner = yield* confinedWidgets.runTool(
+                {
+                  action: "create",
+                  name: "Owner Only",
+                  layout: "number",
+                  value: "1",
+                },
+                { agentId: "bot-alpha", threadId: "thread-owner", ownerIds: ["member-1"] },
+              );
+              expect(createdForOwner.success).toBe(true);
+              const unownedList = yield* confinedWidgets.runTool(
+                { action: "list" },
+                { agentId: "bot-alpha", threadId: "thread-unowned", ownerIds: [] },
+              );
+              expect(unownedList.success).toBe(true);
+              const listedText = unownedList.contentItems[0];
+              expect(listedText?.type === "inputText" ? listedText.text : "").not.toContain(
+                "Owner Only",
+              );
+            } finally {
+              yield* confinedWidgets.close();
+            }
           } finally {
             yield* widgets.close();
           }

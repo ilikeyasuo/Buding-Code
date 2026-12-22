@@ -339,4 +339,121 @@ describe("BotLibrary", () => {
         }).pipe(Effect.provide(testLayer)),
       ),
   );
+
+  it.effect(
+    "enforces relative excludedFolders in previewFile, cross-agent attachment ownership, restoreFolder validation, and non-destructive storageClear",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-library-sec-" });
+          const workRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-library-sec-work-" });
+          const botAlphaDir = path.join(workRoot, "bot-alpha");
+          const botBetaDir = path.join(workRoot, "bot-beta");
+          const privateSubdir = path.join(botAlphaDir, "private-notes");
+          const attachmentsDir = path.join(stateDir, "attachments");
+          const cachesDir = path.join(stateDir, "caches");
+          const logsDir = path.join(stateDir, "logs");
+          yield* fs.makeDirectory(privateSubdir, { recursive: true });
+          yield* fs.makeDirectory(botBetaDir, { recursive: true });
+          yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+          yield* fs.makeDirectory(cachesDir, { recursive: true });
+          yield* fs.makeDirectory(logsDir, { recursive: true });
+
+          const secretNote = path.join(privateSubdir, "secret.md");
+          const alphaAttachment = path.join(attachmentsDir, "alpha-upload.txt");
+          const cacheFile = path.join(cachesDir, "thumb.cache");
+          const logFile = path.join(logsDir, "server.log");
+          yield* fs.writeFileString(secretNote, "top secret");
+          yield* fs.writeFileString(alphaAttachment, "alpha private attachment");
+          yield* fs.writeFileString(cacheFile, "cached-bytes");
+          yield* fs.writeFileString(logFile, "log-entry");
+
+          const library = yield* makeBotLibrary({
+            stateDir,
+            roots: [
+              {
+                ownerId: "bot-alpha",
+                path: botAlphaDir,
+                source: "workspace",
+                // Relative excluded folder resolved against botAlphaDir, not process.cwd()
+                excludedFolders: ["private-notes"],
+              },
+              { ownerId: "bot-beta", path: botBetaDir, source: "workspace" },
+              { ownerId: "attachments", path: attachmentsDir, source: "attachment" },
+            ],
+          });
+
+          // 1. Relative excludedFolders blocks both scan and direct previewFile by path.
+          const snap = yield* library.snapshot();
+          expect(snap.entries.some((e) => e.name === "secret.md")).toBe(false);
+          const previewErr = yield* library.previewFile({ path: secretNote }).pipe(Effect.flip);
+          expect(previewErr.reason).toBe("refused");
+
+          // 2. bot-beta cannot claim bot-alpha's unfiled attachment entry.
+          const alphaAttId = yield* library.registerEntry({
+            id: "att-alpha-1",
+            ownerId: "bot-alpha",
+            name: "alpha-upload.txt",
+            absolutePath: alphaAttachment,
+            source: "attachment",
+          });
+          yield* library.createFolder({
+            ownerId: "bot-beta",
+            folderId: "f-beta",
+            name: "BetaFolder",
+          });
+          const crossClaimErr = yield* library
+            .placeFile({ fileId: alphaAttId, folderId: "f-beta" })
+            .pipe(Effect.flip);
+          expect(crossClaimErr.reason).toBe("refused");
+
+          // 3. restoreFolder rejects cycles and cross-owner nesting.
+          const cycleErr = yield* library
+            .restoreFolder({
+              folderId: "cyc-a",
+              folders: [
+                { id: "cyc-a", ownerId: "bot-alpha", name: "A", parentId: "cyc-b" },
+                { id: "cyc-b", ownerId: "bot-alpha", name: "B", parentId: "cyc-a" },
+              ],
+            })
+            .pipe(Effect.flip);
+          expect(cycleErr.reason).toBe("refused");
+
+          const crossOwnerErr = yield* library
+            .restoreFolder({
+              folderId: "nested-bad",
+              folders: [
+                { id: "nested-bad", ownerId: "bot-alpha", name: "Child", parentId: "f-beta" },
+              ],
+            })
+            .pipe(Effect.flip);
+          expect(crossOwnerErr.reason).toBe("refused");
+
+          // 4. storageOverview marks attachments non-clearable, and storageClear refuses attachments while clearing caches & logs.
+          const overview = yield* library.storageOverview();
+          const attCat = overview.categories.find((c) => c.id === "attachments");
+          const cacheCat = overview.categories.find((c) => c.id === "caches");
+          const logCat = overview.categories.find((c) => c.id === "logs");
+          expect(attCat?.clearable).toBe(false);
+          expect(cacheCat?.clearable).toBe(true);
+          expect(logCat?.clearable).toBe(true);
+
+          const clearAttErr = yield* library
+            .storageClear({ categoryId: "attachments" })
+            .pipe(Effect.flip);
+          expect(clearAttErr.reason).toBe("refused");
+          expect(yield* fs.exists(alphaAttachment)).toBe(true);
+
+          const clearedCache = yield* library.storageClear({ categoryId: "caches" });
+          expect(clearedCache.removedFiles).toBeGreaterThanOrEqual(1);
+          expect(yield* fs.exists(cacheFile)).toBe(false);
+
+          const clearedLogs = yield* library.storageClear({ categoryId: "logs" });
+          expect(clearedLogs.removedFiles).toBe(1);
+          expect(yield* fs.exists(logFile)).toBe(false);
+        }).pipe(Effect.provide(testLayer)),
+      ),
+  );
 });

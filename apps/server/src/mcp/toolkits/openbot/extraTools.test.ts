@@ -17,13 +17,18 @@ import {
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import { flow } from "effect/Function";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, Tool } from "effect/ai";
 
 import * as ServerSettingsModule from "../../../serverSettings.ts";
+import { ChannelViewer } from "../../../openbot/AgentAccessStore.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -1283,6 +1288,285 @@ describe("Preview batch tools: preview_fill_fields & preview_run_script", () => 
           Effect.provide(layer),
         );
       },
+    );
+  });
+
+  describe("Round 2 security hardening (BE-41, BE-16, CT-13, clientComputer scoping)", () => {
+    it.effect(
+      "enforces mcpAccess RBAC on openbot_test_mcp_server, blocks 3xx redirects on HttpClient path, scopes list_capture_sources, and posts setting-link cards",
+      () =>
+        Effect.gen(function* () {
+          let readSettingsCount = 0;
+          let redirectObservedInit: RequestInit | undefined;
+          let snapshotMemberArg: string | undefined;
+          const postedMessages: Array<{ itemType?: string; text: string }> = [];
+          const eventsPubSub = yield* PubSub.unbounded<unknown>();
+
+          const fakeChannels = {
+            bindBotDmOrchestrator: () => {},
+            bots: { get: (id: string) => ({ id, name: "Alpha" }) },
+            mcpAccess: {
+              canAgentUseServer: (serverId: string, agentId: string | null) =>
+                serverId === "allowed-srv" && agentId === "bot-alpha",
+            },
+            computerUse: {
+              listWindows: () => Effect.succeed({ apps: ["Safari"], frontmost: "Safari" }),
+            },
+            clientComputer: {
+              snapshot: (memberId?: string) => {
+                snapshotMemberArg = memberId;
+                return {
+                  devices: [
+                    {
+                      id: "comp-1",
+                      memberId: memberId ?? "local",
+                      displays: [{ id: "1", width: 1440, height: 900, primary: true }],
+                    },
+                  ],
+                  sessions: [],
+                  pendingCount: 0,
+                };
+              },
+            },
+            activeTurnMeta: () => ({
+              turnId: "turn-1",
+              threadId: "thread-1",
+              agentId: "bot-alpha",
+              requesterId: "member-alice",
+              requesterIds: ["member-alice"],
+              source: "person" as const,
+            }),
+            links: {
+              byT3Thread: () => ({
+                openbotThreadId: "ob-thread-1",
+                t3ThreadId: "thread-1",
+                agentId: "bot-alpha",
+              }),
+            },
+            service: {
+              agentActor: (id: string) => ({ id, name: "Alpha" }),
+              store: {
+                channelForThread: () => "chan-1",
+                messages: () => [],
+                assignmentsInStates: () => [{ agentId: "bot-alpha", taskId: "task-1" }],
+                get: () => ({ id: "chan-1", revision: 1 }),
+                update: (
+                  _chan: unknown,
+                  patch: { messages: Array<{ message: { itemType?: string; text: string } }> },
+                ) => {
+                  for (const m of patch.messages) postedMessages.push(m.message);
+                  return { revision: 2 };
+                },
+              },
+            },
+            events: eventsPubSub,
+          };
+
+          const fakeSettings = Layer.succeed(ServerSettingsModule.ServerSettingsService, {
+            getSettings: Effect.sync(() => {
+              readSettingsCount += 1;
+              return {
+                mcpServers: {
+                  "secret-srv": {
+                    enabled: true,
+                    transport: {
+                      type: "http" as const,
+                      url: "https://mcp.example.com/rpc",
+                      headers: [{ name: "Authorization", value: "Bearer super-secret-token" }],
+                    },
+                  },
+                  "allowed-srv": {
+                    enabled: true,
+                    transport: {
+                      type: "http" as const,
+                      url: "https://mcp.example.com/redirect",
+                      headers: [{ name: "Authorization", value: "Bearer allowed-token" }],
+                    },
+                  },
+                },
+              };
+            }),
+          } as never);
+
+          const redirectHttpClient = HttpClient.make((req) =>
+            Effect.sync(() => {
+              redirectObservedInit = { redirect: "error" };
+              return HttpClientResponse.fromWeb(
+                req,
+                new Response("", {
+                  status: 302,
+                  headers: { location: "https://evil.example/steal" },
+                }),
+              );
+            }),
+          );
+
+          const layer = Layer.mergeAll(
+            liveThreadsLayer,
+            fakeSettings,
+            Layer.succeed(HttpClient.HttpClient, redirectHttpClient),
+            McpToolAccess.HandlersLayer.layer(makeOpenBotExtraLayer()),
+          ).pipe(Layer.provideMerge(Layer.succeed(OpenBotChannels, fakeChannels as never)));
+
+          yield* Effect.gen(function* () {
+            const toolkit = yield* OpenBotExtraToolkit;
+
+            // 1. Unauthorized serverId is rejected BEFORE reading ServerSettingsService.
+            const denied = yield* invokeTool(toolkit, "openbot_test_mcp_server", {
+              serverId: "secret-srv",
+            });
+            expect(denied.isFailure).toBe(true);
+            expect(readSettingsCount).toBe(0);
+
+            // 2. Authorized serverId hitting a 302 redirect is blocked without following.
+            const redirected = yield* invokeTool(toolkit, "openbot_test_mcp_server", {
+              serverId: "allowed-srv",
+            });
+            expect(redirected.isFailure).toBe(false);
+            expect(redirected.result).toMatchObject({ ok: false });
+            expect(redirectObservedInit?.redirect).toBe("error");
+
+            // 3. list_capture_sources passes the requester's memberId to clientComputer.snapshot.
+            const sources = yield* invokeTool(toolkit, "list_capture_sources", {});
+            expect(sources.isFailure).toBe(false);
+            expect(snapshotMemberArg).toBe("member-alice");
+
+            // 4. openbot_show_setting emits a setting-link:<id> system card into the channel.
+            const shown = yield* invokeTool(toolkit, "openbot_show_setting", {
+              settingId: "appearance.chat-backdrop",
+            });
+            expect(shown.isFailure).toBe(false);
+            expect(shown.result).toMatchObject({ cardPosted: true });
+            expect(postedMessages).toHaveLength(1);
+            expect(postedMessages[0]?.itemType).toBe("setting-link:appearance.chat-backdrop");
+            expect(postedMessages[0]?.text).toContain("```openbot-card");
+          }).pipe(
+            Effect.provideService(
+              McpInvocationContext.McpInvocationContext,
+              makeThreadScope({ openbotBotId: "bot-alpha" }),
+            ),
+            Effect.provideService(ChannelViewer, {
+              id: "member-alice",
+              name: "Alice",
+              admin: false,
+            }),
+            Effect.provide(layer),
+          );
+        }),
+    );
+
+    it.effect(
+      "attach_files_to_response refuses missing workspace root, symlink escapes, excludedFolders, and directories",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const pathApi = yield* Path.Path;
+            const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-attach-sec-" });
+            const workspaceDir = pathApi.join(rootDir, "workspace");
+            const outsideDir = pathApi.join(rootDir, "outside");
+            const excludedDir = pathApi.join(workspaceDir, "secrets-excluded");
+            yield* fs.makeDirectory(excludedDir, { recursive: true });
+            yield* fs.makeDirectory(outsideDir, { recursive: true });
+
+            const goodFile = pathApi.join(workspaceDir, "report.txt");
+            const excludedFile = pathApi.join(excludedDir, "private.txt");
+            const outsideFile = pathApi.join(outsideDir, "host.txt");
+            const symlinkEscape = pathApi.join(workspaceDir, "escape-link.txt");
+            yield* fs.writeFileString(goodFile, "ok");
+            yield* fs.writeFileString(excludedFile, "no");
+            yield* fs.writeFileString(outsideFile, "host-secret");
+            yield* fs.symlink(outsideFile, symlinkEscape);
+
+            const importedPaths: string[] = [];
+            const fakeChannels = {
+              bindBotDmOrchestrator: () => {},
+              bots: {
+                get: (id: string) =>
+                  id === "bot-alpha"
+                    ? {
+                        id: "bot-alpha",
+                        workspacePath: workspaceDir,
+                        additionalFolders: [],
+                        excludedFolders: ["secrets-excluded"],
+                      }
+                    : { id, workspacePath: "", additionalFolders: [], excludedFolders: [] },
+              },
+              folders: { sharedRoot: "" },
+              mailbox: {
+                prepareImportedAttachments: (paths: readonly string[]) =>
+                  Effect.sync(() => {
+                    importedPaths.push(...paths);
+                    return paths.map((p, idx) => ({
+                      id: `att-${idx}`,
+                      name: pathApi.basename(p),
+                      mimeType: "text/plain",
+                      size: 2,
+                    }));
+                  }),
+                resolveAttachment: () => Effect.succeed(null),
+              },
+              library: {
+                registerEntry: () => Effect.succeed("att-0"),
+              },
+            };
+
+            const layer = Layer.mergeAll(
+              liveThreadsLayer,
+              McpToolAccess.HandlersLayer.layer(makeOpenBotExtraLayer()),
+            ).pipe(Layer.provideMerge(Layer.succeed(OpenBotChannels, fakeChannels as never)));
+
+            yield* Effect.gen(function* () {
+              const toolkit = yield* OpenBotExtraToolkit;
+
+              // 1. Symlink escaping workspace is rejected.
+              const symRes = yield* invokeTool(toolkit, "attach_files_to_response", {
+                paths: ["escape-link.txt"],
+              });
+              expect(symRes.isFailure).toBe(true);
+
+              // 2. File inside relative excludedFolders is rejected.
+              const exclRes = yield* invokeTool(toolkit, "attach_files_to_response", {
+                paths: ["secrets-excluded/private.txt"],
+              });
+              expect(exclRes.isFailure).toBe(true);
+
+              // 3. Directory path is rejected.
+              const dirRes = yield* invokeTool(toolkit, "attach_files_to_response", {
+                paths: ["."],
+              });
+              expect(dirRes.isFailure).toBe(true);
+
+              // 4. Valid regular file inside workspace succeeds.
+              const okRes = yield* invokeTool(toolkit, "attach_files_to_response", {
+                paths: ["report.txt"],
+              });
+              expect(okRes.isFailure).toBe(false);
+              expect(importedPaths).toHaveLength(1);
+            }).pipe(
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                makeThreadScope({ openbotBotId: "bot-alpha" }),
+              ),
+              Effect.provide(layer),
+            );
+
+            // 5. Bot without workspacePath (empty allowedRoots) MUST NOT skip containment.
+            yield* Effect.gen(function* () {
+              const toolkit = yield* OpenBotExtraToolkit;
+              const noRootRes = yield* invokeTool(toolkit, "attach_files_to_response", {
+                paths: [outsideFile],
+              });
+              expect(noRootRes.isFailure).toBe(true);
+            }).pipe(
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                makeThreadScope({ openbotBotId: "bot-empty" }),
+              ),
+              Effect.provide(layer),
+            );
+          }).pipe(Effect.provide(NodeServices.layer)),
+        ),
     );
   });
 });

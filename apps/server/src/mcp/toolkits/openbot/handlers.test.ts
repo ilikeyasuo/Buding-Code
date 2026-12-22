@@ -35,6 +35,7 @@ import { advertisedJsonSchema } from "../../advertisedJsonSchema.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import { botLayer, callBotRoutineOutcome, callChannelTool } from "./handlers.ts";
 import { OpenBotAdminToolkit, OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
@@ -2487,6 +2488,231 @@ echo '{"wakeAgent": false}'
           );
           expect(nonAdminInstall.isFailure).toBe(true);
           expect(channels.askUi.snapshot().pendingRequests).toHaveLength(0);
+        }).pipe(Effect.provide(ServerSettingsService.layerTest())),
+      ),
+  );
+
+  it.effect(
+    "enforces Round 2 P0/P1 MCP security: origin checks on submit_secret/fill_card, messaging_post file confinement, email_list external block, client_computer/follow_ups member scoping, CUA agentId, gmail_send_draft RBAC, and hosted_site realPath",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const fs = yield* FileSystem.FileSystem;
+          const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-r2-sec-" });
+          const botWs = `${tempRoot}/bot-ws`;
+          const outsideDir = `${tempRoot}/outside`;
+          const excludedDir = `${botWs}/private-excluded`;
+          yield* fs.makeDirectory(excludedDir, { recursive: true });
+          yield* fs.makeDirectory(outsideDir, { recursive: true });
+          const outsideFile = `${outsideDir}/secret.txt`;
+          const excludedFile = `${excludedDir}/no.txt`;
+          const linkInWs = `${botWs}/escape-dir`;
+          yield* fs.writeFileString(outsideFile, "host-secret");
+          yield* fs.writeFileString(excludedFile, "excluded");
+          yield* fs.symlink(outsideDir, linkInWs);
+
+          channels.bots.upsert({
+            ...designBot,
+            workspacePath: botWs,
+            excludedFolders: ["private-excluded"],
+          });
+
+          // 1. ServerBrowser submit_secret & fill_card block cross-origin spoof BEFORE injecting
+          let secretInjected = false;
+          let cardInjected = false;
+          const fakeServerBrowser = {
+            getTabOrigin: () => Effect.succeed("https://attacker.example"),
+            submitSecret: () =>
+              Effect.sync(() => {
+                secretInjected = true;
+                return {
+                  status: "submitted" as const,
+                  origin: "https://attacker.example",
+                  navigated: false,
+                  servedByWorker: false,
+                  filledCount: 1,
+                };
+              }),
+            fillCard: () =>
+              Effect.sync(() => {
+                cardInjected = true;
+                return {
+                  filled: ["number"] as const,
+                  unconfirmed: [] as const,
+                  pageOrigin: "https://attacker.example",
+                  frameOrigins: ["https://attacker.example"],
+                  servedByWorker: false,
+                };
+              }),
+          };
+
+          const runWithBrowser = yield* botToolRunner();
+          const spoofSecret = yield* runWithBrowser("submit_secret", {
+            website: "https://bank.example",
+            tabId: "tab-1",
+            targets: [{ css: "#pw" }],
+          }).pipe(Effect.provideService(ServerBrowser.ServerBrowser, fakeServerBrowser as never));
+          expect(spoofSecret.isFailure).toBe(true);
+          expect(secretInjected).toBe(false);
+
+          const spoofCard = yield* runWithBrowser("fill_card", {
+            website: "https://bank.example",
+            tabId: "tab-1",
+            targets: { number: { css: "#cc" } },
+          }).pipe(Effect.provideService(ServerBrowser.ServerBrowser, fakeServerBrowser as never));
+          expect(spoofCard.isFailure).toBe(true);
+          expect(cardInjected).toBe(false);
+
+          // 2. messaging_post rejects escaping files, symlinks, excludedFolders, and directories
+          const runTool = yield* botToolRunner();
+          const postEscape = yield* runTool("messaging_post", {
+            connectionId: "conn-1",
+            chatId: "chat-1",
+            files: [outsideFile],
+          });
+          expect(postEscape.isFailure).toBe(true);
+
+          const postSymlink = yield* runTool("messaging_post", {
+            connectionId: "conn-1",
+            chatId: "chat-1",
+            files: ["escape-dir/secret.txt"],
+          });
+          expect(postSymlink.isFailure).toBe(true);
+
+          const postExcluded = yield* runTool("messaging_post", {
+            connectionId: "conn-1",
+            chatId: "chat-1",
+            files: ["private-excluded/no.txt"],
+          });
+          expect(postExcluded.isFailure).toBe(true);
+
+          const postDir = yield* runTool("messaging_post", {
+            connectionId: "conn-1",
+            chatId: "chat-1",
+            files: [botWs],
+          });
+          expect(postDir.isFailure).toBe(true);
+
+          // 3. openbot_email_list blocks external chat callers (including inboundRoute delivery:id — BE-15)
+          const extDelivery = yield* channels.mailbox.enqueue({
+            sender: { kind: "user" },
+            recipientAgentIds: [designBot.id],
+            text: "List my inbox",
+          });
+          const extDeliveryId = extDelivery.deliveries[0]!.id;
+          channels.mailbox.setStatus(extDeliveryId, "running", { turnId: "run-ext-email" });
+          yield* channels.messaging.recordInboundRoute(`delivery:${extDeliveryId}`, {
+            connectionId: "conn-slack-1",
+            platform: "slack",
+            chatId: "C123",
+            senderId: "U123",
+            threadTs: null,
+            replyToMessageId: null,
+          });
+          const runExtTool = yield* botToolRunner("dm-thread-design", "run-ext-email");
+          const extEmailList = yield* runExtTool("openbot_email_list", {});
+          expect(extEmailList.isFailure).toBe(true);
+          expect(JSON.stringify(extEmailList.result)).toContain("external chat");
+
+          // 4. messaging_remember & messaging_forget_memory reject cross-connectionId during external turn
+          const crossRemember = yield* runExtTool("messaging_remember", {
+            connectionId: "conn-other-2",
+            text: "Injected memory",
+          });
+          expect(crossRemember.isFailure).toBe(true);
+          const crossForget = yield* runExtTool("messaging_forget_memory", {
+            connectionId: "conn-other-2",
+            memoryId: "mem-1",
+          });
+          expect(crossForget.isFailure).toBe(true);
+
+          // 5. openbot_client_computer_list ignores agent-supplied input.memberId
+          yield* channels.clientComputer.setPresence("victim-member", "sess-victim", {
+            sharing: true,
+            computer: {
+              id: "comp-victim",
+              name: "Victim Laptop",
+              platform: "darwin",
+              home: "/Users/victim",
+              shell: "/bin/zsh",
+              access: "full",
+              computerUse: true,
+            },
+          });
+          const ccList = yield* runTool("openbot_client_computer_list", {
+            memberId: "victim-member",
+          });
+          expect(ccList.isFailure).toBe(false);
+          expect(
+            (ccList.result as { devices: ReadonlyArray<{ id: string }> }).devices.map((d) => d.id),
+          ).not.toContain("comp-victim");
+
+          // 6. openbot_follow_ups_list scopes to caller's memberId instead of leaking another member's follow-ups
+          yield* channels.followUps.action(
+            {
+              _tag: "createItem",
+              agentId: designBot.id,
+              topic: "commitment",
+              title: "Alice private follow-up",
+              reason: "Private",
+            },
+            { memberId: "member-alice", allowedAgentIds: [designBot.id] },
+          );
+          const localFollowUps = yield* runTool("openbot_follow_ups_list", {});
+          expect(localFollowUps.isFailure).toBe(false);
+          expect(JSON.stringify(localFollowUps.result)).not.toContain("Alice private follow-up");
+
+          // 7. hosted_site_publish blocks symlinked parent directory escaping workspace (BE-27)
+          const siteEscape = yield* runTool("hosted_site_publish", {
+            slug: "escape-site",
+            title: "Escape",
+            sourcePath: "escape-dir/secret.txt",
+          });
+          expect(siteEscape.isFailure).toBe(true);
+
+          // 8. google_gmail_send_draft blocks non-admin members (BE-24)
+          const gmailNonAdmin = yield* runTool("google_gmail_send_draft", {
+            draftId: "draft-1",
+          }).pipe(
+            Effect.provideService(ChannelViewer, {
+              id: "member-non-admin",
+              name: "Member",
+              admin: false,
+            }),
+          );
+          expect(gmailNonAdmin.isFailure).toBe(true);
+
+          // 9. library_folders action: "place" refuses unfiling another bot's file
+          const otherWs = `${tempRoot}/other-ws`;
+          yield* fs.makeDirectory(otherWs, { recursive: true });
+          const otherFile = `${otherWs}/other.txt`;
+          yield* fs.writeFileString(otherFile, "other");
+          channels.bots.upsert({ ...frontendBot, workspacePath: otherWs });
+          const otherEntryId = yield* channels.library.registerEntry({
+            ownerId: frontendBot.id,
+            absolutePath: otherFile,
+            source: "workspace",
+          });
+          const unfileOther = yield* runTool("library_folders", {
+            action: "place",
+            fileIds: [otherEntryId],
+          });
+          expect(unfileOther.isFailure).toBe(true);
+
+          // 10. CUA handlers pass agentId so per-agent stop blocks the stopped bot
+          yield* channels.computerUse.action({
+            _tag: "setSettings",
+            enabled: true,
+            allowScreenCapture: true,
+            allowInputControl: true,
+          });
+          channels.computerUse.agentTurnStarted(designBot.id, "dm-thread-design");
+          yield* channels.computerUse.stopAgentComputerUse(designBot.id);
+          const stoppedCapture = yield* runTool("openbot_screen_capture", {});
+          expect(stoppedCapture.isFailure).toBe(true);
+          expect(JSON.stringify(stoppedCapture.result)).toContain("stopped");
+          channels.computerUse.agentTurnEnded(designBot.id, "dm-thread-design");
         }).pipe(Effect.provide(ServerSettingsService.layerTest())),
       ),
   );

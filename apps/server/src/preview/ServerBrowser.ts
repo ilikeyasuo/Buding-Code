@@ -700,6 +700,15 @@ export interface ServerBrowserSubmitSecretInput {
   readonly secret: string;
   readonly code?: string;
   readonly fromVault?: boolean;
+  readonly checkOrigin?: (origin: string, servedByWorker: boolean) => void;
+  readonly allowSubmit?: (info: {
+    readonly pageOrigin: string;
+    readonly frameOrigin: string;
+    readonly servedByWorker: boolean;
+  }) =>
+    | Effect.Effect<boolean, ServerBrowserPage.ServerBrowserOperationError>
+    | Promise<boolean>
+    | boolean;
   readonly timeoutMs?: number;
 }
 
@@ -1122,6 +1131,16 @@ export class ServerBrowser extends Context.Service<
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
+
+    readonly getTabOrigin?: (
+      threadId: string,
+      tabId: string,
+    ) => Effect.Effect<
+      string,
+      | ServerBrowserTabNotFoundError
+      | ServerBrowserLaunchError
+      | ServerBrowserPage.ServerBrowserOperationError
+    >;
 
     readonly fillCard?: (
       input: ServerBrowserFillCardInput,
@@ -5945,6 +5964,20 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const getTabOrigin: NonNullable<ServerBrowser["Service"]["getTabOrigin"]> = Effect.fn(
+    "ServerBrowser.getTabOrigin",
+  )(function* (threadId, tabId) {
+    const tab = yield* findTab(threadId, tabId);
+    const parsed = URL.parse(tab.page.url());
+    if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Active browser tab is not on an HTTP(S) web page.",
+      });
+    }
+    return parsed.origin;
+  });
+
   const fillCard: NonNullable<ServerBrowser["Service"]["fillCard"]> = Effect.fn(
     "ServerBrowser.fillCard",
   )(function* (input) {
@@ -6160,6 +6193,7 @@ const make = Effect.gen(function* () {
         message: "Secure authentication requires an HTTP(S) web page.",
       });
     }
+    const topOrigin = topUrl.origin;
     const digits = input.digits ?? 6;
     const digitFields = input.method === "password" && input.targets.length > 2;
     if ((input.method !== "password" || digitFields) && (digits < 4 || digits > 12)) {
@@ -6280,6 +6314,40 @@ const make = Effect.gen(function* () {
             });
           }
 
+          input.checkOrigin?.(topOrigin, servedByWorker);
+          if (fieldOrigin && fieldOrigin !== topOrigin) {
+            input.checkOrigin?.(fieldOrigin, servedByWorker);
+          }
+
+          if (input.allowSubmit) {
+            const allowRaw = input.allowSubmit({
+              pageOrigin: topOrigin,
+              frameOrigin: fieldOrigin || topOrigin,
+              servedByWorker,
+            });
+            const allowed = Effect.isEffect(allowRaw)
+              ? await runPromise(
+                  allowRaw as Effect.Effect<boolean, ServerBrowserPage.ServerBrowserOperationError>,
+                )
+              : await allowRaw;
+            if (!allowed) {
+              return {
+                status: "takeover",
+                origin: fieldOrigin || topOrigin,
+                navigated: false,
+                servedByWorker,
+                filledCount: 0,
+              };
+            }
+          }
+
+          if (tab.navigationGeneration !== startGeneration) {
+            throw new ServerBrowserPage.ServerBrowserOperationError({
+              tag: "PreviewAutomationExecutionError",
+              message: "The authentication page changed. Take a fresh snapshot.",
+            });
+          }
+
           const spread = (value: string, count: number): string[] =>
             count === 1 ? [value] : [...value];
           const values: string[] =
@@ -6371,6 +6439,7 @@ const make = Effect.gen(function* () {
     profileReporter,
     openDownload,
     answerFileChooser,
+    getTabOrigin,
     fillCard,
     submitSecret,
     changeElementNotes,

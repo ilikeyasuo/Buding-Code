@@ -385,44 +385,110 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
     }
   });
 
+  const isPathWithin = (pathApi: Path.Path, root: string, target: string): boolean => {
+    const rel = pathApi.relative(root, target);
+    if (rel === "") return true;
+    if (
+      rel === ".." ||
+      rel.startsWith(`..${pathApi.sep}`) ||
+      rel.startsWith("../") ||
+      rel.startsWith("..\\")
+    ) {
+      return false;
+    }
+    return !pathApi.isAbsolute(rel);
+  };
+
   const MAX_WIDGET_PICTURE_BYTES = 20 * 1024 * 1024;
-  const defaultReadPicture = Effect.fn("OpenBot.widgetsReadPictureFile")(function* (
-    filePath: string,
-  ): Effect.fn.Return<Uint8Array, CustomWidgetInputFailed> {
-    const stat = yield* fs.stat(filePath).pipe(
-      Effect.tapError((cause) =>
-        Effect.logWarning("openbot.widgets.stat-picture-failed", { filePath, cause }),
-      ),
-      Effect.mapError(
-        () =>
-          new CustomWidgetInputFailed({
-            reason: `Could not read widget picture file: ${filePath}.`,
-          }),
-      ),
-    );
-    const size = Number(stat.size);
-    if (size <= 0) {
-      return yield* new CustomWidgetInputFailed({
-        reason: `Widget picture file is empty: ${filePath}.`,
-      });
-    }
-    if (size > MAX_WIDGET_PICTURE_BYTES) {
-      return yield* new CustomWidgetInputFailed({
-        reason: `Widget picture file is too large: ${filePath}. Make a smaller copy first.`,
-      });
-    }
-    return yield* fs.readFile(filePath).pipe(
-      Effect.tapError((cause) =>
-        Effect.logWarning("openbot.widgets.read-picture-failed", { filePath, cause }),
-      ),
-      Effect.mapError(
-        () =>
-          new CustomWidgetInputFailed({
-            reason: `Could not read widget picture file: ${filePath}.`,
-          }),
-      ),
-    );
-  });
+  const makeDefaultReadPicture = (agentId: string) =>
+    Effect.fn("OpenBot.widgetsReadPictureFile")(function* (
+      filePath: string,
+    ): Effect.fn.Return<Uint8Array, CustomWidgetInputFailed> {
+      const trimmed = filePath.trim();
+      if (!trimmed) {
+        return yield* new CustomWidgetInputFailed({
+          reason: "Widget picture path is empty.",
+        });
+      }
+      const workspaceRoot = options.workspaceForAgent?.(agentId)?.trim() ?? "";
+      const confinementRoot = workspaceRoot || (options.workspaceForAgent ? "" : options.stateDir);
+      if (!confinementRoot) {
+        return yield* new CustomWidgetInputFailed({
+          reason: `Widget picture path cannot be verified without a workspace: ${trimmed}.`,
+        });
+      }
+      const resolvedRoot = yield* fs
+        .realPath(confinementRoot)
+        .pipe(Effect.orElseSucceed(() => path.resolve(confinementRoot)));
+      const candidate = path.isAbsolute(trimmed)
+        ? path.resolve(trimmed)
+        : path.resolve(confinementRoot, trimmed);
+      const resolvedTarget = yield* fs.realPath(candidate).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("openbot.widgets.resolve-picture-failed", { filePath: trimmed, cause }),
+        ),
+        Effect.mapError(
+          () =>
+            new CustomWidgetInputFailed({
+              reason: `Could not read widget picture file: ${trimmed}.`,
+            }),
+        ),
+      );
+      if (!isPathWithin(path, resolvedRoot, resolvedTarget)) {
+        return yield* new CustomWidgetInputFailed({
+          reason: `${trimmed} is outside allowed widget picture folders.`,
+        });
+      }
+      const baseName = path.basename(resolvedTarget).toLowerCase();
+      if (
+        baseName.endsWith(".sqlite") ||
+        baseName.endsWith(".db") ||
+        baseName.startsWith("openbot-vault") ||
+        baseName.endsWith("-secrets.json")
+      ) {
+        return yield* new CustomWidgetInputFailed({
+          reason: `${trimmed} is not an allowed widget picture file.`,
+        });
+      }
+      const stat = yield* fs.stat(resolvedTarget).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("openbot.widgets.stat-picture-failed", { filePath: trimmed, cause }),
+        ),
+        Effect.mapError(
+          () =>
+            new CustomWidgetInputFailed({
+              reason: `Could not read widget picture file: ${trimmed}.`,
+            }),
+        ),
+      );
+      if (stat.type !== "File") {
+        return yield* new CustomWidgetInputFailed({
+          reason: `Widget picture path must be a regular file: ${trimmed}.`,
+        });
+      }
+      const size = Number(stat.size);
+      if (size <= 0) {
+        return yield* new CustomWidgetInputFailed({
+          reason: `Widget picture file is empty: ${trimmed}.`,
+        });
+      }
+      if (size > MAX_WIDGET_PICTURE_BYTES) {
+        return yield* new CustomWidgetInputFailed({
+          reason: `Widget picture file is too large: ${trimmed}. Make a smaller copy first.`,
+        });
+      }
+      return yield* fs.readFile(resolvedTarget).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("openbot.widgets.read-picture-failed", { filePath: trimmed, cause }),
+        ),
+        Effect.mapError(
+          () =>
+            new CustomWidgetInputFailed({
+              reason: `Could not read widget picture file: ${trimmed}.`,
+            }),
+        ),
+      );
+    });
 
   const runTool = Effect.fn("OpenBot.widgetsRunTool")(function* (
     rawArgs: unknown,
@@ -433,15 +499,19 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
       const detail = parsed.error.issues.map((issue) => issue.message).join("; ");
       return invalidToolArgsResponse(detail || "Invalid home_screen_widget arguments.");
     }
+    const effectiveOwnerIds = context.ownerIds !== undefined ? [...context.ownerIds] : ["local"];
+    const routineTurn = context.routineTurn ?? false;
     const toolContext: CustomWidgetToolContext = {
       agentId: context.agentId,
       threadId: context.threadId,
-      ownerIds: context.ownerIds && context.ownerIds.length > 0 ? context.ownerIds : ["local"],
+      ownerIds: effectiveOwnerIds,
       createRefusal: context.createRefusal ?? null,
-      routineTurn: context.routineTurn ?? false,
-      mayUse: context.mayUse ?? (() => true),
+      routineTurn,
+      mayUse:
+        context.mayUse ??
+        ((widget) => routineTurn || effectiveOwnerIds.some((id) => widget.ownerIds.includes(id))),
       onSaved: context.onSaved ?? (() => {}),
-      readPicture: context.readPicture ?? defaultReadPicture,
+      readPicture: context.readPicture ?? makeDefaultReadPicture(context.agentId),
       capture: context.capture !== undefined ? context.capture : boundCapture,
     };
     return yield* runCustomWidgetTool(store, parsed.data, toolContext).pipe(

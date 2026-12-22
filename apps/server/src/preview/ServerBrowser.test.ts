@@ -4593,6 +4593,27 @@ it.effect(
         expect(yield* browser.isTabSecretLocked!({ threadId: scope.thread.threadId, tabId })).toBe(
           true,
         );
+
+        // Verify getTabOrigin + checkOrigin rejects mismatched origin BEFORE injecting any text
+        expect(yield* browser.getTabOrigin!(scope.thread.threadId, tabId)).toBe(
+          "https://auth.example",
+        );
+        typed.length = 0;
+        const rejected = yield* browser.submitSecret!({
+          threadId: scope.thread.threadId,
+          tabId,
+          method: "password",
+          targets: ["#d1"],
+          submission: "enter",
+          secret: "super-secret-password",
+          checkOrigin: (origin) => {
+            if (origin !== "https://bank.example") {
+              throw new Error(`Origin mismatch: ${origin}`);
+            }
+          },
+        }).pipe(Effect.flip);
+        expect(String(rejected)).toContain("Origin mismatch");
+        expect(typed).toEqual([]);
       }),
     ).pipe(Effect.provide(layer)),
 );
