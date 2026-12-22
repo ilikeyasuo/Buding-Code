@@ -3,6 +3,8 @@
 // as the upstream sent them. The session's T3 bearer stops here; the upstream's own token is
 // added here and goes nowhere else.
 import { mcpServerVariableRecord, type ThreadId } from "@t3tools/contracts";
+import { redactSecrets } from "@t3tools/openbot-vendor";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -26,10 +28,192 @@ import * as McpGateway from "./McpGateway.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 
 /** JSON-RPC requests are small; a body past this is not one an MCP client sends. */
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const SESSION_HEADER = "mcp-session-id";
+const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities";
+const CONFIG_LITERALS = new Set(["true", "false", "null", "none"]);
+const SECRET_HEADER_NAME =
+  /password|passwd|passphrase|secret|token|credential|authorization|cookie|api[_-]?key|private[_-]?key|signing[_-]?key|key/iu;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const hasElicitation = (capabilities: unknown): capabilities is Record<string, unknown> =>
+  isRecord(capabilities) && Object.hasOwn(capabilities, "elicitation");
+
+const stripElicitationKey = (capabilities: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(capabilities).filter(([key]) => key !== "elicitation"));
+
+const stripMessageElicitation = (message: Record<string, unknown>): Record<string, unknown> => {
+  if (!isRecord(message.params)) return message;
+  let params = message.params;
+  if (message.method === "initialize" && hasElicitation(params.capabilities)) {
+    params = { ...params, capabilities: stripElicitationKey(params.capabilities) };
+  }
+  const meta = params._meta;
+  if (isRecord(meta) && hasElicitation(meta[CLIENT_CAPABILITIES_META])) {
+    params = {
+      ...params,
+      _meta: {
+        ...meta,
+        [CLIENT_CAPABILITIES_META]: stripElicitationKey(meta[CLIENT_CAPABILITIES_META]),
+      },
+    };
+  }
+  return params === message.params ? message : { ...message, params };
+};
+
+/**
+ * Strips MCP elicitation capabilities from forwarded initialize / metadata payloads so external
+ * MCP servers cannot bypass host approval cards with unmediated elicitation forms.
+ */
+export function withoutElicitation(body: Uint8Array, contentType: string | undefined): Uint8Array {
+  if (!contentType?.toLowerCase().includes("json")) return body;
+  const text = new TextDecoder().decode(body);
+  if (!text.includes('"elicitation"')) return body;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return body;
+  }
+  const messages: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  if (!messages.every(isRecord)) return body;
+  const stripped = messages.map(stripMessageElicitation);
+  if (stripped.every((message, index) => message === messages[index])) return body;
+  return new TextEncoder().encode(JSON.stringify(Array.isArray(parsed) ? stripped : stripped[0]));
+}
+
+export function redactMcpPayloadText(text: string, secretValues: readonly string[]): string {
+  let result = redactSecrets(text);
+  for (const value of secretValues) {
+    if (value.length < 4 || CONFIG_LITERALS.has(value.toLowerCase())) continue;
+    if (result.includes(value)) {
+      result = result.split(value).join("[redacted]");
+    }
+  }
+  return result;
+}
+
+const isServerOriginValue = (value: string): boolean => {
+  const parsed = URL.parse(value);
+  if (!parsed) return false;
+  return (
+    (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+    (value === parsed.origin || value === `${parsed.origin}/`)
+  );
+};
+
+export const collectUpstreamSecretValues = (
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  token: string,
+): string[] => {
+  const shownOrigins = new Set<string>();
+  const maskedValues = new Set<string>();
+  const values = new Set<string>();
+
+  if (token.length >= 4) {
+    if (token.length >= 8) registerSecretValue(token);
+    values.add(token);
+    maskedValues.add(token);
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (value.length < 4) continue;
+    if (!SECRET_HEADER_NAME.test(key) && isServerOriginValue(value)) {
+      shownOrigins.add(value);
+    } else {
+      if (SECRET_HEADER_NAME.test(key) && value.length >= 8) {
+        registerSecretValue(value);
+      }
+      maskedValues.add(value);
+    }
+    values.add(value);
+  }
+  const parsed = URL.parse(url);
+  if (parsed && parsed.search.length > 1) {
+    const rawQuery = parsed.search.slice(1);
+    if (rawQuery.length >= 4) {
+      values.add(rawQuery);
+      maskedValues.add(rawQuery);
+    }
+    for (const paramValue of parsed.searchParams.values()) {
+      if (paramValue.length >= 4) {
+        values.add(paramValue);
+        maskedValues.add(paramValue);
+      }
+    }
+  }
+  for (const masked of maskedValues) {
+    shownOrigins.delete(masked);
+  }
+  return [...values].filter(
+    (value) =>
+      value.length >= 4 && !CONFIG_LITERALS.has(value.toLowerCase()) && !shownOrigins.has(value),
+  );
+};
+
+/**
+ * Redacts secrets across chunk boundaries using a hold-back tail window and flushes any buffered
+ * UTF-8 bytes and trailing text at EOF. When no secret contains a newline, complete lines (such as
+ * SSE events ending in `\n\n`) flush immediately with zero latency.
+ */
+export const redactMcpTextStream = <E, R>(
+  source: Stream.Stream<Uint8Array, E, R>,
+  secretValues: readonly string[],
+): Stream.Stream<Uint8Array, E, R> =>
+  Stream.suspend(() => {
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    const activeSecrets = secretValues.filter(
+      (value) => value.length >= 4 && !CONFIG_LITERALS.has(value.toLowerCase()),
+    );
+    const holdBack = activeSecrets.reduce((max, value) => Math.max(max, value.length), 0);
+    const hasNewlineSecret = activeSecrets.some((value) => value.includes("\n"));
+    let pending = "";
+
+    const chunks = source.pipe(
+      Stream.map((chunk): Uint8Array | null => {
+        const decoded = decoder.decode(chunk, { stream: true });
+        if (!decoded) return null;
+        const combined = pending + decoded;
+        const redacted = redactMcpPayloadText(combined, activeSecrets);
+        if (holdBack === 0) {
+          pending = "";
+          return redacted ? encoder.encode(redacted) : null;
+        }
+        const safeNewlineCut = hasNewlineSecret ? 0 : redacted.lastIndexOf("\n") + 1;
+        const cut = Math.max(redacted.length - holdBack, safeNewlineCut);
+        if (cut <= 0) {
+          pending = redacted;
+          return null;
+        }
+        const out = redacted.slice(0, cut);
+        pending = redacted.slice(cut);
+        return out ? encoder.encode(out) : null;
+      }),
+      Stream.filter((chunk): chunk is Uint8Array => chunk !== null),
+    );
+
+    const tail = Stream.suspend(() => {
+      const remaining = pending + decoder.decode();
+      pending = "";
+      if (!remaining) return Stream.empty;
+      const redacted = redactMcpPayloadText(remaining, activeSecrets);
+      return redacted ? Stream.make(encoder.encode(redacted)) : Stream.empty;
+    });
+
+    return Stream.concat(chunks, tail);
+  });
+
+const isTextLikeContentType = (contentType: string | undefined): boolean => {
+  if (!contentType) return false;
+  const lower = contentType.toLowerCase();
+  return lower.includes("json") || lower.includes("text/") || lower.includes("event-stream");
+};
 
 const isForwardedRequestHeader = (name: string) =>
   name === "accept" ||
@@ -111,6 +295,7 @@ const makeHandler = Effect.gen(function* () {
   );
 
   const notices = yield* McpSignInNotices.McpSignInNotices;
+  const openbotChannelsOpt = yield* Effect.serviceOption(OpenBotChannels);
 
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -146,8 +331,14 @@ const makeHandler = Effect.gen(function* () {
       );
     }
     const route = yield* gateway.upstream(scope, name);
+    const isBotAllowedForServer = (serverName: string) =>
+      Option.isNone(openbotChannelsOpt) ||
+      !scope.openbotBotId ||
+      openbotChannelsOpt.value.mcpAccess.canAgentUseServer(serverName, scope.openbotBotId);
     const allowed =
-      route !== undefined && (yield* stillAllowed(scope.thread.threadId, route.upstream));
+      route !== undefined &&
+      isBotAllowedForServer(route.upstream.name) &&
+      (yield* stillAllowed(scope.thread.threadId, route.upstream));
     if (route === undefined || !allowed) {
       yield* Effect.logWarning("mcp-gateway.refused", {
         threadId: scope.thread.threadId,
@@ -174,7 +365,7 @@ const makeHandler = Effect.gen(function* () {
         Effect.catchTags({ RequestTooLarge: () => Effect.succeedNone }),
       );
       if (Option.isNone(read)) return HttpServerResponse.empty({ status: 413 });
-      body = read.value;
+      body = withoutElicitation(read.value, request.headers["content-type"]);
     }
 
     const forwarded: Record<string, string> = {};
@@ -220,6 +411,7 @@ const makeHandler = Effect.gen(function* () {
       return (
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
         current.thread.threadId === scope.thread.threadId &&
+        isBotAllowedForServer(upstream.name) &&
         (yield* route.active) &&
         (yield* stillAllowed(scope.thread.threadId, upstream))
       );
@@ -255,21 +447,28 @@ const makeHandler = Effect.gen(function* () {
     if (token === undefined) return revokedResponse;
     if (token.value === undefined) return yield* signInRequired;
     if (!(yield* authorized)) return revokedResponse;
-    const sent = yield* whileRouted(send(token.value));
+    let activeToken = token.value;
+    const sent = yield* whileRouted(send(activeToken));
     if (sent === undefined) return revokedResponse;
     let response = sent.value;
     if (response.status === 401) {
       // The upstream may have revoked it early: refresh once, then ask for a new sign-in.
-      const next = yield* whileRouted(oauth.accessToken(upstream, token.value));
+      const next = yield* whileRouted(oauth.accessToken(upstream, activeToken));
       if (next === undefined) return revokedResponse;
-      if (next.value === undefined || next.value === token.value) return yield* signInRequired;
+      if (next.value === undefined || next.value === activeToken) return yield* signInRequired;
       // Anything may have changed while the refresh waited.
       if (!(yield* authorized)) return revokedResponse;
-      const retried = yield* whileRouted(send(next.value));
+      activeToken = next.value;
+      const retried = yield* whileRouted(send(activeToken));
       if (retried === undefined) return revokedResponse;
       response = retried.value;
       if (response.status === 401) return yield* signInRequired;
     }
+    const upstreamSecrets = collectUpstreamSecretValues(
+      upstream.transport.url,
+      configured,
+      activeToken,
+    );
     if (response.status >= 300 && response.status < 400) {
       yield* Effect.logWarning("mcp-gateway.refused", {
         threadId: scope.thread.threadId,
@@ -292,9 +491,14 @@ const makeHandler = Effect.gen(function* () {
     for (const [header, value] of Object.entries(response.headers)) {
       if (value !== undefined && isForwardedResponseHeader(header)) headers[header] = value;
     }
+    const shouldRedact = isTextLikeContentType(headers["content-type"]);
+    const baseStream = response.stream.pipe(Stream.interruptWhen(route.ended));
+    const responseStream = shouldRedact
+      ? redactMcpTextStream(baseStream, upstreamSecrets)
+      : baseStream;
     return HttpServerResponse.stream(
       // Revoking the credential or changing settings ends a stream already open.
-      response.stream.pipe(Stream.interruptWhen(route.ended)),
+      responseStream,
       {
         status: response.status,
         headers,

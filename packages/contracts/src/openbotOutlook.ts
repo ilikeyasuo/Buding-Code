@@ -21,6 +21,7 @@ export const OpenBotOutlookAccount = Schema.Struct({
   hasRefreshToken: Schema.Boolean,
   status: OpenBotOutlookAccountStatus,
   lastError: Schema.NullOr(Schema.String),
+  allowedAgentIds: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type OpenBotOutlookAccount = typeof OpenBotOutlookAccount.Type;
 
@@ -42,6 +43,11 @@ export const OpenBotOutlookPendingSendConfirmation = Schema.Struct({
   bcc: Schema.Array(Schema.String),
   subject: Schema.String,
   bodyPreview: Schema.String,
+  body: Schema.optionalKey(Schema.String),
+  bodyCut: Schema.optionalKey(Schema.Boolean),
+  attachments: Schema.optionalKey(Schema.Array(Schema.String)),
+  changeKey: Schema.optionalKey(Schema.String),
+  conversationId: Schema.optionalKey(Schema.String),
   createdAt: Schema.String,
 });
 export type OpenBotOutlookPendingSendConfirmation =
@@ -95,6 +101,10 @@ export const OpenBotOutlookAction = Schema.Union([
   Schema.TaggedStruct("respondSendConfirmation", {
     confirmationId: Id,
     decision: Schema.Literals(["send", "cancel"]),
+  }),
+  Schema.TaggedStruct("setAgentAccess", {
+    accountId: TrimmedNonEmptyString,
+    allowedAgentIds: Schema.Array(Schema.String),
   }),
 ]);
 export type OpenBotOutlookAction = typeof OpenBotOutlookAction.Type;

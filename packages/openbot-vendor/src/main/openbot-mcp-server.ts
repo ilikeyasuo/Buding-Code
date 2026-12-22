@@ -54,10 +54,10 @@ export class OpenBotMcpServer {
 
   readonly #options: OpenBotMcpOptions;
 
-  constructor(root: string, options: OpenBotMcpOptions) {
+  constructor(root: string, options: OpenBotMcpOptions, access?: McpAccess) {
     this.#root = root;
     this.#options = options;
-    this.#access = new McpAccess(root, options);
+    this.#access = access ?? new McpAccess(root, options);
     this.#tools = new OpenBotMcpTools(this.#access);
   }
 

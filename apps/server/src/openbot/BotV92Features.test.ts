@@ -203,12 +203,19 @@ describe("BotOutlook", () => {
           return new Response(
             JSON.stringify({
               id: "draft-1",
+              changeKey: "ck-draft-1",
+              conversationId: "conv-draft-1",
               isDraft: true,
               subject: "Status Update",
               toRecipients: [{ emailAddress: { address: "boss@contoso.com" } }],
               ccRecipients: [],
               bccRecipients: [],
+              body: { contentType: "html", content: "<p>Everything is <b>on track</b>.</p>" },
               bodyPreview: "Everything is on track.",
+              attachments: [
+                { name: "summary.pdf", isInline: false },
+                { name: "logo.png", isInline: true },
+              ],
             }),
             { status: 200 },
           );
@@ -300,16 +307,245 @@ describe("BotOutlook", () => {
         yield* Deferred.await(confirmationReady);
         const pending = outlook.snapshot().pendingSendConfirmations;
         expect(pending).toHaveLength(1);
+        expect(pending[0]?.body).toBe("Everything is on track.");
+        expect(pending[0]?.attachments).toEqual(["summary.pdf"]);
+        expect(pending[0]?.changeKey).toBe("ck-draft-1");
         yield* outlook.action({
           _tag: "respondSendConfirmation",
           confirmationId: pending[0]!.id,
           decision: "send",
         });
         const sendOutcome = yield* Fiber.join(sendFiber);
-        expect(sendOutcome).toEqual({ sent: true, draftId: "draft-1" });
+        expect(sendOutcome).toEqual({
+          sent: true,
+          draftId: "draft-1",
+          conversationId: "conv-draft-1",
+        });
         expect(sentDrafts).toEqual(["draft-1"]);
       }).pipe(Effect.provide(makeSecretLayer(dir)));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces TOCTOU changeKey re-check, OData/header/Graph safety, attendees update, attachments expand, HTML-to-text, and per-agent access",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        let currentChangeKey = "ck-v1";
+        const seenRequests: Array<{
+          url: string;
+          method: string;
+          headers: Record<string, string>;
+          body?: string;
+          redirect?: "error" | "follow" | "manual";
+        }> = [];
+
+        const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          const method = (init?.method ?? "GET").toUpperCase();
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          seenRequests.push({
+            url,
+            method,
+            headers,
+            ...(typeof init?.body === "string" ? { body: init.body } : {}),
+            ...(init?.redirect !== undefined ? { redirect: init.redirect } : {}),
+          });
+          if (url.includes("/me/messages/draft-toctou")) {
+            return new Response(
+              JSON.stringify({
+                id: "draft-toctou",
+                changeKey: currentChangeKey,
+                conversationId: "conv-9",
+                isDraft: true,
+                subject: "Important",
+                body: { contentType: "text", content: "Original body" },
+                toRecipients: [],
+                ccRecipients: [],
+                bccRecipients: [],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("/me/messages/msg-html")) {
+            return new Response(
+              JSON.stringify({
+                id: "msg-html",
+                body: { contentType: "html", content: "<div>Hello<br>World</div>" },
+                attachments: [{ id: "a1", name: "doc.pdf" }],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("conversationId")) {
+            return new Response(
+              JSON.stringify({
+                value: [
+                  {
+                    id: "m2",
+                    receivedDateTime: "2026-12-20T12:00:00Z",
+                    body: { contentType: "html", content: "<p>Second</p>" },
+                  },
+                  {
+                    id: "m1",
+                    receivedDateTime: "2026-12-20T10:00:00Z",
+                    body: { contentType: "html", content: "<p>First</p>" },
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }) as typeof fetch;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const toctouReady = yield* Deferred.make<void>();
+            let outlookRef: Effect.Success<ReturnType<typeof makeBotOutlook>> | null = null;
+            const outlook = yield* makeBotOutlook(
+              dir,
+              () => {
+                if (outlookRef && outlookRef.snapshot().pendingSendConfirmations.length > 0) {
+                  Deferred.doneUnsafe(toctouReady, Exit.void);
+                }
+              },
+              { httpFetch: mockFetch },
+            );
+            outlookRef = outlook;
+            const connected = yield* outlook.action({
+              _tag: "connectToken",
+              email: "sec@contoso.com",
+              accessToken: "ms-tok",
+              apps: ["mail", "calendar"],
+            });
+            const accountId =
+              connected._tag === "snapshot" ? connected.snapshot.accounts[0]!.id : "";
+
+            // 1. list_messages omits $orderby when unreadOnly/from filter is used (prevents Graph 400 InefficientFilter)
+            yield* outlook.executeGraphTool({
+              app: "mail",
+              tool: "list_messages",
+              args: { unreadOnly: true, after: "2026-12-01" },
+            });
+            const listUrl = seenRequests.at(-1)!.url;
+            expect(listUrl).not.toContain("%24orderby");
+            expect(listUrl).not.toContain("$orderby");
+            expect(listUrl).toContain("2026-12-01T00%3A00%3A00Z");
+            expect(seenRequests.at(-1)!.redirect).toBe("error");
+
+            // 2. OData injection in after/before is rejected
+            const badFilter = yield* Effect.exit(
+              outlook.executeGraphTool({
+                app: "mail",
+                tool: "list_messages",
+                args: { after: "2026-12-01 or 1 eq 1" },
+              }),
+            );
+            expect(badFilter._tag).toBe("Failure");
+
+            // 3. search_messages strips quotes/backslashes cleanly
+            yield* outlook.executeGraphTool({
+              app: "mail",
+              tool: "search_messages",
+              args: { query: 'budget "2026" \\ test' },
+            });
+            expect(new URL(seenRequests.at(-1)!.url).searchParams.get("$search")).toBe(
+              '"budget  2026    test"',
+            );
+
+            // 4. get_message expands attachments and formats HTML -> text
+            const detail = yield* outlook.executeGraphTool({
+              app: "mail",
+              tool: "get_message",
+              args: { messageId: "msg-html" },
+            });
+            expect(seenRequests.at(-1)!.url).toContain("$expand=attachments");
+            expect((detail.data as { body?: { content?: string } }).body?.content).toBe(
+              "Hello\nWorld",
+            );
+
+            // 5. get_conversation fetches body and sorts chronologically
+            const conv = yield* outlook.executeGraphTool({
+              app: "mail",
+              tool: "get_conversation",
+              args: { conversationId: "conv-1" },
+            });
+            const convItems = (conv.data as { value: Array<{ id: string }> }).value;
+            expect(convItems.map((m) => m.id)).toEqual(["m1", "m2"]);
+
+            // 6. list_calendars defaults to top 50
+            yield* outlook.executeGraphTool({
+              app: "calendar",
+              tool: "list_calendars",
+              args: {},
+            });
+            expect(seenRequests.at(-1)!.url).toContain("$top=50");
+
+            // 7. update_event preserves attendees and sanitizes timeZone header in list_events
+            yield* outlook.executeGraphTool({
+              app: "calendar",
+              tool: "update_event",
+              args: {
+                eventId: "ev-1",
+                attendees: [{ email: "alice@contoso.com", name: "Alice" }],
+              },
+            });
+            expect(seenRequests.at(-1)!.body).toContain("alice@contoso.com");
+
+            yield* outlook.executeGraphTool({
+              app: "calendar",
+              tool: "list_events",
+              args: {
+                startDateTime: "2026-12-20T00:00:00Z",
+                endDateTime: "2026-12-21T00:00:00Z",
+                timeZone: 'America/New_York"\r\nX-Injected: 1',
+              },
+            });
+            expect(seenRequests.at(-1)!.headers.Prefer).toBe(
+              'outlook.timezone="America/New_YorkX-Injected: 1"',
+            );
+
+            // 8. Per-agent access restriction
+            yield* outlook.action({
+              _tag: "setAgentAccess",
+              accountId,
+              allowedAgentIds: ["bot-allowed"],
+            });
+            const deniedAgent = yield* Effect.exit(
+              outlook.executeGraphTool({
+                app: "mail",
+                tool: "list_folders",
+                args: {},
+                accountId,
+                agentId: "bot-other",
+              }),
+            );
+            expect(deniedAgent._tag).toBe("Failure");
+
+            // 9. TOCTOU changeKey mismatch refuses to send
+            const sendFiber = yield* Effect.forkChild(
+              outlook.requestSendDraftApproval({
+                agentId: "bot-allowed",
+                draftId: "draft-toctou",
+                accountId,
+              }),
+            );
+            yield* Deferred.await(toctouReady);
+            const conf = outlook.snapshot().pendingSendConfirmations[0];
+            expect(conf).toBeDefined();
+            currentChangeKey = "ck-v2-mutated";
+            yield* outlook.action({
+              _tag: "respondSendConfirmation",
+              confirmationId: conf!.id,
+              decision: "send",
+            });
+            const toctouExit = yield* Effect.exit(Fiber.join(sendFiber));
+            expect(toctouExit._tag).toBe("Failure");
+          }),
+        ).pipe(Effect.provide(makeSecretLayer(dir)));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 
@@ -777,8 +1013,8 @@ describe("BotMeet, Email Deep Links & AdminPolicies", () => {
           expect(saved._tag).toBe("savedAttachments");
           if (saved._tag === "savedAttachments") {
             expect(saved.ok).toBe(true);
-            // Duplicate identical attachment is deduplicated
-            expect(saved.saved).toEqual(["attachments/report.pdf"]);
+            // Duplicate identical attachment is deduplicated in email-files/
+            expect(saved.saved).toEqual(["email-files/report.pdf"]);
           }
         }).pipe(Effect.provide(makeSecretLayer(dir)));
 

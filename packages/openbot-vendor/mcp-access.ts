@@ -15,3 +15,4 @@ export {
   type McpTaskGrant,
 } from "./src/backend/agent/mcp-task-access";
 export type { McpManagementInput, McpManagementState } from "./packages/contracts/src/openbot-mcp";
+export { registerSecretValue, registerSecretValues } from "./packages/logging/src/index";

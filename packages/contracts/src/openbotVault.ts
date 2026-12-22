@@ -91,9 +91,26 @@ export const OpenBotBitwardenStatus = Schema.Struct({
 });
 export type OpenBotBitwardenStatus = typeof OpenBotBitwardenStatus.Type;
 
+export const OpenBotOnePasswordAccount = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+});
+export type OpenBotOnePasswordAccount = typeof OpenBotOnePasswordAccount.Type;
+
+export const OpenBotOnePasswordState = Schema.Literals([
+  "disconnected",
+  "connecting",
+  "choose-account",
+  "connected",
+]);
+export type OpenBotOnePasswordState = typeof OpenBotOnePasswordState.Type;
+
 export const OpenBotOnePasswordStatus = Schema.Struct({
   connected: Schema.Boolean,
   connecting: Schema.Boolean,
+  state: Schema.optionalKey(OpenBotOnePasswordState),
+  accounts: Schema.optionalKey(Schema.Array(OpenBotOnePasswordAccount)),
+  appIntegration: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   cliAvailable: Schema.Boolean,
   installingCli: Schema.Boolean,
   canInstallCli: Schema.Boolean,
@@ -108,6 +125,12 @@ export type OpenBotOnePasswordStatus = typeof OpenBotOnePasswordStatus.Type;
 export const OpenBotProtonPassStatus = Schema.Struct({
   connected: Schema.Boolean,
   signingIn: Schema.Boolean,
+  step: Schema.optionalKey(Schema.NullOr(Schema.Literals(["browser", "extra-password", "setup"]))),
+  errorCode: Schema.optionalKey(
+    Schema.NullOr(Schema.Literals(["plan", "expired", "extra-password"])),
+  ),
+  expiresAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  methods: Schema.optionalKey(Schema.Array(Schema.Literals(["browser", "key"]))),
   cliAvailable: Schema.Boolean,
   installingCli: Schema.Boolean,
   canInstallCli: Schema.Boolean,
@@ -217,6 +240,7 @@ export const OpenBotVaultAction = Schema.Union([
   Schema.TaggedStruct("onePasswordDisconnect", {}),
   Schema.TaggedStruct("onePasswordInstallCheck", {}),
   Schema.TaggedStruct("onePasswordInstallCli", {}),
+  Schema.TaggedStruct("onePasswordOpenApp", {}),
   Schema.TaggedStruct("protonPassStatus", {}),
   Schema.TaggedStruct("protonPassConfigure", {
     vaultName: Schema.optionalKey(Schema.String),

@@ -1,4 +1,5 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import {
   OpenBotChannelError,
   type OpenBotOutlookAccount,
@@ -32,6 +33,123 @@ const DEFAULT_MICROSOFT_TENANT = "common";
 const OAUTH_STATE_TTL_MS = 10 * 60_000;
 const DEFAULT_SEND_CONFIRMATION_TIMEOUT_MS = 300_000;
 const MAX_BODY_CHARS = 24_000;
+const PREVIEW_BODY_LIMIT = 6_000;
+const GRAPH_TIMEOUT_MS = 25_000;
+const GRAPH_BODY_LIMIT = 4 * 1024 * 1024;
+const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
+const ISO_DATE_TIME =
+  /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}(?:\.\d+)?))?(Z|[+-]\d{2}:\d{2})?$/u;
+
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/giu, "")
+    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/giu, "\n")
+    .replace(/<[^>]+>/gu, "")
+    .replace(/&nbsp;/gu, " ")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&quot;/gu, '"')
+    .replace(/&#39;/gu, "'")
+    .replace(/&amp;/gu, "&")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
+const timeZoneHeader = (timeZone: unknown): Record<string, string> | undefined => {
+  if (typeof timeZone !== "string" || !timeZone.trim()) return undefined;
+  const safe = timeZone.replace(/[^\x20-\x7e]|"/gu, "").trim();
+  return safe ? { Prefer: `outlook.timezone="${safe}"` } : undefined;
+};
+
+const validateIsoDateTime = (
+  value: string,
+  field: string,
+  edge: "start" | "end",
+): Effect.Effect<string, OpenBotChannelError> => {
+  const trimmed = value.trim();
+  let normalized: string | null = null;
+  if (ISO_DATE_ONLY.test(trimmed)) {
+    normalized = edge === "start" ? `${trimmed}T00:00:00Z` : `${trimmed}T23:59:59Z`;
+  } else {
+    const match = ISO_DATE_TIME.exec(trimmed);
+    if (match) {
+      const [, date, hm, sec, tz] = match;
+      normalized = `${date}T${hm}:${sec ?? "00"}${tz ?? "Z"}`;
+    }
+  }
+  if (!normalized || Number.isNaN(Date.parse(normalized))) {
+    return Effect.fail(refused(`${field} must be an ISO 8601 date or date-time.`));
+  }
+  return Effect.succeed(normalized);
+};
+
+const formatGraphBodyToText = (raw: unknown): string | null => {
+  if (!isRecord(raw)) return null;
+  const bodyObj = isRecord(raw.body) ? raw.body : null;
+  if (!bodyObj) return null;
+  const contentType =
+    typeof bodyObj.contentType === "string" ? bodyObj.contentType.toLowerCase() : "";
+  const rawContent = typeof bodyObj.content === "string" ? bodyObj.content : "";
+  const text =
+    contentType === "html" ? htmlToText(rawContent) : rawContent.replace(/\r\n/gu, "\n").trim();
+  return text.length > MAX_BODY_CHARS ? `${text.slice(0, MAX_BODY_CHARS)}\n…[truncated]` : text;
+};
+
+const formatAttendeeList = (raw: unknown): Array<Record<string, unknown>> =>
+  Array.isArray(raw)
+    ? raw
+        .filter(isRecord)
+        .filter((a) => typeof a.email === "string" && a.email.trim())
+        .map((a) => ({
+          emailAddress: {
+            address: String(a.email).trim(),
+            ...(typeof a.name === "string" ? { name: a.name } : {}),
+          },
+          type: a.type === "optional" || a.type === "resource" ? a.type : "required",
+        }))
+    : [];
+
+const readResponseTextWithin = async (
+  response: Response,
+  limitBytes: number,
+): Promise<
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly reason: "too-large" | "read-error" }
+> => {
+  const declared = Number(response.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > limitBytes) {
+    return { ok: false, reason: "too-large" };
+  }
+  if (!response.body) {
+    try {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.byteLength > limitBytes) return { ok: false, reason: "too-large" };
+      return { ok: true, text: Buffer.from(buf).toString("utf8") };
+    } catch {
+      return { ok: false, reason: "read-error" };
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > limitBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: "too-large" };
+      }
+      chunks.push(next.value);
+    }
+  } catch {
+    return { ok: false, reason: "read-error" };
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+};
 
 const OUTLOOK_APP_SCOPES: Readonly<Record<OpenBotOutlookApp, readonly string[]>> = {
   mail: ["offline_access", "openid", "profile", "User.Read", "Mail.ReadWrite", "Mail.Send"],
@@ -50,6 +168,7 @@ interface StoredOutlookAccount {
   encryptedRefreshToken: string | null;
   status: "connected" | "expired" | "error";
   lastError: string | null;
+  allowedAgentIds?: string[];
 }
 
 interface StoredOutlookFile {
@@ -148,6 +267,13 @@ const parseStoredFile = (raw: string, fallbackNowMs: number): StoredOutlookFile 
             status:
               item.status === "expired" || item.status === "error" ? item.status : "connected",
             lastError: typeof item.lastError === "string" ? item.lastError : null,
+            ...(Array.isArray(item.allowedAgentIds)
+              ? {
+                  allowedAgentIds: item.allowedAgentIds.filter(
+                    (id): id is string => typeof id === "string" && id.trim().length > 0,
+                  ),
+                }
+              : {}),
           });
         }
       }
@@ -235,9 +361,40 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     const raw = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
     if (raw) stored = parseStoredFile(raw, yield* nowMs());
   }
+  for (const account of stored.accounts) {
+    const access = decryptString(account.encryptedAccessToken);
+    if (access) registerSecretValue(access);
+    if (account.encryptedRefreshToken) {
+      const refresh = decryptString(account.encryptedRefreshToken);
+      if (refresh) registerSecretValue(refresh);
+    }
+  }
 
   const pendingOAuth = new Map<string, PendingOAuthSession>();
   const pendingConfirmations = new Map<string, PendingSendEntry>();
+
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      for (const entry of pendingConfirmations.values()) {
+        yield* Deferred.fail(entry.deferred, refused("Outlook service is shutting down.")).pipe(
+          Effect.ignore,
+        );
+      }
+      pendingConfirmations.clear();
+      pendingOAuth.clear();
+    }),
+  );
+
+  const resolveMicrosoftClientId = Effect.fn("OpenBot.outlookClientId")(function* () {
+    if (stored.oauth.clientId && stored.oauth.clientId.trim().length > 0) {
+      return stored.oauth.clientId.trim();
+    }
+    const envClientId = yield* Config.option(Config.String("OPENBOT_MICROSOFT_CLIENT_ID")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const trimmed = Option.getOrElse(envClientId, () => "").trim();
+    return trimmed || DEFAULT_MICROSOFT_CLIENT_ID;
+  });
 
   const persist = Effect.fn("OpenBot.outlookPersist")(function* () {
     yield* fs
@@ -270,6 +427,9 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     hasRefreshToken: account.encryptedRefreshToken !== null,
     status: account.status,
     lastError: account.lastError,
+    ...(account.allowedAgentIds !== undefined
+      ? { allowedAgentIds: [...account.allowedAgentIds] }
+      : {}),
   });
 
   const snapshot = (): OpenBotOutlookSnapshot => ({
@@ -320,7 +480,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         changed();
         return yield* refused(latest.lastError);
       }
-      const clientId = stored.oauth.clientId || DEFAULT_MICROSOFT_CLIENT_ID;
+      const clientId = yield* resolveMicrosoftClientId();
       const refreshToken = decryptString(latest.encryptedRefreshToken);
       if (!refreshToken) {
         latest.status = "expired";
@@ -367,9 +527,17 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         return yield* failed("Microsoft OAuth refresh did not return an access token.");
       }
       const now = yield* nowMs();
+      registerSecretValue(tokenPayload.access_token);
       latest.encryptedAccessToken = encryptString(tokenPayload.access_token);
       if (typeof tokenPayload.refresh_token === "string" && tokenPayload.refresh_token) {
+        registerSecretValue(tokenPayload.refresh_token);
         latest.encryptedRefreshToken = encryptString(tokenPayload.refresh_token);
+      }
+      if (typeof tokenPayload.scope === "string" && tokenPayload.scope.trim().length > 0) {
+        const grantedScopes = tokenPayload.scope.split(/\s+/u).filter((s) => s.length > 0);
+        if (grantedScopes.length > 0) {
+          latest.scopes = [...new Set([...latest.scopes, ...grantedScopes])];
+        }
       }
       if (typeof tokenPayload.expires_in === "number" && Number.isFinite(tokenPayload.expires_in)) {
         latest.expiresAt = isoFromMs(now + tokenPayload.expires_in * 1_000);
@@ -389,9 +557,16 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     return yield* lock.withPermit(refreshAccountTokenLocked(account, refreshOptions));
   });
 
+  const accountAllowsAgent = (account: StoredOutlookAccount, agentId?: string): boolean => {
+    if (!agentId) return true;
+    if (!account.allowedAgentIds || account.allowedAgentIds.length === 0) return true;
+    return account.allowedAgentIds.includes(agentId);
+  };
+
   const resolveAccountAndToken = Effect.fn("OpenBot.outlookResolveToken")(function* (
     app: OpenBotOutlookApp,
     accountId?: string,
+    agentId?: string,
   ): Effect.fn.Return<
     { readonly account: StoredOutlookAccount; readonly token: string },
     OpenBotChannelError
@@ -399,13 +574,24 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     const account = accountId
       ? stored.accounts.find((entry) => entry.id === accountId)
       : (stored.accounts.find(
-          (entry) => entry.apps.includes(app) && entry.status === "connected",
-        ) ?? stored.accounts.find((entry) => entry.apps.includes(app)));
+          (entry) =>
+            entry.apps.includes(app) &&
+            entry.status === "connected" &&
+            accountAllowsAgent(entry, agentId),
+        ) ??
+        stored.accounts.find(
+          (entry) => entry.apps.includes(app) && accountAllowsAgent(entry, agentId),
+        ));
     if (!account) {
       return yield* notFound(
         accountId
           ? `Outlook account ${accountId} not found.`
           : `No connected Outlook ${app} account.`,
+      );
+    }
+    if (!accountAllowsAgent(account, agentId)) {
+      return yield* refused(
+        `Agent "${agentId}" is not allowed to access Outlook account ${account.email}.`,
       );
     }
     if (!account.apps.includes(app)) {
@@ -447,9 +633,11 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
   ): Effect.fn.Return<unknown, OpenBotChannelError> {
     const runWithToken = (token: string) =>
       Effect.tryPromise({
-        try: () =>
+        try: (signal) =>
           httpFetch(`${graphBaseUrl}${graphPath}`, {
             method: init.method,
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(GRAPH_TIMEOUT_MS)]),
             headers: {
               Authorization: `Bearer ${token}`,
               Accept: "application/json",
@@ -458,7 +646,10 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
             },
             ...(init.body !== undefined ? { body: encodeUnknownJson(init.body) } : {}),
           }),
-        catch: () => failed("Could not reach Microsoft Graph API."),
+        catch: (cause) =>
+          cause instanceof Error && cause.name === "TimeoutError"
+            ? failed("Microsoft Graph request timed out.")
+            : failed("Could not reach Microsoft Graph API."),
       });
 
     let response = yield* runWithToken(initialToken);
@@ -470,10 +661,18 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
       response = yield* runWithToken(refreshed);
     }
     if (response.status === 204 || response.status === 202) return null;
-    const text = yield* Effect.tryPromise({
-      try: () => response.text(),
+    const read = yield* Effect.tryPromise({
+      try: () => readResponseTextWithin(response, GRAPH_BODY_LIMIT),
       catch: () => failed("Could not read Microsoft Graph response."),
     });
+    if (!read.ok) {
+      return yield* refused(
+        read.reason === "too-large"
+          ? "Microsoft Graph returned a response larger than 4 MB."
+          : "Could not read Microsoft Graph response.",
+      );
+    }
+    const text = read.text;
     if (!response.ok) {
       return yield* refused(
         `Microsoft Graph returned HTTP ${response.status}: ${text.slice(0, 300)}`,
@@ -491,11 +690,16 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     readonly tool: string;
     readonly args: Readonly<Record<string, unknown>>;
     readonly accountId?: string | undefined;
+    readonly agentId?: string | undefined;
   }): Effect.fn.Return<
     { readonly text: string; readonly isError: boolean; readonly data?: unknown },
     OpenBotChannelError
   > {
-    const { account, token } = yield* resolveAccountAndToken(input.app, input.accountId);
+    const { account, token } = yield* resolveAccountAndToken(
+      input.app,
+      input.accountId,
+      input.agentId,
+    );
     const args = input.args;
 
     if (input.app === "mail") {
@@ -526,23 +730,29 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
             typeof args.folder === "string" && args.folder.trim()
               ? encodeURIComponent(args.folder.trim())
               : "inbox";
+          const unreadOnly = args.unreadOnly === true;
+          const from = typeof args.from === "string" && args.from.trim() ? args.from.trim() : null;
           const filters: string[] = [];
-          if (args.unreadOnly === true) filters.push("isRead eq false");
-          if (typeof args.from === "string" && args.from.trim()) {
-            const escaped = args.from.trim().replaceAll("'", "''");
+          if (unreadOnly) filters.push("isRead eq false");
+          if (from) {
+            const escaped = from.replaceAll("'", "''");
             filters.push(`from/emailAddress/address eq '${escaped}'`);
           }
           if (typeof args.after === "string" && args.after.trim()) {
-            filters.push(`receivedDateTime ge ${args.after.trim()}`);
+            const after = yield* validateIsoDateTime(args.after, "after", "start");
+            filters.push(`receivedDateTime ge ${after}`);
           }
           if (typeof args.before === "string" && args.before.trim()) {
-            filters.push(`receivedDateTime le ${args.before.trim()}`);
+            const before = yield* validateIsoDateTime(args.before, "before", "end");
+            filters.push(`receivedDateTime le ${before}`);
           }
           const params = new URLSearchParams({
             $top: String(top),
             $select: MESSAGE_SUMMARY_SELECT,
-            $orderby: "receivedDateTime desc",
           });
+          if (!unreadOnly && !from) {
+            params.set("$orderby", "receivedDateTime desc");
+          }
           if (skip > 0) params.set("$skip", String(skip));
           if (filters.length > 0) params.set("$filter", filters.join(" and "));
           const data = yield* graphRequest(
@@ -554,14 +764,15 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           return { text: encodeUnknownJson(data), isError: false, data };
         }
         case "search_messages": {
-          const query = typeof args.query === "string" ? args.query.trim() : "";
+          const rawQuery = typeof args.query === "string" ? args.query.trim() : "";
+          const query = rawQuery.replace(/["\\]/gu, " ").trim();
           if (!query) return yield* refused("query is required.");
           const top =
             typeof args.top === "number" && Number.isInteger(args.top)
               ? Math.min(50, Math.max(1, args.top))
               : 20;
           const params = new URLSearchParams({
-            $search: `"${query.replaceAll('"', '\\"')}"`,
+            $search: `"${query}"`,
             $top: String(top),
             $select: MESSAGE_SUMMARY_SELECT,
           });
@@ -576,16 +787,17 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           const data = yield* graphRequest(
             account,
             token,
-            `/me/messages/${encodeURIComponent(messageId)}?$select=${MESSAGE_SUMMARY_SELECT},body,bccRecipients,replyTo`,
+            `/me/messages/${encodeURIComponent(messageId)}?$select=${MESSAGE_SUMMARY_SELECT},sender,sentDateTime,webLink,body,bccRecipients,replyTo&$expand=attachments($select=id,name,contentType,size,isInline)`,
             { method: "GET" },
           );
-          if (
-            isRecord(data) &&
-            isRecord(data.body) &&
-            typeof data.body.content === "string" &&
-            data.body.content.length > MAX_BODY_CHARS
-          ) {
-            data.body.content = data.body.content.slice(0, MAX_BODY_CHARS);
+          if (isRecord(data)) {
+            const textBody = formatGraphBodyToText(data);
+            if (textBody !== null) {
+              data.bodyText = textBody;
+              if (isRecord(data.body)) {
+                data.body = { ...data.body, content: textBody, contentType: "text" };
+              }
+            }
           }
           return { text: encodeUnknownJson(data), isError: false, data };
         }
@@ -599,11 +811,35 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           const params = new URLSearchParams({
             $filter: `conversationId eq '${escaped}'`,
             $top: String(top),
-            $select: MESSAGE_SUMMARY_SELECT,
+            $select: `${MESSAGE_SUMMARY_SELECT},body`,
           });
           const data = yield* graphRequest(account, token, `/me/messages?${params.toString()}`, {
             method: "GET",
           });
+          if (isRecord(data) && Array.isArray(data.value)) {
+            const formatted = data.value
+              .map((entry) => {
+                if (!isRecord(entry)) return entry;
+                const textBody = formatGraphBodyToText(entry);
+                return textBody !== null
+                  ? {
+                      ...entry,
+                      bodyText: textBody,
+                      body: isRecord(entry.body)
+                        ? { ...entry.body, content: textBody, contentType: "text" }
+                        : { contentType: "text", content: textBody },
+                    }
+                  : entry;
+              })
+              .sort((a, b) => {
+                const aTime =
+                  isRecord(a) && typeof a.receivedDateTime === "string" ? a.receivedDateTime : "";
+                const bTime =
+                  isRecord(b) && typeof b.receivedDateTime === "string" ? b.receivedDateTime : "";
+                return aTime.localeCompare(bTime);
+              });
+            data.value = formatted;
+          }
           return { text: encodeUnknownJson(data), isError: false, data };
         }
         case "list_drafts": {
@@ -749,7 +985,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         const top =
           typeof args.top === "number" && Number.isInteger(args.top)
             ? Math.min(50, Math.max(1, args.top))
-            : 25;
+            : 50;
         const data = yield* graphRequest(account, token, `/me/calendars?$top=${top}`, {
           method: "GET",
         });
@@ -775,10 +1011,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           typeof args.calendarId === "string" && args.calendarId.trim()
             ? `/me/calendars/${encodeURIComponent(args.calendarId.trim())}`
             : "/me";
-        const headers =
-          typeof args.timeZone === "string" && args.timeZone.trim()
-            ? { Prefer: `outlook.timezone="${args.timeZone.trim()}"` }
-            : undefined;
+        const headers = timeZoneHeader(args.timeZone);
         const data = yield* graphRequest(
           account,
           token,
@@ -793,16 +1026,19 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           typeof args.calendarId === "string" && args.calendarId.trim()
             ? `/me/calendars/${encodeURIComponent(args.calendarId.trim())}`
             : "/me";
-        const headers =
-          typeof args.timeZone === "string" && args.timeZone.trim()
-            ? { Prefer: `outlook.timezone="${args.timeZone.trim()}"` }
-            : undefined;
+        const headers = timeZoneHeader(args.timeZone);
         const data = yield* graphRequest(
           account,
           token,
           `${prefix}/events/${encodeURIComponent(eventId)}`,
           { method: "GET", ...(headers ? { headers } : {}) },
         );
+        if (isRecord(data)) {
+          const textBody = formatGraphBodyToText(data);
+          if (textBody !== null && isRecord(data.body)) {
+            data.body = { ...data.body, content: textBody, contentType: "text" };
+          }
+        }
         return { text: encodeUnknownJson(data), isError: false, data };
       }
       case "create_event": {
@@ -830,16 +1066,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           payload.location = { displayName: args.location };
         }
         if (Array.isArray(args.attendees)) {
-          payload.attendees = args.attendees
-            .filter(isRecord)
-            .filter((a) => typeof a.email === "string" && a.email.trim())
-            .map((a) => ({
-              emailAddress: {
-                address: String(a.email).trim(),
-                ...(typeof a.name === "string" ? { name: a.name } : {}),
-              },
-              type: a.type === "optional" || a.type === "resource" ? a.type : "required",
-            }));
+          payload.attendees = formatAttendeeList(args.attendees);
         }
         if (typeof args.isAllDay === "boolean") payload.isAllDay = args.isAllDay;
         if (typeof args.isOnlineMeeting === "boolean") {
@@ -875,6 +1102,9 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         }
         if (typeof args.location === "string") {
           payload.location = { displayName: args.location };
+        }
+        if (Array.isArray(args.attendees)) {
+          payload.attendees = formatAttendeeList(args.attendees);
         }
         if (typeof args.isAllDay === "boolean") payload.isAllDay = args.isAllDay;
         if (typeof args.isOnlineMeeting === "boolean") {
@@ -945,8 +1175,10 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
           Number.isInteger(args.availabilityViewInterval)
             ? Math.min(1440, Math.max(5, args.availabilityViewInterval))
             : 30;
+        const headers = timeZoneHeader(timeZone);
         const data = yield* graphRequest(account, token, "/me/calendar/getSchedule", {
           method: "POST",
+          ...(headers ? { headers } : {}),
           body: {
             schedules,
             startTime: { dateTime: startDateTime, timeZone },
@@ -968,20 +1200,55 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
       readonly accountId?: string | undefined;
       readonly timeoutMs?: number | undefined;
     }): Effect.fn.Return<
-      { readonly sent: boolean; readonly draftId: string },
+      { readonly sent: boolean; readonly draftId: string; readonly conversationId: string },
       OpenBotChannelError
     > {
       const draftId = yield* safeSegment(input.draftId, "draftId");
-      const { account, token } = yield* resolveAccountAndToken("mail", input.accountId);
+      const { account, token } = yield* resolveAccountAndToken(
+        "mail",
+        input.accountId,
+        input.agentId,
+      );
       const draft = yield* graphRequest(
         account,
         token,
-        `/me/messages/${encodeURIComponent(draftId)}?$select=id,isDraft,subject,toRecipients,ccRecipients,bccRecipients,bodyPreview`,
+        `/me/messages/${encodeURIComponent(draftId)}?$select=id,changeKey,conversationId,isDraft,subject,from,toRecipients,ccRecipients,bccRecipients,body,bodyPreview&$expand=attachments($select=name,isInline)`,
         { method: "GET" },
       );
       if (!isRecord(draft) || draft.isDraft !== true) {
         return yield* refused("The target Outlook message is not a draft.");
       }
+      const changeKey =
+        typeof draft.changeKey === "string" && draft.changeKey.trim().length > 0
+          ? draft.changeKey
+          : null;
+      if (!changeKey) {
+        return yield* refused("The target Outlook draft is missing a changeKey.");
+      }
+      const conversationId = typeof draft.conversationId === "string" ? draft.conversationId : "";
+      const rawBody =
+        isRecord(draft.body) && typeof draft.body.content === "string"
+          ? draft.body.content
+          : typeof draft.bodyPreview === "string"
+            ? draft.bodyPreview
+            : "";
+      const contentType =
+        isRecord(draft.body) && typeof draft.body.contentType === "string"
+          ? draft.body.contentType.toLowerCase()
+          : "";
+      const fullBody = (
+        contentType === "html" ? htmlToText(rawBody) : rawBody.replace(/\r\n/gu, "\n")
+      ).trim();
+      const body = fullBody.slice(0, PREVIEW_BODY_LIMIT);
+      const bodyCut = fullBody.length > PREVIEW_BODY_LIMIT;
+      const attachments = Array.isArray(draft.attachments)
+        ? draft.attachments.flatMap((item) => {
+            if (!isRecord(item) || item.isInline === true) return [];
+            const name = typeof item.name === "string" ? item.name.trim() : "";
+            return name ? [name] : [];
+          })
+        : [];
+
       const id = yield* random.uuidV4();
       const now = yield* nowMs();
       const confirmation: OpenBotOutlookPendingSendConfirmation = {
@@ -993,7 +1260,12 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         cc: readEmailAddressList(draft.ccRecipients),
         bcc: readEmailAddressList(draft.bccRecipients),
         subject: typeof draft.subject === "string" ? draft.subject : "",
-        bodyPreview: typeof draft.bodyPreview === "string" ? draft.bodyPreview : "",
+        bodyPreview: typeof draft.bodyPreview === "string" ? draft.bodyPreview : body.slice(0, 200),
+        body,
+        bodyCut,
+        attachments,
+        changeKey,
+        conversationId,
         createdAt: isoFromMs(now),
       };
       const deferred = yield* Deferred.make<"send" | "cancel", OpenBotChannelError>();
@@ -1016,16 +1288,30 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         ),
       );
       if (decision !== "send") {
-        return { sent: false, draftId };
+        return { sent: false, draftId, conversationId };
       }
-      const latest = yield* resolveAccountAndToken("mail", account.id);
+      const latest = yield* resolveAccountAndToken("mail", account.id, input.agentId);
+      const current = yield* graphRequest(
+        latest.account,
+        latest.token,
+        `/me/messages/${encodeURIComponent(draftId)}?$select=id,changeKey,isDraft`,
+        { method: "GET" },
+      );
+      if (
+        !isRecord(current) ||
+        current.isDraft !== true ||
+        typeof current.changeKey !== "string" ||
+        current.changeKey !== changeKey
+      ) {
+        return yield* refused("The draft changed after you saw it, so OpenBot did not send it.");
+      }
       yield* graphRequest(
         latest.account,
         latest.token,
         `/me/messages/${encodeURIComponent(draftId)}/send`,
         { method: "POST" },
       );
-      return { sent: true, draftId };
+      return { sent: true, draftId, conversationId };
     },
   );
 
@@ -1044,7 +1330,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         }
         pendingOAuth.delete(input.state);
 
-        const clientId = stored.oauth.clientId || DEFAULT_MICROSOFT_CLIENT_ID;
+        const clientId = yield* resolveMicrosoftClientId();
         const redirectUri = input.redirectUri ?? session.redirectUri;
         const body = new URLSearchParams({
           client_id: clientId,
@@ -1117,7 +1403,15 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
         const mergedApps = [
           ...new Set<OpenBotOutlookApp>([...(existing?.apps ?? []), ...session.apps]),
         ];
-        const mergedScopes = [...new Set([...(existing?.scopes ?? []), ...session.scopes])];
+        const grantedScopes =
+          typeof tokenData.scope === "string" && tokenData.scope.trim().length > 0
+            ? tokenData.scope.split(/\s+/u).filter((s) => s.length > 0)
+            : [...session.scopes];
+        const mergedScopes = [...new Set([...(existing?.scopes ?? []), ...grantedScopes])];
+        registerSecretValue(tokenData.access_token);
+        if (typeof tokenData.refresh_token === "string" && tokenData.refresh_token) {
+          registerSecretValue(tokenData.refresh_token);
+        }
         const expiresAt =
           typeof tokenData.expires_in === "number" && Number.isFinite(tokenData.expires_in)
             ? isoFromMs(now + tokenData.expires_in * 1_000)
@@ -1237,7 +1531,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
               input.redirectUri?.trim() ||
               stored.oauth.redirectUri ||
               `${yield* resolveDefaultOrigin()}${OPENBOT_OUTLOOK_OAUTH_CALLBACK_PATH}`;
-            const clientId = stored.oauth.clientId || DEFAULT_MICROSOFT_CLIENT_ID;
+            const clientId = yield* resolveMicrosoftClientId();
             const state = yield* random.uuidV4();
             const codeVerifier = `${yield* random.uuidV4()}${yield* random.uuidV4()}`;
             const codeChallenge = yield* base64UrlSha256(codeVerifier);
@@ -1327,6 +1621,16 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
             }
             pendingConfirmations.delete(input.confirmationId);
             yield* Deferred.succeed(entry.deferred, input.decision).pipe(Effect.ignore);
+            changed();
+            return { _tag: "snapshot" as const, snapshot: snapshot() };
+          }
+          case "setAgentAccess": {
+            const account = stored.accounts.find((a) => a.id === input.accountId);
+            if (!account) return yield* notFound(`Outlook account ${input.accountId} not found.`);
+            account.allowedAgentIds = [
+              ...new Set(input.allowedAgentIds.map((id) => id.trim()).filter(Boolean)),
+            ];
+            yield* persist();
             changed();
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }

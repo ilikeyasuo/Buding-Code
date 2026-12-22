@@ -35,7 +35,15 @@ const resolveCallerContext = Effect.fn("OpenBotV92Tools.resolveCallerContext")(f
   const callerId = threadScope.openbotBotId ?? "code";
   const callerName = channels.bots.get(callerId)?.name ?? "Assistant";
   const threadId = threadScope.thread.threadId;
-  const inExternalChat = channels.externalImBridge.findActiveRun(callerId, threadId) !== null;
+  const turnId = threadScope.openbotRunId ?? null;
+  const deliveries = turnId !== null ? channels.mailbox.findDeliveriesByTurn(callerId, turnId) : [];
+  const inExternalChat =
+    channels.externalImBridge.findActiveRun(callerId, threadId) !== null ||
+    deliveries.some(
+      ({ delivery }) =>
+        channels.externalImBridge.statusMessageIdFor(`delivery:${delivery.id}`) !== null ||
+        delivery.id.startsWith("messaging:"),
+    );
   return { channels, callerId, callerName, threadId, inExternalChat };
 });
 
@@ -288,13 +296,14 @@ export const openBotV92Handlers = {
   ),
   outlook_mail: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
+      const { channels, callerId } = yield* resolveCallerContext();
       return yield* channels.outlook
         .executeGraphTool({
           app: "mail",
           tool: input.tool,
           args: input.arguments ?? {},
           accountId: input.accountId,
+          agentId: callerId,
         })
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),
@@ -316,13 +325,14 @@ export const openBotV92Handlers = {
   ),
   outlook_calendar: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
+      const { channels, callerId } = yield* resolveCallerContext();
       return yield* channels.outlook
         .executeGraphTool({
           app: "calendar",
           tool: input.tool,
           args: input.arguments ?? {},
           accountId: input.accountId,
+          agentId: callerId,
         })
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),

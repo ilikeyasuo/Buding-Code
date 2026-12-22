@@ -220,6 +220,8 @@ export const OpenBotEmailPendingConfirmation = Schema.Struct({
   html: Schema.optionalKey(Schema.NullOr(Schema.String)),
   replyTo: Schema.optionalKey(Schema.NullOr(OpenBotEmailMessageRef)),
   threadId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  mode: Schema.optionalKey(OpenBotEmailSendMode),
+  autoSendAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   createdAt: Schema.String,
 });
 export type OpenBotEmailPendingConfirmation = typeof OpenBotEmailPendingConfirmation.Type;

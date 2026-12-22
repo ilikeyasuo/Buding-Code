@@ -14,7 +14,6 @@ import {
 } from "@t3tools/contracts";
 import {
   type EmailAccountPatch,
-  type EmailChange,
   EmailError,
   type EmailListInput,
   type EmailSendInput,
@@ -22,6 +21,8 @@ import {
   type EmailServiceOptions,
   createEmailService,
 } from "@t3tools/openbot-vendor";
+import { isEmailChange } from "@t3tools/openbot-vendor/email";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import {
   AgentEmailTools,
   EMAIL_TOOL_DEFINITIONS,
@@ -38,6 +39,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
@@ -51,8 +53,52 @@ export {
   type EmailToolContext,
 };
 
-export function createEmailTools(email: () => AgentEmail | null): AgentEmailTools {
-  return new AgentEmailTools(email);
+export function createEmailTools(
+  email: () => AgentEmail | null,
+  links?: () => { readonly serverId: string; readonly webOrigin: string } | null,
+): AgentEmailTools {
+  return new AgentEmailTools(email, links);
+}
+
+export const EMAIL_AUTO_SEND_AFTER_MS = 10_000;
+export const EMAIL_EXTERNAL_CHAT_ERROR =
+  "Email tools are not available in an external chat. Ask the user in OpenBot.";
+
+const READ_ONLY_EMAIL_ACTIONS: ReadonlySet<OpenBotEmailAction["_tag"]> = new Set([
+  "list",
+  "thread",
+  "detect",
+  "picture",
+  "attachment",
+  "messageLink",
+  "resolveDeepLink",
+]);
+
+const CHAT_EMAIL_ACTIONS: ReadonlySet<OpenBotEmailAction["_tag"]> = new Set([
+  "send",
+  "saveDraft",
+  "deleteDraft",
+  "enhance",
+  "suggest",
+  "respondSendConfirmation",
+  "saveAttachmentToWorkspace",
+]);
+
+export function isReadOnlyEmailAction(input: OpenBotEmailAction): boolean {
+  return READ_ONLY_EMAIL_ACTIONS.has(input._tag);
+}
+
+export function emailActionRequiredAccess(input: OpenBotEmailAction): "view" | "chat" | "manage" {
+  if (READ_ONLY_EMAIL_ACTIONS.has(input._tag)) return "view";
+  if (CHAT_EMAIL_ACTIONS.has(input._tag)) return "chat";
+  if (input._tag === "apply") {
+    const kind =
+      typeof input.change === "object" && input.change !== null && "kind" in input.change
+        ? (input.change as { readonly kind?: unknown }).kind
+        : undefined;
+    return kind === "default-account" ? "manage" : "chat";
+  }
+  return "manage";
 }
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
@@ -121,6 +167,8 @@ export interface RequestEmailSendConfirmationInput {
   readonly html?: string | null;
   readonly replyTo?: OpenBotEmailMessageRef | null;
   readonly threadId?: string | null;
+  readonly mode?: OpenBotEmailSendMode;
+  readonly autoSendAfterMs?: number;
   readonly timeoutMs?: number;
 }
 
@@ -129,6 +177,7 @@ export interface EmailSendConfirmationDecisionResult {
   readonly decision: OpenBotEmailSendConfirmationDecision;
   readonly subject: string;
   readonly body: string;
+  readonly automatic?: boolean;
 }
 
 export interface RespondEmailSendConfirmationInput {
@@ -184,7 +233,53 @@ const DEFAULT_EMAIL_SERVER_ID = "local";
 const DEFAULT_EMAIL_WEB_ORIGIN = "https://app.openbot.run";
 const MAX_SAVED_ATTACHMENT_FILES = 10;
 const MAX_SAVED_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const GMAIL_MESSAGES_BODY_LIMIT = 16 * 1024 * 1024;
+const GMAIL_ATTACHMENT_JSON_SLACK = 4096;
+const GMAIL_REQUEST_TIMEOUT_MS = 20_000;
+const GMAIL_NOT_FOUND_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404]);
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+
+const readResponseBytesWithin = async (
+  response: Response,
+  limitBytes: number,
+): Promise<
+  | { readonly ok: true; readonly bytes: Uint8Array }
+  | { readonly ok: false; readonly reason: "too-large" | "read-error" }
+> => {
+  const declared = Number(response.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > limitBytes) {
+    return { ok: false, reason: "too-large" };
+  }
+  if (!response.body) {
+    try {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.byteLength > limitBytes) return { ok: false, reason: "too-large" };
+      return { ok: true, bytes: buf };
+    } catch {
+      return { ok: false, reason: "read-error" };
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > limitBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: "too-large" };
+      }
+      chunks.push(next.value);
+    }
+  } catch {
+    return { ok: false, reason: "read-error" };
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, bytes: new Uint8Array(Buffer.concat(chunks)) };
+};
 
 const bareMessageIdOf = (messageId: string): string | null => {
   const trimmed = messageId.trim();
@@ -217,14 +312,28 @@ export function createWebEmailDeepLink(
   return `${origin.replace(/\/+$/u, "")}/app?${params.toString()}`;
 }
 
-export function parseEmailDeepLink(value: string): BotEmailLink | null {
+const isAllowedWebEmailOrigin = (url: URL, allowedOrigin: string): boolean => {
+  if (url.protocol === "https:") return url.origin === allowedOrigin.replace(/\/+$/u, "");
+  return url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
+};
+
+export function parseEmailDeepLink(
+  value: string,
+  allowedWebOrigin: string = DEFAULT_EMAIL_WEB_ORIGIN,
+): BotEmailLink | null {
   let url: URL;
   try {
     url = new URL(value.trim());
   } catch {
     return null;
   }
-  if (url.protocol === "openbot:" && url.hostname === "email" && url.hash === "") {
+  if (
+    url.protocol === "openbot:" &&
+    url.hostname === "email" &&
+    url.hash === "" &&
+    url.username === "" &&
+    url.password === ""
+  ) {
     const [serverId, accountId, ...extra] = url.pathname.replace(/^\//u, "").split("/");
     const bare = url.searchParams.get("message");
     if (
@@ -240,7 +349,12 @@ export function parseEmailDeepLink(value: string): BotEmailLink | null {
     }
     return { serverId, accountId, messageId: `<${bare}>` };
   }
-  if ((url.protocol === "https:" || url.protocol === "http:") && url.pathname === "/app") {
+  if (
+    isAllowedWebEmailOrigin(url, allowedWebOrigin) &&
+    url.pathname === "/app" &&
+    url.username === "" &&
+    url.password === ""
+  ) {
     const serverId = url.searchParams.get("email");
     const accountId = url.searchParams.get("emailAccount");
     const bare = url.searchParams.get("emailMessage");
@@ -302,11 +416,13 @@ const collectGmailParts = (
 export interface BotEmailOptions {
   readonly serverId?: string;
   readonly webOrigin?: string;
+  readonly autoSendAfterMs?: number;
   readonly agentIds?: () => readonly string[];
   readonly resolveAgentWorkspace?: (agentId: string) => string | null;
   readonly gmailTokens?: (agentId: string) => Effect.Effect<readonly { readonly token: string }[]>;
   readonly httpFetch?: typeof fetch;
   readonly onEmailArrival?: BotEmailArrivalCallback;
+  readonly onMailboxRemoved?: (accountId: string | null) => void | Effect.Effect<void>;
   readonly onSendConfirmationCreated?: (
     confirmation: OpenBotEmailPendingConfirmation,
   ) => Effect.Effect<void>;
@@ -426,6 +542,16 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         onChanged: changed,
         onTemplatesChanged: changed,
         onSyncChanged: () => changed(),
+        ...(options?.onMailboxRemoved
+          ? {
+              onMailboxRemoved: (accountId) => {
+                const outcome = options.onMailboxRemoved!(accountId);
+                if (Effect.isEffect(outcome)) {
+                  runFork(outcome.pipe(Effect.asVoid, Effect.ignore));
+                }
+              },
+            }
+          : {}),
         generateText,
         drafts: {
           read: (id) => Effect.sync(() => draftFiles.get(id) ?? null),
@@ -502,6 +628,15 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
   ): Effect.fn.Return<EmailSendConfirmationDecisionResult, OpenBotChannelError> {
     const id = yield* random.uuidV4();
     const now = yield* DateTime.now;
+    const mode: OpenBotEmailSendMode = input.mode ?? "ask";
+    const autoSendMs =
+      mode === "auto"
+        ? Math.max(0, input.autoSendAfterMs ?? options?.autoSendAfterMs ?? EMAIL_AUTO_SEND_AFTER_MS)
+        : null;
+    const autoSendAt =
+      autoSendMs !== null
+        ? DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(now) + autoSendMs))
+        : null;
     const confirmation: OpenBotEmailPendingConfirmation = {
       id,
       agentId: input.agentId,
@@ -514,6 +649,8 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       ...(input.html !== undefined ? { html: input.html } : {}),
       ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
       ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      mode,
+      autoSendAt,
       createdAt: DateTime.formatIso(now),
     };
     const deferred = yield* Deferred.make<
@@ -522,22 +659,31 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     >();
     pendingConfirmations.set(id, { confirmation, deferred });
     changed();
-    if (options?.onSendConfirmationCreated) {
+    if (mode === "ask" && options?.onSendConfirmationCreated) {
       yield* options.onSendConfirmationCreated(confirmation).pipe(Effect.ignore);
     }
 
-    const timeoutMs = input.timeoutMs ?? DEFAULT_SEND_CONFIRMATION_TIMEOUT_MS;
+    const waitMs =
+      mode === "auto" ? autoSendMs! : (input.timeoutMs ?? DEFAULT_SEND_CONFIRMATION_TIMEOUT_MS);
     return yield* Deferred.await(deferred).pipe(
-      Effect.timeoutOption(Duration.millis(timeoutMs)),
+      Effect.timeoutOption(Duration.millis(waitMs)),
       Effect.flatMap(
         Option.match({
           onNone: () =>
-            Effect.fail(
-              new OpenBotChannelError({
-                reason: "refused",
-                message: "Email send confirmation timed out.",
-              }),
-            ),
+            mode === "auto"
+              ? Effect.succeed<EmailSendConfirmationDecisionResult>({
+                  confirmationId: id,
+                  decision: "send",
+                  subject: input.subject,
+                  body: input.body,
+                  automatic: true,
+                })
+              : Effect.fail(
+                  new OpenBotChannelError({
+                    reason: "refused",
+                    message: "Email send confirmation timed out.",
+                  }),
+                ),
           onSome: Effect.succeed,
         }),
       ),
@@ -572,6 +718,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       decision: input.decision,
       subject: input.editedSubject ?? entry.confirmation.subject,
       body: input.editedBody ?? entry.confirmation.body,
+      automatic: false,
     };
     yield* Deferred.succeed(entry.deferred, outcome).pipe(Effect.ignore);
     if (options?.onSendConfirmationResolved) {
@@ -583,7 +730,13 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     return outcome;
   });
 
-  const emailTools = createEmailTools(() => service);
+  const emailTools = createEmailTools(
+    () => service,
+    () => ({
+      serverId: options?.serverId ?? DEFAULT_EMAIL_SERVER_ID,
+      webOrigin: options?.webOrigin ?? DEFAULT_EMAIL_WEB_ORIGIN,
+    }),
+  );
 
   const readAgentSendModes = Effect.fn("OpenBot.emailReadAgentSendModes")(function* () {
     const raw = yield* fs.readFileString(preferencesFilePath).pipe(Effect.orElseSucceed(() => ""));
@@ -625,6 +778,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       (entry) => entry.confirmation,
     );
     const settings = yield* service.settings();
+    const agentSendModes = yield* readAgentSendModes();
     if (!settings.enabled) {
       return {
         enabled: false,
@@ -639,14 +793,13 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         },
         templates: { templates: [], signatures: [], defaults: [] },
         signatureCards: [],
-        agentSendModes: {},
+        agentSendModes,
         pendingConfirmations: currentConfirmations,
       };
     }
     const overview = yield* service.overview();
     const templates = yield* service.templates();
     const cards = yield* service.signatureCards();
-    const agentSendModes = yield* readAgentSendModes();
     return {
       enabled: true,
       overview,
@@ -677,6 +830,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         return { _tag: "detected" as const, ...result };
       }
       case "addAccount": {
+        registerSecretValue(input.password, { allowShort: true });
         const result = yield* service
           .addAccount({
             address: input.address,
@@ -693,6 +847,9 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           : { _tag: "account" as const, ok: false, error: result.error };
       }
       case "updateAccount": {
+        if (input.password !== undefined) {
+          registerSecretValue(input.password, { allowShort: true });
+        }
         const patch: EmailAccountPatch = {
           accountId: input.accountId,
           ...(input.name !== undefined ? { name: input.name } : {}),
@@ -742,9 +899,13 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         return { _tag: "thread" as const, messages: result.messages };
       }
       case "apply": {
-        const result = yield* service
-          .apply(input.change as EmailChange)
-          .pipe(Effect.mapError(emailFailure));
+        if (!isEmailChange(input.change)) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "Invalid email change.",
+          });
+        }
+        const result = yield* service.apply(input.change).pipe(Effect.mapError(emailFailure));
         changed();
         return result.ok
           ? { _tag: "applied" as const, ok: true, id: result.id, refs: result.refs }
@@ -985,7 +1146,9 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         };
       }
       case "resolveDeepLink": {
-        const parsed = input.url ? parseEmailDeepLink(input.url) : null;
+        const parsed = input.url
+          ? parseEmailDeepLink(input.url, options?.webOrigin ?? DEFAULT_EMAIL_WEB_ORIGIN)
+          : null;
         const accountId = parsed?.accountId ?? input.accountId;
         const rawMessageId = parsed?.messageId ?? input.messageId;
         const serverId = parsed?.serverId ?? options?.serverId ?? DEFAULT_EMAIL_SERVER_ID;
@@ -1034,7 +1197,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           };
         }
         const root = path.resolve(workspace);
-        const rawSubdir = (input.subdir?.trim() || "attachments").replace(/^\/+/u, "");
+        const rawSubdir = (input.subdir?.trim() || "email-files").replace(/^\/+/u, "");
         if (rawSubdir.includes("\u0000") || path.isAbsolute(rawSubdir)) {
           return {
             _tag: "savedAttachments" as const,
@@ -1070,7 +1233,15 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
             candidate = path.join(targetDir, `${stem}-${suffix}${ext}`);
             suffix += 1;
           }
-          yield* fs.writeFile(candidate, bytes).pipe(Effect.mapError(emailFailure));
+          const tmpFile = path.join(
+            targetDir,
+            `.openbot-email-att-${(yield* random.uuidV4()).slice(0, 12)}.tmp`,
+          );
+          yield* fs.writeFile(tmpFile, bytes).pipe(
+            Effect.andThen(fs.rename(tmpFile, candidate)),
+            Effect.tapError(() => fs.remove(tmpFile, { force: true }).pipe(Effect.ignore)),
+            Effect.mapError(emailFailure),
+          );
           return path.relative(root, candidate);
         });
 
@@ -1114,38 +1285,129 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
             };
           }
           const httpFetch = options?.httpFetch ?? fetch;
+          const fetchGmailJson = Effect.fn("OpenBot.emailFetchGmailJson")(function* (
+            url: string,
+            headers: Record<string, string>,
+            bodyLimit: number,
+          ): Effect.fn.Return<
+            | { readonly ok: true; readonly status: number; readonly body: unknown }
+            | { readonly ok: false; readonly reason: string }
+          > {
+            const response = yield* Effect.tryPromise({
+              try: (signal) =>
+                httpFetch(url, {
+                  headers,
+                  redirect: "error",
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
+                }),
+              catch: (cause) =>
+                cause instanceof Error && cause.name === "TimeoutError"
+                  ? "Gmail request timed out."
+                  : "Could not reach Gmail.",
+            }).pipe(Effect.result);
+            if (Result.isFailure(response)) {
+              return { ok: false as const, reason: response.failure };
+            }
+            const read = yield* Effect.promise(() =>
+              readResponseBytesWithin(response.success, bodyLimit),
+            );
+            if (!read.ok) {
+              return {
+                ok: false as const,
+                reason:
+                  read.reason === "too-large"
+                    ? "Gmail response exceeded the size limit."
+                    : "Could not read Gmail response.",
+              };
+            }
+            const decodeGmailJson = Schema.decodeUnknownOption(
+              Schema.fromJsonString(Schema.Unknown),
+            );
+            const parsed =
+              read.bytes.byteLength > 0
+                ? Option.getOrNull(decodeGmailJson(Buffer.from(read.bytes).toString("utf8")))
+                : null;
+            return { ok: true as const, status: response.success.status, body: parsed };
+          });
+
           const encodedId = encodeURIComponent(input.gmailId.trim());
           for (const { token } of tokens) {
             const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
-            const threadRes = yield* Effect.tryPromise({
-              try: () =>
-                httpFetch(`${GMAIL_API_BASE}/threads/${encodedId}?format=full`, { headers }),
-              catch: () => null,
-            }).pipe(Effect.orElseSucceed(() => null));
+            const threadRes = yield* fetchGmailJson(
+              `${GMAIL_API_BASE}/threads/${encodedId}?format=full`,
+              headers,
+              GMAIL_MESSAGES_BODY_LIMIT,
+            );
+            if (!threadRes.ok) {
+              return {
+                _tag: "savedAttachments" as const,
+                ok: false,
+                saved: [],
+                notSaved: [],
+                error: threadRes.reason,
+              };
+            }
             let messages: Array<{ id?: string; payload?: GmailPartPayload }> | null = null;
-            if (threadRes?.ok) {
-              const parsed = (yield* Effect.tryPromise({
-                try: () => threadRes.json(),
-                catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null))) as {
+            if (threadRes.status === 200) {
+              const parsed = threadRes.body as {
                 messages?: Array<{ id?: string; payload?: GmailPartPayload }>;
               } | null;
-              messages = Array.isArray(parsed?.messages) ? parsed.messages : null;
+              if (!Array.isArray(parsed?.messages)) {
+                return {
+                  _tag: "savedAttachments" as const,
+                  ok: false,
+                  saved: [],
+                  notSaved: [],
+                  error: "Gmail returned an unreadable thread payload.",
+                };
+              }
+              messages = parsed.messages;
+            } else if (!GMAIL_NOT_FOUND_STATUSES.has(threadRes.status)) {
+              return {
+                _tag: "savedAttachments" as const,
+                ok: false,
+                saved: [],
+                notSaved: [],
+                error: `Gmail returned HTTP ${threadRes.status}.`,
+              };
             } else {
-              const msgRes = yield* Effect.tryPromise({
-                try: () =>
-                  httpFetch(`${GMAIL_API_BASE}/messages/${encodedId}?format=full`, { headers }),
-                catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
-              if (msgRes?.ok) {
-                const parsed = (yield* Effect.tryPromise({
-                  try: () => msgRes.json(),
-                  catch: () => null,
-                }).pipe(Effect.orElseSucceed(() => null))) as {
+              const msgRes = yield* fetchGmailJson(
+                `${GMAIL_API_BASE}/messages/${encodedId}?format=full`,
+                headers,
+                GMAIL_MESSAGES_BODY_LIMIT,
+              );
+              if (!msgRes.ok) {
+                return {
+                  _tag: "savedAttachments" as const,
+                  ok: false,
+                  saved: [],
+                  notSaved: [],
+                  error: msgRes.reason,
+                };
+              }
+              if (msgRes.status === 200) {
+                const parsed = msgRes.body as {
                   id?: string;
                   payload?: GmailPartPayload;
                 } | null;
-                if (parsed) messages = [parsed];
+                if (!parsed || typeof parsed.id !== "string") {
+                  return {
+                    _tag: "savedAttachments" as const,
+                    ok: false,
+                    saved: [],
+                    notSaved: [],
+                    error: "Gmail returned an unreadable message payload.",
+                  };
+                }
+                messages = [parsed];
+              } else if (!GMAIL_NOT_FOUND_STATUSES.has(msgRes.status)) {
+                return {
+                  _tag: "savedAttachments" as const,
+                  ok: false,
+                  saved: [],
+                  notSaved: [],
+                  error: `Gmail returned HTTP ${msgRes.status}.`,
+                };
               }
             }
             if (!messages) continue;
@@ -1171,13 +1433,15 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
             const notSaved: string[] = [];
             const seenHashes = new Set<string>();
             let bytesLeft = MAX_SAVED_ATTACHMENT_BYTES;
+            let downloadBytesLeft = MAX_SAVED_ATTACHMENT_BYTES;
             let requestsLeft = MAX_SAVED_ATTACHMENT_FILES;
             for (const item of found) {
               const needsDownload = item.attachmentId !== undefined;
+              const limit = needsDownload ? Math.min(bytesLeft, downloadBytesLeft) : bytesLeft;
               if (
                 saved.length >= MAX_SAVED_ATTACHMENT_FILES ||
-                item.size > bytesLeft ||
-                (needsDownload && requestsLeft <= 0)
+                item.size > limit ||
+                (needsDownload && (requestsLeft <= 0 || limit <= 0))
               ) {
                 notSaved.push(item.name);
                 continue;
@@ -1185,27 +1449,24 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
               let bytes: Uint8Array | null = null;
               if (needsDownload) {
                 requestsLeft -= 1;
-                const attRes = yield* Effect.tryPromise({
-                  try: () =>
-                    httpFetch(
-                      `${GMAIL_API_BASE}/messages/${encodeURIComponent(item.messageId)}/attachments/${encodeURIComponent(item.attachmentId!)}`,
-                      { headers },
-                    ),
-                  catch: () => null,
-                }).pipe(Effect.orElseSucceed(() => null));
-                if (attRes?.ok) {
-                  const attJson = (yield* Effect.tryPromise({
-                    try: () => attRes.json(),
-                    catch: () => null,
-                  }).pipe(Effect.orElseSucceed(() => null))) as { data?: string } | null;
+                const requestLimit = item.size > 0 ? Math.min(item.size, limit) : limit;
+                const bodyLimit = Math.ceil((requestLimit * 4) / 3) + GMAIL_ATTACHMENT_JSON_SLACK;
+                const attRes = yield* fetchGmailJson(
+                  `${GMAIL_API_BASE}/messages/${encodeURIComponent(item.messageId)}/attachments/${encodeURIComponent(item.attachmentId!)}`,
+                  headers,
+                  bodyLimit,
+                );
+                if (attRes.ok && attRes.status === 200) {
+                  const attJson = attRes.body as { data?: string } | null;
                   if (typeof attJson?.data === "string") {
                     bytes = Buffer.from(attJson.data, "base64url");
                   }
                 }
+                downloadBytesLeft -= Math.min(limit, bytes?.byteLength ?? requestLimit);
               } else if (item.data !== undefined) {
                 bytes = Buffer.from(item.data, "base64url");
               }
-              if (!bytes || bytes.byteLength > bytesLeft) {
+              if (!bytes || bytes.byteLength > limit) {
                 notSaved.push(item.name);
                 continue;
               }

@@ -6,6 +6,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import {
   FetchHttpClient,
   HttpClient,
@@ -966,5 +967,144 @@ describe("OpenBot MCP Access", () => {
           });
         }
       }),
+  );
+
+  it.effect(
+    "unifies live McpAccess so updateKey takes effect immediately with 0o600 permissions, preserves grant url/config, and honors X-Forwarded-Host",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-mcp-parity-" });
+          const mcp = yield* makeBotMcpAccess(baseDir, () => {}, {
+            listAgents: () => TEST_AGENTS,
+          });
+
+          yield* mcp.action({
+            _tag: "setEnabled",
+            enabled: true,
+            publicOrigin: "https://bots.example.com",
+          });
+
+          const created = yield* mcp.action({
+            _tag: "createKey",
+            name: "live-client",
+            agentIds: ["bot-alpha"],
+            actions: ["tasks"],
+          });
+          expect(created._tag).toBe("keyCreated");
+          if (created._tag !== "keyCreated") return;
+          const apiKey = created.connection?.apiKey ?? "";
+
+          // Grant snapshot preserves url and config fields.
+          const listedGrant = mcp.snapshot().grants.find((g) => g.name === "live-client");
+          expect(listedGrant?.url).toBe(`http://127.0.0.1:${mcp.snapshot().port}/mcp`);
+          expect(listedGrant?.config).toContain("openbot-live-client");
+
+          // Update key to remove "files" / add "memory" and change agentIds -> writes with 0o600 and updates live server immediately.
+          yield* mcp.action({
+            _tag: "updateKey",
+            name: "live-client",
+            agentIds: ["bot-beta"],
+            actions: ["tasks", "memory"],
+          });
+
+          const grantFiles = yield* fs.readDirectory(path.join(baseDir, "openbot-mcp", "grants"));
+          expect(grantFiles.length).toBeGreaterThan(0);
+          const grantStat = yield* fs.stat(
+            path.join(baseDir, "openbot-mcp", "grants", grantFiles[0]!),
+          );
+          expect(grantStat.mode & 0o777).toBe(0o600);
+
+          // X-Forwarded-Host matching publicOrigin marks the request as remote:
+          // a local-only key is rejected (401) rather than bypassed via loopback Host header.
+          const remoteRejected = yield* mcp.proxyHttpRequest({
+            method: "POST",
+            targetPath: "/mcp",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${apiKey}`,
+              host: "127.0.0.1:3773",
+              "x-forwarded-host": "bots.example.com",
+              "x-forwarded-proto": "https",
+            },
+            body: new TextEncoder().encode(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  clientInfo: { name: "parity-client", version: "1.0.0" },
+                },
+              }),
+            ),
+          });
+          expect(remoteRejected.status).toBe(401);
+
+          // Live MCP server immediately reflects updated key permissions on loopback without restart:
+          // call list_agents and verify only updated agentIds ("bot-beta", not "bot-alpha") are visible.
+          const listRes = yield* mcp.proxyHttpRequest({
+            method: "POST",
+            targetPath: "/mcp",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${apiKey}`,
+            },
+            body: new TextEncoder().encode(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "tools/call",
+                params: { name: "list_agents", arguments: {} },
+              }),
+            ),
+          });
+          expect(listRes.status).toBe(200);
+          const listBody = Buffer.from(listRes.body).toString("utf8");
+          expect(listBody).toContain("bot-beta");
+          expect(listBody).not.toContain("bot-alpha");
+
+          // Remote key succeeds via X-Forwarded-Host: bots.example.com.
+          const remoteCreated = yield* mcp.action({
+            _tag: "createKey",
+            name: "remote-client",
+            agentIds: ["bot-alpha"],
+            actions: ["tasks"],
+            remoteKey: true,
+          });
+          expect(remoteCreated._tag).toBe("keyCreated");
+          if (remoteCreated._tag !== "keyCreated") return;
+          const remoteInit = yield* mcp.proxyHttpRequest({
+            method: "POST",
+            targetPath: "/mcp",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${remoteCreated.connection?.apiKey ?? ""}`,
+              host: "127.0.0.1:3773",
+              "x-forwarded-host": "bots.example.com",
+              "x-forwarded-proto": "https",
+            },
+            body: new TextEncoder().encode(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 3,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  clientInfo: { name: "remote-parity", version: "1.0.0" },
+                },
+              }),
+            ),
+          });
+          expect(remoteInit.status).toBe(200);
+        }),
+      ).pipe(Effect.provide(testLayer)),
   );
 });

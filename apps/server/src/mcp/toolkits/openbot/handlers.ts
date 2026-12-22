@@ -824,8 +824,28 @@ const readToolResult = Effect.fn("OpenBotTools.result")(function* (
   return Option.isSome(decoded) ? decoded.value : { text };
 });
 
+const isExternalChatCaller = (caller: ThreadCallerContext): boolean => {
+  if (caller.channels.externalImBridge.findActiveRun(caller.callerId, caller.threadId) !== null) {
+    return true;
+  }
+  if (!caller.isBot) return false;
+  return caller.channels.mailbox
+    .findDeliveriesByTurn(caller.callerId, caller.turnId)
+    .some(
+      ({ delivery }) =>
+        caller.channels.externalImBridge.statusMessageIdFor(`delivery:${delivery.id}`) !== null ||
+        delivery.id.startsWith("messaging:"),
+    );
+};
+
+const EMAIL_EXTERNAL_CHAT_REFUSAL =
+  "Email tools are not available in an external chat. Ask the user in OpenBot.";
+
 const emailTool = Effect.fn("OpenBotTools.emailTool")(function* (name: string, input: unknown) {
   const caller = yield* currentThreadCaller();
+  if (isExternalChatCaller(caller)) {
+    return yield* invalid(EMAIL_EXTERNAL_CHAT_REFUSAL);
+  }
   const context = emailToolContext(caller);
   const result = yield* caller.channels.email.emailTools.handle(name, input, context);
   return yield* readToolResult(result);
@@ -833,6 +853,9 @@ const emailTool = Effect.fn("OpenBotTools.emailTool")(function* (name: string, i
 
 const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unknown) {
   const caller = yield* currentThreadCaller();
+  if (isExternalChatCaller(caller)) {
+    return yield* invalid(EMAIL_EXTERNAL_CHAT_REFUSAL);
+  }
   const context = emailToolContext(caller);
   const tools = caller.channels.email.emailTools;
   const plan = yield* tools.planSend(input, context);
@@ -840,12 +863,6 @@ const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unkn
     return yield* readToolResult(plan.response);
   }
   const autoSend = yield* tools.sendsWithoutAsking(caller.callerId);
-  if (autoSend) {
-    const sent = yield* tools
-      .sendWithoutAsking(caller.callerId, plan.letter)
-      .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
-    return { sent: true, ...sent };
-  }
   const letterRecord = plan.letter as {
     readonly bcc?: ReadonlyArray<string>;
     readonly html?: string | null;
@@ -862,6 +879,7 @@ const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unkn
       html: typeof letterRecord.html === "string" ? letterRecord.html : null,
       replyTo: plan.letter.replyTo ?? null,
       threadId: caller.threadId,
+      mode: autoSend ? "auto" : "ask",
     })
     .pipe(Effect.mapError((error) => invalid(error.message)));
   if (confirmation.decision === "cancel") {
@@ -873,13 +891,17 @@ const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unkn
     text: confirmation.body,
   };
   const sent =
-    confirmation.decision === "always_send"
+    confirmation.automatic === true
       ? yield* tools
-          .sendAndStopAsking(caller.callerId, updatedLetter)
+          .sendWithoutAsking(caller.callerId, updatedLetter)
           .pipe(Effect.mapError((error) => invalid(stated(error.cause))))
-      : yield* tools
-          .send(updatedLetter)
-          .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+      : confirmation.decision === "always_send"
+        ? yield* tools
+            .sendAndStopAsking(caller.callerId, updatedLetter)
+            .pipe(Effect.mapError((error) => invalid(stated(error.cause))))
+        : yield* tools
+            .send(updatedLetter)
+            .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
   return { sent: true, ...sent };
 });
 
@@ -3454,15 +3476,22 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_email_read: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
-      return yield* channels.email
+      const caller = yield* currentThreadCaller();
+      if (isExternalChatCaller(caller)) {
+        return yield* invalid(EMAIL_EXTERNAL_CHAT_REFUSAL);
+      }
+      return yield* caller.channels.email
         .action({ _tag: "thread", accountId: input.accountId, refs: input.refs })
         .pipe(Effect.mapError((error) => invalid(error.message)));
     }),
   ),
   openbot_email_send: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId, threadId } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      if (isExternalChatCaller(caller)) {
+        return yield* invalid(EMAIL_EXTERNAL_CHAT_REFUSAL);
+      }
+      const { channels, callerId, threadId } = caller;
       const snap = yield* channels.email
         .snapshot()
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -3488,28 +3517,31 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           .pipe(Effect.mapError((error) => invalid(error.message)));
       }
       const automatic = yield* channels.email.emailTools.sendsWithoutAsking(callerId);
-      let subject = input.subject;
-      let text = input.text;
-      if (!automatic) {
-        const confirmation = yield* channels.email
-          .requestSendConfirmation({
-            agentId: callerId,
-            accountId: account.id,
-            to: input.to,
-            cc: input.cc ?? [],
-            bcc: [],
-            subject: input.subject,
-            body: input.text,
-            html: null,
-            replyTo: null,
-            threadId,
-          })
-          .pipe(Effect.mapError((error) => invalid(error.message)));
-        if (confirmation.decision === "cancel") {
-          return { sent: false, cancelled: true };
+      const confirmation = yield* channels.email
+        .requestSendConfirmation({
+          agentId: callerId,
+          accountId: account.id,
+          to: input.to,
+          cc: input.cc ?? [],
+          bcc: [],
+          subject: input.subject,
+          body: input.text,
+          html: null,
+          replyTo: null,
+          threadId,
+          mode: automatic ? "auto" : "ask",
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      if (confirmation.decision === "cancel") {
+        return { sent: false, cancelled: true };
+      }
+      if (confirmation.automatic === true) {
+        const stillAuto = yield* channels.email.emailTools.sendsWithoutAsking(callerId);
+        if (!stillAuto) {
+          return yield* invalid(
+            "Automatic sending was turned off before the countdown ended. The email waits for a person.",
+          );
         }
-        subject = confirmation.subject;
-        text = confirmation.body;
       }
       const result = yield* channels.email
         .action({
@@ -3518,8 +3550,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           from: account.address,
           to: input.to,
           cc: input.cc ?? [],
-          subject,
-          text,
+          subject: confirmation.subject,
+          text: confirmation.body,
           replyTo: null,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));

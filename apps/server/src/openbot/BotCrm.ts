@@ -22,6 +22,8 @@ import {
   type CrmActor,
   type CrmSourceKind,
 } from "@t3tools/openbot-vendor/crm";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -61,6 +63,7 @@ const makeSourceKeys = Effect.fn("OpenBot.crmSourceKeys")(function* (
           const decoded = parseJsonUnknown(text) as Record<string, unknown>;
           const next: Partial<Record<CrmSourceKind, string>> = {};
           if (typeof decoded.stripe === "string" && decoded.stripe.length > 0) {
+            registerSecretValue(decoded.stripe);
             next.stripe = decoded.stripe;
           }
           return next;
@@ -77,11 +80,22 @@ const makeSourceKeys = Effect.fn("OpenBot.crmSourceKeys")(function* (
       queue.withPermit(
         Effect.gen(function* () {
           const next = { ...keys };
-          if (value === null) delete next[kind];
-          else next[kind] = value;
+          if (value === null) {
+            delete next[kind];
+          } else {
+            registerSecretValue(value);
+            next[kind] = value;
+          }
           const encrypted = cipher.encrypt(encodeJsonUnknown(next)).toString("base64");
-          yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
-          yield* fs.writeFileString(filePath, encodeJsonUnknown({ version: 1, record: encrypted }));
+          yield* fs.makeDirectory(path.dirname(filePath), { recursive: true, mode: 0o700 });
+          yield* writeFileStringAtomically({
+            filePath,
+            contents: encodeJsonUnknown({ version: 1, record: encrypted }),
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+          );
+          yield* fs.chmod(filePath, 0o600).pipe(Effect.ignore);
           keys = next;
         }).pipe(
           Effect.tapError((cause) =>
@@ -126,19 +140,25 @@ export const makeBotCrm = Effect.fn("OpenBot.crm")(function* (
     (crm) => crm.close().pipe(Effect.ignore),
   );
 
-  const snapshot = Effect.fn("OpenBot.crmSnapshot")(function* (): Effect.fn.Return<
-    OpenBotCrmSnapshot,
-    CrmError
-  > {
-    const settings = yield* handle.settings();
-    const overview = yield* handle.overview();
+  const snapshot = Effect.fn("OpenBot.crmSnapshot")(function* (context?: {
+    readonly admin?: boolean;
+  }): Effect.fn.Return<OpenBotCrmSnapshot, OpenBotChannelError> {
+    if (context?.admin === false) {
+      return yield* refused("CRM access requires administrator privileges.");
+    }
+    const settings = yield* handle.settings().pipe(Effect.mapError(crmFailure));
+    const overview = yield* handle.overview().pipe(Effect.mapError(crmFailure));
     return { enabled: settings.enabled, overview };
-  }, Effect.mapError(crmFailure));
+  });
 
   const action = Effect.fn("OpenBot.crmAction")(function* (
     input: OpenBotCrmAction,
     actor: CrmActor,
+    context?: { readonly admin?: boolean },
   ): Effect.fn.Return<OpenBotCrmResult, OpenBotChannelError> {
+    if (context?.admin === false) {
+      return yield* refused("CRM access requires administrator privileges.");
+    }
     switch (input._tag) {
       case "customers": {
         const query = input.after === undefined ? {} : { after: input.after };
@@ -183,6 +203,7 @@ export const makeBotCrm = Effect.fn("OpenBot.crm")(function* (
         if (!isCrmSourceConnectInput(payload)) {
           return yield* refused("Invalid CRM source credentials.");
         }
+        registerSecretValue(payload.key);
         const result = yield* handle.sourceConnect(payload).pipe(Effect.mapError(crmFailure));
         return result.ok
           ? { _tag: "applied", ok: true, id: result.id }
