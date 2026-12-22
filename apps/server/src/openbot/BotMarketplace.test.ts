@@ -404,11 +404,23 @@ describe("BotMarketplaceAccount, BotSkills & BotImport parity", () => {
         );
         expect(tmpl).toEqual({ id: "tmpl-123", name: "Public Template" });
 
-        // 2. Private signed-out GET /v1/agent-templates/mine is blocked.
+        // 2. Private signed-out GET /v1/agent-templates/mine, trailing slash, and extra subpaths are blocked.
         const privateExit = yield* Effect.exit(
           acct.api.requestAuthorized("/v1/agent-templates/mine", { method: "GET" }, (d) => d),
         );
         expect(privateExit._tag).toBe("Failure");
+        const trailingSlashMineExit = yield* Effect.exit(
+          acct.api.requestAuthorized("/v1/agent-templates/mine/", { method: "GET" }, (d) => d),
+        );
+        expect(trailingSlashMineExit._tag).toBe("Failure");
+        const subpathExit = yield* Effect.exit(
+          acct.api.requestAuthorized(
+            "/v1/agent-templates/tmpl-123/secret",
+            { method: "GET" },
+            (d) => d,
+          ),
+        );
+        expect(subpathExit._tag).toBe("Failure");
 
         // 3. Email is normalized and retry reuses the same Idempotency-Key after 503.
         const firstAttempt = yield* Effect.exit(
@@ -629,7 +641,25 @@ describe("BotMarketplaceAccount, BotSkills & BotImport parity", () => {
             );
             expect(blockedUninstall._tag).toBe("Failure");
 
-            // replaceModified reinstalls cleanly over local edits.
+            // Invalid version with replaceModified must fail BEFORE uninstalling local edits.
+            const badVersionExit = yield* Effect.exit(
+              skills.change(
+                {
+                  botId: "bot-1",
+                  change: {
+                    _tag: "install",
+                    skillId: localSkill!.id,
+                    version: 99,
+                    replaceModified: true,
+                  },
+                },
+                { admin: true },
+              ),
+            );
+            expect(badVersionExit._tag).toBe("Failure");
+            expect(yield* fs.readFileString(installedSkillPath)).toBe("local edit");
+
+            // replaceModified reinstalls cleanly over local edits when version exists.
             yield* skills.change(
               {
                 botId: "bot-1",

@@ -997,10 +997,9 @@ describe("OpenBot Full Instance Transfer", () => {
               exportedKeys.some((k) => k.startsWith("library/") && k.endsWith("/SKILL.md")),
             ).toBe(true);
 
-            // 2. Import an upstream-formatted archive with:
-            //    - history/index.json + paginated parts
-            //    - multi-page channel messages (2 pages) + files[].path attachment remapping + archived: true
-            //    - flat OpenBot MCP server schema + archivedMemories + routine runs + serverPreferences
+            // 2. Import an upstream-formatted archive with history/index.json + DM/channel attachments,
+            //    omitted routine timezone, flat MCP schema, archived items, runs, and serverPreferences.
+            yield* channels.adminPolicies.updatePolicies({ timezone: "Europe/Berlin" });
             const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
             const upstreamZip = zipSync({
               "openbot-transfer.json": enc({
@@ -1043,6 +1042,13 @@ describe("OpenBot Full Instance Transfer", () => {
                             updatedAt: "2026-12-19T08:01:00.000Z",
                           },
                         ],
+                      },
+                      {
+                        key: "default-tz",
+                        name: "Default TZ Routine",
+                        instruction: "Use server timezone",
+                        active: true,
+                        schedule: { kind: "daily", time: "09:00" },
                       },
                     ],
                     memories: [{ text: "Active memory", inclusion: "essential" }],
@@ -1124,8 +1130,17 @@ describe("OpenBot Full Instance Transfer", () => {
                     ],
                   },
                 ],
-                files: [],
+                files: [
+                  {
+                    id: "dm-att-old-1",
+                    name: "dm-note.txt",
+                    mimeType: "text/plain",
+                    size: 7,
+                    path: "agents/alpha/history/files/1",
+                  },
+                ],
               }),
+              "agents/alpha/history/files/1": new TextEncoder().encode("dm note"),
               "agents/alpha/history/chat-1-1.json": enc([
                 {
                   id: "h-1",
@@ -1133,6 +1148,17 @@ describe("OpenBot Full Instance Transfer", () => {
                   text: "First page DM",
                   createdAt: "2026-12-19T10:00:00.000Z",
                   status: "completed",
+                  attachments: [
+                    {
+                      id: "dm-att-old-1",
+                      name: "dm-note.txt",
+                      mimeType: "text/plain",
+                      size: 7,
+                      kind: "file",
+                      previewKind: "text",
+                      previewUrl: null,
+                    },
+                  ],
                 },
               ]),
               "agents/alpha/history/chat-1-2.json": enc([
@@ -1198,9 +1224,26 @@ describe("OpenBot Full Instance Transfer", () => {
             const restoredChMsgs = channels.service.store.messages(chId);
             const restoredArchivedMems = channels.botMemories.listArchivedMemories(botId);
             const restoredRoutines = channels.agentRoutines.list(botId);
-            const restoredRuns = restoredRoutines[0]
-              ? channels.agentRoutines.listRuns(botId, restoredRoutines[0].id, 10, true)
+            const healthRoutine = restoredRoutines.find((r) => r.name === "Health Check");
+            const defaultTzRoutine = restoredRoutines.find((r) => r.name === "Default TZ Routine");
+            const restoredRuns = healthRoutine
+              ? channels.agentRoutines.listRuns(botId, healthRoutine.id, 10, true)
               : [];
+            const dmRows = channels.database.connection
+              .prepare(
+                "SELECT m.message_json FROM projection_thread_messages m JOIN projection_threads t ON t.thread_id = m.thread_id WHERE t.agent_id = ? ORDER BY m.ordinal ASC",
+              )
+              .all(botId) as Array<{ readonly message_json: string }>;
+            const restoredDmMsgs = dmRows.map(
+              (row) =>
+                JSON.parse(row.message_json) as {
+                  readonly text: string;
+                  readonly attachments?: ReadonlyArray<{
+                    readonly id: string;
+                    readonly name: string;
+                  }>;
+                },
+            );
             const restoredCanvas = yield* channels.flows.runtime.canvas(botId);
             const restoredSettings = yield* settingsService.getSettings;
             const restoredPolicies = channels.adminPolicies.policies();
@@ -1209,7 +1252,10 @@ describe("OpenBot Full Instance Transfer", () => {
               applied,
               restoredCh,
               restoredChMsgs,
+              restoredDmMsgs,
               restoredArchivedMems,
+              healthRoutine,
+              defaultTzRoutine,
               restoredRuns,
               restoredCanvas,
               linearMcp: restoredSettings.mcpServers["linear-flat"],
@@ -1220,6 +1266,14 @@ describe("OpenBot Full Instance Transfer", () => {
           expect(outcome).not.toBeNull();
           expect(outcome?.applied.importedHistoryThreads).toBe(1);
           expect(outcome?.applied.importedChannelMessages).toBe(2);
+          // DM history attachments survive remapping with newly minted imported IDs.
+          const remappedDmAtt = outcome?.restoredDmMsgs[0]?.attachments?.[0];
+          expect(remappedDmAtt?.name).toBe("dm-note.txt");
+          expect(remappedDmAtt?.id).toBeTruthy();
+          expect(remappedDmAtt?.id).not.toBe("dm-att-old-1");
+          // Omitted routine timezone inherits server effectiveTimezone() instead of hardcoded "UTC".
+          expect(outcome?.healthRoutine?.timezone).toBe("America/New_York");
+          expect(outcome?.defaultTzRoutine?.timezone).toBe("Europe/Berlin");
           expect(outcome?.restoredCh.archived).toBe(true);
           expect(outcome?.restoredChMsgs).toHaveLength(2);
           // Attachment ID remapped from "att-old-1" to a newly imported attachment ID.

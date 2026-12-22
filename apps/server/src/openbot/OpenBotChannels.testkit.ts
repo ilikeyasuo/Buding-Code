@@ -283,10 +283,17 @@ export const channelsAt = (
   initial?: ServerSettingsPatch,
   providers: ReadonlyArray<ServerProvider> = [],
   generation: Partial<TextGeneration["Service"]> = {},
+  mcpOAuth: Partial<McpClientOAuth["Service"]> = {},
 ) =>
   openBotChannelsLayer.pipe(
     Layer.provide(Layer.mock(TextGeneration)(generation)),
-    Layer.provide(Layer.mock(McpClientOAuth)({ accessToken: () => Effect.undefined })),
+    Layer.provide(
+      Layer.mock(McpClientOAuth)({
+        accessToken: () => Effect.undefined,
+        holdsToken: () => Effect.succeed(false),
+        ...mcpOAuth,
+      }),
+    ),
     Layer.provide(Layer.mock(ProviderInstanceRegistry)({ listInstances: Effect.succeed([]) })),
     Layer.provide(
       Layer.mock(ProviderRegistry)({

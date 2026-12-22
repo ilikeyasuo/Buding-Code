@@ -2489,7 +2489,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               name: String(r.name),
               instruction: String(r.instruction),
               active: r.active !== false,
-              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
               schedule: r.schedule as RoutineSchedule,
               ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
                 ? { limitPolicy: r.limitPolicy }
@@ -2528,7 +2528,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               name: String(r.name),
               instruction: String(r.instruction),
               active: r.active !== false,
-              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
               trigger: r.trigger,
               ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
                 ? { limitPolicy: r.limitPolicy }
@@ -2637,7 +2637,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               name: String(r.name),
               instruction: String(r.instruction),
               active: r.active !== false,
-              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
               schedule: r.schedule as RoutineSchedule,
               ...(r.limitPolicy === "wait" || r.limitPolicy === "skip"
                 ? { limitPolicy: r.limitPolicy }
@@ -2659,7 +2659,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               name: String(r.name),
               instruction: String(r.instruction),
               active: r.active !== false,
-              timezone: typeof r.timezone === "string" ? r.timezone : "UTC",
+              timezone: typeof r.timezone === "string" ? r.timezone.trim() : "",
               trigger: r.trigger,
             }))
         : [];
@@ -3212,14 +3212,10 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               ? (messageIdMap.get(msg.replyToMessageId) ?? null)
               : undefined;
             const remappedAttachments = msg.attachments
-              ? msg.attachments
-                  .map((att) => historyAttachmentMap.get(att.id) ?? att)
-                  .filter(
-                    (att) =>
-                      historyAttachmentMap.size === 0 ||
-                      historyAttachmentMap.has(att.id) ||
-                      att.id.startsWith("imported-"),
-                  )
+              ? msg.attachments.flatMap((att) => {
+                  const mapped = historyAttachmentMap.get(att.id);
+                  return mapped ? [mapped] : [];
+                })
               : undefined;
             const messageObj: ConversationMessage = {
               id: newMsgId,
@@ -4250,7 +4246,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
                   includeWorkflows: input.includeWorkflows,
                   includeSettings: input.includeSettings,
                   includeServerPreferences: input.includeServerPreferences === true,
-                  timezone: input.timezone,
+                  timezone: input.timezone.trim() || channels.adminPolicies.effectiveTimezone(),
                 },
                 viewer,
               );

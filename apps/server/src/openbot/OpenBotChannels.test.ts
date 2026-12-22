@@ -1967,4 +1967,79 @@ describe("OpenBotChannels", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "callExternalMemoryTool uses McpClientOAuth holdsToken and attaches OAuth Bearer token for signed-in HTTP MCP servers",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped();
+        let capturedAuth: string | null = null;
+        let capturedUrl = "";
+
+        const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+          capturedUrl =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          capturedAuth = new Headers(init?.headers).get("authorization");
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: { content: [{ type: "text", text: "Saved via OAuth" }] },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        };
+
+        const httpLayer = FetchHttpClient.layer.pipe(
+          Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fakeFetch)),
+        );
+
+        const result = yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          return yield* channels.callExternalMemoryTool({
+            tool: "remember",
+            arguments: { text: "Remember via OAuth" },
+            agentId: designBot.id,
+            source: {
+              app: "hindsight",
+              mcpServerId: "hindsight_oauth",
+            },
+          });
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            channelsAt(
+              baseDir,
+              {
+                mcpServers: {
+                  hindsight_oauth: {
+                    enabled: true,
+                    transport: {
+                      type: "http",
+                      url: "https://api.hindsight.vectorize.io/mcp/",
+                      headers: [],
+                    },
+                  },
+                },
+              },
+              [],
+              {},
+              {
+                holdsToken: (server) => Effect.succeed(server.name === "hindsight_oauth"),
+                accessToken: (server) =>
+                  Effect.succeed(
+                    server.name === "hindsight_oauth" ? "oauth-mem-token-123" : undefined,
+                  ),
+              },
+            ).pipe(Layer.provide(httpLayer)),
+          ),
+        );
+
+        expect(result.ok).toBe(true);
+        expect(result.text).toContain("Saved via OAuth");
+        expect(capturedUrl).toBe("https://api.hindsight.vectorize.io/mcp/");
+        expect(capturedAuth).toBe("Bearer oauth-mem-token-123");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

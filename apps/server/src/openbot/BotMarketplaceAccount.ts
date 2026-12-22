@@ -45,7 +45,8 @@ const originFor = (configured: string | undefined) => {
 
 const isPublicMarketplaceRead = (path: string, method: string | undefined): boolean => {
   if ((method ?? "GET").toUpperCase() !== "GET") return false;
-  const pathname = URL.parse(path, "https://api.openbot.run")?.pathname ?? "";
+  const rawPathname = URL.parse(path, "https://api.openbot.run")?.pathname ?? "";
+  const pathname = rawPathname.replace(/\/+$/u, "");
   if (
     pathname === "/v1/marketplace/agents/mine" ||
     pathname === "/v1/skills/mine" ||
@@ -58,7 +59,7 @@ const isPublicMarketplaceRead = (path: string, method: string | undefined): bool
     pathname.startsWith("/v1/marketplace/agents/") ||
     pathname === "/v1/skills" ||
     pathname.startsWith("/v1/skills/") ||
-    (pathname.startsWith("/v1/agent-templates/") && pathname.length > "/v1/agent-templates/".length)
+    /^\/v1\/agent-templates\/(?!mine$)[^/]+(?:\/avatar)?$/u.test(pathname)
   );
 };
 

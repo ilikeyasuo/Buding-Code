@@ -523,6 +523,8 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
             break;
           case "install":
             if (change.replaceModified) {
+              // Validate the requested revision exists before removing a locally modified copy.
+              yield* library.get(skillId, change.version);
               const latestRev = yield* library.revision(skillId);
               if (latestRev === change.version) {
                 yield* market.install({ agentId: botId, skillId, replaceModified: true });
