@@ -6,6 +6,10 @@ import { cn } from "~/lib/utils";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { useSettingsSearchTarget, useSettingsSearchTargetId } from "./settingsLayout";
 
+function isForceOpenActive(value: boolean | number): boolean {
+  return value === true || (typeof value === "number" && value > 0);
+}
+
 export function FoldedSettingsSection({
   id,
   title,
@@ -23,11 +27,11 @@ export function FoldedSettingsSection({
   readonly headerPlacement?: "inside" | "outside";
   /** Shown under the header only while folded. */
   readonly collapsedContent?: ReactNode;
-  /** Expand automatically when an external deep link or navigation target lives inside the fold. */
-  readonly forceOpen?: boolean;
+  /** Expand automatically when an external deep link or navigation target lives inside the fold. Pass a monotonic sequence number so repeat deep links re-open after manual collapse. */
+  readonly forceOpen?: boolean | number;
   readonly children: ReactNode;
 }) {
-  const [open, setOpen] = useState(forceOpen);
+  const [open, setOpen] = useState(() => isForceOpenActive(forceOpen));
   const searchTargetId = useSettingsSearchTargetId();
   const targetRef = useSettingsSearchTarget<HTMLElement>(id);
   // A search jump lands inside the fold, so open it before the scroll runs.
@@ -36,10 +40,10 @@ export function FoldedSettingsSection({
     setSeenSearchTargetId(searchTargetId);
     if (searchTargetId === id && !open) setOpen(true);
   }
-  const [seenForceOpen, setSeenForceOpen] = useState(forceOpen);
+  const [seenForceOpen, setSeenForceOpen] = useState<boolean | number>(forceOpen);
   if (seenForceOpen !== forceOpen) {
     setSeenForceOpen(forceOpen);
-    if (forceOpen && !open) setOpen(true);
+    if (isForceOpenActive(forceOpen) && !open) setOpen(true);
   }
 
   if (headerPlacement === "outside") {

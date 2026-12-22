@@ -67,9 +67,11 @@ function parseSettingsRoute(
   if (!trimmed.startsWith("/settings/")) return null;
   const hashIndex = trimmed.indexOf("#");
   const pathname = (hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed).replace(/\/+$/u, "");
-  const hash = hashIndex >= 0 ? trimmed.slice(hashIndex + 1).trim() : "";
+  const rawHash = hashIndex >= 0 ? trimmed.slice(hashIndex + 1).trim() : "";
   if (!/^\/settings\/[a-z0-9-]+$/u.test(pathname)) return null;
-  if (hash && !/^[a-z0-9_-]+$/iu.test(hash)) return null;
+  if (rawHash && !/^[a-z0-9_-]+$/iu.test(rawHash)) return null;
+  const hash =
+    pathname === "/settings/browser" && rawHash === "browser-profiles" ? "browser" : rawHash;
   return hash ? { to: pathname, hash } : { to: pathname };
 }
 
@@ -604,11 +606,7 @@ export function SettingLinkChatCard({
         openOpenBotWorkspaceModal("schedule");
         return;
       }
-      if (
-        normalizedId !== "agent.skills" &&
-        normalizedId !== "agent.computer-use" &&
-        normalizedId !== "agent.browser-profile"
-      ) {
+      if (normalizedId !== "agent.computer-use" && normalizedId !== "agent.browser-profile") {
         openBotDialog({ kind: "edit", environmentId, bot: targetBot });
         return;
       }

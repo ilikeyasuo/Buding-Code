@@ -895,7 +895,7 @@ export function OpenBotHomeWidgetsSection({
 
                   <div className="rounded-md bg-muted/25 px-3 py-2.5">
                     <CustomWidgetBodyPreview
-                      environmentId={environmentId}
+                      environmentId={activeEnvironmentId}
                       widgetId={widget.id}
                       widgetName={widget.name}
                       body={widget.body}

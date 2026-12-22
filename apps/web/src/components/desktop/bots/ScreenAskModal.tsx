@@ -205,6 +205,19 @@ function matchesAccelerator(event: KeyboardEvent, accelerator: string | null): b
   if (event.ctrlKey !== needCtrl) return false;
   if (event.shiftKey !== needShift) return false;
   if (event.altKey !== needAlt) return false;
+  if (targetKey === "space") {
+    return event.code === "Space" || event.key === " " || event.key === "\u00a0";
+  }
+  if (/^[a-z]$/u.test(targetKey)) {
+    return event.code === `Key${targetKey.toUpperCase()}` || event.key.toLowerCase() === targetKey;
+  }
+  if (/^[0-9]$/u.test(targetKey)) {
+    return (
+      event.code === `Digit${targetKey}` ||
+      event.code === `Numpad${targetKey}` ||
+      event.key === targetKey
+    );
+  }
   return event.key.toLowerCase() === targetKey;
 }
 

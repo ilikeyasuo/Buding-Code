@@ -64,7 +64,6 @@ function MacSystemPermissionsSection() {
   const [permissions, setPermissions] = useState<MacSystemPermissionState | null>(null);
   const [checking, setChecking] = useState(false);
   const [openingKind, setOpeningKind] = useState<MacSystemPermissionKind | null>(null);
-  const [restarting, setRestarting] = useState(false);
   const [attempted, setAttempted] = useState<ReadonlySet<MacSystemPermissionKind>>(() => new Set());
   const [checkError, setCheckError] = useState<string | null>(null);
 
@@ -74,18 +73,12 @@ function MacSystemPermissionsSection() {
     permissions !== null &&
     !permissions.screenRecording;
 
-  const handleRestartToEnable = async () => {
-    if (!canQueryDesktopMac || !bridge || restarting) return;
-    setRestarting(true);
-    const localEnabled = bridge.getLocalEnvironmentEnabled();
-    const res = await settlePromise(() => bridge.setLocalEnvironmentEnabled(localEnabled));
-    setRestarting(false);
-    if (res._tag !== "Success") {
-      toastManager.add({
-        type: "info",
-        title: gt`Quit and reopen the app to apply Screen Recording permission`,
-      });
-    }
+  const handleRestartToEnable = () => {
+    if (!canQueryDesktopMac || !bridge) return;
+    toastManager.add({
+      type: "info",
+      title: gt`Quit and reopen the app to apply Screen Recording permission`,
+    });
   };
 
   const refreshPermissions = async () => {
@@ -241,14 +234,9 @@ function MacSystemPermissionsSection() {
               </p>
             </div>
           </div>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={restarting}
-            onClick={() => void handleRestartToEnable()}
-          >
+          <Button size="xs" variant="outline" onClick={handleRestartToEnable}>
             <RefreshCwIcon className="size-3" aria-hidden />
-            {restarting ? <T>Restarting…</T> : <T>Restart to enable</T>}
+            <T>Restart to enable</T>
           </Button>
         </div>
       ) : null}
