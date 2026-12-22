@@ -4,7 +4,6 @@ import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/att
 import {
   type ChatAttachment,
   type EnvironmentId,
-  MessageId,
   OPENBOT_ID_PREFIX,
   type OpenBotAgentTask,
   type OpenBotAgentTaskMessage,
@@ -266,7 +265,6 @@ function TaskThreadExpanded({
   onLoadMessages,
   onSendMessage,
   onBranchMessage,
-  onMessageDeleted,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: OpenBotAgentTask;
@@ -287,18 +285,12 @@ function TaskThreadExpanded({
     task: OpenBotAgentTask,
     message: OpenBotAgentTaskMessage,
   ) => Promise<void>;
-  readonly onMessageDeleted: (taskId: string, messageId: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const changeMessage = useAtomCommand(serverEnvironment.changeOpenBotMessage, {
-    reportFailure: false,
-  });
 
   const [derivedWorkThreadId, setDerivedWorkThreadId] = useState<ThreadId | null>(null);
   const [stagedFiles, setStagedFiles] = useState<readonly StagedAttachment[]>([]);
-  const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
-  const [locallyDeletedIds, setLocallyDeletedIds] = useState<readonly string[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -352,10 +344,9 @@ function TaskThreadExpanded({
       input: { botId: task.agentId, threadId: resolvedThreadId },
     }),
   );
-  const deletedMessageIds = new Set<string>([
-    ...(AsyncResult.getOrElse(messageStateResult, () => null)?.deletedMessageIds ?? []),
-    ...locallyDeletedIds,
-  ]);
+  const deletedMessageIds = new Set<string>(
+    AsyncResult.getOrElse(messageStateResult, () => null)?.deletedMessageIds ?? [],
+  );
 
   const syncLiveMessages = useEffectEvent((signature: string) => {
     if (lastSyncedSignatureRef.current === null) {
@@ -457,39 +448,6 @@ function TaskThreadExpanded({
     }
   };
 
-  const handleDeleteMessage = async (message: OpenBotAgentTaskMessage) => {
-    if (!canOperate || deletingMessageId !== null) return;
-    const confirmText = `${gt`Delete this message?`}\n${gt`This removes the message for everyone in this chat. Bots can still remember it.`}`;
-    const confirmed = await requestConfirmDialog(confirmText, {
-      variant: "destructive",
-      initialFocus: "cancel",
-    });
-    if (!confirmed) return;
-    setDeletingMessageId(message.id);
-    const result = await changeMessage({
-      environmentId,
-      input: {
-        botId: task.agentId,
-        threadId: resolvedThreadId,
-        messageId: MessageId.make(message.id),
-        change: { _tag: "delete" },
-      },
-    });
-    setDeletingMessageId(null);
-    if (result._tag === "Failure") {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete message`,
-        description: formatEnvironmentQueryError(result.cause, m) ?? undefined,
-      });
-      return;
-    }
-    setLocallyDeletedIds((current) =>
-      current.includes(message.id) ? current : [...current, message.id],
-    );
-    onMessageDeleted(task.id, message.id);
-  };
-
   const isClosed = task.state === "closed";
   const isActive = task.state === "running" || task.state === "queued";
   const canSendReply =
@@ -562,29 +520,16 @@ function TaskThreadExpanded({
                   <div className="flex items-center gap-1">
                     <span>{formatRelativeTimeLabel(message.createdAt, undefined, m)}</span>
                     {canOperate ? (
-                      <>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          disabled={branchingMessageId !== null}
-                          onClick={() => void onBranchMessage(task, message)}
-                        >
-                          <GitBranchIcon className="size-3" aria-hidden />
-                          <T>Branch</T>
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost-destructive"
-                          disabled={deletingMessageId !== null || isStreamingAssistant}
-                          aria-label={gt`Delete message`}
-                          title={gt`Delete message`}
-                          onClick={() => void handleDeleteMessage(message)}
-                        >
-                          <Trash2Icon className="size-3" aria-hidden />
-                        </Button>
-                      </>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={branchingMessageId !== null}
+                        onClick={() => void onBranchMessage(task, message)}
+                      >
+                        <GitBranchIcon className="size-3" aria-hidden />
+                        <T>Branch</T>
+                      </Button>
                     ) : null}
                   </div>
                 </div>
@@ -1089,11 +1034,13 @@ export function AgentTasksPanel({
   ) => {
     if (!canOperate || busyTaskIds[task.id]) return;
     if (action === "close" && (task.state === "running" || task.state === "queued")) {
-      const confirmPromise = requestConfirmDialog(
-        `${gt`Close active task?`}\n${gt`"${{ title: task.title }}" is still active. Closing it will stop the current run.`}`,
-        { variant: "destructive", initialFocus: "cancel" },
-      );
-      if (confirmPromise !== undefined && !(await confirmPromise)) return;
+      const confirmText = `${gt`Close active task?`}\n${gt`"${{ title: task.title }}" is still active. Closing it will stop the current run.`}`;
+      const confirmed =
+        (await requestConfirmDialog(confirmText, {
+          variant: "destructive",
+          initialFocus: "cancel",
+        })) ?? window.confirm(confirmText);
+      if (!confirmed) return;
     }
     setTaskBusy(task.id, true);
     const outcome = await runAction({
@@ -1174,10 +1121,11 @@ export function AgentTasksPanel({
   const handleDeleteTask = async (task: OpenBotAgentTask) => {
     if (!canOperate || busyTaskIds[task.id]) return;
     const confirmText = `${gt`Delete task "${{ title: task.title }}"?`}\n${gt`This permanently removes the task thread and its messages.`}`;
-    const confirmed = await requestConfirmDialog(confirmText, {
-      variant: "destructive",
-      initialFocus: "cancel",
-    });
+    const confirmed =
+      (await requestConfirmDialog(confirmText, {
+        variant: "destructive",
+        initialFocus: "cancel",
+      })) ?? window.confirm(confirmText);
     if (!confirmed) return;
     setTaskBusy(task.id, true);
     const outcome = await runAction({
@@ -1311,20 +1259,6 @@ export function AgentTasksPanel({
       setExpandedTaskIds((current) => ({ ...current, [branched.id]: true }));
       void loadThreadMessages(branched);
     }
-  };
-
-  const handleMessageDeleted = (taskId: string, messageId: string) => {
-    setMessagesByTask((current) => {
-      const entry = current[taskId];
-      if (!entry) return current;
-      return {
-        ...current,
-        [taskId]: {
-          ...entry,
-          messages: entry.messages.filter((item) => item.id !== messageId),
-        },
-      };
-    });
   };
 
   const loadArchivedPage = async (cursor: string | null, append: boolean) => {
@@ -1651,7 +1585,6 @@ export function AgentTasksPanel({
             onLoadMessages={loadThreadMessages}
             onSendMessage={handleSendMessage}
             onBranchMessage={handleBranchMessage}
-            onMessageDeleted={handleMessageDeleted}
           />
         ) : null}
       </li>

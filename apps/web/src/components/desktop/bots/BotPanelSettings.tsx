@@ -454,7 +454,6 @@ export default function BotPanelSettings({
           label={gt`Auto-show during browser sessions`}
           description={gt`Automatically appear when a bot browser session or takeover request is active.`}
           checked={browserDock.browserDockAutoShow}
-          disabled={!browserDock.browserDockEnabled}
           change={(browserDockAutoShow) => updateBrowserDock({ browserDockAutoShow })}
         />
       </SettingsSection>

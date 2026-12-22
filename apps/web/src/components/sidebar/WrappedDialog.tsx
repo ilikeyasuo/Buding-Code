@@ -112,7 +112,8 @@ function useEnvironmentRoutineTotals(environments: readonly OpenBotEnvironment[]
   const firstEnvId = environments[0]?.environmentId;
   const [range] = useState(() => {
     const to = new Date();
-    const from = new Date(to.getTime() - 90 * 86_400_000);
+    // Server enforces INPUT_LIMITS.routineCalendarDays = 44; stay within window.
+    const from = new Date(to.getTime() - 42 * 86_400_000);
     return { from: from.toISOString(), to: to.toISOString() };
   });
   const calendarResult = useAtomValue(
@@ -355,6 +356,14 @@ export default function WrappedDialog({
         event.preventDefault();
         setSlideIndex((current) => Math.min(totalSlides - 1, current + 1));
       } else if (event.key === " ") {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(
+            'button,a,input,textarea,select,[role="button"],[contenteditable="true"]',
+          )
+        ) {
+          return;
+        }
         event.preventDefault();
         setPlaying((current) => !current);
       }
@@ -612,7 +621,7 @@ export default function WrappedDialog({
                     <div className="rounded-xl border border-border bg-muted/40 p-4">
                       <div className="text-3xl font-bold tabular-nums">{summary.routineRuns}</div>
                       <div className="mt-1 text-xs text-muted-foreground">
-                        <T>Runs in last 90 days</T>
+                        <T>Runs in last 42 days</T>
                       </div>
                     </div>
                   </div>

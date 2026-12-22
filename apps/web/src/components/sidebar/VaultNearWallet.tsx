@@ -759,16 +759,28 @@ export function VaultNearWallet({ environmentId }: { readonly environmentId: Env
             </span>
           </div>
           <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={!canManage || busy}
-              onClick={() => void invoke({ _tag: "nearWalletOpenSigning" })}
-            >
-              <ExternalLinkIcon className="size-3" aria-hidden />
-              <T>Open again</T>
-            </Button>
+            {wallet?.signingPageUrl ? (
+              <a
+                href={wallet.signingPageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+              >
+                <ExternalLinkIcon className="size-3" aria-hidden />
+                <T>Open signing page</T>
+              </a>
+            ) : (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={!canManage || busy}
+                onClick={() => void invoke({ _tag: "nearWalletOpenSigning" })}
+              >
+                <ExternalLinkIcon className="size-3" aria-hidden />
+                <T>Open again</T>
+              </Button>
+            )}
             <Button
               type="button"
               size="xs"
@@ -1208,22 +1220,27 @@ export function VaultNearWallet({ environmentId }: { readonly environmentId: Env
                 </div>
                 {!draftAllAgents ? (
                   <div className="flex flex-wrap gap-1.5">
-                    {bots.map((bot) => {
-                      const selected = draftAgentIds.includes(bot.id);
+                    {[
+                      ...(bots.some((bot) => bot.id === "code")
+                        ? []
+                        : [{ id: "code", name: gt`Code` }]),
+                      ...bots.map((bot) => ({ id: bot.id, name: bot.name })),
+                    ].map((agent) => {
+                      const selected = draftAgentIds.includes(agent.id);
                       return (
                         <Button
-                          key={bot.id}
+                          key={agent.id}
                           type="button"
                           size="xs"
                           variant={selected ? "secondary" : "outline"}
                           onClick={() =>
                             setDraftAgentIds((prev) =>
-                              selected ? prev.filter((id) => id !== bot.id) : [...prev, bot.id],
+                              selected ? prev.filter((id) => id !== agent.id) : [...prev, agent.id],
                             )
                           }
                         >
                           {selected ? <CheckIcon className="size-3" aria-hidden /> : null}
-                          {bot.name}
+                          {agent.name}
                         </Button>
                       );
                     })}

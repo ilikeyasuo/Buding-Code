@@ -615,7 +615,7 @@ export function CrmPaymentsView({
         </div>
       ) : sorted.length === 0 ? (
         <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-          {view === "late" && needle === "" ? (
+          {view === "late" && !hasActiveFilters ? (
             <T>All caught up. No overdue payments.</T>
           ) : (
             <T>No payments in this view.</T>

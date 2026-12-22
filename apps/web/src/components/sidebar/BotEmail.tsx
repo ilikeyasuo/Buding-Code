@@ -1678,7 +1678,7 @@ export function BotEmailPanel({
     readonly messages?: readonly OpenBotEmailMessage[];
   }) => {
     const targetAccount =
-      (opts?.replyTo && selectedThread
+      ((opts?.replyTo || opts?.draft) && selectedThread
         ? accounts.find((a) => a.id === selectedThread.accountId)
         : undefined) ?? activeAccount;
     if (!targetAccount) return;
@@ -1971,19 +1971,26 @@ export function BotEmailPanel({
     setBusy(false);
     if (res._tag === "Success") {
       if ((res.value._tag === "sent" || res.value._tag === "draft") && res.value.ok) {
+        let switchedToRemainingSlot = false;
         if (!asDraft && activeDraftSlotId) {
           const remaining = draftSlots.filter((slot) => slot.id !== activeDraftSlotId);
           setDraftSlots(remaining);
           if (remaining.length > 0) {
             applyDraftSlot(remaining[0]!);
+            switchedToRemainingSlot = true;
           } else {
             setActiveDraftSlotId(null);
           }
         }
+        if (asDraft && res.value._tag === "draft" && res.value.ref) {
+          setComposeDraftRef(res.value.ref);
+        }
         setComposing(false);
-        setComposeDraftRef(null);
-        setComposeAttachments([]);
-        setComposeTemplate(undefined);
+        if (!asDraft && !switchedToRemainingSlot) {
+          setComposeDraftRef(null);
+          setComposeAttachments([]);
+          setComposeTemplate(undefined);
+        }
         toastManager.add({
           type: "success",
           title: asDraft ? gt`Draft saved` : gt`Email sent`,
@@ -2974,7 +2981,7 @@ export function BotEmailPanel({
                                     snapshot.overview.folders,
                                     selectedThread.accountId,
                                     snapshot.overview.order?.folders,
-                                  ).filter((folder) => folder.path !== "INBOX"),
+                                  ).filter((folder) => folder.role === null),
                                 );
                                 const senderAddr = selectedThread.from.address.toLowerCase();
                                 const hasSenderRule = snapshot.overview.rules.some(

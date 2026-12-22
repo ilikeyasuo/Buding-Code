@@ -1747,13 +1747,19 @@ describe("ChannelPage", () => {
       }),
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    await vi.waitFor(() =>
-      expect(state.agentTaskAction).toHaveBeenCalledWith(expect.anything(), {
-        environmentId: laptop,
-        input: { _tag: "close", agentId: dana.id, taskId: activeTask.id },
-      }),
-    );
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Close" }));
+      await vi.waitFor(() =>
+        expect(state.agentTaskAction).toHaveBeenCalledWith(expect.anything(), {
+          environmentId: laptop,
+          input: { _tag: "close", agentId: dana.id, taskId: activeTask.id },
+        }),
+      );
+      expect(confirmSpy).toHaveBeenCalledOnce();
+    } finally {
+      confirmSpy.mockRestore();
+    }
 
     // Expand archived tasks and reopen one.
     await userEvent.click(screen.getByRole("button", { name: /Archived task threads/ }));

@@ -8,7 +8,6 @@ import {
   type OpenBotChannelSummary,
   type OpenBotRoutineCalendar,
   type OpenBotRoutineSchedule,
-  type OpenBotRoutineTarget,
 } from "@t3tools/contracts";
 import {
   calendarEntries,
@@ -135,10 +134,51 @@ function writeAnsweredZone(
   }
 }
 
-function followsClock(routine: OpenBotRoutineCalendar["routines"][number], today: string): boolean {
+function addCalendarDays(day: string, delta: number): string {
+  const [year = 1970, month = 1, date = 1] = day.split("-").map(Number);
+  const next = new Date(Date.UTC(year, month - 1, date + delta));
+  const y = String(next.getUTCFullYear()).padStart(4, "0");
+  const m = String(next.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(next.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function routineOnceInstantMs(date: string, time: string, timeZone: string): number {
+  const [year = 1970, month = 1, day = 1] = date.split("-").map(Number);
+  const [hour = 0, minute = 0] = time.split(":").map(Number);
+  const utcGuess = Date.UTC(year, month - 1, day, hour, minute, 0);
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(new Date(utcGuess));
+    const num = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+    const asUtc = Date.UTC(
+      num("year"),
+      num("month") - 1,
+      num("day"),
+      num("hour"),
+      num("minute"),
+      num("second"),
+    );
+    return utcGuess - (asUtc - utcGuess);
+  } catch {
+    return utcGuess;
+  }
+}
+
+function followsClock(routine: OpenBotRoutineCalendar["routines"][number], nowMs: number): boolean {
   const { schedule } = routine;
   if (schedule.kind === "interval") return false;
-  if (schedule.kind === "once") return schedule.date >= today;
+  if (schedule.kind === "once") {
+    return routineOnceInstantMs(schedule.date, schedule.time, routine.timezone) > nowMs;
+  }
   return true;
 }
 
@@ -776,10 +816,11 @@ function ScheduleGrid({
     .slice(0, 6);
 
   // Detect timezone mismatch between clock-following routines and the viewer's local timezone.
+  const nowMs = Date.parse(minute);
   const answeredZones = readAnsweredZones(environmentId, range.zone);
   const bySourceZone = new Map<string, OpenBotRoutineCalendar["routines"][number][]>();
   for (const routine of result.value.routines) {
-    if (!followsClock(routine, today)) continue;
+    if (!followsClock(routine, nowMs)) continue;
     if (
       routine.timezone === range.zone ||
       answeredZones.includes(routine.timezone) ||
@@ -800,63 +841,30 @@ function ScheduleGrid({
     setDismissedZones((current) => [...current, `${sourceZone}>${range.zone}`]);
   };
 
-  const handleUpdateTimezone = async (
-    sourceZone: string,
-    routines: readonly OpenBotRoutineCalendar["routines"][number][],
-  ) => {
-    if (updatingTimezone) return;
+  const handleUpdateTimezone = async (sourceZone: string) => {
+    if (updatingTimezone || !policiesAllowed) return;
     setUpdatingTimezone(true);
-    let updatedHost = false;
-    let hostFailed = false;
-    if (policiesAllowed) {
-      const policyRes = await updateAdminPolicies({
-        environmentId,
-        input: { _tag: "updatePolicies", patch: { timezone: range.zone } },
-      });
-      if (policyRes._tag === "Success") updatedHost = true;
-      else hostFailed = true;
-    }
-    let updatedRoutines = 0;
-    let routineFailures = 0;
-    if (allowed) {
-      for (const routine of routines) {
-        const target: OpenBotRoutineTarget =
-          routine.owner.kind === "agent"
-            ? { botId: routine.owner.agentId }
-            : { channelId: routine.owner.channelId };
-        const res = await changeRoutine({
-          environmentId,
-          input: {
-            ...target,
-            change: {
-              _tag: "update",
-              routineId: routine.id,
-              schedule: routine.schedule,
-            },
-          },
-        });
-        if (res._tag === "Success") updatedRoutines += 1;
-        else routineFailures += 1;
-      }
-    }
-    writeAnsweredZone(environmentId, range.zone, sourceZone);
-    setDismissedZones((current) => [...current, `${sourceZone}>${range.zone}`]);
+    const policyRes = await updateAdminPolicies({
+      environmentId,
+      input: { _tag: "updatePolicies", patch: { timezone: range.zone } },
+    });
     setUpdatingTimezone(false);
-    appAtomRegistry.refresh(calendarAtom);
-    if (hostFailed || routineFailures > 0) {
+    if (policyRes._tag !== "Success") {
       toastManager.add({
         type: "warning",
-        title: gt`Updated time zone with some warnings`,
+        title: gt`Could not update host time zone`,
         description: gt`Target time zone: ${{ zone: zoneLabel(range.zone) }}`,
       });
       return;
     }
-    if (updatedHost || updatedRoutines > 0) {
-      toastManager.add({
-        type: "success",
-        title: gt`Time zone updated to ${{ zone: zoneLabel(range.zone) }}`,
-      });
-    }
+    writeAnsweredZone(environmentId, range.zone, sourceZone);
+    setDismissedZones((current) => [...current, `${sourceZone}>${range.zone}`]);
+    appAtomRegistry.refresh(calendarAtom);
+    toastManager.add({
+      type: "success",
+      title: gt`Host default time zone updated to ${{ zone: zoneLabel(range.zone) }}`,
+      description: gt`New routines will use this time zone. Existing routines keep their saved time zone until edited.`,
+    });
   };
 
   const openBotTarget = (bot: OpenBotBot) => {
@@ -1104,14 +1112,14 @@ function ScheduleGrid({
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {allowed || policiesAllowed ? (
+            {policiesAllowed ? (
               <Button
                 type="button"
                 size="xs"
                 disabled={updatingTimezone}
-                onClick={() => void handleUpdateTimezone(timezoneMismatch[0], timezoneMismatch[1])}
+                onClick={() => void handleUpdateTimezone(timezoneMismatch[0])}
               >
-                {updatingTimezone ? <T>Updating…</T> : <T>Update to local time zone</T>}
+                {updatingTimezone ? <T>Updating…</T> : <T>Update host time zone</T>}
               </Button>
             ) : null}
             <Button
@@ -1186,7 +1194,7 @@ function ScheduleGrid({
                   select({
                     target: { botId: bots[0]!.id },
                     name: bots[0]!.name,
-                    slot: { kind: "once", date: today, time: "09:00" },
+                    slot: { kind: "once", date: addCalendarDays(today, 1), time: "09:00" },
                   });
                 }
               }}

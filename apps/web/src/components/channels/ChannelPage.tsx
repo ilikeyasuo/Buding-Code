@@ -49,6 +49,7 @@ import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import { isElectron } from "../../env";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
@@ -1326,6 +1327,53 @@ function ChannelView(props: {
   };
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
+  const canQueryUsageLimits = useAtomValue(
+    serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
+  );
+  const runUsageLimitQuery = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction, {
+    reportFailure: false,
+  });
+  const [limitedAgents, setLimitedAgents] = useState<ReadonlyMap<string, number | null>>(
+    () => new Map(),
+  );
+  const nowMinute = useNowMinute();
+  const hasLimitRelevantTasks =
+    !channel.archived &&
+    (stopped.length > 0 || awaiting.some((item) => item.task.state === "queued"));
+  const limitPollKey = hasLimitRelevantTasks
+    ? `${environmentId}:${stopped.map((t) => t.id).join(",")}:${awaiting.map((a) => a.task.id).join(",")}:${nowMinute}`
+    : null;
+  const queryUsageLimits = useEffectEvent(() =>
+    runUsageLimitQuery({
+      environmentId,
+      input: { _tag: "usageLimitStatus" },
+    }),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Poll usage-limit reset timestamps while stopped or queued channel tasks are present.
+  useEffect(() => {
+    if (!canQueryUsageLimits || !limitPollKey) return;
+    let cancelled = false;
+    void queryUsageLimits().then((res) => {
+      if (cancelled || res._tag !== "Success" || res.value._tag !== "usageLimits") return;
+      setLimitedAgents(
+        new Map(res.value.limitedAgents.map((entry) => [entry.agentId, entry.resetsAt])),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canQueryUsageLimits, limitPollKey]);
+  const activeLimitedAgents = canQueryUsageLimits && limitPollKey ? limitedAgents : null;
+  const formatLimitResetLabel = (resetsAt: number | null) => {
+    if (resetsAt === null) return gt`Usage limited`;
+    const remainingMs = resetsAt - Date.parse(nowMinute);
+    if (remainingMs <= 60_000) return gt`Limit resets soon`;
+    const totalMinutes = Math.ceil(remainingMs / 60_000);
+    if (totalMinutes < 60) return gt`Resets in ${{ minutes: totalMinutes }}m`;
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes > 0 ? gt`Resets in ${{ hours }}h ${{ minutes }}m` : gt`Resets in ${{ hours }}h`;
+  };
   const activeWaits = channel.archived ? undefined : page.waits;
   let waits: ReadonlyMap<string, ReadonlyArray<ReactNode>> = EMPTY_WAITS;
   const notes = new Set<string>();
@@ -1704,6 +1752,13 @@ function ChannelView(props: {
                   ) : (
                     <T>Working</T>
                   )}
+                  {task.state === "queued" &&
+                  task.ownerAgentId &&
+                  activeLimitedAgents?.has(task.ownerAgentId) ? (
+                    <Badge size="sm" variant="warning">
+                      {formatLimitResetLabel(activeLimitedAgents.get(task.ownerAgentId) ?? null)}
+                    </Badge>
+                  ) : null}
                   {task.state == "completed" && parent.ownerAgentId ? (
                     <span>
                       <T>
@@ -1823,7 +1878,17 @@ function ChannelView(props: {
                             : "outline"
                       }
                     >
-                      {task.state}
+                      {task.state === "completed" ? (
+                        <T>Completed</T>
+                      ) : task.state === "failed" ? (
+                        <T>Failed</T>
+                      ) : task.state === "cancelled" ? (
+                        <T>Cancelled</T>
+                      ) : task.state === "running" ? (
+                        <T>Running</T>
+                      ) : (
+                        <T>Queued</T>
+                      )}
                     </Badge>
                   </div>
                 );
@@ -1868,6 +1933,11 @@ function ChannelView(props: {
                         ) : (
                           <T>Lead fallback</T>
                         )}
+                      </Badge>
+                    ) : null}
+                    {task.ownerAgentId && activeLimitedAgents?.has(task.ownerAgentId) ? (
+                      <Badge size="sm" variant="warning">
+                        {formatLimitResetLabel(activeLimitedAgents.get(task.ownerAgentId) ?? null)}
                       </Badge>
                     ) : null}
                   </div>

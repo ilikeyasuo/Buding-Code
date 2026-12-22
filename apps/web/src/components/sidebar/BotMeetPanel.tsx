@@ -33,6 +33,7 @@ import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -288,6 +289,7 @@ export function BotMeetPanel({
   const refreshCalls = async () => {
     setBusy(true);
     setErrorMessage(null);
+    appAtomRegistry.refresh(serverEnvironment.openbotMeet({ environmentId, input: {} }));
     const result = await runAction({
       environmentId,
       input: { _tag: "listCalls", includeEnded: true },
@@ -347,6 +349,25 @@ export function BotMeetPanel({
 
   const handleReconnect = async (call: OpenBotMeetCall) => {
     setBusy(true);
+    if (isCallActive(call.status)) {
+      const leaveResult = await runAction({
+        environmentId,
+        input: { _tag: "leave", callId: call.id },
+      });
+      if (leaveResult._tag === "Failure" && !isAtomCommandInterrupted(leaveResult)) {
+        setBusy(false);
+        const error = squashAtomCommandFailure(leaveResult);
+        toastManager.add({
+          type: "error",
+          title: gt`Could not reconnect to Google Meet`,
+          description:
+            error instanceof Error
+              ? (thrownErrorMessage(error, messages) ?? error.message)
+              : undefined,
+        });
+        return;
+      }
+    }
     const result = await runAction({
       environmentId,
       input: {

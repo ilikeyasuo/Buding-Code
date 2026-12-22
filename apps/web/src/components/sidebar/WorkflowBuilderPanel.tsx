@@ -457,10 +457,15 @@ export function WorkflowBuilderPanel({
     readonly model: string | null;
     readonly reasoningEffort: string | null;
   } | null>(null);
+  const [serverTextModels, setServerTextModels] = useState<
+    ReadonlyArray<{ readonly provider: string; readonly id: string; readonly name: string }>
+  >([]);
 
   const subscriptionRef = useRef<(() => void) | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const latestGraphRef = useRef(graph);
+  const latestRevisionRef = useRef(revision);
   const lastServerRevisionRef = useRef<number | null>(null);
   const serverTurnSeqRef = useRef(0);
   const serverThreadIdRef = useRef<string | null>(null);
@@ -469,6 +474,12 @@ export function WorkflowBuilderPanel({
     readonly beforeGraph: WorkflowGraph;
     readonly appliedRevision: number;
   } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track latest canvas graph and revision for async builderSend completion callbacks.
+  useEffect(() => {
+    latestGraphRef.current = graph;
+    latestRevisionRef.current = revision;
+  }, [graph, revision]);
 
   const resolvedBotId =
     pickedBotId && bots.some((bot) => bot.id === pickedBotId)
@@ -489,17 +500,32 @@ export function WorkflowBuilderPanel({
     readonly model: string;
   }> = [];
   const seenRuntimeKeys = new Set<string>();
-  for (const provider of providers) {
-    for (const model of provider.models) {
-      const value = `${provider.driver}::${model.slug}`;
+  if (serverTextModels.length > 0) {
+    for (const model of serverTextModels) {
+      const value = `${model.provider}::${model.id}`;
       if (seenRuntimeKeys.has(value)) continue;
       seenRuntimeKeys.add(value);
       runtimeOptions.push({
         value,
-        label: model.name || model.slug,
-        provider: provider.driver,
-        model: model.slug,
+        label: model.name || model.id,
+        provider: model.provider,
+        model: model.id,
       });
+    }
+  } else {
+    for (const provider of providers) {
+      const normalizedProvider = provider.driver === "claudeAgent" ? "claude" : provider.driver;
+      for (const model of provider.models) {
+        const value = `${normalizedProvider}::${model.slug}`;
+        if (seenRuntimeKeys.has(value)) continue;
+        seenRuntimeKeys.add(value);
+        runtimeOptions.push({
+          value,
+          label: model.name || model.slug,
+          provider: normalizedProvider,
+          model: model.slug,
+        });
+      }
     }
   }
   const activeRuntimeKey =
@@ -551,6 +577,45 @@ export function WorkflowBuilderPanel({
         .reverse()
         .find((item) => item.role === "assistant");
 
+      let immediateCard: {
+        readonly messageId: string;
+        readonly card: BuilderChangeCard;
+      } | null = null;
+      if (
+        beforeContext &&
+        lastAssistantMessage &&
+        lastAssistantMessage.appliedRevision !== null &&
+        lastAssistantMessage.appliedRevision !== lastServerRevisionRef.current
+      ) {
+        const appliedRev = lastAssistantMessage.appliedRevision;
+        const currentRev = latestRevisionRef.current;
+        if (currentRev !== undefined && currentRev >= appliedRev) {
+          const immediateDiff = diffServerWorkflowGraphs(
+            beforeContext.beforeGraph,
+            latestGraphRef.current,
+          );
+          pendingServerDiffRef.current = null;
+          if (immediateDiff.hasChanges) {
+            immediateCard = {
+              messageId: lastAssistantMessage.id,
+              card: {
+                id: randomUUID(),
+                before: beforeContext.beforeGraph,
+                after: latestGraphRef.current,
+                diff: immediateDiff,
+                undone: false,
+              },
+            };
+          }
+        } else {
+          pendingServerDiffRef.current = {
+            messageId: lastAssistantMessage.id,
+            beforeGraph: beforeContext.beforeGraph,
+            appliedRevision: appliedRev,
+          };
+        }
+      }
+
       setEntries((previous) => {
         const previousById = new Map(previous.map((entry) => [entry.id, entry]));
         return state.messages.map((item) => {
@@ -564,17 +629,26 @@ export function WorkflowBuilderPanel({
                   : [];
             return { id: item.id, role: "user", text: item.text, steps };
           }
-          const existingCard = prior?.role === "assistant" ? prior.changeCard : undefined;
+          const resolvedCard =
+            immediateCard && immediateCard.messageId === item.id
+              ? immediateCard.card
+              : prior?.role === "assistant"
+                ? prior.changeCard
+                : undefined;
           return {
             id: item.id,
             role: "assistant",
             text: item.text,
             streaming: false,
             appliedRevision: item.appliedRevision,
-            ...(existingCard ? { changeCard: existingCard } : {}),
+            ...(resolvedCard ? { changeCard: resolvedCard } : {}),
           };
         });
       });
+
+      if (immediateCard && immediateCard.card.diff.touchedNodeIds.length > 0) {
+        onHighlightNodes?.(immediateCard.card.diff.touchedNodeIds);
+      }
 
       const latestRevision = state.messages.reduce<number | null>(
         (max, item) =>
@@ -585,18 +659,6 @@ export function WorkflowBuilderPanel({
             : max,
         null,
       );
-      if (
-        beforeContext &&
-        lastAssistantMessage &&
-        lastAssistantMessage.appliedRevision !== null &&
-        lastAssistantMessage.appliedRevision !== lastServerRevisionRef.current
-      ) {
-        pendingServerDiffRef.current = {
-          messageId: lastAssistantMessage.id,
-          beforeGraph: beforeContext.beforeGraph,
-          appliedRevision: lastAssistantMessage.appliedRevision,
-        };
-      }
       if (latestRevision !== null && latestRevision !== lastServerRevisionRef.current) {
         lastServerRevisionRef.current = latestRevision;
         onServerRevisionApplied?.(latestRevision);
@@ -604,7 +666,7 @@ export function WorkflowBuilderPanel({
     },
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Populate per-turn ChangeSummaryCard and highlight modified canvas nodes once the refreshed server graph arrives after a builder turn.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Populate per-turn ChangeSummaryCard and highlight modified canvas nodes when refreshed server graph arrives after builderSend returns.
   useEffect(() => {
     const pending = pendingServerDiffRef.current;
     if (!pending) return;
@@ -636,13 +698,17 @@ export function WorkflowBuilderPanel({
     }
   }, [graph, onHighlightNodes, revision]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hydrate server-backed AI Builder session state whenever the builder drawer opens for a workflow.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hydrate server-backed AI Builder session state and normalized model catalog whenever the builder drawer opens for a workflow.
   useEffect(() => {
     if (!workflowId || !act) return;
     let cancelled = false;
     void act({ _tag: "builderOpen", workflowId }).then((result) => {
       if (cancelled || !result || result._tag !== "builderState") return;
       applyServerBuilderState(result);
+    });
+    void act({ _tag: "models", media: false }).then((result) => {
+      if (cancelled || !result || result._tag !== "models") return;
+      setServerTextModels(result.text);
     });
     return () => {
       cancelled = true;

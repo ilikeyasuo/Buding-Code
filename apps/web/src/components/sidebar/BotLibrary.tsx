@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  MessageId,
   OPENBOT_LIBRARY_LIMITS,
   type EnvironmentId,
   type OpenBotLibraryFilePreview,
@@ -63,6 +64,7 @@ import {
 import { lazy, Suspense, useContext, useEffect, useRef, useState, type MouseEvent } from "react";
 
 import { resolveAssetUrl } from "../../assets/assetUrls";
+import { useOpenBotMessage } from "../chat/citationProcedure";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { getFormattingLocale } from "../../i18n/runtime";
 import { formatBytes } from "../../lib/formatBytes";
@@ -556,6 +558,26 @@ function FileTypeIcon({ item }: { readonly item: BotLibraryItem }) {
   return <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
 }
 
+function canPlaceItemInFolder(
+  item: BotLibraryItem,
+  targetOwnerId: string | null,
+  folderById: ReadonlyMap<string, BotLibraryFolder>,
+): boolean {
+  if ((item.ownerId ?? null) === targetOwnerId) return true;
+  if (
+    item.ownerId === null ||
+    item.ownerId === "attachments" ||
+    item.ownerId === "shared" ||
+    item.source === "attachment" ||
+    item.source === "generated"
+  ) {
+    if (!item.folderId) return true;
+    const currentFolder = folderById.get(item.folderId);
+    return !currentFolder || (currentFolder.ownerId ?? null) === targetOwnerId;
+  }
+  return false;
+}
+
 function LibraryImageThumbnail({
   item,
   cachedUrl,
@@ -567,8 +589,9 @@ function LibraryImageThumbnail({
   readonly resolveThumbnailUrl?: ((item: BotLibraryItem) => Promise<string | null>) | undefined;
   readonly variant: "list" | "grid" | "mosaic" | "strip";
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const url = cachedUrl ?? item.previewUrl ?? null;
+  const failed = url !== null && failedUrl === url;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lazily mint signed asset URL for visible image thumbnails.
   useEffect(() => {
@@ -603,7 +626,7 @@ function LibraryImageThumbnail({
           loading="lazy"
           decoding="async"
           draggable={false}
-          onError={() => setFailed(true)}
+          onError={() => setFailedUrl(url)}
           className="size-full object-cover"
         />
       </span>
@@ -618,7 +641,7 @@ function LibraryImageThumbnail({
         loading="lazy"
         decoding="async"
         draggable={false}
-        onError={() => setFailed(true)}
+        onError={() => setFailedUrl(url)}
         className="size-full object-cover"
       />
     );
@@ -633,7 +656,7 @@ function LibraryImageThumbnail({
           loading="lazy"
           decoding="async"
           draggable={false}
-          onError={() => setFailed(true)}
+          onError={() => setFailedUrl(url)}
           className="size-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
         />
       </div>
@@ -647,7 +670,7 @@ function LibraryImageThumbnail({
       loading="lazy"
       decoding="async"
       draggable={false}
-      onError={() => setFailed(true)}
+      onError={() => setFailedUrl(url)}
       className="block max-h-80 w-full object-cover"
     />
   );
@@ -977,7 +1000,7 @@ function LibraryMosaicGrid({
   readonly resolveThumbnailUrl?: ((item: BotLibraryItem) => Promise<string | null>) | undefined;
   readonly ownerDisplayName: (item: BotLibraryItem) => string;
   readonly onActivateItem: (item: BotLibraryItem, event: MouseEvent) => void;
-  readonly onToggleSelect: (item: BotLibraryItem, event: MouseEvent) => void;
+  readonly onToggleSelect: (item: BotLibraryItem, event?: MouseEvent) => void;
   readonly onToggleStar?:
     | ((itemId: string, nextStarred: boolean) => void | Promise<void>)
     | undefined;
@@ -1076,15 +1099,13 @@ function LibraryMosaicGrid({
                   {canManage && (selecting || isSelected) ? (
                     <div
                       className="absolute left-2 top-2 rounded bg-background/85 p-0.5 shadow-sm backdrop-blur-xs"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onToggleSelect(item, event);
-                      }}
+                      onClick={(event) => event.stopPropagation()}
                     >
                       <Checkbox
                         checked={isSelected}
                         disabled={busy}
                         aria-label={gt`Select ${{ name: item.name }}`}
+                        onCheckedChange={() => onToggleSelect(item)}
                       />
                     </div>
                   ) : null}
@@ -1125,16 +1146,12 @@ function LibraryMosaicGrid({
               >
                 <div className="flex items-start gap-2">
                   {canManage && (selecting || isSelected) ? (
-                    <div
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onToggleSelect(item, event);
-                      }}
-                    >
+                    <div onClick={(event) => event.stopPropagation()}>
                       <Checkbox
                         checked={isSelected}
                         disabled={busy}
                         aria-label={gt`Select ${{ name: item.name }}`}
+                        onCheckedChange={() => onToggleSelect(item)}
                       />
                     </div>
                   ) : null}
@@ -1779,8 +1796,16 @@ function ConnectedBotLibraryPanel({
     return item.ownerId !== null && botById.has(item.ownerId);
   };
 
+  const jumpDmMessage = useOpenBotMessage();
   const handleJumpToChat = async (item: BotLibraryItem) => {
     if (item.conversationId && threadIdsOnEnv.has(item.conversationId)) {
+      if (item.messageId) {
+        jumpDmMessage({
+          environmentId,
+          threadId: item.conversationId as ThreadId,
+          messageId: MessageId.make(item.messageId),
+        });
+      }
       await navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId, threadId: item.conversationId as ThreadId },
@@ -2588,13 +2613,8 @@ function BotLibraryPanel({
   };
 
   const renderFileActionsMenu = (item: BotLibraryItem) => {
-    const sameOwnerFolders = folderTree.filter(
-      ({ folder }) =>
-        (folder.ownerId ?? null) === (item.ownerId ?? null) ||
-        item.ownerId === "attachments" ||
-        item.ownerId === "shared" ||
-        item.source === "attachment" ||
-        item.source === "generated",
+    const sameOwnerFolders = folderTree.filter(({ folder }) =>
+      canPlaceItemInFolder(item, folder.ownerId ?? null, folderById),
     );
     const canMoveFile = Boolean(
       canManage && onPlaceFile && (sameOwnerFolders.length > 0 || item.folderId),
@@ -3652,16 +3672,12 @@ function BotLibraryPanel({
                       ) : null}
                       <div className="flex items-start justify-between gap-1.5">
                         {canSelectAny ? (
-                          <div
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              toggleFileSelected(item, event);
-                            }}
-                          >
+                          <div onClick={(event) => event.stopPropagation()}>
                             <Checkbox
                               checked={isSelected}
                               disabled={busy || batchWorking}
                               aria-label={gt`Select ${{ name: item.name }}`}
+                              onCheckedChange={() => toggleFileSelected(item)}
                             />
                           </div>
                         ) : null}
@@ -3755,17 +3771,12 @@ function BotLibraryPanel({
                             )}
                           >
                             {canSelectAny ? (
-                              <div
-                                className="pl-2.5"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  toggleFileSelected(item, event);
-                                }}
-                              >
+                              <div className="pl-2.5" onClick={(event) => event.stopPropagation()}>
                                 <Checkbox
                                   checked={isSelected}
                                   disabled={busy || batchWorking}
                                   aria-label={gt`Select ${{ name: item.name }}`}
+                                  onCheckedChange={() => toggleFileSelected(item)}
                                 />
                               </div>
                             ) : null}
@@ -3850,7 +3861,11 @@ function BotLibraryPanel({
               canDelete={Boolean(canManage && onDeleteFile)}
               canDownload={Boolean(onDownloadFile)}
               folders={folders}
-              folderTree={folderTree}
+              folderTree={folderTree.filter(({ folder }) =>
+                selectedFiles.every((file) =>
+                  canPlaceItemInFolder(file, folder.ownerId ?? null, folderById),
+                ),
+              )}
               onDownload={() => void handleBatchDownload()}
               onMove={(folderId) => void handleBatchMove(folderId)}
               onAskRemove={() => setPillStep({ kind: "confirm", deleteFromDisk: false })}

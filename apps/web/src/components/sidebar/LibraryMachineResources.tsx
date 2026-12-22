@@ -534,6 +534,30 @@ export function LibraryMachineResources({
                             : { cpuPercent: draft };
                       commitAlerts(patch);
                     }}
+                    onTouchEnd={() => {
+                      const draft = draftLevels[metric];
+                      if (draft === undefined) return;
+                      setDraftLevels((current) => omitDraftMetric(current, metric));
+                      const patch: Partial<MachineAlertThresholds> =
+                        metric === "disk"
+                          ? { diskPercent: draft }
+                          : metric === "memory"
+                            ? { memoryPercent: draft }
+                            : { cpuPercent: draft };
+                      commitAlerts(patch);
+                    }}
+                    onBlur={() => {
+                      const draft = draftLevels[metric];
+                      if (draft === undefined) return;
+                      setDraftLevels((current) => omitDraftMetric(current, metric));
+                      const patch: Partial<MachineAlertThresholds> =
+                        metric === "disk"
+                          ? { diskPercent: draft }
+                          : metric === "memory"
+                            ? { memoryPercent: draft }
+                            : { cpuPercent: draft };
+                      commitAlerts(patch);
+                    }}
                     onKeyUp={() => {
                       const draft = draftLevels[metric];
                       if (draft === undefined) return;

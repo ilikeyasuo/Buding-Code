@@ -558,7 +558,7 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
                         <T>All bots</T>
                         <Switch
                           checked={allBotsAllowed}
-                          disabled={!canManageMcp || busy}
+                          disabled={!canManageMcp || busy || serverAccess === null}
                           onCheckedChange={(checked) =>
                             void handleUpdateBotAccess(
                               app,
@@ -586,7 +586,7 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
                             </span>
                             <Switch
                               checked={allowed}
-                              disabled={!canManageMcp || busy}
+                              disabled={!canManageMcp || busy || serverAccess === null}
                               aria-label={gt`Allow ${{ bot: bot.name }} to use ${{ app: messages(OUTLOOK_APP_LABELS[app]) }}`}
                               onCheckedChange={(checked) =>
                                 void handleToggleBotForApp(app, bot.id, checked)

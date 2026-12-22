@@ -115,7 +115,12 @@ export function useRemoveBot() {
 
 type BotDialogRequest =
   | { readonly kind: "create"; readonly environmentId: EnvironmentId }
-  | { readonly kind: "edit"; readonly environmentId: EnvironmentId; readonly bot: OpenBotBot };
+  | {
+      readonly kind: "edit";
+      readonly environmentId: EnvironmentId;
+      readonly bot: OpenBotBot;
+      readonly initialAction?: "publish";
+    };
 
 const useRequest = create<{ request: BotDialogRequest | null }>(() => ({ request: null }));
 
@@ -141,7 +146,7 @@ export function BotDialogHost() {
 const dialogKey = (request: BotDialogRequest) =>
   request.kind === "create"
     ? `create:${request.environmentId}`
-    : `edit:${request.environmentId}:${request.bot.id}`;
+    : `edit:${request.environmentId}:${request.bot.id}:${request.initialAction ?? "edit"}`;
 
 function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const gt = useGT();
@@ -195,7 +200,9 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const [stale, setStale] = useState(false);
   const [pickedBackups, setPickedBackups] = useState<OpenBotBackupModels | null>(null);
   const [busy, setBusy] = useState(editing !== null);
-  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(
+    request.kind === "edit" && request.initialAction === "publish",
+  );
 
   const fetchDuties = async (bot: OpenBotBot) => {
     const result = await readInstructions({ environmentId, input: { botId: bot.id } });

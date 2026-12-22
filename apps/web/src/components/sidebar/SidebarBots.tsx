@@ -978,13 +978,20 @@ export function BotsSidebar() {
       collapsedKeys.includes(folderKey(host.environment, parent)),
     );
   });
-  // Compute recursive chat & unread counts so collapsed parent folders summarize all nested children.
+  const waitingBots = !isFiltered
+    ? visibleBots.filter((entry) => entry.needsAttention !== null && !pinned.has(entry.itemKey))
+    : [];
+  const waitingKeys = new Set(waitingBots.map((entry) => entry.itemKey));
+  const remainingUnassignedBots = unassignedBots.filter((entry) => !waitingKeys.has(entry.itemKey));
+  // Compute recursive chat & unread counts so collapsed parent folders match expanded children.
   const folderRecursiveStats = new Map<
     string,
     { readonly count: number; readonly unread: number }
   >();
   for (const folder of folders) {
-    const direct = grouped.get(folder.id) ?? [];
+    const direct = (grouped.get(folder.id) ?? []).filter(
+      (entry) => !waitingKeys.has(entry.itemKey),
+    );
     const directUnread = direct.filter((entry) =>
       "bot" in entry
         ? entry.unread || entry.needsAttention !== null
@@ -1008,11 +1015,6 @@ export function BotsSidebar() {
       }
     }
   }
-  const waitingBots = !isFiltered
-    ? visibleBots.filter((entry) => entry.needsAttention !== null && !pinned.has(entry.itemKey))
-    : [];
-  const waitingKeys = new Set(waitingBots.map((entry) => entry.itemKey));
-  const remainingUnassignedBots = unassignedBots.filter((entry) => !waitingKeys.has(entry.itemKey));
   const noFilterMatches = isFiltered && visibleBots.length === 0 && visibleChannels.length === 0;
   const showBots = isFiltered || botsExpanded;
 
@@ -1756,7 +1758,12 @@ export function BotsSidebar() {
               />
             ) : null}
 
-            {!isFiltered || listFilter.show !== "bots" ? (
+            {!isFiltered ||
+            (listFilter.show === "all" &&
+              !listFilter.unread &&
+              !listFilter.working &&
+              listFilter.folders.length === 0 &&
+              searchQuery.trim().length > 0) ? (
               <SidebarPeopleSection environments={shown} searchQuery={searchQuery} />
             ) : null}
 
@@ -1885,6 +1892,14 @@ function BotCard(props: {
         description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
       }),
   });
+  const { copyToClipboard: copyBotIdToClipboard } = useCopyToClipboard<void>({
+    onError: (error) =>
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to copy ID`,
+        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+      }),
+  });
   const showMenu = async (event: MouseEvent) => {
     event.preventDefault();
     const api = readLocalApi();
@@ -1908,7 +1923,7 @@ function BotCard(props: {
       { id: "edit", label: gt`Edit bot…`, icon: "pencil", separatorBefore: true },
       { id: "memories", label: gt`Memories…`, icon: "book-open" },
       { id: "duplicate", label: gt`Duplicate bot`, icon: "copy" },
-      { id: "publish", label: gt`Publish agent…`, icon: "upload" },
+      ...(!hidden ? [{ id: "publish", label: gt`Publish agent…`, icon: "upload" }] : []),
       { id: "copy-id", label: gt`Copy ID`, icon: "copy" },
       { id: "copy-path", label: gt`Copy path`, icon: "copy" },
       { id: "settings", label: gt`Bot settings`, icon: "settings" },
@@ -1959,10 +1974,9 @@ function BotCard(props: {
       case "duplicate":
         return void props.onDuplicate(environmentId, bot, props.allBotNames);
       case "publish":
-        openBotDialog({ kind: "edit", environmentId, bot });
-        return;
+        return openBotDialog({ kind: "edit", environmentId, bot, initialAction: "publish" });
       case "copy-id":
-        return copyToClipboard(bot.id);
+        return copyBotIdToClipboard(bot.id);
       case "copy-path":
         return copyToClipboard(bot.workspacePath);
       case "settings":
