@@ -1,5 +1,6 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { AuthAccessWriteScope, ThreadId } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import type {
@@ -30,13 +31,16 @@ import {
   openBotDictatedReply,
 } from "@t3tools/contracts";
 import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
+  ClockIcon,
   FolderInputIcon,
   HistoryIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
+  PinIcon,
+  PinOffIcon,
   SearchIcon,
   Settings2Icon,
   Share2Icon,
@@ -59,11 +63,13 @@ import { useOpenBotEnvironments } from "../../state/botProjects";
 import { useEnvironments } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { SidebarInset } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
@@ -74,15 +80,19 @@ import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
 import { resolveLocalFilePath } from "../chat/folderDrop";
 import { splitTransferredFiles } from "../chat/workspaceFileDrop";
+import { ChatVisualBackdropLayer } from "../chat/openbot/ChatVisualBackdropLayer";
+import { CreditsHoldCard, type OpenBotCreditsHoldCardData } from "../chat/openbot/CreditsHoldCard";
 import { OpenBotContextMenuButton } from "../chat/openbot/OpenBotContextMenuButton";
 import { OpenBotQueueBar } from "../chat/openbot/OpenBotQueueBar";
 import { OpenBotSideQuestionSheet } from "../chat/openbot/OpenBotSideQuestionSheet";
+import { parseOpenBotMessageCards } from "../chat/openbot/parseOpenBotChatCards";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
 import { OpenBotSafeModeBanner } from "../sidebar/OpenBotSafeModeBanner";
 import { ChannelActivityBar } from "./ChannelActivityBar";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { channelCitationThreadId, isChannelCitation } from "./channelCitations";
+import { channelMarksKey, useChannelMessageMarksStore } from "./channelMessageMarksStore";
 import {
   clearChannelMessageJump,
   peekChannelMessageJump,
@@ -1337,11 +1347,29 @@ function ChannelView(props: {
     () => new Map(),
   );
   const nowMinute = useNowMinute();
+  const threadLimitWaitsAtom = Atom.make((get) => {
+    const resets = new Map<string, number | null>();
+    for (const entry of summary?.threads ?? EMPTY_CHANNEL_THREADS) {
+      const shell = get(
+        environmentThreadShells.quietThreadShellAtom(
+          scopeThreadRef(environmentId, ThreadId.make(entry.threadId)),
+        ),
+      );
+      const rawReset = shell?.runtime?.usageLimitResetAt ?? null;
+      if (!rawReset) continue;
+      const parsed = Date.parse(rawReset);
+      resets.set(entry.agentId, Number.isFinite(parsed) ? parsed : null);
+    }
+    return resets;
+  });
+  const threadLimitResets = useAtomValue(threadLimitWaitsAtom);
   const hasLimitRelevantTasks =
     !channel.archived &&
-    (stopped.length > 0 || awaiting.some((item) => item.task.state === "queued"));
+    (members.length > 0 ||
+      stopped.length > 0 ||
+      awaiting.some((item) => item.task.state === "queued"));
   const limitPollKey = hasLimitRelevantTasks
-    ? `${environmentId}:${stopped.map((t) => t.id).join(",")}:${awaiting.map((a) => a.task.id).join(",")}:${nowMinute}`
+    ? `${environmentId}:${channel.id}:${stopped.map((t) => t.id).join(",")}:${awaiting.map((a) => a.task.id).join(",")}:${nowMinute}`
     : null;
   const queryUsageLimits = useEffectEvent(() =>
     runUsageLimitQuery({
@@ -1349,7 +1377,7 @@ function ChannelView(props: {
       input: { _tag: "usageLimitStatus" },
     }),
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Poll usage-limit reset timestamps while stopped or queued channel tasks are present.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Poll usage-limit reset timestamps while channel members or stopped/queued tasks are active.
   useEffect(() => {
     if (!canQueryUsageLimits || !limitPollKey) return;
     let cancelled = false;
@@ -1363,7 +1391,98 @@ function ChannelView(props: {
       cancelled = true;
     };
   }, [canQueryUsageLimits, limitPollKey]);
-  const activeLimitedAgents = canQueryUsageLimits && limitPollKey ? limitedAgents : null;
+  const activeLimitedAgents = (() => {
+    const merged = new Map<string, number | null>();
+    if (canQueryUsageLimits && limitPollKey) {
+      for (const [agentId, resetsAt] of limitedAgents) {
+        merged.set(agentId, resetsAt);
+      }
+    }
+    for (const [agentId, resetsAt] of threadLimitResets) {
+      if (!merged.has(agentId) || (merged.get(agentId) === null && resetsAt !== null)) {
+        merged.set(agentId, resetsAt);
+      }
+    }
+    return merged.size > 0 ? merged : null;
+  })();
+  const channelLimitWaits = (() => {
+    if (channel.archived || !activeLimitedAgents) return [];
+    const memberSet = new Set(memberIds);
+    const items: Array<{ readonly agentId: string; readonly resetsAt: number | null }> = [];
+    for (const [agentId, resetsAt] of activeLimitedAgents) {
+      if (!memberSet.has(agentId)) continue;
+      if (resetsAt !== null && resetsAt <= Date.parse(nowMinute)) continue;
+      items.push({ agentId, resetsAt });
+    }
+    return items;
+  })();
+  const googleAppsResult = useAtomValue(
+    serverEnvironment.openbotGoogleApps({ environmentId, input: {} }),
+  );
+  const googleAppsSnapshot = AsyncResult.getOrElse(googleAppsResult, () => null);
+  const activeCreditsHold: {
+    readonly key: string;
+    readonly data: OpenBotCreditsHoldCardData;
+  } | null = (() => {
+    if (channel.archived) return null;
+    const stopCard = googleAppsSnapshot?.stopCard;
+    if (stopCard && stopCard.stop === "credits") {
+      return {
+        key: `channel:${channel.id}:google-apps:${stopCard.app}`,
+        data: {
+          kind: "credits-hold",
+          reason: "balance",
+          cost: Math.max(1, stopCard.limitCredits ?? 1),
+          balance: 0,
+          message: stopCard.message,
+        },
+      };
+    }
+    for (
+      let index = page.messages.length - 1;
+      index >= Math.max(0, page.messages.length - 6);
+      index -= 1
+    ) {
+      const entry = page.messages[index];
+      if (!entry || entry.author.kind !== "agent") continue;
+      const parsed = parseOpenBotMessageCards(entry.message.text);
+      const holdCard = parsed.cards.find(
+        (card): card is OpenBotCreditsHoldCardData => card.kind === "credits-hold",
+      );
+      if (holdCard) {
+        return { key: `channel:${channel.id}:msg:${entry.id}`, data: holdCard };
+      }
+    }
+    const creditStoppedTask = stopped.find(
+      (task) => task.error !== null && /\bcredits?\b/iu.test(task.error),
+    );
+    if (creditStoppedTask?.error) {
+      return {
+        key: `channel:${channel.id}:task:${creditStoppedTask.id}`,
+        data: {
+          kind: "credits-hold",
+          reason: /\bdisabled|turned off\b/iu.test(creditStoppedTask.error)
+            ? "agentsOff"
+            : "balance",
+          cost: 1,
+          canEnable: canAdmin,
+          message: creditStoppedTask.error,
+        },
+      };
+    }
+    return null;
+  })();
+  const marksKey = channelMarksKey(environmentId, channel.id);
+  const channelPinsRecord = useChannelMessageMarksStore(
+    (state) => state.byChannelKey[marksKey]?.pins,
+  );
+  const setChannelPinned = useChannelMessageMarksStore((state) => state.setPinned);
+  const channelPins = channelPinsRecord
+    ? Object.values(channelPinsRecord).toSorted((left, right) =>
+        right.pinnedAt.localeCompare(left.pinnedAt),
+      )
+    : [];
+  const [pinsPopoverOpen, setPinsPopoverOpen] = useState(false);
   const formatLimitResetLabel = (resetsAt: number | null) => {
     if (resetsAt === null) return gt`Usage limited`;
     const remainingMs = resetsAt - Date.parse(nowMinute);
@@ -1612,6 +1731,65 @@ function ChannelView(props: {
             >
               <Share2Icon aria-hidden />
             </Button>
+            {channelPins.length > 0 ? (
+              <Popover open={pinsPopoverOpen} onOpenChange={setPinsPopoverOpen}>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={gt`Pinned messages (${{ count: channelPins.length }})`}
+                      title={gt`Pinned messages`}
+                    />
+                  }
+                >
+                  <PinIcon aria-hidden />
+                </PopoverTrigger>
+                <PopoverPopup align="end" className="w-80">
+                  <PopoverTitle className="mb-2 flex items-center justify-between">
+                    <span>
+                      <T>Pinned messages</T>
+                    </span>
+                    <Badge size="sm" variant="secondary">
+                      {channelPins.length}
+                    </Badge>
+                  </PopoverTitle>
+                  <ul className="max-h-64 space-y-1.5 overflow-y-auto">
+                    {channelPins.map((pin) => (
+                      <li
+                        key={pin.messageId}
+                        className="flex items-start gap-2 rounded-lg border border-border/60 p-2 text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPinsPopoverOpen(false);
+                            jumpToMessage(pin.messageId);
+                          }}
+                          className="min-w-0 flex-1 text-left outline-none hover:underline"
+                        >
+                          <div className="font-medium text-foreground">{pin.authorName}</div>
+                          <p className="line-clamp-2 text-muted-foreground">{pin.text}</p>
+                        </button>
+                        {!channel.archived && canSend ? (
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Unpin message`}
+                            onClick={() =>
+                              setChannelPinned(environmentId, channel.id, null, pin.messageId)
+                            }
+                          >
+                            <PinOffIcon className="size-3" aria-hidden />
+                          </Button>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </PopoverPopup>
+              </Popover>
+            ) : null}
             <Button
               size="icon-sm"
               variant="ghost"
@@ -1636,63 +1814,66 @@ function ChannelView(props: {
         <OpenBotSafeModeBanner environmentId={environmentId} />
 
         <div className="relative flex min-h-0 flex-1 flex-col">
-          <ChannelSearchBar
-            open={searchOpen}
-            query={searchQuery}
-            currentIndex={clampedSearchIndex}
-            totalMatches={searchMatchKeys.length}
-            focusRequestId={searchFocusRequestId}
-            onQueryChange={(next) => {
-              setSearchQuery(next);
-              setSearchIndex(0);
-            }}
-            onPrevious={() => {
-              if (searchMatchKeys.length === 0) return;
-              setSearchIndex(
-                (current) => (current - 1 + searchMatchKeys.length) % searchMatchKeys.length,
-              );
-            }}
-            onNext={() => {
-              if (searchMatchKeys.length === 0) return;
-              setSearchIndex((current) => (current + 1) % searchMatchKeys.length);
-            }}
-            onClose={closeSearch}
-          />
-          {showUnreadBanner ? (
-            <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-4">
-              <UnreadMessagesBanner
-                count={unreadAtOpen}
-                busy={markingRead}
-                onJumpToUnread={jumpToUnread}
-                onMarkRead={() => void handleMarkBannerRead()}
-              />
-            </div>
-          ) : null}
-          <ChannelTimeline
-            environmentId={environmentId}
-            rows={rows}
-            messages={allMessages}
-            bots={bots}
-            unreadFromId={unreadFromId}
-            archived={channel.archived}
-            waits={waits}
-            decisionRoutes={page.decisionRoutes}
-            pendingDecisionIds={pendingDecisionIds}
-            pendingSendingIds={pendingSendingIds}
-            expandedMessageIds={expandedMessageIds}
-            searchMatchIds={searchMatchIds}
-            activeSearchMatchId={activeSearchMatchId}
-            onCollapseMessage={handleCollapseMessageStable}
-            actions={timelineActions}
-            listRef={setTimelineList}
-            initialScrollAtEnd={initialScrollAtEnd}
-            maintainScrollAtEnd={timelineMaintainScrollAtEnd}
-            maintainVisibleContentPosition={timelineMaintainVisibleContentPosition}
-            onScroll={handleTimelineScroll}
-            onLoad={handleTimelineLoad}
-            onLayout={handleTimelineLayout}
-            listHeader={timelineListHeader}
-          />
+          <ChatVisualBackdropLayer />
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col">
+            <ChannelSearchBar
+              open={searchOpen}
+              query={searchQuery}
+              currentIndex={clampedSearchIndex}
+              totalMatches={searchMatchKeys.length}
+              focusRequestId={searchFocusRequestId}
+              onQueryChange={(next) => {
+                setSearchQuery(next);
+                setSearchIndex(0);
+              }}
+              onPrevious={() => {
+                if (searchMatchKeys.length === 0) return;
+                setSearchIndex(
+                  (current) => (current - 1 + searchMatchKeys.length) % searchMatchKeys.length,
+                );
+              }}
+              onNext={() => {
+                if (searchMatchKeys.length === 0) return;
+                setSearchIndex((current) => (current + 1) % searchMatchKeys.length);
+              }}
+              onClose={closeSearch}
+            />
+            {showUnreadBanner ? (
+              <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-4">
+                <UnreadMessagesBanner
+                  count={unreadAtOpen}
+                  busy={markingRead}
+                  onJumpToUnread={jumpToUnread}
+                  onMarkRead={() => void handleMarkBannerRead()}
+                />
+              </div>
+            ) : null}
+            <ChannelTimeline
+              environmentId={environmentId}
+              rows={rows}
+              messages={allMessages}
+              bots={bots}
+              unreadFromId={unreadFromId}
+              archived={channel.archived}
+              waits={waits}
+              decisionRoutes={page.decisionRoutes}
+              pendingDecisionIds={pendingDecisionIds}
+              pendingSendingIds={pendingSendingIds}
+              expandedMessageIds={expandedMessageIds}
+              searchMatchIds={searchMatchIds}
+              activeSearchMatchId={activeSearchMatchId}
+              onCollapseMessage={handleCollapseMessageStable}
+              actions={timelineActions}
+              listRef={setTimelineList}
+              initialScrollAtEnd={initialScrollAtEnd}
+              maintainScrollAtEnd={timelineMaintainScrollAtEnd}
+              maintainVisibleContentPosition={timelineMaintainVisibleContentPosition}
+              onScroll={handleTimelineScroll}
+              onLoad={handleTimelineLoad}
+              onLayout={handleTimelineLayout}
+              listHeader={timelineListHeader}
+            />
+          </div>
           {replyReturn !== null || isScrolledAway ? (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center gap-2 px-4">
               {replyReturn !== null ? (
@@ -1802,6 +1983,32 @@ function ChannelView(props: {
               {note}
             </p>
           ))}
+          {channelLimitWaits.length > 0 ? (
+            <div
+              role="status"
+              data-channel-limit-waits="true"
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/8 px-3 py-2 text-xs"
+            >
+              <ClockIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
+              <span className="font-medium text-foreground">
+                <T>Provider usage limit active</T>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {channelLimitWaits.map((wait) => (
+                  <Badge key={wait.agentId} size="sm" variant="warning">
+                    {nameOf(wait.agentId)} · {formatLimitResetLabel(wait.resetsAt)}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {activeCreditsHold ? (
+            <CreditsHoldCard
+              cardKey={activeCreditsHold.key}
+              data={activeCreditsHold.data}
+              onReply={!channel.archived && canSend ? handleSendCardReplyStable : undefined}
+            />
+          ) : null}
           {(canOperateTasks && continuableStopped.length > 1) || retryHistory.length > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>

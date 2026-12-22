@@ -262,23 +262,20 @@ export function DesktopWebLinkCoordinator() {
             title: gt`Received MCP OAuth callback`,
           });
           return;
-        case "invite": {
-          const isMcpInvite = /^openbot:\/\/mcp-invite(?:[/?#]|$)/iu.test(openBotLink.url);
-          if (isMcpInvite) {
-            await router.navigate({ to: "/settings/tools", hash: "mcp-access" });
-            toastManager.add({
-              type: "info",
-              title: gt`Opened MCP server invite link`,
-            });
-          } else {
-            await router.navigate({ to: "/settings/platform" });
-            toastManager.add({
-              type: "info",
-              title: gt`Opened team server invite link`,
-            });
-          }
+        case "mcp-invite":
+          await router.navigate({ to: "/settings/tools", hash: "mcp-access" });
+          toastManager.add({
+            type: "info",
+            title: gt`Opened MCP server invite link`,
+          });
           return;
-        }
+        case "team-invite":
+          await router.navigate({ to: "/settings/platform" });
+          toastManager.add({
+            type: "info",
+            title: gt`Opened team server invite link`,
+          });
+          return;
         case "slack-workspace":
           openOpenBotWorkspaceModal("integrations", { integrationsTab: "messaging" });
           toastManager.add({

@@ -27,7 +27,8 @@ export type OpenBotDeepLinkPayload =
       readonly url: string;
     }
   | { readonly kind: "plugin"; readonly slug: string; readonly url: string }
-  | { readonly kind: "invite"; readonly token: string; readonly url: string }
+  | { readonly kind: "mcp-invite"; readonly token: string; readonly url: string }
+  | { readonly kind: "team-invite"; readonly token: string; readonly url: string }
   | { readonly kind: "email"; readonly url: string }
   | { readonly kind: "agent-template"; readonly url: string }
   | { readonly kind: "marketplace"; readonly url: string };
@@ -125,7 +126,7 @@ export function subscribeOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
   };
 }
 
-const INVITE_HOSTS = new Set(["invite", "join", "mcp-invite"]);
+const TEAM_INVITE_HOSTS = new Set(["invite", "join"]);
 
 function extractInviteToken(url: URL): string {
   const queryToken =
@@ -164,7 +165,7 @@ export function parseOpenBotWebDeepLink(rawUrl: string): OpenBotDeepLinkPayload 
     parsed.hostname.toLowerCase() === "openbot.run" &&
     /^\/invite\/[^/]+/iu.test(parsed.pathname)
   ) {
-    return { kind: "invite", token: extractInviteToken(parsed), url: value };
+    return { kind: "team-invite", token: extractInviteToken(parsed), url: value };
   }
 
   if (
@@ -217,9 +218,14 @@ export function parseOpenBotWebDeepLink(rawUrl: string): OpenBotDeepLinkPayload 
     return nonce && data ? { kind: "near-signature", nonce, data, url: value } : null;
   }
 
-  if (INVITE_HOSTS.has(host)) {
+  if (host === "mcp-invite") {
     const token = extractInviteToken(parsed);
-    return token ? { kind: "invite", token, url: value } : null;
+    return token ? { kind: "mcp-invite", token, url: value } : null;
+  }
+
+  if (TEAM_INVITE_HOSTS.has(host)) {
+    const token = extractInviteToken(parsed);
+    return token ? { kind: "team-invite", token, url: value } : null;
   }
 
   const path = parsed.pathname.replace(/^\/+/u, "");

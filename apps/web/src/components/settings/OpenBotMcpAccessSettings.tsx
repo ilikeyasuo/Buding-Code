@@ -142,9 +142,9 @@ export function OpenBotMcpAccessSettings({
     setDeepLinkMcpAuth({ code, state, url, forwarded: false });
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to queued openbot://invite and openbot://mcp-auth deep links from the external OS deep-link store.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to queued openbot://mcp-invite and openbot://mcp-auth deep links from the external OS deep-link store.
   useEffect(() => {
-    const unsubInvite = subscribeOpenBotDeepLink("invite", (entry) => {
+    const unsubInvite = subscribeOpenBotDeepLink("mcp-invite", (entry) => {
       applyPendingInvite(entry.url, entry.token);
     });
     const unsubMcpAuth = subscribeOpenBotDeepLink("mcp-auth", (entry) => {

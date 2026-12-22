@@ -4,6 +4,7 @@ import { T, useGT } from "gt-react";
 import { CheckIcon, ExternalLinkIcon, KeyRoundIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
 
+import { useOwnerWindow } from "../../../lib/ownerWindow";
 import { readOpenBotDesktopBridge } from "../../../openbotDesktopBridge";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -48,6 +49,7 @@ function safeExternalUrl(raw: string | undefined): string | null {
 export function McpSignInChatCard({ data, onReply }: McpSignInChatCardProps) {
   const gt = useGT();
   const navigate = useNavigate();
+  const ownerWindow = useOwnerWindow();
   const [signedIn, setSignedIn] = useState(data.signedIn === true);
   const [sending, setSending] = useState(false);
   const [continued, setContinued] = useState(false);
@@ -63,7 +65,7 @@ export function McpSignInChatCard({ data, onReply }: McpSignInChatCardProps) {
       } else if (window.desktopBridge?.openExternal) {
         void window.desktopBridge.openExternal(directSignInUrl).catch(() => undefined);
       } else {
-        window.open(directSignInUrl, "_blank", "noopener,noreferrer");
+        ownerWindow.open(directSignInUrl, "_blank", "noopener,noreferrer");
       }
       setSignedIn(true);
       return;

@@ -7731,6 +7731,8 @@
   "3dbc99316ad469fa": "O pull request não está disponível neste ambiente.",
   "3dbdbf12048dbc7e": ["Conversas com ", ["bot"]],
   "db54c53b467c8bd7": "Excluir tópico",
+  "3ab057fc9835eb56": "Wrapped recap",
+  "899f5de4cbe4c1d4": "Dismiss Wrapped recap",
   "3dbea6a371bb2c47": "Congelada",
   "3dbec66ca47d8908": "Data de vencimento",
   "3dc32bdc83646cfd": "Não foi possível ler este host.",
@@ -8625,6 +8627,7 @@
   "84ba5b1e62ed21c3": "Enviar uma vez para",
   "4425bf5412dedaab": "Página de login",
   "0a7df3ec4c0c7207": "Expandir gráfico",
+  "ec27d3b01caa3a07": "Chat backdrop removed",
   "7abeadcc69a4e30c": "HTML copied",
   "195790a3ec5c970c": "Copy HTML",
   "7b69e461f62f39c6": "Usar como plano de fundo",
@@ -8904,6 +8907,8 @@
   "a981396751482efb": "Estilo dos balões",
   "d18b8eb91943588e": "Fundo do chat",
   "ebf587a5b3692bf7": "Plano de fundo do chat",
+  "ba89fe908f7cfad3": "Remove chat backdrop",
+  "59aaed387d8ad385": "Chat backdrop",
   "dc5d34c45083597f": "Cor do logo",
   "2bf7fd37978de5c8": "Acompanhamentos e proatividade",
   "b5f25dbb12b54eb0": "Notificações no desktop",
@@ -19293,6 +19298,11 @@
   "98a4109e3ca212ac": "Server Policies & Audit",
   "16acda9e84d8c421": "Extensões do espaço de trabalho",
   "0b634021832a38aa": "Organizações, sites hospedados, processos em segundo plano, NEAR Wallet e CRM",
+  "d0cb6c65debc3353": "Team server invite received",
+  "ca0801059c6c9172": "Joining…",
+  "4ace8f8721cc727e": "Join server",
+  "65fba702ccd60420": "Open connections",
+  "79df9df2b2b04211": "Copy invite",
   "98aa6e7833e2835c": ["Selecionar ", ["name"]],
   "98ab3de98919a4ea": ["Não foi possível verificar o ", ["provider"], ". ", ["detail"]],
   "98afc858aabb8604": "Executado quando o worktree de uma thread é removido",
@@ -22233,8 +22243,18 @@
   ],
   "ade3fa791770251d": "Current Relay Node",
   "ade891d044b9530c": "Até amanhã",
+  "bbf9067036735a80": "Direct messaging is read-only on this connection",
+  "199b4dc383f2e58a": "Could not open direct conversation.",
   "9322350663ff1535": "Pessoas",
+  "b700919b0b439148": "Online",
   "41cdef95ef07d7ac": "Pessoas",
+  "49db64f9a5b15360": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " unread"
+  ],
   "ade9e61c4ba82bd0": "Projeto",
   "ade9e9a774a9731d": [
     [
@@ -22606,6 +22626,7 @@
   ],
   "9ff731691cdd0dcd": [["count"], " espaços de trabalho"],
   "56a3e6d694022790": "Resumo Wrapped",
+  "652dd26131a8f36c": "View recap",
   "253c793efb8d9502": "Destaques do espaço de trabalho",
   "18cc228cc50b9e7c": "Seu OpenBot Wrapped está pronto.",
   "a2b7e3caa72edc9a": [
@@ -23377,6 +23398,14 @@
     ]
   ],
   "b52370a0dcac31a2": "Repetir a pré-visualização da animação do painel",
+  "d1f796dfe6dbe324": "Failed to copy invite to the clipboard.",
+  "a64d483773a79fb5": "Team invite copied",
+  "d7c729fe7bb2b61b": "Could not copy invite",
+  "e9974dfdda487cee": "Could not join team server",
+  "2a84b55b274696ba": "Check the invite link and try again.",
+  "1323a20415dd46df": "Joined team server",
+  "31a9dc1ae238060d": "Team server invite",
+  "ad6d1a92d9470c4e": "Dismiss team invite banner",
   "b526890a6850ee95": "Atualizar microfones",
   "b527b1ae2229fe09": ["Aguardando - ", ["holder"], " usa o navegador antes de ", ["name"]],
   "b52d5696e3dd83ca": "Informar manualmente",
@@ -26366,6 +26395,7 @@
     },
     " lerá em seguida"
   ],
+  "aae5b8d697544a91": "Provider usage limit active",
   "cdf3d054142d3cdc": [
     ["label"],
     ": ",

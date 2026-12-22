@@ -4,6 +4,12 @@ import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { useState } from "react";
 
+import {
+  clearChatVisualBackdrop,
+  readChatVisualBackdrop,
+  setChatVisualBackdrop,
+} from "../../../lib/chatVisualBackdrop";
+import { useOwnerWindow } from "../../../lib/ownerWindow";
 import { readOpenBotDesktopBridge } from "../../../openbotDesktopBridge";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -34,8 +40,6 @@ import { SettingLinkChatCard } from "./SettingLinkChatCard";
 import { SkillSuggestionChatCard } from "./SkillSuggestionChatCard";
 import { TraceWaterfall } from "./TraceWaterfall";
 import type { OpenBotChatCardPayload, OpenBotChatVisualCardData } from "./parseOpenBotChatCards";
-
-const CHAT_VISUAL_BACKDROP_STORAGE_KEY = "t3code:openbot-chat-backdrop:v1";
 
 export interface OpenBotMessageCardsProps {
   readonly environmentId: EnvironmentId;
@@ -88,6 +92,7 @@ export function useOpenBotMessageCardHandlers({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const ownerWindow = useOwnerWindow();
   const [sidePanelVisual, setSidePanelVisual] = useState<OpenBotChatVisualCardData | null>(null);
   const canVault = useAtomValue(serverEnvironment.openbotVaultAction.permissionAtom(environmentId));
   const runVault = useAtomCommand(serverEnvironment.openbotVaultAction, {
@@ -120,7 +125,7 @@ export function useOpenBotMessageCardHandlers({
       void window.desktopBridge.openExternal(url).catch(() => undefined);
       return;
     }
-    window.open(url, "_blank", "noopener,noreferrer");
+    ownerWindow.open(url, "_blank", "noopener,noreferrer");
   };
 
   const onVisualContext = (text: string) => {
@@ -161,16 +166,14 @@ export function useOpenBotMessageCardHandlers({
 
   const onVisualUseAsBackdrop = (visual: OpenBotChatVisualCardData) => {
     if (!visual.html && !visual.src) return;
-    const previous = globalThis.localStorage?.getItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY) ?? null;
-    const payload = JSON.stringify({
+    const previous = readChatVisualBackdrop();
+    const saved = setChatVisualBackdrop({
       title: visual.title ?? "",
       ...(visual.html ? { html: visual.html } : {}),
       ...(visual.src ? { src: visual.src } : {}),
       updatedAt: new Date().toISOString(),
     });
-    try {
-      globalThis.localStorage?.setItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY, payload);
-    } catch {
+    if (!saved) {
       toastManager.add({ type: "error", title: gt`Could not save visual backdrop` });
       return;
     }
@@ -181,14 +184,10 @@ export function useOpenBotMessageCardHandlers({
         children: gt`Undo`,
         onClick: () => {
           toastManager.close(toastId);
-          try {
-            if (previous === null) {
-              globalThis.localStorage?.removeItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY);
-            } else {
-              globalThis.localStorage?.setItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY, previous);
-            }
-          } catch {
-            // Ignore storage errors on undo.
+          if (previous === null) {
+            clearChatVisualBackdrop();
+          } else {
+            setChatVisualBackdrop(previous);
           }
         },
       },

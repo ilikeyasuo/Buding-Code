@@ -11,6 +11,7 @@ import {
   type ContextMenuItem,
   type EnvironmentId,
   isOwnOpenBotMessage,
+  OPENBOT_MESSAGE_REACTIONS,
   type OpenBotBot,
   type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
@@ -23,7 +24,10 @@ import {
   ChevronRightIcon,
   CornerUpLeftIcon,
   LayersIcon,
+  PinIcon,
+  PinOffIcon,
   RouteIcon,
+  SmilePlusIcon,
   Trash2Icon,
 } from "lucide-react";
 import {
@@ -68,12 +72,14 @@ import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { Badge } from "../ui/badge";
 import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
 import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { botLook, MemberAvatar } from "./ChannelAvatar";
 import { channelCitationThreadId, channelMessageCopyText } from "./channelCitations";
+import { channelMarksKey, useChannelMessageMarksStore } from "./channelMessageMarksStore";
 import { ChannelQuote } from "./ChannelQuote";
 import {
   type ChannelRow,
@@ -819,7 +825,17 @@ function MessageRow(props: {
     onCopy: () => toastManager.add({ type: "success", title: gt`Copied` }),
   });
   const [expanded, setExpanded] = useState(true);
+  const [reactionOpen, setReactionOpen] = useState(false);
   const { entry, continued, bot, quoted, timestampFormat } = props;
+  const marksKey = channelMarksKey(props.environmentId, entry.channelId);
+  const currentReaction = useChannelMessageMarksStore(
+    (state) => state.byChannelKey[marksKey]?.reactions[entry.id] ?? null,
+  );
+  const isPinned = useChannelMessageMarksStore(
+    (state) => state.byChannelKey[marksKey]?.pins[entry.id] !== undefined,
+  );
+  const toggleReaction = useChannelMessageMarksStore((state) => state.toggleReaction);
+  const setPinned = useChannelMessageMarksStore((state) => state.setPinned);
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
   const isPending = props.pendingDecision || props.pendingSending;
@@ -872,13 +888,48 @@ function MessageRow(props: {
     !props.archived && !streaming && (own || props.canAdmin) && props.canDeleteMessage;
   const canJumpToBotDm = entry.author.kind === "agent" && bot !== undefined;
 
+  const canReactOrPin = !props.archived && !streaming && props.canSend;
+  const handleTogglePin = () => {
+    if (!canReactOrPin) return;
+    setPinned(
+      props.environmentId,
+      entry.channelId,
+      isPinned
+        ? null
+        : {
+            messageId: entry.id,
+            authorName: entry.author.name,
+            text: copyText.slice(0, 240),
+            pinnedAt: new Date().toISOString(),
+          },
+      entry.id,
+    );
+  };
+  const handlePickReaction = (emoji: string) => {
+    if (!canReactOrPin) return;
+    setReactionOpen(false);
+    toggleReaction(
+      props.environmentId,
+      entry.channelId,
+      entry.id,
+      currentReaction === emoji ? null : emoji,
+    );
+  };
+
   const showMessageContextMenu = async (event: MouseEvent) => {
     if (event.defaultPrevented || isPending) return;
     const api = readLocalApi();
     if (!api) return;
-    const items: ContextMenuItem<"reply" | "copy" | "open-dm" | "delete">[] = [];
+    const items: ContextMenuItem<"reply" | "pin" | "copy" | "open-dm" | "delete">[] = [];
     if (canReply) {
       items.push({ id: "reply", label: gt`Reply`, icon: "message-square-plus" });
+    }
+    if (canReactOrPin) {
+      items.push({
+        id: "pin",
+        label: isPinned ? gt`Unpin message` : gt`Pin message`,
+        icon: "pin",
+      });
     }
     if (copyText.length > 0) {
       items.push({ id: "copy", label: gt`Copy text`, icon: "copy" });
@@ -913,6 +964,9 @@ function MessageRow(props: {
       case "reply":
         props.actions.onReply(entry);
         return;
+      case "pin":
+        handleTogglePin();
+        return;
       case "copy":
         copyToClipboard(copyText);
         return;
@@ -937,6 +991,53 @@ function MessageRow(props: {
           <CornerUpLeftIcon aria-hidden />
         </Button>
       ) : null}
+      {canReactOrPin ? (
+        <>
+          <Button
+            size="icon-xs"
+            variant={isPinned ? "secondary" : "ghost"}
+            aria-pressed={isPinned}
+            aria-label={isPinned ? gt`Unpin message` : gt`Pin message`}
+            title={isPinned ? gt`Unpin message` : gt`Pin message`}
+            onClick={handleTogglePin}
+          >
+            {isPinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
+          </Button>
+          <Popover open={reactionOpen} onOpenChange={setReactionOpen}>
+            <PopoverTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`React to message`}
+                  title={gt`React to message`}
+                />
+              }
+            >
+              <SmilePlusIcon aria-hidden />
+            </PopoverTrigger>
+            <PopoverPopup className="w-fit">
+              <PopoverTitle className="sr-only">
+                <T>React to message</T>
+              </PopoverTitle>
+              <div className="grid grid-cols-7 gap-1">
+                {OPENBOT_MESSAGE_REACTIONS.map((emoji) => (
+                  <Button
+                    key={emoji}
+                    size="icon-sm"
+                    variant={currentReaction === emoji ? "secondary" : "ghost"}
+                    aria-pressed={currentReaction === emoji}
+                    aria-label={gt`React with ${{ emoji }}`}
+                    onClick={() => handlePickReaction(emoji)}
+                  >
+                    {emoji}
+                  </Button>
+                ))}
+              </div>
+            </PopoverPopup>
+          </Popover>
+        </>
+      ) : null}
       {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
         <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
       ) : null}
@@ -955,6 +1056,45 @@ function MessageRow(props: {
       ) : null}
     </div>
   );
+  const marks =
+    !isPending && (isPinned || currentReaction !== null) ? (
+      <div
+        className={cn("mt-1 flex flex-wrap items-center gap-1", own && "justify-end")}
+        data-channel-message-marks="true"
+      >
+        {isPinned ? (
+          <Badge variant="secondary" size="sm">
+            <PinIcon aria-hidden />
+            <T>Pinned</T>
+          </Badge>
+        ) : null}
+        {currentReaction !== null ? (
+          canReactOrPin ? (
+            <Button
+              type="button"
+              size="xs-pill"
+              variant="secondary"
+              aria-pressed
+              aria-label={gt`Remove ${{ emoji: currentReaction }} reaction`}
+              onClick={() => handlePickReaction(currentReaction)}
+            >
+              <span aria-hidden>{currentReaction}</span>
+              <span className="tabular-nums">1</span>
+            </Button>
+          ) : (
+            <Badge
+              variant="outline"
+              size="sm"
+              role="img"
+              aria-label={gt`${{ emoji: currentReaction }} reaction`}
+            >
+              <span aria-hidden>{currentReaction}</span>
+              <span className="tabular-nums">1</span>
+            </Badge>
+          )
+        ) : null}
+      </div>
+    ) : null;
   const status =
     message.status === "failed" ? (
       <span className="text-xs text-destructive">
@@ -1017,6 +1157,7 @@ function MessageRow(props: {
             />
           </div>
         ) : null}
+        {marks}
         <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pe-1 text-xs text-muted-foreground tabular-nums">
           {status}
           {tools}
@@ -1168,6 +1309,7 @@ function MessageRow(props: {
           </div>
         ) : null}
         {attachments ? <div className="mt-1.5 w-fit">{attachments}</div> : null}
+        {marks}
         <div className="flex min-h-6 items-center gap-2">
           {status}
           {tools}

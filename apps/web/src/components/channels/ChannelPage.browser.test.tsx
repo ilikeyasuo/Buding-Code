@@ -1220,8 +1220,8 @@ describe("ChannelPage", () => {
     const clipBox = longSource.parentElement!;
 
     // Short and streaming messages do not render a fold toggle.
-    expect(shortRow.querySelector("button[aria-expanded]")).toBeNull();
-    expect(streamingRow.querySelector("button[aria-expanded]")).toBeNull();
+    expect(shortRow.querySelector("button[aria-expanded]:not([aria-haspopup])")).toBeNull();
+    expect(streamingRow.querySelector("button[aria-expanded]:not([aria-haspopup])")).toBeNull();
 
     // Long completed bot message starts expanded with "Show less" and an unclipped body.
     const showLess = browserPage.elementLocator(longRow).getByRole("button", { name: "Show less" });
