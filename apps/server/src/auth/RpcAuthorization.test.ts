@@ -48,6 +48,7 @@ describe("RPC authorization scopes", () => {
   it("protects local calendar and routine automation controls while keeping read-only OpenBot streams unblocked on the client", () => {
     for (const method of [
       WS_METHODS.openbotWorkflowAction,
+      WS_METHODS.openbotCrm,
       WS_METHODS.openbotWebhooks,
       WS_METHODS.openbotWebhookChange,
       WS_METHODS.openbotRoutineFeed,
@@ -85,7 +86,6 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.openbotWorkflowDetail,
       WS_METHODS.openbotWorkflowRuns,
       WS_METHODS.openbotVault,
-      WS_METHODS.openbotCrm,
       WS_METHODS.openbotGitHub,
       WS_METHODS.openbotMessaging,
       WS_METHODS.openbotEmail,
@@ -1111,7 +1111,9 @@ it.effect(
         Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
       );
       expect(yield* Stream.runCollect(reader[WS_METHODS.openbotWorkflows]({}))).toEqual([]);
-      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotCrm]({}))).toEqual([]);
+      expect(
+        yield* Stream.runCollect(reader[WS_METHODS.openbotCrm]({})).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
       expect(yield* Stream.runCollect(reader[WS_METHODS.openbotBrowserProfiles]({}))).toEqual([]);
       expect(
         yield* Stream.runCollect(reader[WS_METHODS.openbotVault]({})).pipe(Effect.flip),
@@ -1136,6 +1138,9 @@ it.effect(
       expect(yield* Stream.runCollect(accessReader[WS_METHODS.openbotAdminPolicies]({}))).toEqual(
         [],
       );
+      expect(
+        yield* Stream.runCollect(accessReader[WS_METHODS.openbotCrm]({})).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
       expect(
         yield* Stream.runCollect(
           accessReader[WS_METHODS.openbotWebhooks]({ target: { botId: "bot-1" } }),
@@ -1278,6 +1283,7 @@ it.effect(
           label: "vps",
         }).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.openbotCrm]).toBe(AuthAccessWriteScope);
       expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.openbotWebhooks]).toBe(AuthAccessWriteScope);
       expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.openbotRoutineFeed]).toBe(AuthAccessWriteScope);
     }).pipe(Effect.scoped),

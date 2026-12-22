@@ -214,6 +214,7 @@ import {
   decideChannelRoute,
   resolveDecisionModelFromSettings,
 } from "./ChannelDecisionRouter.ts";
+import { emailActionRequiredAccess } from "./BotEmail.ts";
 import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { makeWorkflowFiles } from "./WorkflowFiles.ts";
@@ -1514,17 +1515,26 @@ const make = Effect.gen(function* () {
       yield* guardSafeMode("manage");
       return yield* channels.vault.action(input);
     }),
-    crm: changes((event) => event.type == "crm", channels.crm.snapshot()),
+    crm: changes(
+      (event) => event.type == "crm",
+      ChannelViewer.pipe(
+        Effect.flatMap((viewer) => channels.crm.snapshot({ admin: viewer.admin })),
+      ),
+    ),
     crmAction: Effect.fn("OpenBotChannelsApi.crmAction")(function* (input) {
       if (input._tag !== "customers" && input._tag !== "payments" && input._tag !== "activity") {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
-      return yield* channels.crm.action(input, {
-        kind: "person",
-        id: viewer.id,
-        name: viewer.name,
-      });
+      return yield* channels.crm.action(
+        input,
+        {
+          kind: "person",
+          id: viewer.id,
+          name: viewer.name,
+        },
+        { admin: viewer.admin },
+      );
     }),
     github: changes(
       (event) => event.type == "github",
@@ -1544,7 +1554,10 @@ const make = Effect.gen(function* () {
     }),
     email: changes((event) => event.type == "email", channels.email.snapshot()),
     emailAction: Effect.fn("OpenBotChannelsApi.emailAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      const access = emailActionRequiredAccess(input);
+      if (access !== "view") {
+        yield* guardSafeMode(access);
+      }
       return yield* channels.email.action(input);
     }),
     computerUse: changes(

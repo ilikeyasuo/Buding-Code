@@ -415,7 +415,7 @@ const collectGmailParts = (
 
 export interface BotEmailOptions {
   readonly serverId?: string;
-  readonly webOrigin?: string;
+  readonly webOrigin?: string | (() => string);
   readonly autoSendAfterMs?: number;
   readonly agentIds?: () => readonly string[];
   readonly resolveAgentWorkspace?: (agentId: string) => string | null;
@@ -730,11 +730,18 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     return outcome;
   });
 
+  const resolveConfiguredWebOrigin = (): string => {
+    const raw = typeof options?.webOrigin === "function" ? options.webOrigin() : options?.webOrigin;
+    return raw && raw.trim().length > 0
+      ? raw.trim().replace(/\/+$/u, "")
+      : DEFAULT_EMAIL_WEB_ORIGIN;
+  };
+
   const emailTools = createEmailTools(
     () => service,
     () => ({
       serverId: options?.serverId ?? DEFAULT_EMAIL_SERVER_ID,
-      webOrigin: options?.webOrigin ?? DEFAULT_EMAIL_WEB_ORIGIN,
+      webOrigin: resolveConfiguredWebOrigin(),
     }),
   );
 
@@ -1133,7 +1140,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         const openbotUrl = createOpenBotEmailDeepLink(link);
         const webUrl = createWebEmailDeepLink(
           link,
-          input.webOrigin ?? options?.webOrigin ?? DEFAULT_EMAIL_WEB_ORIGIN,
+          input.webOrigin ?? resolveConfiguredWebOrigin(),
         );
         return {
           _tag: "messageLink" as const,
@@ -1147,7 +1154,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       }
       case "resolveDeepLink": {
         const parsed = input.url
-          ? parseEmailDeepLink(input.url, options?.webOrigin ?? DEFAULT_EMAIL_WEB_ORIGIN)
+          ? parseEmailDeepLink(input.url, resolveConfiguredWebOrigin())
           : null;
         const accountId = parsed?.accountId ?? input.accountId;
         const rawMessageId = parsed?.messageId ?? input.messageId;

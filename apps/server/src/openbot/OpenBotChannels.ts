@@ -18,6 +18,7 @@ import {
   WorkflowStore,
   type AgentProviderId,
   type AttachmentSummary,
+  type ChannelMessage,
   type EmailError,
   type EmailErrorCode,
   type MessagingPostFailure,
@@ -93,6 +94,7 @@ import {
 } from "@t3tools/contracts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { DirectEndpoints } from "../environment/DirectEndpoints.ts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
@@ -153,6 +155,7 @@ import { makeBotMobileDeviceBridge } from "./BotMobileDeviceBridge.ts";
 import { makeExternalImBridge, type ExternalImBridge } from "./ExternalImBridge.ts";
 import {
   AGENT_ACCESS_FILE,
+  LOCAL_ACCESS_SERVER_ID,
   makeAgentAccessStore,
   type AgentAccessStoreHandle,
 } from "./AgentAccessStore.ts";
@@ -431,6 +434,8 @@ export class OpenBotChannels extends Context.Service<
       readonly turnId: string;
       readonly text: string | null;
       readonly status: string;
+      readonly modelSelection?: ModelSelection | null | undefined;
+      readonly startedAt?: number | null | undefined;
     }) => void;
   }
 >()("t3/openbot/OpenBotChannels") {}
@@ -966,13 +971,61 @@ const make = Effect.gen(function* () {
   const github = yield* makeBotGitHub(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "github" })),
   );
-  let externalImBridgeHandle: ExternalImBridge | null = null;
+  const directEndpointsOpt = yield* Effect.serviceOption(DirectEndpoints);
+  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment);
+  let mcpAccessHandle: Effect.Success<ReturnType<typeof makeBotMcpAccess>> | null = null;
+  const resolveLiveOrigin = Effect.fn("OpenBot.resolveLiveOrigin")(function* (
+    preferLoopbackLocalhost: boolean,
+  ) {
+    const envOpenBotOrigin = yield* Config.option(Config.String("OPENBOT_PUBLIC_ORIGIN")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const envT3PublicUrl = yield* Config.option(Config.String("T3_PUBLIC_URL")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const configured = (
+      mcpAccessHandle?.snapshot().publicOrigin?.trim() ||
+      Option.getOrElse(envOpenBotOrigin, () => "").trim() ||
+      Option.getOrElse(envT3PublicUrl, () => "").trim()
+    ).replace(/\/+$/u, "");
+    if (configured.length > 0) return configured;
+    if (Option.isSome(directEndpointsOpt)) {
+      const endpoints = yield* directEndpointsOpt.value
+        .resolveAvailable()
+        .pipe(Effect.orElseSucceed(() => []));
+      const preferred =
+        endpoints.find((ep) => ep.kind === "tailnet" && ep.httpBaseUrl.startsWith("https://")) ??
+        endpoints.find((ep) => ep.kind === "tailnet") ??
+        endpoints.find((ep) => ep.httpBaseUrl.startsWith("https://")) ??
+        endpoints[0];
+      if (preferred?.httpBaseUrl) {
+        return preferred.httpBaseUrl.replace(/\/+$/u, "");
+      }
+    }
+    const rawHost = config.host?.trim();
+    const fallbackHost = preferLoopbackLocalhost ? "localhost" : "127.0.0.1";
+    const host =
+      !rawHost || rawHost === "0.0.0.0" || rawHost === "::"
+        ? fallbackHost
+        : rawHost.includes(":") && !rawHost.startsWith("[")
+          ? `[${rawHost}]`
+          : rawHost;
+    return `http://${host}:${config.port}`;
+  });
+  const emailServerId = Option.isSome(serverEnvironmentOpt)
+    ? yield* serverEnvironmentOpt.value.getEnvironmentId
+    : LOCAL_ACCESS_SERVER_ID;
+  const initialEmailWebOrigin = yield* resolveLiveOrigin(false);
   let googleAppsHandle: Effect.Success<ReturnType<typeof makeBotGoogleApps>> | null = null;
-  let emailHandle: Effect.Success<ReturnType<typeof makeBotEmail>> | null = null;
+  let followUpsHandle: Effect.Success<ReturnType<typeof makeBotFollowUps>> | null = null;
   const email = yield* makeBotEmail(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "email" })),
     {
+      serverId: emailServerId,
+      webOrigin: () =>
+        mcpAccessHandle?.snapshot().publicOrigin?.trim().replace(/\/+$/u, "") ||
+        initialEmailWebOrigin,
       agentIds: () => ["code", ...bots.all().map((bot) => bot.id)],
       resolveAgentWorkspace: (agentId) => {
         const bot = bots.get(agentId);
@@ -980,42 +1033,10 @@ const make = Effect.gen(function* () {
       },
       gmailTokens: (agentId) =>
         googleAppsHandle ? googleAppsHandle.gmailTokensForAgent(agentId) : Effect.succeed([]),
-      onSendConfirmationCreated: (confirmation) =>
-        externalImBridgeHandle && confirmation.agentId
-          ? externalImBridgeHandle
-              .surfaceApproval({
-                kind: "email",
-                requestId: confirmation.id,
-                agentId: confirmation.agentId,
-                threadId: confirmation.threadId ?? null,
-                title: "Confirm sending email",
-                message: `To: ${confirmation.to.join(", ")}\nSubject: ${confirmation.subject}`,
-                approveLabel: "Send email",
-                declineLabel: "Cancel",
-                danger: true,
-                resolve: (decision) =>
-                  emailHandle
-                    ? emailHandle
-                        .respondSendConfirmation({
-                          confirmationId: confirmation.id,
-                          decision: decision === "accept" ? "send" : "cancel",
-                        })
-                        .pipe(Effect.asVoid, Effect.ignore)
-                    : Effect.void,
-              })
-              .pipe(Effect.asVoid)
-          : Effect.void,
-      onSendConfirmationResolved: (confirmation, decision) =>
-        externalImBridgeHandle
-          ? externalImBridgeHandle.markApprovalResolvedExternally(
-              "email",
-              confirmation.id,
-              decision === "cancel" ? "❌ Cancelled in app" : "✅ Sent from app",
-            )
-          : Effect.void,
+      onMailboxRemoved: (accountId) =>
+        followUpsHandle ? followUpsHandle.removeMailbox(accountId) : Effect.void,
     },
   );
-  emailHandle = email;
   let workflowsHandle: Effect.Success<ReturnType<typeof makeBotWorkflows>> | null = null;
   let orchestratorBotCreator:
     | ((
@@ -1163,7 +1184,6 @@ const make = Effect.gen(function* () {
     }),
   });
   const externalImBridge = yield* makeExternalImBridge(messaging);
-  externalImBridgeHandle = externalImBridge;
   const unregisterInteractive = messaging.onInteractiveAction((action) =>
     externalImBridge.handleInteractiveAction(action),
   );
@@ -2190,6 +2210,7 @@ const make = Effect.gen(function* () {
       onAudit: auditAdmin,
     },
   );
+  mcpAccessHandle = mcpAccess;
   const mcpSenderMembers = new Map<string, { id: string; name: string }>();
   const mcpMemberDeliveries = new Map<string, string[]>();
   for (const row of database.connection
@@ -4070,52 +4091,72 @@ const make = Effect.gen(function* () {
     return { name: section.name, members };
   };
 
-  const directEndpointsOpt = yield* Effect.serviceOption(DirectEndpoints);
-  const resolveLiveOrigin = Effect.fn("OpenBot.resolveLiveOrigin")(function* (
-    preferLoopbackLocalhost: boolean,
-  ) {
-    const envOpenBotOrigin = yield* Config.option(Config.String("OPENBOT_PUBLIC_ORIGIN")).pipe(
-      Effect.orElseSucceed(() => Option.none<string>()),
-    );
-    const envT3PublicUrl = yield* Config.option(Config.String("T3_PUBLIC_URL")).pipe(
-      Effect.orElseSucceed(() => Option.none<string>()),
-    );
-    const configured = (
-      mcpAccess.snapshot().publicOrigin?.trim() ||
-      Option.getOrElse(envOpenBotOrigin, () => "").trim() ||
-      Option.getOrElse(envT3PublicUrl, () => "").trim()
-    ).replace(/\/+$/u, "");
-    if (configured.length > 0) return configured;
-    if (Option.isSome(directEndpointsOpt)) {
-      const endpoints = yield* directEndpointsOpt.value
-        .resolveAvailable()
-        .pipe(Effect.orElseSucceed(() => []));
-      const preferred =
-        endpoints.find((ep) => ep.kind === "tailnet" && ep.httpBaseUrl.startsWith("https://")) ??
-        endpoints.find((ep) => ep.kind === "tailnet") ??
-        endpoints.find((ep) => ep.httpBaseUrl.startsWith("https://")) ??
-        endpoints[0];
-      if (preferred?.httpBaseUrl) {
-        return preferred.httpBaseUrl.replace(/\/+$/u, "");
-      }
-    }
-    const rawHost = config.host?.trim();
-    const fallbackHost = preferLoopbackLocalhost ? "localhost" : "127.0.0.1";
-    const host =
-      !rawHost || rawHost === "0.0.0.0" || rawHost === "::"
-        ? fallbackHost
-        : rawHost.includes(":") && !rawHost.startsWith("[")
-          ? `[${rawHost}]`
-          : rawHost;
-    return `http://${host}:${config.port}`;
-  });
-
   const googleApps = yield* makeBotGoogleApps(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "googleApps" })),
     {
       onAudit: auditAdmin,
       resolveOrigin: () => resolveLiveOrigin(true),
+      onStopCard: Effect.fn("OpenBot.googleAppsStopCard")(function* (card, agentId) {
+        if (!agentId || !channelService) return;
+        const archived = channelService.store.archivedIds();
+        const cardJson = yield* encodeUnknownJson({ kind: "google-apps-stop", ...card }).pipe(
+          Effect.orElseSucceed(() => ""),
+        );
+        if (!cardJson) return;
+        const itemType = `google-apps-stop:${card.stop}:${card.app}`;
+        const text = `${card.message}\n\n\`\`\`openbot-card\n${cardJson}\n\`\`\``;
+        const actor = channelService.agentActor(agentId);
+        const createdAt = DateTime.formatIso(yield* DateTime.now);
+        for (const channelId of channelService.store.ids()) {
+          if (archived.has(channelId)) continue;
+          const activeAssignments = channelService.store
+            .assignmentsInStates(channelId, ["starting", "running"])
+            .filter((assignment) => assignment.agentId === agentId);
+          if (activeAssignments.length === 0) continue;
+          const existingMessages = channelService.store.messages(channelId);
+          for (const assignment of activeAssignments) {
+            const alreadyPosted = existingMessages.some(
+              (msg) =>
+                msg.message.itemType?.startsWith("google-apps-stop:") &&
+                (assignment.turnId
+                  ? msg.message.turnId === assignment.turnId
+                  : msg.taskId === assignment.taskId),
+            );
+            if (alreadyPosted) continue;
+            const id = `google-apps-stop-${yield* random.uuidV4()}`;
+            const stopMessage: ChannelMessage = {
+              id,
+              channelId,
+              taskId: assignment.taskId,
+              author: { kind: "agent", id: actor.id, name: actor.name },
+              sequence: 0,
+              superseded: false,
+              message: {
+                id,
+                text,
+                author: "system",
+                source: "system",
+                createdAt,
+                status: "completed",
+                itemType,
+                ...(assignment.turnId ? { turnId: assignment.turnId } : {}),
+              },
+            };
+            const updated = channelService.store.update(channelService.store.get(channelId), {
+              messages: [stopMessage],
+            });
+            runSync(
+              PubSub.publish(events, {
+                type: "changed",
+                channelId,
+                revision: updated.revision,
+                messagesOnly: true,
+              }),
+            );
+          }
+        }
+      }),
     },
   );
   googleAppsHandle = googleApps;
@@ -4358,6 +4399,7 @@ const make = Effect.gen(function* () {
         .filter((entry) => entry.text.length > 0);
     }),
   });
+  followUpsHandle = followUps;
 
   let meetHandle: Effect.Success<ReturnType<typeof makeBotMeet>> | null = null;
   const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
@@ -5474,14 +5516,23 @@ const make = Effect.gen(function* () {
     },
     buildTurnContext,
     recordMessagingPing,
-    recordDeliveryAnswer: ({ agentId, deliveryId, turnId, text, status }) => {
+    recordDeliveryAnswer: ({
+      agentId,
+      deliveryId,
+      turnId,
+      text,
+      status,
+      modelSelection,
+      startedAt,
+    }) => {
       if (text !== null && text.trim().length > 0) {
         recordTurnAnswer(agentId, turnId, text);
       }
       if (status === "completed") {
-        const profile = bots.profile(agentId);
-        if (profile?.modelSelection) {
-          limits.completed(profile.modelSelection);
+        const completedSelection =
+          modelSelection !== undefined ? modelSelection : bots.profile(agentId)?.modelSelection;
+        if (completedSelection) {
+          limits.completed(completedSelection, { startedAt: startedAt ?? null });
         }
       }
       if (geminiLiveDeliveryIds.delete(deliveryId)) {

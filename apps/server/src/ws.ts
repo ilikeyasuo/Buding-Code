@@ -179,6 +179,7 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as OpenBotVoice from "./openbot/OpenBotVoice.ts";
 import * as OpenBotBots from "./openbot/OpenBotBots.ts";
 import { handleAgentSkillsAction } from "./agentSkills/AgentSkillsService.ts";
+import { emailActionRequiredAccess } from "./openbot/BotEmail.ts";
 import * as OpenBotChannels from "./openbot/OpenBotChannels.ts";
 import * as OpenBotChannelsApi from "./openbot/OpenBotChannelsApi.ts";
 import * as NativeRemoteDesktop from "./remoteDesktop/NativeRemoteDesktop.ts";
@@ -4315,7 +4316,7 @@ const layerWsRpc = (
             withChannelsMutation((api) => api.vaultAction(input), "manage"),
           [WS_METHODS.openbotCrm]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.crm
+              ? openbotChannels.value.crm.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotCrmAction]: (input) =>
             input._tag === "customers" || input._tag === "payments" || input._tag === "activity"
@@ -4337,8 +4338,12 @@ const layerWsRpc = (
             Option.isSome(openbotChannels)
               ? openbotChannels.value.email
               : Stream.fail(channelsUnavailable()),
-          [WS_METHODS.openbotEmailAction]: (input) =>
-            withChannelsMutation((api) => api.emailAction(input), "manage"),
+          [WS_METHODS.openbotEmailAction]: (input) => {
+            const access = emailActionRequiredAccess(input);
+            return access === "view"
+              ? withChannels((api) => api.emailAction(input))
+              : withChannelsMutation((api) => api.emailAction(input), access);
+          },
           [WS_METHODS.openbotComputerUse]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.computerUse

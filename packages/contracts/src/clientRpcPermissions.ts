@@ -130,6 +130,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotRoutineFeedChange]: AuthAccessWriteScope,
   [WS_METHODS.openbotWorkflowAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotVaultAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotCrm]: AuthAccessWriteScope,
   [WS_METHODS.openbotCrmAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotGitHubAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotMessagingAction]: AuthAccessWriteScope,
@@ -257,6 +258,7 @@ export function clientRpcRequiredScopes(
   if (
     method == WS_METHODS.openbotWorkflowAction ||
     method == WS_METHODS.openbotVaultAction ||
+    method == WS_METHODS.openbotCrm ||
     method == WS_METHODS.openbotCrmAction ||
     method == WS_METHODS.openbotGitHubAction ||
     method == WS_METHODS.openbotMessagingAction ||

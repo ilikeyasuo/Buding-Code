@@ -1285,6 +1285,9 @@ describe("OpenBotBots", () => {
             localHindsightUrl: null,
             bankId: null,
             hasApiKey: false,
+            signedIn: true,
+            selfHosted: false,
+            accountName: null,
           },
         });
         expect(result.afterCreate.memories).toHaveLength(2);
@@ -1310,6 +1313,9 @@ describe("OpenBotBots", () => {
             localHindsightUrl: null,
             bankId: null,
             hasApiKey: false,
+            signedIn: true,
+            selfHosted: false,
+            accountName: null,
           },
         });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

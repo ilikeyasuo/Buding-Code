@@ -98,6 +98,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   const atCapacity = (agentId: string) =>
     (lanes.get(agentId)?.size ?? 0) >= bots.taskLimit(agentId);
   const starts = new Map<string, { agentId: string; done: Deferred.Deferred<void> }>();
+  const clock = yield* Clock.Clock;
   const active = new Map<
     string,
     {
@@ -110,6 +111,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       toolSteps: Map<string, FinishCheckStep>;
       latestPlan: FinishCheckPlan | null;
       maxTurnsExceeded: boolean;
+      startedAt: number;
     }
   >();
   const continuationOriginByDelivery = new Map<string, string>();
@@ -916,6 +918,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       return yield* error;
     }
     const ended = waited.success;
+    const turnStartedAt = active.get(turn.threadId)?.startedAt ?? null;
     const failure = turns.finish(turn.turnId, ended.status);
     finishBotMemories(
       turn.turnId,
@@ -1006,6 +1009,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           turnId: turn.turnId,
           text: null,
           status: "failed",
+          modelSelection: selection,
+          startedAt: turnStartedAt,
         });
         return { _tag: "done" as const };
       }
@@ -1089,6 +1094,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         turnId: turn.turnId,
         text: effectiveAnswer?.text ?? null,
         status: ended.status,
+        modelSelection: selection,
+        startedAt: turnStartedAt,
       });
       if (delivery.sender.kind === "user" && !context.localScript) {
         const deliveryRouteKey = `delivery:${delivery.id}`;
@@ -1287,6 +1294,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       turnId: turn.turnId,
       text: channelAnswer?.text ?? null,
       status: ended.status,
+      modelSelection: selection,
+      startedAt: turnStartedAt,
     });
     if (context.channelId !== undefined) {
       const externalReq = resolveExternalChannelRequest(context.channelId, context.taskId);
@@ -1463,6 +1472,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           channels.markTurnStarted(turn.turnId);
           limits.recordContextCharacters(turn.threadId, prompt.length);
           turns.begin(turn.turnId);
+          const startedAt = clock.currentTimeMillisUnsafe();
           active.set(turn.threadId, {
             agentId,
             threadId: agentTask ? agentTask.threadId : turn.threadId,
@@ -1473,6 +1483,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             toolSteps: new Map(),
             latestPlan: null,
             maxTurnsExceeded: false,
+            startedAt,
           });
           if (agentTask) {
             links.put({ openbotThreadId: agentTask.threadId, t3ThreadId: turn.threadId, agentId });
@@ -1705,6 +1716,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         const turn = started.success;
         channels.markTurnStarted(turn.turnId);
         turns.begin(turn.turnId);
+        const startedAt = clock.currentTimeMillisUnsafe();
         active.set(turn.threadId, {
           agentId,
           threadId: packet.threadId,
@@ -1715,6 +1727,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           toolSteps: new Map(),
           latestPlan: null,
           maxTurnsExceeded: false,
+          startedAt,
         });
         if (claimedExternalChannelKey !== null) {
           channels.externalImBridge.attachThread(
@@ -1883,6 +1896,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           while (current !== undefined) {
             const { turn, openbotThreadId, selection } = current;
             if (active.get(turn.threadId)?.turnId !== turn.turnId) {
+              const startedAt = clock.currentTimeMillisUnsafe();
               active.set(turn.threadId, {
                 agentId: context.delivery.recipientAgentId,
                 threadId: openbotThreadId ?? turn.threadId,
@@ -1893,6 +1907,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 toolSteps: new Map(),
                 latestPlan: null,
                 maxTurnsExceeded: false,
+                startedAt,
               });
             }
             const outcome = yield* follow(context, openbotThreadId, turn, selection, tried).pipe(

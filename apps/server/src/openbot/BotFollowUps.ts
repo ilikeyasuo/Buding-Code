@@ -2731,11 +2731,40 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
     );
   });
 
+  const removeMailbox = (accountId: string | null): Effect.Effect<void> =>
+    lock.withPermit(
+      Effect.sync(() => {
+        const removed = (id: string | null | undefined) =>
+          !!id && (accountId === null || id === accountId);
+        const rows = stmtListFollowUpMembers.all() as Array<{ member_id?: unknown }>;
+        let changedAny = false;
+        for (const row of rows) {
+          if (typeof row.member_id !== "string") continue;
+          const memberId = row.member_id;
+          const state = readFollowUpState(memberId);
+          if (!removed(state.settings.mailboxId)) continue;
+          writeFollowUpState(memberId, {
+            ...state,
+            settings: {
+              ...state.settings,
+              mailAgentId: null,
+              mailboxId: null,
+            },
+            revision: state.revision + 1,
+            issue: state.issue === "mail" ? null : state.issue,
+          });
+          changedAny = true;
+        }
+        if (changedAny) hooks.changed();
+      }),
+    );
+
   return {
     snapshot,
     action,
     pollWatches,
     getChatGuidance,
+    removeMailbox,
   };
 });
 
