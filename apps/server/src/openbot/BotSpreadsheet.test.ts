@@ -327,4 +327,130 @@ describe("BotSpreadsheet formula evaluator and OOXML preservation", () => {
         }),
       ).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "preserves cached values on unsupported Excel functions, row attrs, mergeCells, shared formulas, calcChain, styles.xml, stat.mode, code access, and excludedFolders",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-sheet-parity-" });
+          const codeDir = path.join(dir, "code-ws");
+          const botDir = path.join(dir, "bot-ws");
+          const excludedDir = path.join(botDir, "private");
+          yield* fs.makeDirectory(codeDir, { recursive: true });
+          yield* fs.makeDirectory(excludedDir, { recursive: true });
+
+          const sheetXml =
+            '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D4"/><sheetData>' +
+            '<row r="1" ht="28" customHeight="1"><c r="A1"><v>10</v></c><c r="B1"><f>VLOOKUP(A1,A1:B2,2,FALSE)</f><v>42</v></c><c r="C1"><f>B1*2</f><v>84</v></c><c r="D1"><f>XLOOKUP(A1,A1:A2,B1:B2)</f><v>99</v></c></row>' +
+            '<row r="2" hidden="1"><c r="A2"><v>20</v></c><c r="B2"><f t="shared" ref="B2:B3" si="0">A2+5</f><v>25</v></c><c r="C2"><f>DATE(2026,12,22)</f><v>46378</v></c></row>' +
+            '<row r="3"><c r="A3"><v>30</v></c><c r="B3"><f t="shared" si="0"/><v>35</v></c></row>' +
+            '</sheetData><mergeCells count="1"><mergeCell ref="A1:A2"/></mergeCells></worksheet>';
+          const baseEntries = unzipSync(buildMultiSheetXlsx([{ name: "Sheet1", xml: sheetXml }]));
+          baseEntries["xl/calcChain.xml"] = encodeText(
+            '<?xml version="1.0" encoding="UTF-8"?><calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><c r="B1" i="1"/><c r="C1" i="1"/><c r="D1" i="1"/></calcChain>',
+          );
+          baseEntries["xl/styles.xml"] = encodeText(
+            '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/></font></fonts></styleSheet>',
+          );
+
+          const xlsxPath = path.join(botDir, "report.xlsx");
+          const excludedXlsxPath = path.join(excludedDir, "secret.xlsx");
+          const codeXlsxPath = path.join(codeDir, "code.xlsx");
+          const packed = zipSync(baseEntries);
+          yield* fs.writeFile(xlsxPath, packed);
+          yield* fs.chmod(xlsxPath, 0o640);
+          yield* fs.writeFile(excludedXlsxPath, packed);
+          yield* fs.writeFile(codeXlsxPath, packed);
+
+          const spreadsheet = yield* makeBotSpreadsheet({
+            resolveAgentWorkspace: (agentId) => (agentId === "bot-1" ? botDir : null),
+            resolveCodeWorkspace: () => codeDir,
+            resolveExcludedFolders: (agentId) => (agentId === "bot-1" ? ["private"] : []),
+            sharedRoot: () => dir,
+          });
+
+          const file = { kind: "workspace" as const, agentId: "bot-1", path: "report.xlsx" };
+
+          // Slave shared formula cell resolves its formula text via master + offset.
+          const slaveCell = yield* spreadsheet.action({
+            _tag: "readCell",
+            file,
+            sheet: "Sheet1",
+            row: 2,
+            column: 1,
+          });
+          expect(slaveCell).toEqual({ _tag: "cell", input: "=A3+5", formula: true });
+
+          // Editing an unrelated cell must NOT corrupt VLOOKUP/XLOOKUP/DATE with #NAME?.
+          yield* spreadsheet.action({
+            _tag: "updateCells",
+            file,
+            sheet: "Sheet1",
+            edits: [{ row: 0, column: 0, input: "15" }],
+          });
+
+          const afterEdit = yield* spreadsheet.action({ _tag: "readSheet", file });
+          expect(afterEdit._tag).toBe("sheet");
+          if (afterEdit._tag !== "sheet") return;
+          expect(afterEdit.rows[0]?.[1]).toBe("42");
+          expect(afterEdit.rows[0]?.[2]).toBe("84");
+          expect(afterEdit.rows[0]?.[3]).toBe("99");
+          expect(afterEdit.rows[1]?.[2]).toBe("46378");
+
+          const savedEntries = unzipSync(yield* fs.readFile(xlsxPath));
+          const savedSheet = new TextDecoder().decode(savedEntries["xl/worksheets/sheet1.xml"]!);
+          const savedWorkbook = new TextDecoder().decode(savedEntries["xl/workbook.xml"]!);
+          const savedCalcChain = new TextDecoder().decode(savedEntries["xl/calcChain.xml"]!);
+          const savedStyles = new TextDecoder().decode(savedEntries["xl/styles.xml"]!);
+          expect(savedSheet).not.toContain("#NAME?");
+          expect(savedSheet).toContain('<row r="1" ht="28" customHeight="1">');
+          expect(savedSheet).toContain('<row r="2" hidden="1">');
+          expect(savedSheet).toContain(
+            '<mergeCells count="1"><mergeCell ref="A1:A2"/></mergeCells>',
+          );
+          expect(savedSheet).toContain('<f t="shared" si="0"/><v>35</v>');
+          expect(savedWorkbook).toContain('fullCalcOnLoad="1"');
+          expect(savedCalcChain).toContain('<c r="B1" i="1"/>');
+          expect(savedStyles).toContain("<styleSheet");
+
+          // File mode (0o640) is preserved across atomic replacement.
+          const updatedStat = yield* fs.stat(xlsxPath);
+          expect(updatedStat.mode & 0o777).toBe(0o640);
+
+          // Inserting a row shifts mergeCells and calcChain references cleanly.
+          yield* spreadsheet.action({
+            _tag: "addRow",
+            file,
+            sheet: "Sheet1",
+            atRow: 0,
+            values: ["Header"],
+          });
+          const afterShift = unzipSync(yield* fs.readFile(xlsxPath));
+          const shiftedSheet = new TextDecoder().decode(afterShift["xl/worksheets/sheet1.xml"]!);
+          const shiftedCalcChain = new TextDecoder().decode(afterShift["xl/calcChain.xml"]!);
+          expect(shiftedSheet).toContain(
+            '<mergeCells count="1"><mergeCell ref="A2:A3"/></mergeCells>',
+          );
+          expect(shiftedCalcChain).toContain('<c r="B2" i="1"/>');
+
+          // Excluded folder is refused; "code" workspace is accessible.
+          const excludedExit = yield* Effect.exit(
+            spreadsheet.action({
+              _tag: "readSheet",
+              file: { kind: "workspace", agentId: "bot-1", path: "private/secret.xlsx" },
+            }),
+          );
+          expect(excludedExit._tag).toBe("Failure");
+
+          const codeRead = yield* spreadsheet.action({
+            _tag: "readSheet",
+            file: { kind: "workspace", agentId: "code", path: "code.xlsx" },
+          });
+          expect(codeRead._tag).toBe("sheet");
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
 });

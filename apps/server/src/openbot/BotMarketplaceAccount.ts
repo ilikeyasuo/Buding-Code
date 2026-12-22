@@ -46,14 +46,19 @@ const originFor = (configured: string | undefined) => {
 const isPublicMarketplaceRead = (path: string, method: string | undefined): boolean => {
   if ((method ?? "GET").toUpperCase() !== "GET") return false;
   const pathname = URL.parse(path, "https://api.openbot.run")?.pathname ?? "";
-  if (pathname === "/v1/marketplace/agents/mine" || pathname === "/v1/skills/mine") {
+  if (
+    pathname === "/v1/marketplace/agents/mine" ||
+    pathname === "/v1/skills/mine" ||
+    pathname === "/v1/agent-templates/mine"
+  ) {
     return false;
   }
   return (
     pathname === "/v1/marketplace/agents" ||
     pathname.startsWith("/v1/marketplace/agents/") ||
     pathname === "/v1/skills" ||
-    pathname.startsWith("/v1/skills/")
+    pathname.startsWith("/v1/skills/") ||
+    (pathname.startsWith("/v1/agent-templates/") && pathname.length > "/v1/agent-templates/".length)
   );
 };
 
@@ -91,6 +96,31 @@ export const makeBotMarketplaceAccount = Effect.fn("BotMarketplaceAccount.make")
     Effect.mapError(storageError),
   );
   const resolveApiUrl = (path: string) => new URL(path, origin).href;
+  const endRevokedSession = Effect.fn("BotMarketplaceAccount.endRevokedSession")(function* (
+    sessionToken: string,
+    confirmed: boolean,
+  ) {
+    if (!confirmed) {
+      const checkUrl = URL.parse("/v1/me", origin);
+      if (!origin || !checkUrl) return;
+      const check = yield* transport
+        .fetch(checkUrl, {
+          method: "GET",
+          headers: { Authorization: "Bearer " + sessionToken },
+          signal: AbortSignal.timeout(15_000),
+        })
+        .pipe(Effect.option);
+      if (Option.isNone(check) || check.value.status !== 401) return;
+    }
+    const latest = yield* read.pipe(Effect.orElseSucceed(() => null));
+    if (latest?.sessionToken !== sessionToken) return;
+    tokens.forget(sessionToken);
+    yield* secrets.remove(name).pipe(Effect.ignore);
+    yield* Effect.logWarning(
+      "The account service ended the OpenBot session. This host is signed out.",
+    );
+  });
+
   const request = Effect.fn("BotMarketplaceAccount.request")(function* (
     path: string,
     init: RequestInit,
@@ -124,7 +154,12 @@ export const makeBotMarketplaceAccount = Effect.fn("BotMarketplaceAccount.make")
     if (!response.ok) {
       if (response.status == 401 && !authorize)
         return yield* error("The OpenBot verification code is invalid or expired.");
-      if (response.status == 401) return yield* error("Sign in to OpenBot again.");
+      if (response.status == 401) {
+        if (account && path !== "/v1/auth/logout") {
+          yield* endRevokedSession(account.sessionToken, path === "/v1/me");
+        }
+        return yield* error("Sign in to OpenBot again.");
+      }
       if (response.status == 429)
         return yield* error("Too many OpenBot requests. Try again later.");
       return yield* error(`OpenBot request failed (HTTP ${response.status}).`);
@@ -164,6 +199,7 @@ export const makeBotMarketplaceAccount = Effect.fn("BotMarketplaceAccount.make")
   let pending:
     | { challengeId: string; expiresAt: number; email: string; resendAt: number }
     | undefined;
+  let emailCodeRetry: { readonly email: string; readonly idempotencyKey: string } | undefined;
   const account = Effect.fn("BotMarketplaceAccount.change")(function* (
     input: AccountInput,
   ): Effect.fn.Return<OpenBotMarketplaceResult, CentralAuthOperationError> {
@@ -176,23 +212,45 @@ export const makeBotMarketplaceAccount = Effect.fn("BotMarketplaceAccount.make")
         return { _tag: "account", email: current?.user.email ?? null };
       case "start": {
         if (current) return yield* error("Sign out of OpenBot before changing accounts.");
-        if (pending && pending.email == input.email && pending.resendAt > now)
+        const normalizedEmail = input.email.trim().toLowerCase();
+        if (pending && pending.email == normalizedEmail && pending.resendAt > now)
           return { _tag: "challenge", ...pending };
+        const retryEntry =
+          emailCodeRetry?.email === normalizedEmail
+            ? emailCodeRetry
+            : { email: normalizedEmail, idempotencyKey: yield* random.uuidV4() };
+        emailCodeRetry = retryEntry;
         const result = yield* json(
           "/v1/auth/email/start",
           {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              "Idempotency-Key": yield* random.uuidV4(),
+              "Idempotency-Key": retryEntry.idempotencyKey,
             },
-            body: body({ email: input.email }),
+            body: body({ email: normalizedEmail }),
           },
           challenge,
           false,
+        ).pipe(
+          Effect.tapError((err) =>
+            Effect.sync(() => {
+              const message = err.cause instanceof Error ? err.cause.message : "";
+              const definitive =
+                message.includes("(HTTP 400)") ||
+                message.includes("(HTTP 403)") ||
+                message.includes("(HTTP 422)") ||
+                message.includes("Too many OpenBot requests") ||
+                message.includes("verification code is invalid");
+              if (definitive && emailCodeRetry === retryEntry) {
+                emailCodeRetry = undefined;
+              }
+            }),
+          ),
         );
+        if (emailCodeRetry === retryEntry) emailCodeRetry = undefined;
         pending = {
-          email: input.email,
+          email: normalizedEmail,
           challengeId: result.challengeId,
           expiresAt: result.expiresAt,
           resendAt: result.resendAt ?? Math.min(result.expiresAt, now + 60000),

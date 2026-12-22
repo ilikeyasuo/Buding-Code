@@ -14,9 +14,30 @@ export interface ExternalMemorySource {
   readonly apiKey?: string | null | undefined;
 }
 
+export interface ExternalMemoryServerState {
+  readonly enabled: boolean;
+  readonly url: string;
+  readonly headers?: ReadonlyArray<{
+    readonly key?: string | undefined;
+    readonly name?: string | undefined;
+    readonly value: string;
+  }>;
+  readonly signedIn?: boolean | undefined;
+}
+
 export const EXTERNAL_MEMORY_APP_NAMES: Readonly<Record<ExternalMemoryApp, string>> = {
   hindsight: "Hindsight",
   mem0: "Mem0",
+};
+
+const AGENT_MEMORY_APP_URLS: Readonly<Record<ExternalMemoryApp, string>> = {
+  hindsight: "https://api.hindsight.vectorize.io/mcp/",
+  mem0: "https://api.mem0.ai/v1/mcp/",
+};
+
+const withoutAccountFragment = (raw: string): string => {
+  const hashIndex = raw.indexOf("#");
+  return hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
 };
 
 export function isValidLocalHindsightUrl(raw: string): boolean {
@@ -35,6 +56,33 @@ export function isValidLocalHindsightUrl(raw: string): boolean {
     parsed.password === "" &&
     parsed.hash === ""
   );
+}
+
+/** Matches upstream `hindsightSingleBankUrl` (`/(?:^|\/)mcp\/[^/]+\/?$/iu`). */
+export function hindsightSingleBankUrl(url: string): boolean {
+  const parsed = URL.parse(withoutAccountFragment(url).trim());
+  return parsed !== null && /(?:^|\/)mcp\/[^/]+\/?$/iu.test(parsed.pathname);
+}
+
+function hasAuthorizationHeader(headers: ExternalMemoryServerState["headers"]): boolean {
+  return (headers ?? []).some((header) => {
+    const headerName = (header.key ?? header.name ?? "").trim().toLowerCase();
+    return headerName === "authorization" && header.value.trim().length > 0;
+  });
+}
+
+/** Matches upstream `agentMemoryAppRequiresSignIn` for Hindsight/Mem0 MCP servers. */
+export function externalMemoryRequiresSignIn(
+  app: ExternalMemoryApp,
+  server: Pick<ExternalMemoryServerState, "url" | "headers">,
+): boolean {
+  if (app !== "hindsight") return !hasAuthorizationHeader(server.headers);
+  const base = withoutAccountFragment(server.url).trim();
+  const isCustomUrl =
+    base.length > 0 && base !== AGENT_MEMORY_APP_URLS[app] && isValidLocalHindsightUrl(base);
+  if (isCustomUrl) return false;
+  if (hasAuthorizationHeader(server.headers)) return false;
+  return true;
 }
 
 const EXTERNAL_MEMORY_TEXT_LIMIT = 4_000;
@@ -57,14 +105,29 @@ const EXTERNAL_MEMORY_TOOL_MAP: Readonly<
   Record<
     ExternalMemoryApp,
     {
-      readonly remember: (text: string, scope: string) => ExternalMemoryMcpCall;
-      readonly search: (query: string, limit: number, scope: string) => ExternalMemoryMcpCall;
+      readonly remember: (
+        text: string,
+        scope: string,
+        singleBank: boolean,
+      ) => ExternalMemoryMcpCall;
+      readonly search: (
+        query: string,
+        limit: number,
+        scope: string,
+        singleBank: boolean,
+      ) => ExternalMemoryMcpCall;
     }
   >
 > = {
   hindsight: {
-    remember: (text, scope) => ({ tool: "retain", arguments: { bank_id: scope, content: text } }),
-    search: (query, _limit, scope) => ({ tool: "recall", arguments: { bank_id: scope, query } }),
+    remember: (text, scope, singleBank) => ({
+      tool: "retain",
+      arguments: singleBank ? { content: text } : { bank_id: scope, content: text },
+    }),
+    search: (query, _limit, scope, singleBank) => ({
+      tool: "recall",
+      arguments: singleBank ? { query } : { bank_id: scope, query },
+    }),
   },
   mem0: {
     remember: (text, scope) => ({ tool: "add_memory", arguments: { text, user_id: scope } }),
@@ -87,6 +150,7 @@ export type ExternalMemoryMcpInvoker = (input: {
   readonly arguments: Readonly<Record<string, unknown>>;
   readonly overrideUrl?: string | undefined;
   readonly overrideApiKey?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
 }) => Effect.Effect<{ readonly result: unknown } | { readonly error: string }>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -103,6 +167,15 @@ function extractMcpAnswerText(answer: unknown): string {
   return raw.slice(0, EXTERNAL_MEMORY_RESULT_LIMIT);
 }
 
+function requestAborted(signal: AbortSignal | undefined): Effect.Effect<never> {
+  return Effect.callback<never>((resume) => {
+    const abort = () => resume(Effect.interrupt);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+    return Effect.sync(() => signal?.removeEventListener("abort", abort));
+  });
+}
+
 /**
  * Translates OpenBot memory tool invocations into Hindsight (cloud or local URL) or Mem0 MCP
  * calls with redaction, matching upstream `src/backend/agent/external-memory.ts`.
@@ -113,6 +186,8 @@ export const handleExternalMemoryTool = Effect.fn("OpenBot.externalMemoryTool")(
   readonly agentId: string;
   readonly source: ExternalMemorySource;
   readonly invoke: ExternalMemoryMcpInvoker;
+  readonly server?: ExternalMemoryServerState | null | undefined;
+  readonly signal?: AbortSignal | undefined;
   readonly redact?: (text: string) => string;
 }): Effect.fn.Return<ExternalMemoryCallResult> {
   const redact = input.redact ?? redactSecrets;
@@ -123,6 +198,36 @@ export const handleExternalMemoryTool = Effect.fn("OpenBot.externalMemoryTool")(
       text: `Your memory is in ${appName}. Only openbot.remember and openbot.search_memories work with it; manage single ${appName} memories in ${appName}.`,
     };
   }
+
+  const overrideUrl =
+    input.source.app === "hindsight" && input.source.localHindsightUrl?.trim()
+      ? input.source.localHindsightUrl.trim()
+      : undefined;
+  const overrideApiKey =
+    input.source.app === "hindsight" && input.source.apiKey?.trim()
+      ? input.source.apiKey.trim()
+      : undefined;
+
+  if (!overrideUrl && input.server !== undefined) {
+    const server = input.server;
+    const requiresSignIn =
+      !server || (!overrideApiKey && externalMemoryRequiresSignIn(input.source.app, server));
+    const signedIn = server?.signedIn === true;
+    if (!server || !server.enabled || (requiresSignIn && !signedIn)) {
+      return {
+        ok: false,
+        text: requiresSignIn
+          ? `${appName} memory is signed out. Sign in to ${appName} in Settings to use memory.`
+          : `${appName} memory is currently unavailable. Check its MCP server settings.`,
+      };
+    }
+  }
+
+  const targetServerUrl = overrideUrl ?? input.server?.url ?? "";
+  const singleBank =
+    input.source.app === "hindsight" &&
+    targetServerUrl.length > 0 &&
+    hindsightSingleBankUrl(targetServerUrl);
 
   const scope =
     input.source.app === "hindsight" && input.source.bankId?.trim()
@@ -140,7 +245,7 @@ export const handleExternalMemoryTool = Effect.fn("OpenBot.externalMemoryTool")(
     const rawLimit =
       typeof args.limit === "number" && Number.isInteger(args.limit) ? args.limit : 5;
     const limit = Math.min(50, Math.max(1, rawLimit));
-    call = mapper.search(redact(redactSecrets(query)), limit, scope);
+    call = mapper.search(redact(redactSecrets(query)), limit, scope, singleBank);
   } else {
     const text = typeof args.text === "string" ? args.text.trim() : "";
     if (!text) {
@@ -152,25 +257,24 @@ export const handleExternalMemoryTool = Effect.fn("OpenBot.externalMemoryTool")(
         text: `Your memory is in ${appName}, so a memoryId does not work here. Save the corrected fact without memoryId.`,
       };
     }
-    call = mapper.remember(redact(redactSecrets(text.slice(0, EXTERNAL_MEMORY_TEXT_LIMIT))), scope);
+    call = mapper.remember(
+      redact(redactSecrets(text.slice(0, EXTERNAL_MEMORY_TEXT_LIMIT))),
+      scope,
+      singleBank,
+    );
   }
 
-  const overrideUrl =
-    input.source.app === "hindsight" && input.source.localHindsightUrl?.trim()
-      ? input.source.localHindsightUrl.trim()
-      : undefined;
-  const overrideApiKey =
-    input.source.app === "hindsight" && input.source.apiKey?.trim()
-      ? input.source.apiKey.trim()
-      : undefined;
-
-  const outcome = yield* input.invoke({
+  const invokeEffect = input.invoke({
     mcpServerId: input.source.mcpServerId,
     tool: call.tool,
     arguments: call.arguments,
     ...(overrideUrl ? { overrideUrl } : {}),
     ...(overrideApiKey ? { overrideApiKey } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
   });
+  const outcome = input.signal
+    ? yield* invokeEffect.pipe(Effect.raceFirst(requestAborted(input.signal)))
+    : yield* invokeEffect;
 
   if ("error" in outcome) {
     return { ok: false, text: redact(redactSecrets(outcome.error)) };

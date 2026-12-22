@@ -5,7 +5,10 @@ import {
   OPENBOT_SKILL_LEARNING_MODES,
   OPENBOT_TRANSFER_PART_BYTES,
   OpenBotBotError,
+  suggestMcpServerName,
   type McpServerConfig,
+  type McpServerTransport,
+  type ModelSelection,
   type OpenBotAvatarHue,
   type OpenBotBackupModels,
   type OpenBotBotCreateInput,
@@ -17,6 +20,8 @@ import {
   type OpenBotTransferResult,
 } from "@t3tools/contracts";
 import {
+  type AgentRoutineStore,
+  type AttachmentSummary,
   type ChannelMessage,
   type ConversationMessage,
   isMessageReaction,
@@ -26,15 +31,19 @@ import {
   WORKFLOW_UNLINKED_CONNECTION,
   WorkflowInputs,
   unzipSync,
+  workflowFormatIsNewer,
   workflowGraphFormat,
   workflowGraphPlaceholders,
   workflowIdFields,
   workflowIdFollowsTrigger,
   zipSync,
 } from "@t3tools/openbot-vendor";
+
+type ImportedRoutineRun = Parameters<AgentRoutineStore["importRuns"]>[2][number];
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import { FetchHttpClient, HttpBody, HttpClient } from "effect/http";
 import * as Option from "effect/Option";
@@ -52,13 +61,25 @@ const MANIFEST_NAME = "openbot-transfer.json";
 const LEGACY_MANIFEST_NAME = "openbot-instance.json";
 const SERVER_PREFERENCES_NAME = "server-preferences.json";
 const SHARED_FOLDER = "shared";
+const LIBRARY_FOLDER = "library";
 const FORMAT_NAME = "openbot-instance-transfer";
 const FORMAT_VERSION = 1;
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_FILES_PER_AGENT = 500;
 const REMOTE_COPY_TIMEOUT_MS = 120_000;
-const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".t3", ".bud"]);
+const TRANSFER_STAGING_TTL_MS = 30 * 60_000;
+const SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".next",
+  "dist",
+  "build",
+  ".t3",
+  ".bud",
+  ".openbot",
+]);
+const SKIP_WORKSPACE_REL_PREFIXES = [".agents/skills", ".claude/skills"] as const;
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -80,10 +101,18 @@ const normalizeMissedPolicy = (value: unknown): "run-once" | "skip" | undefined 
 
 const SENSITIVE_KEY_RE = /(secret|token|key|password|passwd|auth|cookie|credential)/iu;
 
+const sha256Hex = (bytes: Uint8Array): Effect.Effect<string> =>
+  Effect.promise(async () => {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = await crypto.subtle.digest("SHA-256", copy);
+    return Hex.encode(new Uint8Array(digest));
+  });
+
 const redactRecordValues = (record: Record<string, string>): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(record)) {
-    out[k] = SENSITIVE_KEY_RE.test(k) ? "[REDACTED]" : redactSecrets(v);
+    out[k] = SENSITIVE_KEY_RE.test(k) ? "" : redactSecrets(v);
   }
   return out;
 };
@@ -91,11 +120,11 @@ const redactRecordValues = (record: Record<string, string>): Record<string, stri
 const redactUrlCredentials = (rawUrl: string): string => {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.username) parsed.username = "REDACTED";
-    if (parsed.password) parsed.password = "REDACTED";
+    if (parsed.username) parsed.username = "";
+    if (parsed.password) parsed.password = "";
     for (const [key, value] of Array.from(parsed.searchParams.entries())) {
       if (SENSITIVE_KEY_RE.test(key) || redactSecrets(value) !== value) {
-        parsed.searchParams.set(key, "REDACTED");
+        parsed.searchParams.set(key, "");
       }
     }
     return parsed.toString();
@@ -103,6 +132,173 @@ const redactUrlCredentials = (rawUrl: string): string => {
     return redactSecrets(rawUrl);
   }
 };
+
+const sanitizeImportedMcpServer = (
+  raw: Record<string, unknown>,
+): { readonly name: string; readonly config: McpServerConfig } | null => {
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!name || name.length > 128) return null;
+
+  const toVarList = (
+    value: unknown,
+  ): Array<{ name: string; value: string; sensitive: boolean }> => {
+    const out: Array<{ name: string; value: string; sensitive: boolean }> = [];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (!isRecord(item)) continue;
+        const varName =
+          typeof item.name === "string"
+            ? item.name.trim()
+            : typeof item.key === "string"
+              ? item.key.trim()
+              : "";
+        if (!varName) continue;
+        // Always import secret/header/env values as empty placeholders; never import literal "[REDACTED]" or raw secrets.
+        out.push({ name: varName, value: "", sensitive: true });
+      }
+    } else if (isRecord(value)) {
+      for (const key of Object.keys(value)) {
+        const varName = key.trim();
+        if (!varName) continue;
+        out.push({ name: varName, value: "", sensitive: true });
+      }
+    }
+    return out;
+  };
+
+  // Support both T3 nested `{ transport: { type: "stdio"|"http", ... } }` and OpenBot flat `{ transport: "stdio"|"http", command, args, env, url, headers }`.
+  let transport: McpServerTransport | null = null;
+  if (isRecord(raw.transport)) {
+    const t = raw.transport;
+    if (t.type === "stdio" && typeof t.command === "string" && t.command.trim().length > 0) {
+      const args = Array.isArray(t.args)
+        ? t.args.filter((a): a is string => typeof a === "string")
+        : [];
+      const cwd = typeof t.cwd === "string" && t.cwd.trim().length > 0 ? t.cwd.trim() : undefined;
+      transport = {
+        type: "stdio",
+        command: t.command.trim(),
+        args,
+        ...(cwd ? { cwd } : {}),
+        env: toVarList(t.env),
+      };
+    } else if (t.type === "http" && typeof t.url === "string") {
+      const parsed = URL.parse(t.url.trim());
+      if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+        transport = {
+          type: "http",
+          url: redactUrlCredentials(parsed.href),
+          headers: toVarList(t.headers),
+        };
+      }
+    }
+  } else if (raw.transport === "stdio" && typeof raw.command === "string" && raw.command.trim()) {
+    const args = Array.isArray(raw.args)
+      ? raw.args.filter((a): a is string => typeof a === "string")
+      : [];
+    const cwd =
+      typeof raw.workingDirectory === "string" && raw.workingDirectory.trim().length > 0
+        ? raw.workingDirectory.trim()
+        : undefined;
+    transport = {
+      type: "stdio",
+      command: raw.command.trim(),
+      args,
+      ...(cwd ? { cwd } : {}),
+      env: toVarList(raw.env),
+    };
+  } else if (raw.transport === "http" && typeof raw.url === "string") {
+    const parsed = URL.parse(raw.url.trim());
+    if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+      transport = {
+        type: "http",
+        url: redactUrlCredentials(parsed.href),
+        headers: toVarList(raw.headers),
+      };
+    }
+  }
+  if (!transport) return null;
+  return {
+    name,
+    config: {
+      // Never auto-enable imported MCP servers from untrusted archives.
+      enabled: false,
+      transport,
+    },
+  };
+};
+
+const AGENT_FINISHED_RUN_STATUSES = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
+const CHANNEL_FINISHED_RUN_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
+const ALL_RUN_STATUSES = new Set([
+  "queued",
+  "running",
+  "needs-attention",
+  "succeeded",
+  "failed",
+  "interrupted",
+  "cancelled",
+]);
+
+const normalizeIsoTimestamp = (value: unknown): string | null => {
+  if (typeof value !== "string" || value.length === 0 || value.length > 64) return null;
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return null;
+  return DateTime.formatIso(DateTime.makeUnsafe(parsed));
+};
+
+const decodeTransferRuns = (values: unknown, isChannel: boolean): ImportedRoutineRun[] => {
+  if (!Array.isArray(values)) return [];
+  const out: ImportedRoutineRun[] = [];
+  for (const value of values.slice(0, 50)) {
+    if (!isRecord(value)) continue;
+    const kind = value.kind;
+    if (kind !== "scheduled" && kind !== "manual") continue;
+    const scheduledFor = normalizeIsoTimestamp(value.scheduledFor);
+    const createdAt = normalizeIsoTimestamp(value.createdAt);
+    const updatedAt = normalizeIsoTimestamp(value.updatedAt);
+    if (!scheduledFor || !createdAt || !updatedAt) continue;
+    if (
+      typeof value.routineName !== "string" ||
+      !value.routineName ||
+      typeof value.instruction !== "string" ||
+      !value.instruction
+    ) {
+      continue;
+    }
+    const rawStatus = typeof value.status === "string" ? value.status : "";
+    if (!ALL_RUN_STATUSES.has(rawStatus)) continue;
+    const status = (
+      isChannel
+        ? CHANNEL_FINISHED_RUN_STATUSES.has(rawStatus)
+          ? rawStatus
+          : "cancelled"
+        : AGENT_FINISHED_RUN_STATUSES.has(rawStatus)
+          ? rawStatus
+          : "interrupted"
+    ) as ImportedRoutineRun["status"];
+    const error = typeof value.error === "string" ? value.error.slice(0, 4000) : null;
+    out.push({
+      kind,
+      ...(typeof value.source === "string" ? { source: value.source as never } : {}),
+      scheduledFor,
+      routineName: value.routineName,
+      instruction: value.instruction,
+      status,
+      error,
+      createdAt,
+      updatedAt,
+    });
+  }
+  return out;
+};
+
+interface ManifestRoutineFlowPosition {
+  readonly agentKey: string;
+  readonly nodeKey: string;
+  readonly x: number;
+  readonly y: number;
+}
 
 interface ManifestMemory {
   readonly text: string;
@@ -120,6 +316,7 @@ interface ManifestRoutine {
   readonly missedPolicy?: "run-once" | "skip" | undefined;
   readonly runIn?: "chat" | "thread" | undefined;
   readonly checkScript?: string | undefined;
+  readonly runs?: ReadonlyArray<unknown> | undefined;
 }
 
 interface ManifestWebhookRoutine {
@@ -167,15 +364,18 @@ interface ManifestAgent {
   readonly provider?: string | undefined;
   readonly model?: string | undefined;
   readonly reasoningEffort?: string | undefined;
+  readonly modelSelection?: ModelSelection | undefined;
   readonly notifications?: boolean | undefined;
   readonly busyMessageMode?: "queue" | "steer" | undefined;
   readonly taskLimit?: 1 | 2 | 3 | 4 | null | undefined;
   readonly access?: "workspace" | "full" | undefined;
+  readonly folderCount?: number | undefined;
   readonly additionalFolders?: ReadonlyArray<string> | undefined;
   readonly excludedFolders?: ReadonlyArray<string> | undefined;
   readonly backupModels?: OpenBotBackupModels | null | undefined;
   readonly skills?: ReadonlyArray<string> | undefined;
   readonly memories: ReadonlyArray<ManifestMemory>;
+  readonly archivedMemories?: ReadonlyArray<string> | undefined;
   readonly routines: ReadonlyArray<ManifestRoutine>;
   readonly webhookRoutines?: ReadonlyArray<ManifestWebhookRoutine> | undefined;
   readonly filePrefix: string | null;
@@ -201,6 +401,7 @@ interface ManifestChannel {
   readonly routines: ReadonlyArray<ManifestRoutine>;
   readonly webhookRoutines?: ReadonlyArray<ManifestWebhookRoutine> | undefined;
   readonly messagesFile?: string | null | undefined;
+  readonly messagesFiles?: ReadonlyArray<string> | undefined;
   readonly messageCount?: number | undefined;
   readonly files?: ReadonlyArray<ManifestChannelFile> | undefined;
 }
@@ -305,6 +506,7 @@ interface InstanceManifest {
     readonly sidebarFolders: ReadonlyArray<ManifestSidebarFolder>;
     readonly mcpServers?: ReadonlyArray<Record<string, unknown>> | undefined;
     readonly routineFlows?: ReadonlyArray<ManifestRoutineFlow> | undefined;
+    readonly routineFlowPositions?: ReadonlyArray<ManifestRoutineFlowPosition> | undefined;
   } | null;
   readonly serverPreferences?: ExportedServerPreferences | null | undefined;
   readonly serverPreferencesFile?: string | null | undefined;
@@ -342,6 +544,7 @@ interface SerializedChannelMessage {
     readonly replyToMessageId?: string | null | undefined;
     readonly reaction?: string | null | undefined;
     readonly reactions?: ReadonlyArray<SerializedReaction> | undefined;
+    readonly attachments?: ReadonlyArray<AttachmentSummary> | undefined;
   };
   readonly pinned?: SerializedPin | undefined;
 }
@@ -357,6 +560,7 @@ interface SerializedHistoryMessage {
   readonly senderAgentKey?: string | undefined;
   readonly replyToMessageId?: string | null | undefined;
   readonly reaction?: string | null | undefined;
+  readonly attachments?: ReadonlyArray<AttachmentSummary> | undefined;
 }
 
 interface SerializedHistoryThread {
@@ -378,6 +582,26 @@ interface ExportedServerPreferences {
   readonly openbotMemoryReviewInterval?:
     | (typeof OPENBOT_MEMORY_REVIEW_INTERVALS)[number]
     | undefined;
+  readonly timezone?: string | null | undefined;
+  readonly personality?: string | { readonly text: string } | undefined;
+  readonly sharedInstructions?: string | { readonly text: string } | undefined;
+  readonly busyMessageMode?: "queue" | "steer" | { readonly mode: "queue" | "steer" } | undefined;
+  readonly memoryLimit?: number | { readonly limit: number } | undefined;
+  readonly memoryReview?:
+    | { readonly every?: number | undefined; readonly interval?: number | undefined }
+    | undefined;
+  readonly skillLearning?:
+    | { readonly mode: (typeof OPENBOT_SKILL_LEARNING_MODES)[number] }
+    | undefined;
+  readonly browsingMemory?: { readonly enabled: boolean } | undefined;
+  readonly turnLimits?:
+    | {
+        readonly maxTurnsPerRun?: number | null | undefined;
+        readonly maxAgents?: number | null | undefined;
+        readonly agentTaskLimit?: number | null | undefined;
+      }
+    | undefined;
+  readonly extraPreferences?: Readonly<Record<string, unknown>> | undefined;
   readonly sidebarFolders?: ReadonlyArray<ManifestSidebarFolder> | undefined;
   readonly sidebarOrder?:
     | ReadonlyArray<{ readonly kind: "agent" | "channel"; readonly key: string }>
@@ -386,20 +610,26 @@ interface ExportedServerPreferences {
 
 interface PendingExport {
   readonly owner: string;
-  readonly bytes: Uint8Array;
+  readonly filePath: string;
+  readonly size: number;
+  readonly sha256: string;
+  readonly expiresAt: number;
 }
 
 interface PendingUpload {
   readonly owner: string;
   readonly size: number;
-  readonly chunks: Uint8Array[];
+  readonly filePath: string;
   received: number;
+  readonly expiresAt: number;
 }
 
 interface PendingPreview {
   readonly owner: string;
   readonly manifest: InstanceManifest;
-  readonly files: Record<string, Uint8Array>;
+  readonly filePath: string;
+  readonly sha256: string;
+  readonly expiresAt: number;
 }
 
 export interface BotTransferViewer {
@@ -652,6 +882,7 @@ const exportChannelMessagesForArchive = (
           : {}),
         ...(entry.message.reaction !== undefined ? { reaction: entry.message.reaction } : {}),
         ...(reactions !== undefined ? { reactions } : {}),
+        ...(entry.message.attachments?.length ? { attachments: entry.message.attachments } : {}),
       },
       ...(pinned !== undefined ? { pinned } : {}),
     });
@@ -941,6 +1172,14 @@ const parseChannelMessagesFile = (
             ? { reaction: item.message.reaction }
             : {}),
           ...(reactions !== undefined ? { reactions } : {}),
+          ...(Array.isArray(item.message.attachments)
+            ? {
+                attachments: item.message.attachments.filter(
+                  (att): att is AttachmentSummary =>
+                    isRecord(att) && typeof att.id === "string" && typeof att.name === "string",
+                ),
+              }
+            : {}),
         },
         ...(pinned !== undefined ? { pinned } : {}),
       });
@@ -951,46 +1190,123 @@ const parseChannelMessagesFile = (
   }
 };
 
-const parseHistoryFile = (
-  bytes: Uint8Array | undefined,
+const parseHistoryMessageRecord = (
+  rawMsg: unknown,
   fallbackIso: string,
-): SerializedHistoryThread[] => {
-  if (!bytes) return [];
+): SerializedHistoryMessage | null => {
+  if (!isRecord(rawMsg) || typeof rawMsg.id !== "string" || typeof rawMsg.text !== "string") {
+    return null;
+  }
+  const createdAt =
+    typeof rawMsg.createdAt === "string" && rawMsg.createdAt.length > 0
+      ? rawMsg.createdAt
+      : fallbackIso;
+  const senderAgentKey =
+    typeof rawMsg.senderAgentKey === "string"
+      ? rawMsg.senderAgentKey
+      : typeof rawMsg.senderAgentId === "string"
+        ? rawMsg.senderAgentId
+        : undefined;
+  const attachments = Array.isArray(rawMsg.attachments)
+    ? rawMsg.attachments.filter(
+        (att): att is AttachmentSummary =>
+          isRecord(att) && typeof att.id === "string" && typeof att.name === "string",
+      )
+    : undefined;
+  return {
+    id: rawMsg.id,
+    author: normalizeAuthor(rawMsg.author),
+    text: rawMsg.text,
+    createdAt,
+    status: normalizeStatus(rawMsg.status),
+    ...(typeof rawMsg.itemType === "string" ? { itemType: rawMsg.itemType } : {}),
+    ...(normalizeSource(rawMsg.source) !== undefined
+      ? { source: normalizeSource(rawMsg.source) }
+      : {}),
+    ...(senderAgentKey !== undefined ? { senderAgentKey } : {}),
+    ...(typeof rawMsg.replyToMessageId === "string" || rawMsg.replyToMessageId === null
+      ? { replyToMessageId: rawMsg.replyToMessageId }
+      : {}),
+    ...(typeof rawMsg.reaction === "string" && isMessageReaction(rawMsg.reaction)
+      ? { reaction: rawMsg.reaction }
+      : {}),
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  };
+};
+
+interface ParsedHistoryArchive {
+  readonly threads: SerializedHistoryThread[];
+  readonly files: ReadonlyArray<{
+    readonly id: string;
+    readonly path: string;
+    readonly name: string;
+    readonly mimeType: string;
+  }>;
+}
+
+const parseHistoryFromArchive = (
+  historyPath: string,
+  archiveFiles: Readonly<Record<string, Uint8Array>>,
+  fallbackIso: string,
+): ParsedHistoryArchive => {
+  const bytes = archiveFiles[historyPath];
+  if (!bytes) return { threads: [], files: [] };
   try {
     const parsed = parseJsonUnknown(new TextDecoder().decode(bytes));
-    if (!isRecord(parsed) || !Array.isArray(parsed.threads)) return [];
+    if (!isRecord(parsed) || !Array.isArray(parsed.threads)) {
+      return { threads: [], files: [] };
+    }
+    const indexFiles: Array<{
+      readonly id: string;
+      readonly path: string;
+      readonly name: string;
+      readonly mimeType: string;
+    }> = [];
+    if (Array.isArray(parsed.files)) {
+      for (const f of parsed.files) {
+        if (
+          isRecord(f) &&
+          typeof f.id === "string" &&
+          typeof f.path === "string" &&
+          isSafeRelPath(f.path) &&
+          typeof f.name === "string"
+        ) {
+          indexFiles.push({
+            id: f.id,
+            path: f.path,
+            name: f.name,
+            mimeType: typeof f.mimeType === "string" ? f.mimeType : "application/octet-stream",
+          });
+        }
+      }
+    }
+
     const threads: SerializedHistoryThread[] = [];
     for (const rawThread of parsed.threads) {
-      if (!isRecord(rawThread) || !Array.isArray(rawThread.messages)) continue;
+      if (!isRecord(rawThread)) continue;
       const messages: SerializedHistoryMessage[] = [];
-      for (const rawMsg of rawThread.messages) {
-        if (!isRecord(rawMsg) || typeof rawMsg.id !== "string" || typeof rawMsg.text !== "string") {
-          continue;
+      if (Array.isArray(rawThread.messages)) {
+        for (const rawMsg of rawThread.messages) {
+          const msg = parseHistoryMessageRecord(rawMsg, fallbackIso);
+          if (msg) messages.push(msg);
         }
-        const createdAt =
-          typeof rawMsg.createdAt === "string" && rawMsg.createdAt.length > 0
-            ? rawMsg.createdAt
-            : fallbackIso;
-        messages.push({
-          id: rawMsg.id,
-          author: normalizeAuthor(rawMsg.author),
-          text: rawMsg.text,
-          createdAt,
-          status: normalizeStatus(rawMsg.status),
-          ...(typeof rawMsg.itemType === "string" ? { itemType: rawMsg.itemType } : {}),
-          ...(normalizeSource(rawMsg.source) !== undefined
-            ? { source: normalizeSource(rawMsg.source) }
-            : {}),
-          ...(typeof rawMsg.senderAgentKey === "string"
-            ? { senderAgentKey: rawMsg.senderAgentKey }
-            : {}),
-          ...(typeof rawMsg.replyToMessageId === "string" || rawMsg.replyToMessageId === null
-            ? { replyToMessageId: rawMsg.replyToMessageId }
-            : {}),
-          ...(typeof rawMsg.reaction === "string" && isMessageReaction(rawMsg.reaction)
-            ? { reaction: rawMsg.reaction }
-            : {}),
-        });
+      } else if (Array.isArray(rawThread.parts)) {
+        // Upstream OpenBot `history/index.json` stores paginated message chunks in `parts`.
+        for (const partPath of rawThread.parts) {
+          if (typeof partPath !== "string" || !isSafeRelPath(partPath)) continue;
+          const partBytes = archiveFiles[partPath];
+          if (!partBytes) continue;
+          try {
+            const decodedPart = parseJsonUnknown(new TextDecoder().decode(partBytes));
+            if (!Array.isArray(decodedPart)) continue;
+            for (const rawMsg of decodedPart) {
+              const msg = parseHistoryMessageRecord(rawMsg, fallbackIso);
+              if (msg) messages.push(msg);
+            }
+          } catch {
+            continue;
+          }
+        }
       }
       if (messages.length === 0) continue;
       const origin = rawThread.origin === "agent" ? ("agent" as const) : ("user" as const);
@@ -1017,9 +1333,9 @@ const parseHistoryFile = (
         messages,
       });
     }
-    return threads;
+    return { threads, files: indexFiles };
   } catch {
-    return [];
+    return { threads: [], files: [] };
   }
 };
 
@@ -1062,13 +1378,97 @@ const parseServerPreferencesFile = (
         }
       }
     }
+    const skillLearningMode = isSkillLearningMode(parsed.openbotSkillLearning)
+      ? parsed.openbotSkillLearning
+      : isRecord(parsed.skillLearning) && isSkillLearningMode(parsed.skillLearning.mode)
+        ? parsed.skillLearning.mode
+        : undefined;
+    const rawMemoryReview = isMemoryReviewInterval(parsed.openbotMemoryReviewInterval)
+      ? parsed.openbotMemoryReviewInterval
+      : isRecord(parsed.memoryReview) && isMemoryReviewInterval(parsed.memoryReview.every)
+        ? parsed.memoryReview.every
+        : isRecord(parsed.memoryReview) && isMemoryReviewInterval(parsed.memoryReview.interval)
+          ? parsed.memoryReview.interval
+          : undefined;
+    const timezone =
+      parsed.timezone === null || typeof parsed.timezone === "string" ? parsed.timezone : undefined;
+    const personality =
+      typeof parsed.personality === "string"
+        ? parsed.personality
+        : isRecord(parsed.personality) && typeof parsed.personality.text === "string"
+          ? { text: parsed.personality.text }
+          : undefined;
+    const sharedInstructions =
+      typeof parsed.sharedInstructions === "string"
+        ? parsed.sharedInstructions
+        : isRecord(parsed.sharedInstructions) && typeof parsed.sharedInstructions.text === "string"
+          ? { text: parsed.sharedInstructions.text }
+          : undefined;
+    const busyMessageMode = isBusyMessageMode(parsed.busyMessageMode)
+      ? parsed.busyMessageMode
+      : isRecord(parsed.busyMessageMode) && isBusyMessageMode(parsed.busyMessageMode.mode)
+        ? { mode: parsed.busyMessageMode.mode }
+        : undefined;
+    const memoryLimit =
+      typeof parsed.memoryLimit === "number"
+        ? parsed.memoryLimit
+        : isRecord(parsed.memoryLimit) && typeof parsed.memoryLimit.limit === "number"
+          ? { limit: parsed.memoryLimit.limit }
+          : undefined;
+    const browsingMemory =
+      isRecord(parsed.browsingMemory) && typeof parsed.browsingMemory.enabled === "boolean"
+        ? { enabled: parsed.browsingMemory.enabled }
+        : undefined;
+    const turnLimits = isRecord(parsed.turnLimits)
+      ? {
+          ...(typeof parsed.turnLimits.maxTurnsPerRun === "number" ||
+          parsed.turnLimits.maxTurnsPerRun === null
+            ? { maxTurnsPerRun: parsed.turnLimits.maxTurnsPerRun }
+            : {}),
+          ...(typeof parsed.turnLimits.maxAgents === "number" ||
+          parsed.turnLimits.maxAgents === null
+            ? { maxAgents: parsed.turnLimits.maxAgents }
+            : {}),
+          ...(typeof parsed.turnLimits.agentTaskLimit === "number" ||
+          parsed.turnLimits.agentTaskLimit === null
+            ? { agentTaskLimit: parsed.turnLimits.agentTaskLimit }
+            : {}),
+        }
+      : undefined;
+
+    const extraKeys = [
+      "agentDefaults",
+      "promptCacheTtl",
+      "ownerNotificationLevel",
+      "claudeUserSetup",
+      "cacheExpiryCompaction",
+      "backgroundCompaction",
+      "promptSuggestions",
+      "mediaApprovalCredits",
+      "claudeCompactWindow",
+      "contextCompactionSizes",
+      "machineAlerts",
+      "modelVisibility",
+      "googleAppsUsage",
+    ] as const;
+    const extraPreferences: Record<string, unknown> = {};
+    for (const key of extraKeys) {
+      if (key in parsed && parsed[key] !== undefined) {
+        extraPreferences[key] = parsed[key];
+      }
+    }
+
     return {
-      ...(isSkillLearningMode(parsed.openbotSkillLearning)
-        ? { openbotSkillLearning: parsed.openbotSkillLearning }
-        : {}),
-      ...(isMemoryReviewInterval(parsed.openbotMemoryReviewInterval)
-        ? { openbotMemoryReviewInterval: parsed.openbotMemoryReviewInterval }
-        : {}),
+      ...(skillLearningMode !== undefined ? { openbotSkillLearning: skillLearningMode } : {}),
+      ...(rawMemoryReview !== undefined ? { openbotMemoryReviewInterval: rawMemoryReview } : {}),
+      ...(timezone !== undefined ? { timezone } : {}),
+      ...(personality !== undefined ? { personality } : {}),
+      ...(sharedInstructions !== undefined ? { sharedInstructions } : {}),
+      ...(busyMessageMode !== undefined ? { busyMessageMode } : {}),
+      ...(memoryLimit !== undefined ? { memoryLimit } : {}),
+      ...(browsingMemory !== undefined ? { browsingMemory } : {}),
+      ...(turnLimits !== undefined && Object.keys(turnLimits).length > 0 ? { turnLimits } : {}),
+      ...(Object.keys(extraPreferences).length > 0 ? { extraPreferences } : {}),
       ...(sidebarFolders.length > 0 ? { sidebarFolders } : {}),
       ...(sidebarOrder.length > 0 ? { sidebarOrder } : {}),
     };
@@ -1146,6 +1546,70 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
   const exportsByToken = new Map<string, PendingExport>();
   const uploadsById = new Map<string, PendingUpload>();
   const previewsByToken = new Map<string, PendingPreview>();
+  const stagingDir = path.join(config.stateDir, "openbot-transfer-staging");
+
+  const ensureStagingDir = Effect.fn("OpenBot.transferEnsureStagingDir")(function* () {
+    yield* fs
+      .makeDirectory(stagingDir, { recursive: true, mode: 0o700 })
+      .pipe(Effect.mapError(() => failed("Could not prepare transfer staging directory.")));
+  });
+
+  const removeStagingFile = (filePath: string) =>
+    fs.remove(filePath, { force: true }).pipe(Effect.ignore);
+
+  const pruneExpiredStaging = Effect.fn("OpenBot.transferPruneExpired")(function* () {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    for (const [token, entry] of exportsByToken) {
+      if (entry.expiresAt <= nowMs) {
+        exportsByToken.delete(token);
+        yield* removeStagingFile(entry.filePath);
+      }
+    }
+    for (const [uploadId, entry] of uploadsById) {
+      if (entry.expiresAt <= nowMs) {
+        uploadsById.delete(uploadId);
+        yield* removeStagingFile(entry.filePath);
+      }
+    }
+    for (const [token, entry] of previewsByToken) {
+      if (entry.expiresAt <= nowMs) {
+        previewsByToken.delete(token);
+        yield* removeStagingFile(entry.filePath);
+      }
+    }
+  });
+
+  const readFileSlice = Effect.fn("OpenBot.transferReadSlice")(function* (
+    filePath: string,
+    start: number,
+    length: number,
+  ) {
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        if (length <= 0) return new Uint8Array(0);
+        const handle = yield* fs
+          .open(filePath, { flag: "r" })
+          .pipe(Effect.mapError(() => failed("Could not open staged transfer archive.")));
+        if (start > 0) {
+          yield* handle
+            .seek(BigInt(start), "start")
+            .pipe(Effect.mapError(() => failed("Could not seek in staged transfer archive.")));
+        }
+        const buffer = new Uint8Array(length);
+        let readTotal = 0;
+        while (readTotal < length) {
+          const count = Number(
+            yield* handle
+              .read(buffer.subarray(readTotal))
+              .pipe(Effect.mapError(() => failed("Could not read staged transfer archive."))),
+          );
+          if (count <= 0) break;
+          readTotal += count;
+        }
+        return readTotal < buffer.byteLength ? buffer.subarray(0, readTotal) : buffer;
+      }),
+    );
+  });
 
   const walkWorkspace = Effect.fn("OpenBot.transferWalk")(function* (rootDir: string) {
     const collected: Array<{ rel: string; bytes: Uint8Array }> = [];
@@ -1162,8 +1626,16 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         if (shouldSkipName(entry)) continue;
         const full = path.join(dir, entry);
         const rel = relPrefix ? `${relPrefix}/${entry}` : entry;
-        const info = yield* fs.stat(full).pipe(Effect.orElseSucceed(() => null));
-        if (!info) continue;
+        if (
+          SKIP_WORKSPACE_REL_PREFIXES.some(
+            (prefix) => rel === prefix || rel.startsWith(`${prefix}/`),
+          )
+        ) {
+          continue;
+        }
+        // Use lstat (never stat) so symlinks are detected and skipped instead of exfiltrating host files.
+        const info = yield* fs.lstat(full).pipe(Effect.orElseSucceed(() => null));
+        if (!info || info.type === "SymbolicLink") continue;
         if (info.type === "Directory") {
           yield* visit(full, rel);
         } else if (info.type === "File") {
@@ -1179,10 +1651,34 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
     });
 
-    if (yield* fs.exists(rootDir).pipe(Effect.orElseSucceed(() => false))) {
+    const rootInfo = yield* fs.lstat(rootDir).pipe(Effect.orElseSucceed(() => null));
+    if (rootInfo && rootInfo.type === "Directory") {
       yield* visit(rootDir, "");
     }
     return { files: collected, totalBytes };
+  });
+
+  const restoreSidebarOrder = Effect.fn("OpenBot.transferRestoreSidebarOrder")(function* (
+    order: ReadonlyArray<{ readonly kind: "agent" | "channel"; readonly key: string }>,
+    createdAgentIdByKey: ReadonlyMap<string, string>,
+    createdChannelIdByKey: ReadonlyMap<string, string>,
+  ) {
+    if (order.length === 0) return;
+    const layout = channels.sidebar.getSnapshot();
+    for (const item of order) {
+      const chatId =
+        item.kind === "agent"
+          ? createdAgentIdByKey.get(item.key)
+          : createdChannelIdByKey.get(item.key);
+      if (!chatId) continue;
+      const sectionId = layout.agentAssignments[chatId] ?? null;
+      yield* channels.sidebar
+        .mutate(
+          { type: "move-agent", agentId: chatId, sectionId, beforeAgentId: null },
+          channels.sidebarChatIds(),
+        )
+        .pipe(Effect.ignore);
+    }
   });
 
   const restoreSidebarFolders = Effect.fn("OpenBot.transferRestoreSidebar")(function* (
@@ -1293,6 +1789,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           text: m.text,
           inclusion: m.inclusion,
         }));
+      const archivedMemories = channels.botMemories.listArchivedMemories(bot.id).map((m) => m.text);
       const usedRoutineKeys = new Set<string>();
       const allRoutineRecords = channels.agentRoutines.listRecords(bot.id);
       const routines: ManifestRoutine[] = [];
@@ -1300,6 +1797,20 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       for (const record of allRoutineRecords) {
         const rKey = slugKey(record.name, usedRoutineKeys);
         routineKeyByAgentAndId.set(`${bot.id}:${record.id}`, rKey);
+        const routineRuns = channels.agentRoutines
+          .listRuns(bot.id, record.id, 50, true)
+          .map((run) => ({
+            id: run.id,
+            kind: run.kind,
+            ...(run.source ? { source: run.source } : {}),
+            scheduledFor: run.scheduledFor,
+            routineName: run.routineName,
+            instruction: run.instruction,
+            status: run.status,
+            error: run.error,
+            createdAt: run.createdAt,
+            updatedAt: run.updatedAt,
+          }));
         if (record.trigger.kind === "schedule") {
           routines.push({
             key: rKey,
@@ -1312,6 +1823,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             ...(record.missedPolicy ? { missedPolicy: record.missedPolicy } : {}),
             ...(record.runIn ? { runIn: record.runIn } : {}),
             ...(record.checkScript ? { checkScript: record.checkScript } : {}),
+            ...(routineRuns.length > 0 ? { runs: routineRuns } : {}),
           });
         } else {
           webhookRoutines.push({
@@ -1375,7 +1887,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
 
       const installedSkills = yield* channels.skills.market.listInstalled(bot.id).pipe(
         Effect.map((list) =>
-          list.filter((item) => item.origin === "local").map((item) => item.skillId),
+          list.filter((item) => item.origin === "local").map((item) => item.slug || item.skillId),
         ),
         Effect.orElseSucceed(() => [] as string[]),
       );
@@ -1401,13 +1913,18 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         provider: providerId,
         model: modelId,
         reasoningEffort: isReasoningEffort(effort) ? effort : "medium",
+        ...(profile?.modelSelection ? { modelSelection: profile.modelSelection } : {}),
         notifications: true,
         ...(bot.busyMessageMode ? { busyMessageMode: bot.busyMessageMode } : {}),
         ...(bot.taskLimit !== undefined && bot.taskLimit !== null
           ? { taskLimit: bot.taskLimit }
           : {}),
         ...(bot.access ? { access: bot.access } : {}),
-        ...(bot.additionalFolders?.length ? { additionalFolders: [...bot.additionalFolders] } : {}),
+        preferences: {
+          ...(bot.access ? { access: bot.access } : {}),
+          ...(bot.additionalFolders?.length ? { folderCount: bot.additionalFolders.length } : {}),
+          ...(bot.backupModels ? { backupModels: bot.backupModels } : {}),
+        },
         ...(bot.excludedFolders?.length ? { excludedFolders: [...bot.excludedFolders] } : {}),
         ...(bot.backupModels ? { backupModels: bot.backupModels } : {}),
         skills: installedSkills,
@@ -1418,6 +1935,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         routines,
         ...(webhookRoutines.length > 0 ? { webhookRoutines } : {}),
         memories,
+        ...(archivedMemories.length > 0 ? { archivedMemories } : {}),
         ...(historyFile !== null ? { history: historyFile, historyFile, historyThreadCount } : {}),
       });
     }
@@ -1429,15 +1947,23 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     for (const skill of localSkillsList) {
       const slug = skill.slug || skill.id;
       if (!slug || !isSafeRelPath(slug)) continue;
-      const skillDir = path.join(config.stateDir, "openbot-local-skills", skill.id);
-      const walked = yield* walkWorkspace(skillDir);
-      if (walked.files.length === 0) continue;
-      const basePath = `shared-skills/${slug}`;
+      const bundleBytes = yield* channels.skills.library
+        .bundle(skill.id, skill.version)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!bundleBytes) continue;
+      const unpacked = yield* Effect.try({
+        try: () => unzipSync(bundleBytes),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!unpacked) continue;
+      const basePath = `${LIBRARY_FOLDER}/${slug}`;
       const relFiles: string[] = [];
-      for (const file of walked.files) {
-        archiveEntries[`${basePath}/${file.rel}`] = file.bytes;
-        relFiles.push(file.rel);
+      for (const [rel, fileBytes] of Object.entries(unpacked)) {
+        if (!isSafeRelPath(rel)) continue;
+        archiveEntries[`${basePath}/${rel}`] = fileBytes;
+        relFiles.push(rel);
       }
+      if (relFiles.length === 0) continue;
       sharedSkills.push({
         slug,
         name: skill.name,
@@ -1465,7 +1991,6 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     const manifestChannels: Array<Record<string, unknown>> = [];
     if (input.includeChannels) {
       for (const summary of channels.service.store.list(viewer.id || OPENBOT_LOCAL_MEMBER_ID)) {
-        if (summary.archived) continue;
         const channel = channels.service.store.get(summary.id);
         const memberKeys = channel.members
           .map((m) => agentKeyById.get(m.agentId))
@@ -1482,6 +2007,18 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         const chWebhookRoutines: ManifestWebhookRoutine[] = [];
         for (const r of channels.routines.records.listRecords(channel.id)) {
           const rKey = slugKey(r.name, usedChRoutineKeys);
+          const chRuns = channels.routines.listRuns(channel.id, r.id, 50).map((run) => ({
+            id: run.id,
+            kind: run.kind,
+            ...(run.source ? { source: run.source } : {}),
+            scheduledFor: run.scheduledFor,
+            routineName: run.routineName,
+            instruction: run.instruction,
+            status: run.status,
+            error: run.error,
+            createdAt: run.createdAt,
+            updatedAt: run.updatedAt,
+          }));
           if (r.trigger.kind === "schedule") {
             chRoutines.push({
               key: rKey,
@@ -1492,6 +2029,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               schedule: r.trigger.schedule,
               ...(r.limitPolicy ? { limitPolicy: r.limitPolicy } : {}),
               ...(r.missedPolicy ? { missedPolicy: r.missedPolicy } : {}),
+              ...(chRuns.length > 0 ? { runs: chRuns } : {}),
             });
           } else {
             chWebhookRoutines.push({
@@ -1575,7 +2113,6 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           lead: leadKey,
           leadKey,
           isolated: channel.isolated === true,
-          ...(channel.folders?.length ? { folders: [...channel.folders] } : {}),
           ...(channel.icon ? { icon: channel.icon } : {}),
           image: imageArchivePath,
           archived: channel.archived === true,
@@ -1585,7 +2122,14 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           ...(messagesFile !== null
             ? { messages: [messagesFile], messagesFile, messageCount }
             : {}),
-          ...(channelFiles.length > 0 ? { files: channelFiles } : {}),
+          ...(channelFiles.length > 0
+            ? {
+                files: channelFiles.map((cf) => ({
+                  ...cf,
+                  path: cf.archivePath,
+                })),
+              }
+            : {}),
         });
       }
     }
@@ -1621,14 +2165,15 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
 
     const sidebarSnapshot = exportSidebarLayout(channels, agentKeyById, channelKeyById);
     const routineFlows: ManifestRoutineFlow[] = [];
+    const routineFlowPositions: ManifestRoutineFlowPosition[] = [];
     for (const bot of chosenBots) {
       const fromKey = agentKeyById.get(bot.id);
       if (!fromKey) continue;
-      const flowLinks = yield* channels.flows.runtime.canvas(bot.id).pipe(
-        Effect.map((canvas) => canvas.links.filter((link) => link.fromAgentId === bot.id)),
-        Effect.orElseSucceed(() => []),
-      );
-      for (const link of flowLinks) {
+      const canvas = yield* channels.flows.runtime
+        .canvas(bot.id)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!canvas) continue;
+      for (const link of canvas.links.filter((item) => item.fromAgentId === bot.id)) {
         const toKey = agentKeyById.get(link.toAgentId);
         const rKey = routineKeyByAgentAndId.get(`${bot.id}:${link.routineId}`);
         if (!toKey || !rKey) continue;
@@ -1638,6 +2183,25 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           toAgentKey: toKey,
           instruction: link.instruction,
         });
+      }
+      for (const pos of canvas.positions ?? []) {
+        let mappedNodeKey: string | null = null;
+        if (pos.nodeKey.startsWith("agent:")) {
+          const targetKey = agentKeyById.get(pos.nodeKey.slice("agent:".length));
+          if (targetKey) mappedNodeKey = `agent:${targetKey}`;
+        } else if (pos.nodeKey.startsWith("routine:")) {
+          const targetRoutineId = pos.nodeKey.slice("routine:".length);
+          const rKey = routineKeyByAgentAndId.get(`${bot.id}:${targetRoutineId}`);
+          if (rKey) mappedNodeKey = `routine:${rKey}`;
+        }
+        if (mappedNodeKey) {
+          routineFlowPositions.push({
+            agentKey: fromKey,
+            nodeKey: mappedNodeKey,
+            x: pos.x,
+            y: pos.y,
+          });
+        }
       }
     }
 
@@ -1660,15 +2224,20 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
                   const isSensitive = item.sensitive === true || SENSITIVE_KEY_RE.test(item.name);
                   return {
                     ...item,
-                    value: isSensitive ? "[REDACTED]" : redactSecrets(value),
-                    ...(isSensitive ? { valueRedacted: true } : {}),
+                    // Export empty secret placeholders instead of literal "[REDACTED]" strings.
+                    value: isSensitive ? "" : redactSecrets(value),
+                    ...(isSensitive ? { sensitive: true } : {}),
                   };
                 })
               : list;
 
           for (const [serverName, rawServer] of Object.entries(currentSettings.mcpServers ?? {})) {
             if (!isRecord(rawServer)) continue;
-            const copy: Record<string, unknown> = { name: serverName, ...rawServer };
+            const copy: Record<string, unknown> = {
+              name: serverName,
+              ...rawServer,
+              enabled: false,
+            };
             if (isRecord(copy.transport)) {
               const transportCopy: Record<string, unknown> = { ...copy.transport };
               if (typeof transportCopy.url === "string") {
@@ -1693,8 +2262,8 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
                   ...transportCopy.oauth,
                   clientSecret: {
                     ...transportCopy.oauth.clientSecret,
-                    value: "[REDACTED]",
-                    valueRedacted: true,
+                    value: "",
+                    sensitive: true,
                   },
                 };
               }
@@ -1746,6 +2315,9 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             sidebarSections: input.includeSettings ? sidebarSections : [],
             sidebarFolders: input.includeSettings ? sidebarSnapshot.sidebarFolders : [],
             routineFlows: input.includeSettings ? routineFlows : [],
+            ...(input.includeSettings && routineFlowPositions.length > 0
+              ? { routineFlowPositions }
+              : {}),
             ...(manifestWorkflows.length > 0 ? { workflows: manifestWorkflows } : {}),
           }
         : null;
@@ -1753,9 +2325,33 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
     let serverPreferencesFile: string | null = null;
     let inlineServerPrefs: ExportedServerPreferences | null = null;
     if (input.includeServerPreferences === true) {
+      const policies = channels.adminPolicies.policies();
       const serverPrefs: ExportedServerPreferences = {
-        ...(openbotSkillLearning !== undefined ? { openbotSkillLearning } : {}),
-        ...(openbotMemoryReviewInterval !== undefined ? { openbotMemoryReviewInterval } : {}),
+        ...(openbotSkillLearning !== undefined
+          ? { openbotSkillLearning, skillLearning: { mode: openbotSkillLearning } }
+          : {}),
+        ...(openbotMemoryReviewInterval !== undefined
+          ? {
+              openbotMemoryReviewInterval,
+              memoryReview: { every: openbotMemoryReviewInterval },
+            }
+          : {}),
+        timezone: policies.timezone,
+        ...(policies.sharedPersonality
+          ? { personality: { text: policies.sharedPersonality } }
+          : {}),
+        ...(policies.sharedInstructions
+          ? { sharedInstructions: { text: policies.sharedInstructions } }
+          : {}),
+        ...(policies.agentMemoryLimit != null
+          ? { memoryLimit: { limit: policies.agentMemoryLimit } }
+          : {}),
+        browsingMemory: { enabled: policies.browsingMemoryEnabled },
+        turnLimits: {
+          maxTurnsPerRun: policies.maxTurnsPerRun,
+          maxAgents: policies.maxAgents,
+          agentTaskLimit: policies.agentTaskLimit,
+        },
         sidebarFolders: sidebarSnapshot.sidebarFolders,
         sidebarOrder: sidebarSnapshot.sidebarOrder,
       };
@@ -1903,8 +2499,24 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
                 : {}),
               ...(r.runIn === "chat" || r.runIn === "thread" ? { runIn: r.runIn } : {}),
               ...(typeof r.checkScript === "string" ? { checkScript: r.checkScript } : {}),
+              ...(Array.isArray(r.runs) && r.runs.length > 0 ? { runs: r.runs } : {}),
             }))
         : [];
+      const archivedMemories = Array.isArray(raw.archivedMemories)
+        ? raw.archivedMemories.filter((m): m is string => typeof m === "string" && m.length > 0)
+        : [];
+      const prefsObj = isRecord(raw.preferences) ? raw.preferences : null;
+      const rawAccess = raw.access ?? prefsObj?.access;
+      const folderCount =
+        typeof prefsObj?.folderCount === "number" && Number.isSafeInteger(prefsObj.folderCount)
+          ? prefsObj.folderCount
+          : undefined;
+      const rawModelSelection =
+        isRecord(raw.modelSelection) &&
+        typeof raw.modelSelection.instanceId === "string" &&
+        typeof raw.modelSelection.model === "string"
+          ? (raw.modelSelection as unknown as ModelSelection)
+          : undefined;
       const webhookRoutines: ManifestWebhookRoutine[] = Array.isArray(raw.webhookRoutines)
         ? raw.webhookRoutines
             .filter(
@@ -1929,9 +2541,9 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         : [];
 
       const normalizedAccess =
-        raw.access === "workspace"
+        rawAccess === "workspace"
           ? ("workspace" as const)
-          : raw.access === "full" || raw.access === "device"
+          : rawAccess === "full" || rawAccess === "device"
             ? ("full" as const)
             : undefined;
       agents.push({
@@ -1949,10 +2561,12 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         ...(typeof raw.reasoningEffort === "string"
           ? { reasoningEffort: raw.reasoningEffort }
           : {}),
+        ...(rawModelSelection !== undefined ? { modelSelection: rawModelSelection } : {}),
         ...(typeof raw.notifications === "boolean" ? { notifications: raw.notifications } : {}),
         ...(isBusyMessageMode(raw.busyMessageMode) ? { busyMessageMode: raw.busyMessageMode } : {}),
         ...(isTaskLimit(raw.taskLimit) ? { taskLimit: raw.taskLimit } : {}),
         ...(normalizedAccess !== undefined ? { access: normalizedAccess } : {}),
+        ...(folderCount !== undefined ? { folderCount } : {}),
         ...(Array.isArray(raw.additionalFolders)
           ? {
               additionalFolders: raw.additionalFolders.filter(
@@ -1969,11 +2583,14 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           : {}),
         ...(isRecord(raw.backupModels)
           ? { backupModels: raw.backupModels as unknown as OpenBotBackupModels }
-          : {}),
+          : isRecord(prefsObj?.backupModels)
+            ? { backupModels: prefsObj.backupModels as unknown as OpenBotBackupModels }
+            : {}),
         ...(Array.isArray(raw.skills)
           ? { skills: raw.skills.filter((s): s is string => typeof s === "string" && s.length > 0) }
           : {}),
         memories,
+        ...(archivedMemories.length > 0 ? { archivedMemories } : {}),
         routines,
         ...(webhookRoutines.length > 0 ? { webhookRoutines } : {}),
         filePrefix,
@@ -2001,14 +2618,14 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           : typeof raw.lead === "string"
             ? raw.lead
             : null;
-      const messagesFile =
-        typeof raw.messagesFile === "string"
-          ? raw.messagesFile
-          : Array.isArray(raw.messages) && typeof raw.messages[0] === "string"
-            ? raw.messages[0]
-            : typeof raw.messages === "string"
-              ? raw.messages
-              : null;
+      const messagesFiles: string[] = Array.isArray(raw.messages)
+        ? raw.messages.filter((p): p is string => typeof p === "string" && p.length > 0)
+        : typeof raw.messagesFile === "string" && raw.messagesFile.length > 0
+          ? [raw.messagesFile]
+          : typeof raw.messages === "string" && raw.messages.length > 0
+            ? [raw.messages]
+            : [];
+      const messagesFile = messagesFiles[0] ?? null;
       const routines: ManifestRoutine[] = Array.isArray(raw.routines)
         ? raw.routines
             .filter(
@@ -2028,6 +2645,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               ...(normalizeMissedPolicy(r.missedPolicy)
                 ? { missedPolicy: normalizeMissedPolicy(r.missedPolicy) }
                 : {}),
+              ...(Array.isArray(r.runs) && r.runs.length > 0 ? { runs: r.runs } : {}),
             }))
         : [];
       const webhookRoutines: ManifestWebhookRoutine[] = Array.isArray(raw.webhookRoutines)
@@ -2052,14 +2670,16 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
                 isRecord(f) &&
                 typeof f.id === "string" &&
                 typeof f.name === "string" &&
-                typeof f.archivePath === "string",
+                (typeof f.archivePath === "string" || typeof f.path === "string"),
             )
             .map((f) => ({
               id: String(f.id),
               name: String(f.name),
               mimeType: typeof f.mimeType === "string" ? f.mimeType : "application/octet-stream",
               size: typeof f.size === "number" ? f.size : 0,
-              archivePath: String(f.archivePath),
+              archivePath: String(
+                typeof f.archivePath === "string" ? f.archivePath : (f.path as string),
+              ),
             }))
         : [];
 
@@ -2087,6 +2707,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         routines,
         ...(webhookRoutines.length > 0 ? { webhookRoutines } : {}),
         ...(messagesFile !== null ? { messagesFile } : {}),
+        ...(messagesFiles.length > 0 ? { messagesFiles } : {}),
         ...(typeof raw.messageCount === "number" ? { messageCount: raw.messageCount } : {}),
         ...(files.length > 0 ? { files } : {}),
       });
@@ -2100,7 +2721,12 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         : [];
     const workflows: ManifestWorkflow[] = rawWorkflows
       .filter((w): w is Record<string, unknown> => isRecord(w) && typeof w.title === "string")
-      .map((w) => ({ title: String(w.title), graph: w.graph }));
+      .map((w) => ({
+        title: String(w.title),
+        graph: w.graph,
+        ...(typeof w.format === "number" ? { format: w.format } : {}),
+        ...(w.relink === true ? { relink: true } : {}),
+      }));
 
     const parseSidebarList = (list: unknown): ManifestSidebarFolder[] => {
       if (!Array.isArray(list)) return [];
@@ -2151,6 +2777,27 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             }))
         : [];
 
+    const routineFlowPositions: ManifestRoutineFlowPosition[] =
+      rawSettings && Array.isArray(rawSettings.routineFlowPositions)
+        ? rawSettings.routineFlowPositions
+            .filter(
+              (p): p is Record<string, unknown> =>
+                isRecord(p) &&
+                typeof p.agentKey === "string" &&
+                typeof p.nodeKey === "string" &&
+                typeof p.x === "number" &&
+                Number.isFinite(p.x) &&
+                typeof p.y === "number" &&
+                Number.isFinite(p.y),
+            )
+            .map((p) => ({
+              agentKey: String(p.agentKey),
+              nodeKey: String(p.nodeKey),
+              x: Number(p.x),
+              y: Number(p.y),
+            }))
+        : [];
+
     const sharedSkills: ManifestSharedSkill[] = Array.isArray(parsed.sharedSkills)
       ? parsed.sharedSkills
           .filter(
@@ -2192,6 +2839,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             sidebarFolders,
             ...(mcpServers.length > 0 ? { mcpServers } : {}),
             ...(routineFlows.length > 0 ? { routineFlows } : {}),
+            ...(routineFlowPositions.length > 0 ? { routineFlowPositions } : {}),
           }
         : null,
       ...(inlineServerPrefs !== null ? { serverPreferences: inlineServerPrefs } : {}),
@@ -2247,17 +2895,32 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       if (!isSafeRelPath(sharedSkill.path)) continue;
       const prefix = `${sharedSkill.path.replace(/\/+$/u, "")}/`;
       const bundleEntries: Record<string, Uint8Array> = {};
+      let legacyRawBundle: Uint8Array | null = null;
       for (const [entryName, entryBytes] of Object.entries(files)) {
         if (!entryName.startsWith(prefix)) continue;
         const rel = entryName.slice(prefix.length);
         if (!isSafeRelPath(rel)) continue;
+        // Support legacy exports that inadvertently archived raw revisions/vN/bundle.zip files.
+        if (rel.endsWith("/bundle.zip") || rel === "bundle.zip") {
+          legacyRawBundle = entryBytes;
+          continue;
+        }
         bundleEntries[rel] = entryBytes;
       }
-      if (Object.keys(bundleEntries).length === 0) continue;
-      const bundled = yield* Effect.try({
-        try: () => zipSync(bundleEntries, { level: 6 }),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+      const bundled =
+        Object.keys(bundleEntries).length > 0 && "SKILL.md" in bundleEntries
+          ? yield* Effect.try({
+              try: () => zipSync(bundleEntries, { level: 6 }),
+              catch: () => null,
+            }).pipe(Effect.orElseSucceed(() => null))
+          : legacyRawBundle
+            ? legacyRawBundle
+            : Object.keys(bundleEntries).length > 0
+              ? yield* Effect.try({
+                  try: () => zipSync(bundleEntries, { level: 6 }),
+                  catch: () => null,
+                }).pipe(Effect.orElseSucceed(() => null))
+              : null;
       if (!bundled) continue;
       const createdSkill = yield* channels.skills.library
         .createFromBundle(bundled)
@@ -2266,6 +2929,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         const ref = { id: createdSkill.id, version: createdSkill.version };
         sharedSkillByRef.set(sharedSkill.slug, ref);
         sharedSkillByRef.set(createdSkill.id, ref);
+        if (createdSkill.slug) sharedSkillByRef.set(createdSkill.slug, ref);
       }
     }
 
@@ -2285,10 +2949,24 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
 
     for (const agent of manifest.agents) {
       if (!selectedAgentKeys.has(agent.key)) continue;
+      let modelSelection: ModelSelection | undefined = agent.modelSelection;
+      if (!modelSelection && agent.provider && agent.model && agent.model !== "default") {
+        const instanceId = agent.provider === "claude" ? "claudeAgent" : agent.provider;
+        modelSelection = {
+          instanceId: instanceId as ModelSelection["instanceId"],
+          model: agent.model,
+          ...(agent.reasoningEffort
+            ? {
+                options: [{ id: "reasoningEffort", value: agent.reasoningEffort }],
+              }
+            : {}),
+        } as unknown as ModelSelection;
+      }
       const created = yield* actions
         .create({
           name: agent.name,
           title: agent.title,
+          ...(modelSelection !== undefined ? { modelSelection } : {}),
         })
         .pipe(
           Effect.map((bot) => ({ ok: true as const, bot })),
@@ -2306,7 +2984,8 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       createdAgentIdByKey.set(agent.key, bot.id);
       importedAgents.push({ id: bot.id, name: bot.name });
 
-      // Restore avatar image and extended bot metadata (permissions, folders, backup models, hue/seed).
+      // Restore avatar image and safe extended bot metadata.
+      // Security: never elevate access to "full" and never blindly import raw host additionalFolders paths.
       let restoredAvatarUrl: string | undefined;
       if (agent.avatar && isSafeRelPath(agent.avatar) && files[agent.avatar]) {
         const avatarBytes = files[agent.avatar]!;
@@ -2323,6 +3002,17 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         }).pipe(Effect.orElseSucceed(() => null));
         if (savedAvatar) restoredAvatarUrl = savedAvatar.url;
       }
+      if (agent.access === "full") {
+        warnings.push(
+          `Kept workspace-only access for "${bot.name}"; re-enable full access manually if needed.`,
+        );
+      }
+      const rawFolderCount = agent.folderCount ?? agent.additionalFolders?.length ?? 0;
+      if (rawFolderCount > 0) {
+        warnings.push(
+          `Skipped ${rawFolderCount} extra folder(s) for "${bot.name}"; re-attach local folders manually on this host.`,
+        );
+      }
       const existingBot = channels.bots.get(bot.id);
       if (existingBot) {
         channels.bots.upsert({
@@ -2334,10 +3024,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             ? { busyMessageMode: agent.busyMessageMode }
             : {}),
           ...(agent.taskLimit !== undefined ? { taskLimit: agent.taskLimit } : {}),
-          ...(agent.access !== undefined ? { access: agent.access } : {}),
-          ...(agent.additionalFolders !== undefined
-            ? { additionalFolders: [...agent.additionalFolders] }
-            : {}),
+          ...(agent.access === "workspace" ? { access: "workspace" as const } : {}),
           ...(agent.excludedFolders !== undefined
             ? { excludedFolders: [...agent.excludedFolders] }
             : {}),
@@ -2371,7 +3058,19 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
 
       for (const skillRef of agent.skills ?? []) {
-        const resolvedSkill = sharedSkillByRef.get(skillRef);
+        let resolvedSkill = sharedSkillByRef.get(skillRef);
+        // Also support upstream per-agent archived skill zip paths (`agents/<key>/skills/<slug>.zip`).
+        if (!resolvedSkill && isSafeRelPath(skillRef) && files[skillRef]) {
+          const createdSkill = yield* channels.skills.library
+            .createFromBundle(files[skillRef]!)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (createdSkill) {
+            resolvedSkill = { id: createdSkill.id, version: createdSkill.version };
+            sharedSkillByRef.set(skillRef, resolvedSkill);
+            sharedSkillByRef.set(createdSkill.id, resolvedSkill);
+            if (createdSkill.slug) sharedSkillByRef.set(createdSkill.slug, resolvedSkill);
+          }
+        }
         if (!resolvedSkill) continue;
         yield* channels.skills.market
           .installLocal({
@@ -2385,6 +3084,12 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       for (const mem of agent.memories) {
         yield* Effect.try({
           try: () => channels.botMemories.createWithInclusion(bot.id, mem.text, mem.inclusion),
+          catch: () => null,
+        }).pipe(Effect.ignore);
+      }
+      if (agent.archivedMemories && agent.archivedMemories.length > 0) {
+        yield* Effect.try({
+          try: () => channels.botMemories.actions.importArchived(bot.id, agent.archivedMemories!),
           catch: () => null,
         }).pipe(Effect.ignore);
       }
@@ -2406,8 +3111,17 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             }),
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null));
-        if (createdRoutine && routine.key) {
-          createdRoutineIdByAgentAndKey.set(`${agent.key}:${routine.key}`, createdRoutine.id);
+        if (createdRoutine) {
+          if (routine.key) {
+            createdRoutineIdByAgentAndKey.set(`${agent.key}:${routine.key}`, createdRoutine.id);
+          }
+          const decodedRuns = decodeTransferRuns(routine.runs, false);
+          if (decodedRuns.length > 0) {
+            yield* Effect.try({
+              try: () => channels.agentRoutines.importRuns(bot.id, createdRoutine.id, decodedRuns),
+              catch: () => null,
+            }).pipe(Effect.ignore);
+          }
         }
       }
 
@@ -2453,10 +3167,29 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       for (const agent of manifest.agents) {
         const botId = createdAgentIdByKey.get(agent.key);
         if (!botId) continue;
-        const historyPath = agent.historyFile ?? `agents/${agent.key}/history.json`;
-        if (!isSafeRelPath(historyPath)) continue;
-        const historyThreads = parseHistoryFile(files[historyPath], nowIso);
-        for (const thread of historyThreads) {
+        const candidatePaths = [
+          agent.historyFile,
+          `agents/${agent.key}/history/index.json`,
+          `agents/${agent.key}/history.json`,
+        ].filter((p): p is string => typeof p === "string" && isSafeRelPath(p));
+        const resolvedHistoryPath = candidatePaths.find((p) => files[p] !== undefined);
+        if (!resolvedHistoryPath) continue;
+        const parsedHistory = parseHistoryFromArchive(resolvedHistoryPath, files, nowIso);
+        const historyAttachmentMap = new Map<string, AttachmentSummary>();
+        for (const hFile of parsedHistory.files) {
+          const fileBytes = files[hFile.path];
+          if (!fileBytes) continue;
+          const importedList = yield* channels.mailbox
+            .prepareImportedAttachments(
+              [],
+              [{ name: hFile.name, bytes: Buffer.from(fileBytes), mimeType: hFile.mimeType }],
+            )
+            .pipe(Effect.orElseSucceed(() => [] as AttachmentSummary[]));
+          if (importedList[0]) {
+            historyAttachmentMap.set(hFile.id, importedList[0]);
+          }
+        }
+        for (const thread of parsedHistory.threads) {
           const newThreadId = `imported-dm-${yield* random.uuidV4()}`;
           const messageIdMap = new Map<string, string>();
           const preparedMessages: Array<{
@@ -2478,6 +3211,16 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             const replyToMessageId = msg.replyToMessageId
               ? (messageIdMap.get(msg.replyToMessageId) ?? null)
               : undefined;
+            const remappedAttachments = msg.attachments
+              ? msg.attachments
+                  .map((att) => historyAttachmentMap.get(att.id) ?? att)
+                  .filter(
+                    (att) =>
+                      historyAttachmentMap.size === 0 ||
+                      historyAttachmentMap.has(att.id) ||
+                      att.id.startsWith("imported-"),
+                  )
+              : undefined;
             const messageObj: ConversationMessage = {
               id: newMsgId,
               author: msg.author,
@@ -2489,6 +3232,9 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               ...(senderAgentId !== undefined ? { senderAgentId } : {}),
               ...(replyToMessageId !== undefined ? { replyToMessageId } : {}),
               ...(msg.reaction !== undefined ? { reaction: msg.reaction } : {}),
+              ...(remappedAttachments && remappedAttachments.length > 0
+                ? { attachments: remappedAttachments }
+                : {}),
             };
             preparedMessages.push({
               messageId: newMsgId,
@@ -2608,45 +3354,51 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       createdChannelIdByKey.set(ch.key, newChannel.id);
       importedChannels.push({ id: newChannel.id, name: newChannel.name });
 
-      if (ch.folders?.length || (ch.image && isSafeRelPath(ch.image) && files[ch.image])) {
-        let restoredImageUrl: string | undefined;
-        if (ch.image && isSafeRelPath(ch.image) && files[ch.image]) {
-          const imgBytes = files[ch.image]!;
-          const ext = path.extname(ch.image).toLowerCase();
-          const mimeType =
-            ext === ".jpg" || ext === ".jpeg"
-              ? ("image/jpeg" as const)
-              : ext === ".webp"
-                ? ("image/webp" as const)
-                : ("image/png" as const);
-          const savedImg = yield* savePicture(newChannel.id, {
-            bytes: imgBytes,
-            mimeType,
-          }).pipe(Effect.orElseSucceed(() => null));
-          if (savedImg) restoredImageUrl = savedImg.url;
+      if (ch.folders?.length) {
+        warnings.push(
+          `Skipped ${ch.folders.length} local folder(s) for channel "#${newChannel.name}"; re-attach local folders manually on this host.`,
+        );
+      }
+      if (ch.image && isSafeRelPath(ch.image) && files[ch.image]) {
+        const imgBytes = files[ch.image]!;
+        const ext = path.extname(ch.image).toLowerCase();
+        const mimeType =
+          ext === ".jpg" || ext === ".jpeg"
+            ? ("image/jpeg" as const)
+            : ext === ".webp"
+              ? ("image/webp" as const)
+              : ("image/png" as const);
+        const savedImg = yield* savePicture(newChannel.id, {
+          bytes: imgBytes,
+          mimeType,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (savedImg) {
+          yield* Effect.try({
+            try: () => {
+              const currentCh = channels.service.store.get(newChannel.id);
+              channels.service.store.update({
+                ...currentCh,
+                imageUrl: savedImg.url,
+              });
+            },
+            catch: () => null,
+          }).pipe(Effect.ignore);
         }
-        yield* Effect.try({
-          try: () => {
-            const currentCh = channels.service.store.get(newChannel.id);
-            channels.service.store.update({
-              ...currentCh,
-              ...(ch.folders?.length ? { folders: [...ch.folders] } : {}),
-              ...(restoredImageUrl !== undefined ? { imageUrl: restoredImageUrl } : {}),
-            });
-          },
-          catch: () => null,
-        }).pipe(Effect.ignore);
       }
 
+      const channelAttachmentMap = new Map<string, AttachmentSummary>();
       for (const chFile of ch.files ?? []) {
         if (!isSafeRelPath(chFile.archivePath) || !files[chFile.archivePath]) continue;
         const fileBytes = files[chFile.archivePath]!;
-        yield* channels.mailbox
+        const importedFiles = yield* channels.mailbox
           .prepareImportedAttachments(
             [],
             [{ name: chFile.name, bytes: Buffer.from(fileBytes), mimeType: chFile.mimeType }],
           )
-          .pipe(Effect.ignore);
+          .pipe(Effect.orElseSucceed(() => [] as AttachmentSummary[]));
+        if (importedFiles[0]) {
+          channelAttachmentMap.set(chFile.id, importedFiles[0]);
+        }
       }
 
       for (const memText of ch.memories) {
@@ -2656,7 +3408,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         }).pipe(Effect.ignore);
       }
       for (const routine of ch.routines) {
-        yield* Effect.try({
+        const createdChRoutine = yield* Effect.try({
           try: () =>
             channels.routines.create({
               channelId: newChannel.id,
@@ -2669,7 +3421,17 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               ...(routine.missedPolicy ? { missedPolicy: routine.missedPolicy } : {}),
             }),
           catch: () => null,
-        }).pipe(Effect.ignore);
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (createdChRoutine) {
+          const decodedRuns = decodeTransferRuns(routine.runs, true);
+          if (decodedRuns.length > 0) {
+            yield* Effect.try({
+              try: () =>
+                channels.routines.importRuns(newChannel.id, createdChRoutine.id, decodedRuns),
+              catch: () => null,
+            }).pipe(Effect.ignore);
+          }
+        }
       }
       for (const whRoutine of ch.webhookRoutines ?? []) {
         if (!isRecord(whRoutine.trigger)) continue;
@@ -2688,135 +3450,159 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
       }
 
       if (input.includeChannelMessages) {
-        const messagesPath = ch.messagesFile ?? `channels/${ch.key}/messages.json`;
-        if (isSafeRelPath(messagesPath)) {
-          const serializedMessages = parseChannelMessagesFile(files[messagesPath], nowIso);
-          if (serializedMessages.length > 0) {
-            const idMap = new Map<string, string>();
-            const restoredMessages: ChannelMessage[] = [];
-            const pinsToRestore: Array<{
-              readonly messageId: string;
-              readonly pin: SerializedPin;
-            }> = [];
+        const messagePaths =
+          ch.messagesFiles && ch.messagesFiles.length > 0
+            ? ch.messagesFiles
+            : [ch.messagesFile ?? `channels/${ch.key}/messages.json`];
+        const serializedMessages: SerializedChannelMessage[] = [];
+        for (const messagesPath of messagePaths) {
+          if (!isSafeRelPath(messagesPath)) continue;
+          serializedMessages.push(...parseChannelMessagesFile(files[messagesPath], nowIso));
+        }
+        if (serializedMessages.length > 0) {
+          const idMap = new Map<string, string>();
+          const restoredMessages: ChannelMessage[] = [];
+          const pinsToRestore: Array<{
+            readonly messageId: string;
+            readonly pin: SerializedPin;
+          }> = [];
 
-            for (const entry of serializedMessages) {
-              let author = entry.author;
-              if (author.kind === "agent") {
-                const newAgentId = createdAgentIdByKey.get(author.id);
-                if (!newAgentId) continue;
-                author = { ...author, id: newAgentId };
-              } else if (
-                author.kind === "member" &&
-                manifest.exporter &&
-                author.id === manifest.exporter
-              ) {
-                author = { kind: "member", id: actor.id, name: actor.name };
-              }
-
-              const newMessageId = yield* random.uuidV4();
-              idMap.set(entry.id, newMessageId);
-
-              const senderAgentId = entry.message.senderAgentKey
-                ? createdAgentIdByKey.get(entry.message.senderAgentKey)
-                : undefined;
-              const replyToMessageId = entry.message.replyToMessageId
-                ? (idMap.get(entry.message.replyToMessageId) ?? undefined)
-                : undefined;
-              const reactions = restoreReactions(entry.message.reactions, createdAgentIdByKey);
-              const reaction =
-                typeof entry.message.reaction === "string" &&
-                isMessageReaction(entry.message.reaction)
-                  ? entry.message.reaction
-                  : undefined;
-
-              restoredMessages.push({
-                id: newMessageId,
-                channelId: newChannel.id,
-                sequence: 0,
-                author,
-                taskId: null,
-                superseded: entry.superseded,
-                message: {
-                  id: newMessageId,
-                  author: entry.message.author,
-                  text: entry.message.text,
-                  createdAt: entry.message.createdAt,
-                  status: normalizeStatus(entry.message.status),
-                  ...(entry.message.itemType !== undefined
-                    ? { itemType: entry.message.itemType }
-                    : {}),
-                  ...(entry.message.source !== undefined ? { source: entry.message.source } : {}),
-                  ...(senderAgentId !== undefined ? { senderAgentId } : {}),
-                  ...(entry.message.senderMember !== undefined
-                    ? { senderMember: entry.message.senderMember }
-                    : {}),
-                  ...(replyToMessageId !== undefined ? { replyToMessageId } : {}),
-                  ...(reaction !== undefined ? { reaction } : {}),
-                  ...(reactions !== undefined ? { reactions } : {}),
-                },
-              });
-
-              if (entry.pinned) {
-                pinsToRestore.push({ messageId: newMessageId, pin: entry.pinned });
-              }
+          for (const entry of serializedMessages) {
+            let author = entry.author;
+            if (author.kind === "agent") {
+              const newAgentId = createdAgentIdByKey.get(author.id);
+              if (!newAgentId) continue;
+              author = { ...author, id: newAgentId };
+            } else if (
+              author.kind === "member" &&
+              manifest.exporter &&
+              author.id === manifest.exporter
+            ) {
+              author = { kind: "member", id: actor.id, name: actor.name };
             }
 
-            if (restoredMessages.length > 0) {
-              const restoredOk = yield* Effect.try({
-                try: () => {
-                  channels.service.store.update(channels.service.store.get(newChannel.id), {
-                    messages: restoredMessages,
-                  });
-                  return true;
-                },
-                catch: () => false,
-              }).pipe(Effect.orElseSucceed(() => false));
+            const newMessageId = yield* random.uuidV4();
+            idMap.set(entry.id, newMessageId);
 
-              if (restoredOk) {
-                importedChannelMessages += restoredMessages.length;
-                if (hasPinsTable && pinsToRestore.length > 0 && members[0]) {
-                  const contextThreadId = yield* Effect.try({
-                    try: () =>
-                      channels.service.store.context(newChannel.id, members[0]!.agentId).threadId,
-                    catch: () => null,
-                  }).pipe(Effect.orElseSucceed(() => null));
-                  if (contextThreadId) {
-                    const insertPin = channels.database.connection.prepare(
-                      "INSERT OR IGNORE INTO projection_pinned_thread_messages (thread_id, message_id, pinned_at, pinned_by_kind, pinned_by_id, pinned_by_name) VALUES (?, ?, ?, ?, ?, ?)",
-                    );
-                    for (const { messageId, pin } of pinsToRestore) {
-                      const pinnedById =
-                        pin.pinnedByKind === "agent" && pin.pinnedById
-                          ? (createdAgentIdByKey.get(pin.pinnedById) ?? null)
-                          : pin.pinnedById;
-                      if (pin.pinnedByKind === "agent" && !pinnedById) continue;
-                      const pinnedByName =
-                        pin.pinnedByKind === "agent"
-                          ? null
-                          : pinnedById
-                            ? (pin.pinnedByName ?? actor.name)
-                            : null;
-                      yield* Effect.try({
-                        try: () =>
-                          insertPin.run(
-                            contextThreadId,
-                            messageId,
-                            pin.pinnedAt,
-                            pin.pinnedByKind,
-                            pinnedById,
-                            pinnedByName,
-                          ),
-                        catch: () => null,
-                      }).pipe(Effect.ignore);
-                    }
+            const senderAgentId = entry.message.senderAgentKey
+              ? createdAgentIdByKey.get(entry.message.senderAgentKey)
+              : undefined;
+            const replyToMessageId = entry.message.replyToMessageId
+              ? (idMap.get(entry.message.replyToMessageId) ?? undefined)
+              : undefined;
+            const reactions = restoreReactions(entry.message.reactions, createdAgentIdByKey);
+            const reaction =
+              typeof entry.message.reaction === "string" &&
+              isMessageReaction(entry.message.reaction)
+                ? entry.message.reaction
+                : undefined;
+            const remappedAttachments = entry.message.attachments
+              ? entry.message.attachments.flatMap((att) => {
+                  const mapped = channelAttachmentMap.get(att.id);
+                  return mapped ? [mapped] : [];
+                })
+              : undefined;
+
+            restoredMessages.push({
+              id: newMessageId,
+              channelId: newChannel.id,
+              sequence: 0,
+              author,
+              taskId: null,
+              superseded: entry.superseded,
+              message: {
+                id: newMessageId,
+                author: entry.message.author,
+                text: entry.message.text,
+                createdAt: entry.message.createdAt,
+                status: normalizeStatus(entry.message.status),
+                ...(entry.message.itemType !== undefined
+                  ? { itemType: entry.message.itemType }
+                  : {}),
+                ...(entry.message.source !== undefined ? { source: entry.message.source } : {}),
+                ...(senderAgentId !== undefined ? { senderAgentId } : {}),
+                ...(entry.message.senderMember !== undefined
+                  ? { senderMember: entry.message.senderMember }
+                  : {}),
+                ...(replyToMessageId !== undefined ? { replyToMessageId } : {}),
+                ...(reaction !== undefined ? { reaction } : {}),
+                ...(reactions !== undefined ? { reactions } : {}),
+                ...(remappedAttachments && remappedAttachments.length > 0
+                  ? { attachments: remappedAttachments }
+                  : {}),
+              },
+            });
+
+            if (entry.pinned) {
+              pinsToRestore.push({ messageId: newMessageId, pin: entry.pinned });
+            }
+          }
+
+          if (restoredMessages.length > 0) {
+            const restoredOk = yield* Effect.try({
+              try: () => {
+                channels.service.store.update(channels.service.store.get(newChannel.id), {
+                  messages: restoredMessages,
+                });
+                return true;
+              },
+              catch: () => false,
+            }).pipe(Effect.orElseSucceed(() => false));
+
+            if (restoredOk) {
+              importedChannelMessages += restoredMessages.length;
+              if (hasPinsTable && pinsToRestore.length > 0 && members[0]) {
+                const contextThreadId = yield* Effect.try({
+                  try: () =>
+                    channels.service.store.context(newChannel.id, members[0]!.agentId).threadId,
+                  catch: () => null,
+                }).pipe(Effect.orElseSucceed(() => null));
+                if (contextThreadId) {
+                  const insertPin = channels.database.connection.prepare(
+                    "INSERT OR IGNORE INTO projection_pinned_thread_messages (thread_id, message_id, pinned_at, pinned_by_kind, pinned_by_id, pinned_by_name) VALUES (?, ?, ?, ?, ?, ?)",
+                  );
+                  for (const { messageId, pin } of pinsToRestore) {
+                    const pinnedById =
+                      pin.pinnedByKind === "agent" && pin.pinnedById
+                        ? (createdAgentIdByKey.get(pin.pinnedById) ?? null)
+                        : pin.pinnedById;
+                    if (pin.pinnedByKind === "agent" && !pinnedById) continue;
+                    const pinnedByName =
+                      pin.pinnedByKind === "agent"
+                        ? null
+                        : pinnedById
+                          ? (pin.pinnedByName ?? actor.name)
+                          : null;
+                    yield* Effect.try({
+                      try: () =>
+                        insertPin.run(
+                          contextThreadId,
+                          messageId,
+                          pin.pinnedAt,
+                          pin.pinnedByKind,
+                          pinnedById,
+                          pinnedByName,
+                        ),
+                      catch: () => null,
+                    }).pipe(Effect.ignore);
                   }
                 }
-              } else {
-                warnings.push(`Could not restore messages for channel #${ch.name}.`);
               }
+            } else {
+              warnings.push(`Could not restore messages for channel #${ch.name}.`);
             }
           }
         }
+      }
+
+      if (ch.archived === true) {
+        yield* Effect.try({
+          try: () => {
+            const currentCh = channels.service.store.get(newChannel.id);
+            channels.service.store.update({ ...currentCh, archived: true });
+          },
+          catch: () => null,
+        }).pipe(Effect.ignore);
       }
     }
 
@@ -2854,6 +3640,11 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           .pipe(Effect.orElseSucceed(() => null));
         if (createdWf) {
           importedWorkflows += 1;
+          if (wf.format !== undefined && workflowFormatIsNewer(wf.format)) {
+            warnings.push(
+              `Workflow "${wf.title}" uses settings from a newer OpenBot version; review its steps.`,
+            );
+          }
           if (wf.relink) {
             warnings.push(
               `Imported workflow "${wf.title}" paused; reconnect its external triggers/outputs on this host.`,
@@ -2886,18 +3677,27 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           const nextServers: Record<string, McpServerConfig> = {
             ...currentSettings.mcpServers,
           };
-          let addedAny = false;
+          const existingMcpNames = new Set(Object.keys(nextServers));
+          let addedCount = 0;
           for (const rawServer of manifest.settings.mcpServers) {
-            const name = typeof rawServer.name === "string" ? rawServer.name.trim() : "";
-            if (!name || name in nextServers) continue;
-            const { name: _omit, ...rest } = rawServer;
-            nextServers[name] = rest as unknown as McpServerConfig;
-            addedAny = true;
+            const sanitized = sanitizeImportedMcpServer(rawServer);
+            if (!sanitized) {
+              warnings.push("Skipped an invalid MCP server configuration in transfer archive.");
+              continue;
+            }
+            const safeName = suggestMcpServerName(sanitized.name, new Set());
+            if (existingMcpNames.has(safeName)) continue;
+            nextServers[safeName] = sanitized.config;
+            existingMcpNames.add(safeName);
+            addedCount += 1;
           }
-          if (addedAny) {
+          if (addedCount > 0) {
             yield* serverSettingsOption.value
               .updateSettings({ mcpServers: nextServers })
               .pipe(Effect.ignore);
+            warnings.push(
+              `Imported ${addedCount} MCP server(s) disabled with empty secret placeholders; review and enable them in Settings.`,
+            );
           }
         }
       }
@@ -2916,6 +3716,24 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             toAgentId,
             instruction: flow.instruction,
           })
+          .pipe(Effect.ignore);
+      }
+
+      for (const pos of manifest.settings.routineFlowPositions ?? []) {
+        const agentId = createdAgentIdByKey.get(pos.agentKey);
+        if (!agentId) continue;
+        let mappedNodeKey: string | null = null;
+        if (pos.nodeKey.startsWith("agent:")) {
+          const targetId = createdAgentIdByKey.get(pos.nodeKey.slice("agent:".length));
+          if (targetId) mappedNodeKey = `agent:${targetId}`;
+        } else if (pos.nodeKey.startsWith("routine:")) {
+          const routineKey = pos.nodeKey.slice("routine:".length);
+          const routineId = createdRoutineIdByAgentAndKey.get(`${pos.agentKey}:${routineKey}`);
+          if (routineId) mappedNodeKey = `routine:${routineId}`;
+        }
+        if (!mappedNodeKey) continue;
+        yield* channels.flows.runtime
+          .savePosition({ agentId, nodeKey: mappedNodeKey, x: pos.x, y: pos.y })
           .pipe(Effect.ignore);
       }
     }
@@ -2950,6 +3768,51 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             warnings.push("Could not restore OpenBot server preferences.");
           }
         }
+        const policyPatch: Record<string, unknown> = {};
+        if (serverPrefs.timezone !== undefined) policyPatch.timezone = serverPrefs.timezone;
+        if (serverPrefs.personality !== undefined) {
+          policyPatch.sharedPersonality =
+            typeof serverPrefs.personality === "string"
+              ? serverPrefs.personality
+              : serverPrefs.personality.text;
+        }
+        if (serverPrefs.sharedInstructions !== undefined) {
+          policyPatch.sharedInstructions =
+            typeof serverPrefs.sharedInstructions === "string"
+              ? serverPrefs.sharedInstructions
+              : serverPrefs.sharedInstructions.text;
+        }
+        if (serverPrefs.memoryLimit !== undefined) {
+          policyPatch.agentMemoryLimit =
+            typeof serverPrefs.memoryLimit === "number"
+              ? serverPrefs.memoryLimit
+              : serverPrefs.memoryLimit.limit;
+        }
+        if (serverPrefs.browsingMemory !== undefined) {
+          policyPatch.browsingMemoryEnabled = serverPrefs.browsingMemory.enabled;
+        }
+        if (serverPrefs.turnLimits !== undefined) {
+          if (serverPrefs.turnLimits.maxTurnsPerRun !== undefined) {
+            policyPatch.maxTurnsPerRun = serverPrefs.turnLimits.maxTurnsPerRun;
+          }
+          if (serverPrefs.turnLimits.maxAgents !== undefined) {
+            policyPatch.maxAgents = serverPrefs.turnLimits.maxAgents;
+          }
+          if (serverPrefs.turnLimits.agentTaskLimit !== undefined) {
+            policyPatch.agentTaskLimit = serverPrefs.turnLimits.agentTaskLimit;
+          }
+        }
+        if (Object.keys(policyPatch).length > 0) {
+          const updatedPolicy = yield* channels.adminPolicies
+            .updatePolicies(policyPatch as never)
+            .pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+          if (updatedPolicy) {
+            anyApplied = true;
+          }
+        }
         if (
           !restoredSidebar &&
           serverPrefs.sidebarFolders &&
@@ -2957,6 +3820,14 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
         ) {
           yield* restoreSidebarFolders(
             serverPrefs.sidebarFolders,
+            createdAgentIdByKey,
+            createdChannelIdByKey,
+          );
+          anyApplied = true;
+        }
+        if (serverPrefs.sidebarOrder && serverPrefs.sidebarOrder.length > 0) {
+          yield* restoreSidebarOrder(
+            serverPrefs.sidebarOrder,
             createdAgentIdByKey,
             createdChannelIdByKey,
           );
@@ -3102,6 +3973,8 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
 
     return yield* lock.withPermit(
       Effect.gen(function* () {
+        yield* pruneExpiredStaging();
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         switch (input._tag) {
           case "summary": {
             const activeBots = channels.bots.all();
@@ -3134,9 +4007,21 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
           }
 
           case "export": {
+            yield* ensureStagingDir();
             const built = yield* buildExportArchive(input, viewer);
             const token = yield* random.uuidV4();
-            exportsByToken.set(token, { owner, bytes: built.bytes });
+            const filePath = path.join(stagingDir, `export-${token}.zip`);
+            const sha256 = yield* sha256Hex(built.bytes);
+            yield* fs
+              .writeFile(filePath, built.bytes, { mode: 0o600 })
+              .pipe(Effect.mapError(() => failed("Could not stage exported transfer archive.")));
+            exportsByToken.set(token, {
+              owner,
+              filePath,
+              size: built.bytes.byteLength,
+              sha256,
+              expiresAt: nowMs + TRANSFER_STAGING_TTL_MS,
+            });
             return {
               _tag: "exported" as const,
               token,
@@ -3152,12 +4037,13 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               return yield* failed("Export archive not found for this session.");
             }
             const length = Math.min(input.length, OPENBOT_TRANSFER_PART_BYTES);
-            const start = Math.min(input.offset, pending.bytes.byteLength);
-            const end = Math.min(start + length, pending.bytes.byteLength);
-            const slice = pending.bytes.subarray(start, end);
-            const done = end >= pending.bytes.byteLength;
+            const start = Math.min(input.offset, pending.size);
+            const end = Math.min(start + length, pending.size);
+            const slice = yield* readFileSlice(pending.filePath, start, end - start);
+            const done = end >= pending.size;
             if (done) {
               exportsByToken.delete(input.token);
+              yield* removeStagingFile(pending.filePath);
             }
             return {
               _tag: "part" as const,
@@ -3171,12 +4057,18 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             if (input.size > MAX_ARCHIVE_BYTES) {
               return yield* failed("Archive exceeds the 64 MiB transfer limit.");
             }
+            yield* ensureStagingDir();
             const uploadId = yield* random.uuidV4();
+            const filePath = path.join(stagingDir, `upload-${uploadId}.part`);
+            yield* fs
+              .writeFile(filePath, new Uint8Array(0), { mode: 0o600 })
+              .pipe(Effect.mapError(() => failed("Could not initialize upload staging file.")));
             uploadsById.set(uploadId, {
               owner,
               size: input.size,
-              chunks: [],
+              filePath,
               received: 0,
+              expiresAt: nowMs + TRANSFER_STAGING_TTL_MS,
             });
             return { _tag: "opened" as const, uploadId };
           }
@@ -3192,7 +4084,11 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             if (upload.received + input.bytes.byteLength > upload.size) {
               return yield* failed("Upload exceeds declared archive size.");
             }
-            upload.chunks.push(input.bytes);
+            yield* fs
+              .writeFile(upload.filePath, input.bytes, { flag: "a", mode: 0o600 })
+              .pipe(
+                Effect.mapError(() => failed("Could not append upload chunk to staging file.")),
+              );
             upload.received += input.bytes.byteLength;
             return { _tag: "received" as const, offset: upload.received };
           }
@@ -3206,13 +4102,18 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               return yield* failed("Upload is incomplete.");
             }
             uploadsById.delete(input.uploadId);
-            const full = new Uint8Array(upload.size);
-            let pos = 0;
-            for (const chunk of upload.chunks) {
-              full.set(chunk, pos);
-              pos += chunk.byteLength;
+            const full = yield* fs
+              .readFile(upload.filePath)
+              .pipe(Effect.mapError(() => failed("Could not read staged upload archive.")));
+            if (full.byteLength !== upload.size) {
+              yield* removeStagingFile(upload.filePath);
+              return yield* failed("Staged upload size mismatch.");
             }
-            const { manifest, files: unzipped } = yield* parseArchive(full);
+            const sha256 = yield* sha256Hex(full);
+            const parsedArchive = yield* parseArchive(full).pipe(
+              Effect.tapError(() => removeStagingFile(upload.filePath)),
+            );
+            const { manifest, files: unzipped } = parsedArchive;
 
             const existingNames = new Set(
               channels.bots.all().map((b) => b.name.trim().toLowerCase()),
@@ -3221,12 +4122,17 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             const nowIso = DateTime.formatIso(yield* DateTime.now);
             let historyThreadCount = 0;
             const previewAgents: OpenBotTransferPreviewAgent[] = manifest.agents.map((a) => {
-              const historyPath = a.historyFile ?? `agents/${a.key}/history.json`;
+              const candidatePaths = [
+                a.historyFile,
+                `agents/${a.key}/history/index.json`,
+                `agents/${a.key}/history.json`,
+              ].filter((p): p is string => typeof p === "string" && isSafeRelPath(p));
+              const resolvedHistoryPath = candidatePaths.find((p) => unzipped[p] !== undefined);
               const count =
                 typeof a.historyThreadCount === "number"
                   ? a.historyThreadCount
-                  : isSafeRelPath(historyPath) && unzipped[historyPath]
-                    ? parseHistoryFile(unzipped[historyPath], nowIso).length
+                  : resolvedHistoryPath
+                    ? parseHistoryFromArchive(resolvedHistoryPath, unzipped, nowIso).threads.length
                     : 0;
               historyThreadCount += count;
               return {
@@ -3243,13 +4149,17 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
 
             let channelMessageCount = 0;
             const previewChannels: OpenBotTransferPreviewChannel[] = manifest.channels.map((c) => {
-              const messagesPath = c.messagesFile ?? `channels/${c.key}/messages.json`;
-              const count =
-                typeof c.messageCount === "number"
-                  ? c.messageCount
-                  : isSafeRelPath(messagesPath) && unzipped[messagesPath]
-                    ? parseChannelMessagesFile(unzipped[messagesPath], nowIso).length
-                    : 0;
+              const messagePaths =
+                c.messagesFiles && c.messagesFiles.length > 0
+                  ? c.messagesFiles
+                  : [c.messagesFile ?? `channels/${c.key}/messages.json`];
+              let count = typeof c.messageCount === "number" ? c.messageCount : 0;
+              if (count === 0) {
+                for (const mp of messagePaths) {
+                  if (!isSafeRelPath(mp)) continue;
+                  count += parseChannelMessagesFile(unzipped[mp], nowIso).length;
+                }
+              }
               channelMessageCount += count;
               return {
                 key: c.key,
@@ -3270,7 +4180,18 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
                 parseServerPreferencesFile(unzipped[prefsPath]) !== null);
 
             const token = yield* random.uuidV4();
-            previewsByToken.set(token, { owner, manifest, files: unzipped });
+            const previewFilePath = path.join(stagingDir, `preview-${token}.zip`);
+            yield* fs.rename(upload.filePath, previewFilePath).pipe(
+              Effect.tapError(() => removeStagingFile(upload.filePath)),
+              Effect.mapError(() => failed("Could not stage preview archive on disk.")),
+            );
+            previewsByToken.set(token, {
+              owner,
+              manifest,
+              filePath: previewFilePath,
+              sha256,
+              expiresAt: nowMs + TRANSFER_STAGING_TTL_MS,
+            });
             return {
               _tag: "preview" as const,
               token,
@@ -3291,10 +4212,12 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             const preview = previewsByToken.get(input.token);
             if (preview && preview.owner === owner) {
               previewsByToken.delete(input.token);
+              yield* removeStagingFile(preview.filePath);
             }
             const exp = exportsByToken.get(input.token);
             if (exp && exp.owner === owner) {
               exportsByToken.delete(input.token);
+              yield* removeStagingFile(exp.filePath);
             }
             return { _tag: "discarded" as const };
           }
@@ -3305,21 +4228,33 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
               return yield* failed("Transfer preview not found or already used.");
             }
             previewsByToken.delete(input.token);
-            return yield* applyArchive(
-              pending.manifest,
-              pending.files,
-              {
-                agentKeys: input.agentKeys,
-                channelKeys: input.channelKeys,
-                includeChannelMessages: input.includeChannelMessages !== false,
-                includeHistory: input.includeHistory !== false,
-                includeWorkflows: input.includeWorkflows,
-                includeSettings: input.includeSettings,
-                includeServerPreferences: input.includeServerPreferences === true,
-                timezone: input.timezone,
-              },
-              viewer,
-            );
+            return yield* Effect.gen(function* () {
+              const stagedBytes = yield* fs
+                .readFile(pending.filePath)
+                .pipe(Effect.mapError(() => failed("Could not read staged transfer archive.")));
+              const actualSha256 = yield* sha256Hex(stagedBytes);
+              if (actualSha256 !== pending.sha256) {
+                return yield* failed(
+                  "Staged transfer archive failed SHA-256 integrity verification.",
+                );
+              }
+              const { manifest, files } = yield* parseArchive(stagedBytes);
+              return yield* applyArchive(
+                manifest,
+                files,
+                {
+                  agentKeys: input.agentKeys,
+                  channelKeys: input.channelKeys,
+                  includeChannelMessages: input.includeChannelMessages !== false,
+                  includeHistory: input.includeHistory !== false,
+                  includeWorkflows: input.includeWorkflows,
+                  includeSettings: input.includeSettings,
+                  includeServerPreferences: input.includeServerPreferences === true,
+                  timezone: input.timezone,
+                },
+                viewer,
+              );
+            }).pipe(Effect.ensuring(removeStagingFile(pending.filePath)));
           }
         }
       }),

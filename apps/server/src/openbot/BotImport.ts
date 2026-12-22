@@ -40,9 +40,11 @@ export const makeBotImport = Effect.fn("OpenBot.makeBotImport")(function* (
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
   const { botMemories, service, routines, skills } = channels;
+  const effectiveTimezone = () =>
+    channels.adminPolicies?.effectiveTimezone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const agents = {
     ...profiles,
-    agentLimit: () => HOST_AGENT_LIMIT_DEFAULT,
+    agentLimit: () => channels.adminPolicies?.effectiveMaxAgents() ?? HOST_AGENT_LIMIT_DEFAULT,
     memoryLimit: () => botMemories.actions.limit(),
     createMemory: (input) => botMemories.actions.create(input),
     initializeMemorySelection: (id) => botMemories.actions.initializeSelection(id),
@@ -63,7 +65,7 @@ export const makeBotImport = Effect.fn("OpenBot.makeBotImport")(function* (
     },
     library,
     () => ({ id: OPENBOT_LOCAL_MEMBER_ID, name: "You" }),
-    undefined,
+    effectiveTimezone,
     path.join(stateDir, "openbot-import-uploads"),
   );
   const hermes = yield* makeHermesImport(
@@ -71,6 +73,7 @@ export const makeBotImport = Effect.fn("OpenBot.makeBotImport")(function* (
     library,
     channels,
     path.join(stateDir, "openbot-hermes-imports-v1.json"),
+    effectiveTimezone,
   );
   return Effect.fn("OpenBot.importArchive")(function* (
     input: OpenBotImportInput,
@@ -121,7 +124,7 @@ export const makeBotImport = Effect.fn("OpenBot.makeBotImport")(function* (
           importer.apply(selection, {
             owner,
             actor: { id: viewer.id, name: viewer.name },
-            timezone: input.timezone,
+            timezone: input.timezone.trim() || effectiveTimezone(),
             reviseSkills: viewer.admin,
           }),
         ).pipe(gate.withPermits(1));

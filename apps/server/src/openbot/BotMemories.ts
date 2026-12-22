@@ -6,6 +6,7 @@ import {
   AgentMemories,
   AgentMemoryStore,
   type OpenBotDatabase,
+  redactSecrets,
   serializeEssentialMemories,
 } from "@t3tools/openbot-vendor";
 
@@ -83,6 +84,17 @@ export class BotMemoryStore extends AgentMemoryStore {
     const raw = this.actions.essentialFor(botId);
     const entries = this.#browsingMemoryEnabled() ? raw : raw.filter((memory) => !memory.site);
     return entries.length ? serializeEssentialMemories(entries) : null;
+  }
+
+  siteMemoriesForHost(
+    botId: string,
+    hostname: string,
+    limit?: number,
+  ): Array<{ readonly id: string; readonly site: string; readonly text: string }> {
+    if (!this.#browsingMemoryEnabled()) return [];
+    return this.forHost(botId, hostname, limit).flatMap(({ id, site, text }) =>
+      site ? [{ id, site, text: redactSecrets(text) }] : [],
+    );
   }
 
   createWithInclusion(botId: string, text: string, inclusion?: "essential" | "searchable") {

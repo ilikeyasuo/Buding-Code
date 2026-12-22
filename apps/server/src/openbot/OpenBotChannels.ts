@@ -3591,6 +3591,7 @@ const make = Effect.gen(function* () {
     readonly arguments: unknown;
     readonly agentId: string;
     readonly source: ExternalMemorySource;
+    readonly signal?: AbortSignal | undefined;
   }): Effect.Effect<ExternalMemoryCallResult> => {
     if (!mcpAccess.canAgentUseServer(input.source.mcpServerId, input.agentId)) {
       return Effect.succeed({
@@ -3598,8 +3599,23 @@ const make = Effect.gen(function* () {
         text: `Agent "${input.agentId}" does not have permission to use MCP server "${input.source.mcpServerId}".`,
       });
     }
+    const configuredServer = settings.mcpServers[input.source.mcpServerId];
+    const serverState =
+      configuredServer && configuredServer.transport.type === "http"
+        ? {
+            enabled: configuredServer.enabled,
+            url: configuredServer.transport.url,
+            headers: configuredServer.transport.headers,
+            signedIn: configuredServer.transport.headers.some(
+              (h) => h.name.trim().toLowerCase() === "authorization" && h.value.trim().length > 0,
+            ),
+          }
+        : externalMemoryInvoker
+          ? undefined
+          : null;
     return handleExternalMemoryTool({
       ...input,
+      ...(serverState !== undefined ? { server: serverState } : {}),
       invoke: externalMemoryInvoker ?? defaultExternalMemoryInvoker,
       redact: redactSecrets,
     });
@@ -4065,6 +4081,8 @@ const make = Effect.gen(function* () {
   archivedThreadsHandle = archivedThreads;
   const spreadsheet = yield* makeBotSpreadsheet({
     resolveAgentWorkspace: (agentId) => bots.get(agentId)?.workspacePath ?? null,
+    resolveCodeWorkspace: () => config.cwd,
+    resolveExcludedFolders: (agentId) => bots.get(agentId)?.excludedFolders ?? [],
     sharedRoot: () => folders.sharedRoot,
   });
   const meet = yield* makeBotMeet(config.stateDir, () =>

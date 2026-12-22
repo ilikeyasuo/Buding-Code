@@ -28,6 +28,7 @@ import {
   skillWriterPrompt,
   writerCanRevise,
 } from "@t3tools/openbot-vendor";
+import { decodePluginCatalog, type PluginCatalog } from "@t3tools/openbot-vendor/plugins";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -38,6 +39,97 @@ import * as Stream from "effect/Stream";
 import { makeBotMarketplaceAccount } from "./BotMarketplaceAccount.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import type { ChannelThreads } from "./ChannelThreads.ts";
+
+const ALLOWED_GITHUB_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
+  "api.github.com",
+  "raw.githubusercontent.com",
+  "github.com",
+  "codeload.github.com",
+  "objects.githubusercontent.com",
+]);
+const MAX_GITHUB_REDIRECTS = 5;
+
+const isRedirectStatus = (status: number): boolean =>
+  status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+
+/**
+ * Follows GitHub redirects (e.g. renamed repositories returning 301) while validating every
+ * redirect hop stays on HTTPS and an allowlisted GitHub host.
+ */
+export async function fetchGithubWithSafeRedirects(
+  fetchImpl: typeof globalThis.fetch,
+  url: string,
+  init?: RequestInit,
+): Promise<Response> {
+  let currentUrl = url;
+  for (let hop = 0; hop <= MAX_GITHUB_REDIRECTS; hop += 1) {
+    const parsedCurrent = URL.parse(currentUrl);
+    if (
+      !parsedCurrent ||
+      parsedCurrent.protocol !== "https:" ||
+      !ALLOWED_GITHUB_REDIRECT_HOSTS.has(parsedCurrent.hostname.toLowerCase())
+    ) {
+      throw new Error(`Blocked GitHub skill request to disallowed host: ${currentUrl}`);
+    }
+    const response = await fetchImpl(currentUrl, {
+      ...init,
+      redirect: "manual",
+      credentials: "omit",
+    });
+    if (!isRedirectStatus(response.status)) {
+      return response;
+    }
+    const location = response.headers.get("location");
+    if (!location) {
+      throw new Error("GitHub redirect response was missing a Location header.");
+    }
+    const nextUrl = URL.parse(location, currentUrl);
+    if (
+      !nextUrl ||
+      nextUrl.protocol !== "https:" ||
+      !ALLOWED_GITHUB_REDIRECT_HOSTS.has(nextUrl.hostname.toLowerCase())
+    ) {
+      throw new Error(`Blocked GitHub redirect to disallowed host: ${nextUrl?.host ?? location}`);
+    }
+    currentUrl = nextUrl.href;
+  }
+  throw new Error("Too many GitHub redirects.");
+}
+
+export function formatPendingSkillSuggestionNote(
+  target: { readonly action: "create" } | { readonly action: "update"; readonly skillId: string },
+  question: string,
+  clearedChatBlocks: readonly string[] = [],
+): string {
+  const save =
+    target.action === "create"
+      ? "make the skill with create_skill."
+      : `read skill ${target.skillId} with read_local_skill, change it with revise_skill. revise_skill installs the new revision for you.`;
+  return [
+    "After your last answer, a review of this chat asked the user this question in your name:",
+    "--- suggestion ---",
+    question,
+    "--- end suggestion ---",
+    ...clearedChatBlocks,
+    `If the user's message below agrees, ${save} Write it from this chat and follow openbot-skill-creator:`,
+    "- Write the procedure first: the steps in their order, with the commands, tools and decision points that worked. Attach each pitfall to its step, as a rule with one clause of why.",
+    "- Keep the rules general: no dates, PR or issue numbers, or quotes of the user, and no failed attempts as a method.",
+    "- Do not repeat what the workspace instructions or the tool descriptions already say.",
+    "- When the skill says something wrong, change that sentence; state each lesson once.",
+    "If the user declines, or writes about something else, do not save it and do not ask again.",
+  ].join("\n");
+}
+
+export interface BotSkillsViewer {
+  readonly id?: string | undefined;
+  readonly admin: boolean;
+  readonly hiddenAgentIds?: ReadonlySet<string> | undefined;
+}
+
+export interface BotSkillsOptions {
+  readonly refreshAgentRuntime?: ((botId: string) => Effect.Effect<void>) | undefined;
+  readonly pluginCatalog?: (() => Effect.Effect<PluginCatalog | null>) | undefined;
+}
 
 const decodeWritten = Schema.decodeUnknownEffect(SkillWriterResult);
 const failure = (message: string) => new OpenBotBotError({ reason: "failed", message });
@@ -56,6 +148,7 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
   hooks: ChannelHooks,
   reviewChat: ChannelThreads["Service"]["reviewChat"],
   notifyChat: (botId: string) => Effect.Effect<void>,
+  options?: BotSkillsOptions,
 ) {
   const db = database.connection;
   db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_skill_suggestions(
@@ -67,13 +160,22 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
     "SELECT * FROM t3_bot_skill_suggestions WHERE bot_id=? AND pending=1 ORDER BY rowid DESC",
   );
   const latest = db.prepare(
-    "SELECT id,name,message FROM t3_bot_skill_suggestions WHERE bot_id=? AND thread_id=? AND pending=1 ORDER BY rowid DESC LIMIT 1",
+    "SELECT id,name,message,skill_id FROM t3_bot_skill_suggestions WHERE bot_id=? AND thread_id=? AND pending=1 ORDER BY rowid DESC LIMIT 1",
   );
   const suggestion = (botId: string, threadId: ThreadId) => {
     const row = latest.get(botId, threadId);
     return row
       ? { id: String(row.id), name: String(row.name), message: String(row.message) }
       : undefined;
+  };
+  const pendingSuggestionNote = (botId: string, threadId: ThreadId): string | null => {
+    const row = latest.get(botId, threadId);
+    if (!row) return null;
+    const target =
+      row.skill_id == null
+        ? ({ action: "create" } as const)
+        : ({ action: "update", skillId: String(row.skill_id) } as const);
+    return formatPendingSkillSuggestionNote(target, String(row.message));
   };
   const find = db.prepare(
     "SELECT * FROM t3_bot_skill_suggestions WHERE bot_id=? AND id=? AND pending=1",
@@ -99,16 +201,31 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
   const library = new LocalSkillLibrary(root, agents);
   const fetch = yield* FetchHttpClient.Fetch;
   const marketplace = yield* makeBotMarketplaceAccount();
+  const refreshRuntime = (agentId: string) =>
+    (options?.refreshAgentRuntime?.(agentId) ?? Effect.void).pipe(
+      Effect.ensuring(PubSub.publish(events, undefined)),
+    );
   const market = new SkillMarketplaceService(
     marketplace.api,
     agents,
-    undefined,
+    refreshRuntime,
     library,
-    githubSkillSource((url, init) => fetch(url, { ...init, redirect: "error" })),
+    githubSkillSource((url, init) => fetchGithubWithSafeRedirects(fetch, url, init)),
   );
   const github = Effect.fn("BotSkills.github")((link: string) =>
     market.readGithub(link).pipe(Effect.mapError(skillError)),
   );
+  const pluginCatalog = Effect.fn("BotSkills.pluginCatalog")(function* (): Effect.fn.Return<
+    PluginCatalog | null,
+    OpenBotBotError
+  > {
+    if (options?.pluginCatalog) {
+      return yield* options.pluginCatalog().pipe(Effect.orElseSucceed(() => null));
+    }
+    return yield* marketplace.api
+      .requestAuthorized("/v1/plugins/catalog", { method: "GET" }, decodePluginCatalog)
+      .pipe(Effect.orElseSucceed(() => null));
+  });
   const learner = localSkillLearner(market);
   const readSkill = Effect.fn("BotSkills.readSkill")(learner.read, Effect.mapError(skillError));
   const saveSkill = Effect.fn("BotSkills.saveSkill")(learner.save, Effect.mapError(skillError));
@@ -117,6 +234,34 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
     if (!bot?.workspacePath) return yield* failure("This bot needs a workspace for skills.");
     return bot;
   });
+  const requireAdminViewer = Effect.fn("BotSkills.requireAdminViewer")(function* (
+    viewer: BotSkillsViewer | undefined,
+  ) {
+    if (viewer && !viewer.admin) {
+      return yield* failure("Administrator access is required to manage skills.");
+    }
+  });
+  const listLibrary = Effect.fn("BotSkills.listLibrary")(function* (viewer?: BotSkillsViewer) {
+    yield* requireAdminViewer(viewer);
+    const hiddenAgentIds = viewer?.hiddenAgentIds;
+    const items = yield* market.listLibrary().pipe(Effect.mapError(skillError));
+    if (!hiddenAgentIds || hiddenAgentIds.size === 0) return items;
+    return items.filter((skill) => !skill.agentIds.some((agentId) => hiddenAgentIds.has(agentId)));
+  });
+  const deleteLibrary = Effect.fn("BotSkills.deleteLibrary")(
+    function* (skillIds: readonly string[], viewer?: BotSkillsViewer) {
+      yield* requireAdminViewer(viewer);
+      const visible = yield* listLibrary(viewer);
+      const visibleIds = new Set(visible.map((skill) => skill.id));
+      if (!skillIds.every((skillId) => visibleIds.has(skillId))) {
+        return yield* failure("Local skill not found.");
+      }
+      yield* market
+        .deleteLibrarySkills(skillIds)
+        .pipe(Effect.mapError(skillError), writes.withPermits(1));
+    },
+    Effect.tap(() => PubSub.publish(events, undefined)),
+  );
   const read = Effect.fn("BotSkills.read")(function* (botId: string) {
     yield* requireBot(botId);
     const installed = new Map(
@@ -137,21 +282,37 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
       },
     );
     for (const item of installed.values()) {
-      if (item.origin != "marketplace") continue;
-      skills.push({
-        id: item.skillId,
-        ...(parseGithubSkillId(item.skillId)
-          ? { github: true as const }
-          : { marketplace: true as const }),
-        name: item.name,
-        description: item.description ?? "",
-        version: item.availableVersion,
-        installed: {
-          version: item.installedVersion,
-          enabled: item.enabled != false,
-          state: item.state,
-        },
-      });
+      if (item.origin === "marketplace") {
+        skills.push({
+          id: item.skillId,
+          ...(parseGithubSkillId(item.skillId)
+            ? { github: true as const }
+            : { marketplace: true as const }),
+          name: item.name,
+          description: item.description ?? "",
+          version: item.availableVersion,
+          installed: {
+            version: item.installedVersion,
+            enabled: item.enabled != false,
+            state: item.state,
+          },
+        });
+      } else if (item.origin === "workspace") {
+        skills.push({
+          id: item.skillId,
+          workspace: true as const,
+          ...(item.location ? { location: item.location } : {}),
+          ...(item.problem ? { problem: item.problem } : {}),
+          name: item.name,
+          description: item.description ?? "",
+          version: item.availableVersion,
+          installed: {
+            version: item.installedVersion,
+            enabled: item.enabled != false,
+            state: item.state,
+          },
+        });
+      }
     }
     const suggestions = pending
       .all(botId)
@@ -284,7 +445,12 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
     yield* PubSub.publish(events, undefined);
   });
   const change = Effect.fn("BotSkills.change")(
-    function* ({ botId, change }: OpenBotSkillChange) {
+    function* ({ botId, change }: OpenBotSkillChange, viewer?: BotSkillsViewer) {
+      yield* requireAdminViewer(viewer);
+      if (change._tag == "deleteLibrary") {
+        yield* deleteLibrary(change.skillIds, viewer);
+        return;
+      }
       const bot = yield* requireBot(botId);
       if (change._tag == "decide") {
         const id = change.suggestionId;
@@ -330,7 +496,11 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
         const { skillId } = change;
         if (change._tag == "github") {
           if (!parseGithubSkillId(skillId)) return yield* failure("Invalid GitHub skill ID.");
-          yield* market.install({ agentId: botId, skillId });
+          yield* market.install({
+            agentId: botId,
+            skillId,
+            ...(change.replaceModified ? { replaceModified: true } : {}),
+          });
           return;
         }
         if (
@@ -352,19 +522,33 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
             });
             break;
           case "install":
-            yield* market.installLocal({ agentId: botId, skillId, revision: change.version });
+            if (change.replaceModified) {
+              const latestRev = yield* library.revision(skillId);
+              if (latestRev === change.version) {
+                yield* market.install({ agentId: botId, skillId, replaceModified: true });
+              } else {
+                yield* market.uninstall({ agentId: botId, skillId, removeModified: true });
+                yield* market.installLocal({ agentId: botId, skillId, revision: change.version });
+              }
+            } else {
+              yield* market.installLocal({ agentId: botId, skillId, revision: change.version });
+            }
             break;
           case "enable":
             yield* market.setEnabled({ agentId: botId, skillId, enabled: change.enabled });
             break;
           case "uninstall":
-            yield* market.uninstall({ agentId: botId, skillId });
+            yield* market.uninstall({
+              agentId: botId,
+              skillId,
+              ...(change.removeModified ? { removeModified: true } : {}),
+            });
             break;
         }
       }).pipe(writes.withPermits(1));
     },
     Effect.mapError(skillError),
-    (effect, input) =>
+    (effect, input, _viewer) =>
       input.change._tag == "decide"
         ? effect.pipe(Effect.tap(() => notifyChat(input.botId)))
         : effect,
@@ -390,8 +574,12 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
     market,
     library,
     refresh: PubSub.publish(events, undefined),
+    read,
     live,
     github,
+    pluginCatalog,
+    listLibrary,
+    deleteLibrary,
     change,
     enabled,
     input,
@@ -399,5 +587,6 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
     text,
     tool,
     suggestion,
+    pendingSuggestionNote,
   };
 });

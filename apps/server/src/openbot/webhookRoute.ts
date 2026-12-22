@@ -417,7 +417,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
             includeChannelMessages: flag("includeChannelMessages", true),
             includeHistory: flag("includeHistory", false),
             includeServerPreferences: flag("includeServerPreferences", false),
-            timezone: url.searchParams.get("timezone") ?? "UTC",
+            timezone: url.searchParams.get("timezone")?.trim() || undefined,
           },
         );
         return HttpServerResponse.jsonUnsafe(applied, {

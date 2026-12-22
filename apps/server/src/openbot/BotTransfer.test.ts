@@ -762,12 +762,18 @@ describe("OpenBot Full Instance Transfer", () => {
             expect(rawManifest.agents[0]?.busyMessageMode).toBe("steer");
             expect(rawManifest.agents[0]?.taskLimit).toBe(3);
             expect(rawManifest.agents[0]?.access).toBe("full");
-            expect(rawManifest.agents[0]?.additionalFolders).toEqual(["/tmp/extra-docs"]);
+            // Raw host additionalFolders must NOT be leaked in manifest; folderCount is exported in preferences.
+            expect(rawManifest.agents[0]?.additionalFolders).toBeUndefined();
+            expect(
+              (rawManifest.agents[0]?.preferences as { readonly folderCount?: number } | undefined)
+                ?.folderCount,
+            ).toBe(1);
             expect(rawManifest.agents[0]?.excludedFolders).toEqual(["node_modules"]);
             expect(rawManifest.channels[0]?.isolated).toBe(true);
-            expect(rawManifest.channels[0]?.folders).toEqual(["/tmp/ops-workspace"]);
+            expect(rawManifest.channels[0]?.folders).toBeUndefined();
             const exportedMcp = rawManifest.settings.mcpServers?.[0];
             expect(exportedMcp?.name).toBe("github");
+            expect(exportedMcp?.enabled).toBe(false);
             const exportedTransport = exportedMcp?.transport as
               | {
                   readonly url?: string;
@@ -778,13 +784,14 @@ describe("OpenBot Full Instance Transfer", () => {
                 }
               | undefined;
             expect(String(exportedTransport?.url ?? "")).not.toContain("sk-secret-123");
+            // Sensitive MCP secrets must be empty placeholders, never literal "[REDACTED]".
             expect(exportedTransport?.headers?.find((h) => h.name === "Authorization")?.value).toBe(
-              "[REDACTED]",
+              "",
             );
 
             // Remove shared file + existing MCP server and round-trip import the upstream zip.
             yield* fs.remove(path.join(sharedDir, "playbook.md"));
-            yield* settingsService.updateSettings({ mcpServers: {} });
+            yield* settingsService.updateSettings({ mcpServers: { github: null } });
             const imported = yield* transfer.importZipBuffer(zipBytes, {
               includeChannelMessages: true,
               includeHistory: true,
@@ -851,6 +858,8 @@ describe("OpenBot Full Instance Transfer", () => {
               restoredChannel,
               restoredShared,
               restoredMcpNames: Object.keys(restoredSettings.mcpServers),
+              restoredGithubMcp: restoredSettings.mcpServers.github,
+              importWarnings: imported.warnings,
               legacyImported,
             };
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
@@ -859,15 +868,376 @@ describe("OpenBot Full Instance Transfer", () => {
           expect(outcome?.restoredBot?.avatarHue).toBe(185);
           expect(outcome?.restoredBot?.busyMessageMode).toBe("steer");
           expect(outcome?.restoredBot?.taskLimit).toBe(3);
-          expect(outcome?.restoredBot?.access).toBe("full");
-          expect(outcome?.restoredBot?.additionalFolders).toEqual(["/tmp/extra-docs"]);
+          // Security: import never elevates access to "full" and never restores raw host additionalFolders.
+          expect(outcome?.restoredBot?.access).not.toBe("full");
+          expect(outcome?.restoredBot?.additionalFolders ?? []).toEqual([]);
           expect(outcome?.restoredBot?.excludedFolders).toEqual(["node_modules"]);
           expect(outcome?.restoredChannel.isolated).toBe(true);
-          expect(outcome?.restoredChannel.folders).toEqual(["/tmp/ops-workspace"]);
+          expect(outcome?.restoredChannel.folders ?? []).toEqual([]);
           expect(outcome?.restoredShared).toBe("Shared team handbook");
           expect(outcome?.restoredMcpNames).toEqual(["github"]);
+          expect(outcome?.restoredGithubMcp?.enabled).toBe(false);
+          if (outcome?.restoredGithubMcp?.transport.type === "http") {
+            expect(outcome.restoredGithubMcp.transport.headers[0]?.value).toBe("");
+          }
+          expect(outcome?.importWarnings.some((w) => w.includes("workspace-only"))).toBe(true);
+          expect(outcome?.importWarnings.some((w) => w.includes("extra folder"))).toBe(true);
           expect(outcome?.legacyImported.importedAgents).toHaveLength(1);
           expect(outcome?.legacyImported.importedChannels).toHaveLength(1);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
+  );
+
+  it.effect(
+    "blocks symlink exfiltration and managed dirs, supports upstream history/index.json, paginated channel messages, attachment remapping, library skills, archived items, runs, flow positions, flat MCP, and disk staging",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-transfer-parity-",
+          });
+
+          const outcome = yield* Effect.gen(function* () {
+            const config = yield* ServerConfig.ServerConfig;
+            const channels = yield* OpenBotChannels;
+            const settingsService = yield* ServerSettingsService;
+            const { actions } = makeTestActions(channels, fs, path, baseDir);
+            const transfer = yield* makeBotTransfer(channels, actions);
+            const viewer = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You", admin: true };
+
+            // 1. Verify symlink exfiltration and .openbot/.agents/skills/.claude/skills are skipped on export.
+            const botDir = path.join(baseDir, "bots", designBot.id);
+            yield* fs.makeDirectory(path.join(botDir, ".openbot"), { recursive: true });
+            yield* fs.makeDirectory(path.join(botDir, ".agents", "skills", "foo"), {
+              recursive: true,
+            });
+            yield* fs.makeDirectory(path.join(botDir, ".claude", "skills", "bar"), {
+              recursive: true,
+            });
+            yield* fs.writeFileString(path.join(botDir, "safe.txt"), "hello");
+            yield* fs.writeFileString(path.join(botDir, ".openbot", "internal.json"), "skip");
+            yield* fs.writeFileString(
+              path.join(botDir, ".agents", "skills", "foo", "SKILL.md"),
+              "skip",
+            );
+            yield* fs.writeFileString(
+              path.join(botDir, ".claude", "skills", "bar", "SKILL.md"),
+              "skip",
+            );
+            const outsideSecret = path.join(baseDir, "host-secret.txt");
+            yield* fs.writeFileString(outsideSecret, "TOP_SECRET_HOST_FILE");
+            yield* fs.symlink(outsideSecret, path.join(botDir, "leak.txt"));
+            channels.bots.upsert({ ...designBot, workspacePath: botDir });
+
+            // Add an archived memory and an archived channel + routine run + flow position + local skill.
+            const mem = channels.botMemories.createManual(designBot.id, "Archived fact");
+            channels.botMemories.archiveMemory(designBot.id, mem.id);
+            const createdLocalSkill = yield* channels.skills.library.createFromBundle(
+              zipSync({
+                "SKILL.md": new TextEncoder().encode(
+                  "---\nname: Deploy Check\ndescription: Verify deploys\n---\nRun smoke tests.",
+                ),
+              }),
+            );
+            yield* channels.skills.market.installLocal({
+              agentId: designBot.id,
+              skillId: createdLocalSkill.id,
+              revision: createdLocalSkill.version,
+            });
+            const exportedRes = yield* transfer(
+              {
+                _tag: "export",
+                agentIds: [designBot.id],
+                includeFiles: true,
+                includeChannels: true,
+                includeWorkflows: false,
+                includeSettings: true,
+                includeServerPreferences: true,
+              },
+              "sess-sec",
+              viewer,
+            );
+            expect(exportedRes._tag).toBe("exported");
+            if (exportedRes._tag !== "exported") return null;
+
+            // Staged export file exists on disk before download completes.
+            const stagingPath = path.join(
+              config.stateDir,
+              "openbot-transfer-staging",
+              `export-${exportedRes.token}.zip`,
+            );
+            expect(yield* fs.exists(stagingPath)).toBe(true);
+
+            const dl = yield* transfer(
+              {
+                _tag: "downloadPart",
+                token: exportedRes.token,
+                offset: 0,
+                length: exportedRes.size,
+              },
+              "sess-sec",
+              viewer,
+            );
+            expect(dl._tag).toBe("part");
+            if (dl._tag !== "part") return null;
+            // Disk-backed export file is cleaned up once download completes.
+            expect(yield* fs.exists(stagingPath)).toBe(false);
+
+            const exportedEntries = unzipSync(dl.bytes);
+            const exportedKeys = Object.keys(exportedEntries);
+            expect(exportedKeys.some((k) => k.endsWith("/safe.txt"))).toBe(true);
+            expect(exportedKeys.some((k) => k.includes("leak.txt"))).toBe(false);
+            expect(exportedKeys.some((k) => k.includes(".openbot"))).toBe(false);
+            expect(exportedKeys.some((k) => k.includes(".agents/skills"))).toBe(false);
+            expect(exportedKeys.some((k) => k.includes(".claude/skills"))).toBe(false);
+            // Shared skill exported cleanly under library/<slug>/SKILL.md via library.bundle().
+            expect(
+              exportedKeys.some((k) => k.startsWith("library/") && k.endsWith("/SKILL.md")),
+            ).toBe(true);
+
+            // 2. Import an upstream-formatted archive with:
+            //    - history/index.json + paginated parts
+            //    - multi-page channel messages (2 pages) + files[].path attachment remapping + archived: true
+            //    - flat OpenBot MCP server schema + archivedMemories + routine runs + serverPreferences
+            const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+            const upstreamZip = zipSync({
+              "openbot-transfer.json": enc({
+                format: "openbot-instance-transfer",
+                version: 1,
+                source: { appVersion: "1.0.0", exportedAt: "2026-12-20T00:00:00.000Z" },
+                agents: [
+                  {
+                    key: "alpha",
+                    name: "Alpha Upstream",
+                    title: "Engineer",
+                    description: "Upstream instructions",
+                    avatarSeed: "alpha",
+                    avatarHue: null,
+                    avatar: null,
+                    provider: "codex",
+                    model: "gpt-5.4",
+                    reasoningEffort: "high",
+                    notifications: true,
+                    skills: [],
+                    files: null,
+                    routines: [
+                      {
+                        key: "check",
+                        name: "Health Check",
+                        instruction: "Check health",
+                        active: true,
+                        timezone: "America/New_York",
+                        schedule: { kind: "daily", time: "08:00" },
+                        runs: [
+                          {
+                            id: "run-1",
+                            kind: "scheduled",
+                            scheduledFor: "2026-12-19T08:00:00.000Z",
+                            routineName: "Health Check",
+                            instruction: "Check health",
+                            status: "succeeded",
+                            error: null,
+                            createdAt: "2026-12-19T08:00:00.000Z",
+                            updatedAt: "2026-12-19T08:01:00.000Z",
+                          },
+                        ],
+                      },
+                    ],
+                    memories: [{ text: "Active memory", inclusion: "essential" }],
+                    archivedMemories: ["Old archived memory"],
+                    history: "agents/alpha/history/index.json",
+                  },
+                ],
+                channels: [
+                  {
+                    key: "ops-archived",
+                    name: "ops-archived",
+                    title: "Archived Ops",
+                    instructions: "Archive test",
+                    members: ["alpha"],
+                    lead: "alpha",
+                    image: null,
+                    archived: true,
+                    memories: [],
+                    routines: [],
+                    messages: [
+                      "channels/ops-archived/messages-1.json",
+                      "channels/ops-archived/messages-2.json",
+                    ],
+                    files: [
+                      {
+                        id: "att-old-1",
+                        name: "spec.txt",
+                        mimeType: "text/plain",
+                        size: 5,
+                        path: "channels/ops-archived/files/1",
+                      },
+                    ],
+                  },
+                ],
+                settings: {
+                  mcpServers: [
+                    {
+                      id: "flat-mcp",
+                      name: "Linear Flat",
+                      enabled: true,
+                      transport: "http",
+                      command: "",
+                      args: [],
+                      env: [],
+                      envPassthrough: [],
+                      workingDirectory: "",
+                      url: "https://mcp.linear.app/sse",
+                      headers: [{ key: "Authorization", value: "Bearer leak-me" }],
+                    },
+                  ],
+                  customProviders: [],
+                  customAgents: [],
+                  sidebarSections: [],
+                  routineFlows: [],
+                  routineFlowPositions: [
+                    { agentKey: "alpha", nodeKey: "routine:check", x: 120, y: 240 },
+                  ],
+                },
+                serverPreferences: {
+                  timezone: "America/New_York",
+                  personality: { text: "Direct and clear" },
+                  memoryLimit: { limit: 128 },
+                },
+                shared: null,
+                signedIn: ["codex"],
+              }),
+              "agents/alpha/history/index.json": enc({
+                threads: [
+                  {
+                    main: true,
+                    title: "Upstream DM Thread",
+                    titleSource: "user",
+                    origin: "user",
+                    archived: false,
+                    routineKey: null,
+                    parts: [
+                      "agents/alpha/history/chat-1-1.json",
+                      "agents/alpha/history/chat-1-2.json",
+                    ],
+                  },
+                ],
+                files: [],
+              }),
+              "agents/alpha/history/chat-1-1.json": enc([
+                {
+                  id: "h-1",
+                  author: "user",
+                  text: "First page DM",
+                  createdAt: "2026-12-19T10:00:00.000Z",
+                  status: "completed",
+                },
+              ]),
+              "agents/alpha/history/chat-1-2.json": enc([
+                {
+                  id: "h-2",
+                  author: "assistant",
+                  text: "Second page DM",
+                  createdAt: "2026-12-19T10:01:00.000Z",
+                  status: "completed",
+                },
+              ]),
+              "channels/ops-archived/files/1": new TextEncoder().encode("hello"),
+              "channels/ops-archived/messages-1.json": enc([
+                {
+                  id: "c-1",
+                  author: { kind: "member", id: OPENBOT_LOCAL_MEMBER_ID, name: "You" },
+                  superseded: false,
+                  message: {
+                    author: "user",
+                    text: "Page 1 with attachment",
+                    createdAt: "2026-12-19T11:00:00.000Z",
+                    status: "completed",
+                    attachments: [
+                      {
+                        id: "att-old-1",
+                        name: "spec.txt",
+                        mimeType: "text/plain",
+                        size: 5,
+                        kind: "file",
+                        previewKind: "text",
+                        previewUrl: null,
+                      },
+                    ],
+                  },
+                },
+              ]),
+              "channels/ops-archived/messages-2.json": enc([
+                {
+                  id: "c-2",
+                  author: { kind: "agent", id: "alpha", name: "Alpha Upstream" },
+                  superseded: false,
+                  message: {
+                    author: "assistant",
+                    text: "Page 2 reply",
+                    createdAt: "2026-12-19T11:01:00.000Z",
+                    status: "completed",
+                  },
+                },
+              ]),
+            });
+
+            const applied = yield* transfer.importZipBuffer(upstreamZip, {
+              includeChannelMessages: true,
+              includeHistory: true,
+              includeWorkflows: true,
+              includeSettings: true,
+              includeServerPreferences: true,
+              viewer,
+            });
+            const botId = applied.importedAgents[0]!.id;
+            const chId = applied.importedChannels[0]!.id;
+            const restoredCh = channels.service.store.get(chId);
+            const restoredChMsgs = channels.service.store.messages(chId);
+            const restoredArchivedMems = channels.botMemories.listArchivedMemories(botId);
+            const restoredRoutines = channels.agentRoutines.list(botId);
+            const restoredRuns = restoredRoutines[0]
+              ? channels.agentRoutines.listRuns(botId, restoredRoutines[0].id, 10, true)
+              : [];
+            const restoredCanvas = yield* channels.flows.runtime.canvas(botId);
+            const restoredSettings = yield* settingsService.getSettings;
+            const restoredPolicies = channels.adminPolicies.policies();
+
+            return {
+              applied,
+              restoredCh,
+              restoredChMsgs,
+              restoredArchivedMems,
+              restoredRuns,
+              restoredCanvas,
+              linearMcp: restoredSettings.mcpServers["linear-flat"],
+              restoredPolicies,
+            };
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+          expect(outcome).not.toBeNull();
+          expect(outcome?.applied.importedHistoryThreads).toBe(1);
+          expect(outcome?.applied.importedChannelMessages).toBe(2);
+          expect(outcome?.restoredCh.archived).toBe(true);
+          expect(outcome?.restoredChMsgs).toHaveLength(2);
+          // Attachment ID remapped from "att-old-1" to a newly imported attachment ID.
+          const remappedAtt = outcome?.restoredChMsgs[0]?.message.attachments?.[0];
+          expect(remappedAtt?.name).toBe("spec.txt");
+          expect(remappedAtt?.id).toBeTruthy();
+          expect(remappedAtt?.id).not.toBe("att-old-1");
+          expect(outcome?.restoredArchivedMems.map((m) => m.text)).toEqual(["Old archived memory"]);
+          expect(outcome?.restoredRuns).toHaveLength(1);
+          expect(outcome?.restoredCanvas.positions).toHaveLength(1);
+          expect(outcome?.restoredCanvas.positions[0]?.x).toBe(120);
+          expect(outcome?.linearMcp?.enabled).toBe(false);
+          if (outcome?.linearMcp?.transport.type === "http") {
+            expect(outcome.linearMcp.transport.headers[0]?.value).toBe("");
+          }
+          expect(outcome?.restoredPolicies.timezone).toBe("America/New_York");
+          expect(outcome?.restoredPolicies.sharedPersonality).toBe("Direct and clear");
+          expect(outcome?.restoredPolicies.agentMemoryLimit).toBe(128);
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
   );

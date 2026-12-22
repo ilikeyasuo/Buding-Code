@@ -77,6 +77,8 @@ export const makeHermesImport = Effect.fn("OpenBot.makeHermesImport")(function* 
   skills: ConstructorParameters<typeof HermesImportService>[1],
   channels: OpenBotChannels["Service"],
   linksPath: string,
+  effectiveTimezone: () => string = () =>
+    channels.adminPolicies?.effectiveTimezone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
 ) {
   const settings = yield* ServerSettingsService;
   const fs = yield* FileSystem.FileSystem;
@@ -198,6 +200,7 @@ export const makeHermesImport = Effect.fn("OpenBot.makeHermesImport")(function* 
         },
         skills,
         linksPath,
+        effectiveTimezone,
       );
       const read = yield* service
         .stage(root)
