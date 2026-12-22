@@ -6,9 +6,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
+import { msg } from "gt-i18n";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
-import { OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL } from "../ipc/channels.ts";
+import { m } from "../i18n/messages.ts";
+import {
+  OPENBOT_SELECTION_SPEECH_POPUP_ACTION_CHANNEL,
+  OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL,
+} from "../ipc/channels.ts";
 import {
   macHotkeyHeldByAnotherApp,
   releaseMacShortcutLock,
@@ -83,29 +88,161 @@ const encodeConfig = Schema.encodeEffect(SelectionSpeechConfigSchema);
 
 const { logWarning: logSelectionSpeechWarning } = makeComponentLogger("desktop-selection-speech");
 
+const SELECTION_SPEECH_MIN_AUTO_DISMISS_MS = 15_000;
+const SELECTION_SPEECH_MAX_AUTO_DISMISS_MS = 120_000;
+const SELECTION_SPEECH_MS_PER_CHAR = 90;
+
 let currentConfig: SelectionSpeechConfig = {
   enabled: false,
   accelerator: DEFAULT_SELECTION_SPEECH_ACCELERATOR,
 };
 let registeredAccelerator: string | null = null;
 let registeredLockFd: number | null = null;
-let triggerCallback: ((payload: SelectionSpeechTriggerPayload) => void) | null = null;
+let triggerCallback: ((payload: SelectionSpeechTriggerPayload) => boolean | void) | null = null;
+let popupActionCallback: ((action: SelectionSpeechPopupAction["action"]) => void) | null = null;
 let activeReadAbort: AbortController | null = null;
 let activePopup: SelectionSpeechPopup | null = null;
 let activePopupNotifyAnchor: ((anchor: SelectionSpeechAnchor | null) => void) | null = null;
+let activePopupIpcDetach: (() => void) | null = null;
+let activePopupSafetyTimer: ReturnType<typeof setTimeout> | null = null;
 const suspendedReasons = new Set<"lock" | "sleep">();
 let powerListenersDetach: (() => void) | null = null;
 
-function buildSelectionSpeechPopupHtml(): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-.pill{display:flex;align-items:center;gap:6px;height:100%;padding:0 10px;border-radius:999px;background:rgba(20,23,26,0.92);color:#f4f6f8;border:1px solid rgba(255,255,255,0.14);font-size:12px}
-.dot{width:8px;height:8px;border-radius:50%;background:#38bdf8;flex-shrink:0}
-.label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-</style></head><body><div class="pill"><span class="dot"></span><span class="label">Reading selection…</span></div></body></html>`;
+function clearPopupSafetyTimer(): void {
+  if (activePopupSafetyTimer !== null) {
+    clearTimeout(activePopupSafetyTimer);
+    activePopupSafetyTimer = null;
+  }
 }
 
-function ensureLiveSelectionSpeechPopup(platform: NodeJS.Platform): SelectionSpeechPopup | null {
+function schedulePopupSafetyDismiss(textLength: number, overrideMs?: number): void {
+  clearPopupSafetyTimer();
+  const timeoutMs =
+    overrideMs ??
+    Math.min(
+      SELECTION_SPEECH_MAX_AUTO_DISMISS_MS,
+      Math.max(SELECTION_SPEECH_MIN_AUTO_DISMISS_MS, textLength * SELECTION_SPEECH_MS_PER_CHAR),
+    );
+  // oxlint-disable-next-line effecttsgo/global-timers -- Safety dismissal so the always-on-top pill never stays stuck if playback end IPC is missed.
+  activePopupSafetyTimer = setTimeout(() => {
+    activePopupSafetyTimer = null;
+    dismissSelectionSpeechPopup();
+  }, timeoutMs);
+  activePopupSafetyTimer.unref?.();
+}
+
+function escapePopupHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function buildSelectionSpeechPopupHtml(): string {
+  const labels = {
+    reading: escapePopupHtml(m(msg("Reading…"))),
+    read: escapePopupHtml(m(msg("Read"))),
+    stop: escapePopupHtml(m(msg("Stop"))),
+    dismiss: escapePopupHtml(m(msg("Dismiss"))),
+  };
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;user-select:none}
+.pill{display:flex;align-items:center;gap:6px;height:100%;box-sizing:border-box;padding:0 8px 0 10px;border-radius:999px;background:rgba(20,23,26,0.94);color:#f4f6f8;border:1px solid rgba(255,255,255,0.16);font-size:12px;transition:opacity 180ms ease}
+.pill.closing{opacity:0;pointer-events:none}
+.dot{width:7px;height:7px;border-radius:50%;background:#38bdf8;flex-shrink:0}
+.label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+button{appearance:none;border:0;background:rgba(255,255,255,0.12);color:#f4f6f8;border-radius:999px;height:20px;padding:0 8px;font-size:11px;line-height:20px;cursor:pointer;flex-shrink:0}
+button:hover{background:rgba(255,255,255,0.22)}
+button.dismiss{width:20px;padding:0;text-align:center}
+</style></head><body><div id="pill" class="pill"><span class="dot"></span><span id="label" class="label">${labels.reading}</span><button id="toggle" type="button">${labels.stop}</button><button id="dismiss" class="dismiss" type="button" aria-label="${labels.dismiss}" title="${labels.dismiss}">×</button></div><script>
+(() => {
+  const bridge = window.__openbotSelectionSpeechPopup;
+  const pill = document.getElementById("pill");
+  const label = document.getElementById("label");
+  const toggleBtn = document.getElementById("toggle");
+  const dismissBtn = document.getElementById("dismiss");
+  let current = { id: 0, reading: true, closing: false };
+  const render = (state) => {
+    if (!state || typeof state !== "object") return;
+    current = {
+      id: typeof state.id === "number" ? state.id : current.id,
+      reading: state.reading === true,
+      closing: state.closing === true,
+    };
+    pill.classList.toggle("closing", current.closing);
+    label.textContent = current.reading ? ${JSON.stringify(labels.reading)} : ${JSON.stringify(labels.read)};
+    toggleBtn.textContent = current.reading ? ${JSON.stringify(labels.stop)} : ${JSON.stringify(labels.read)};
+    if (current.closing && bridge) {
+      setTimeout(() => bridge.sendAction({ id: current.id, action: "dismiss" }), 190);
+    }
+  };
+  toggleBtn.addEventListener("click", () => {
+    bridge?.sendAction({ id: current.id, action: current.reading ? "stop" : "play" });
+  });
+  dismissBtn.addEventListener("click", () => {
+    bridge?.sendAction({ id: current.id, action: "dismiss" });
+  });
+  bridge?.onState(render);
+})();
+</script></body></html>`;
+}
+
+function attachPopupActionIpcListener(): void {
+  if (activePopupIpcDetach || typeof Electron.ipcMain?.on !== "function") return;
+  const handler = (event: Electron.IpcMainEvent, raw: unknown) => {
+    const popup = activePopup;
+    if (!popup || popup.rendererId === undefined) return;
+    if (event.sender.id !== popup.rendererId || event.senderFrame !== event.sender.mainFrame) {
+      return;
+    }
+    if (typeof raw !== "object" || raw === null) return;
+    const candidate = raw as { id?: unknown; action?: unknown };
+    if (typeof candidate.id !== "number") return;
+    if (
+      candidate.action !== "play" &&
+      candidate.action !== "stop" &&
+      candidate.action !== "dismiss" &&
+      candidate.action !== "settings"
+    ) {
+      return;
+    }
+    const action: SelectionSpeechPopupAction = { id: candidate.id, action: candidate.action };
+    const anchor = popup.action(action);
+    if (action.action === "stop" || action.action === "dismiss") {
+      clearPopupSafetyTimer();
+      cancelActiveSelectionRead();
+      if (action.action === "stop") {
+        popup.finished();
+        activePopupNotifyAnchor?.(null);
+      }
+      popupActionCallback?.(action.action);
+      return;
+    }
+    if (action.action === "play" && anchor) {
+      popup.reading();
+      schedulePopupSafetyDismiss(anchor.text.length);
+      const delivered = triggerCallback?.({ text: anchor.text, fromFocusedApp: false });
+      if (delivered === false) {
+        dismissSelectionSpeechPopup();
+      }
+      return;
+    }
+    if (action.action === "settings" && anchor) {
+      popupActionCallback?.("settings");
+    }
+  };
+  Electron.ipcMain.on(OPENBOT_SELECTION_SPEECH_POPUP_ACTION_CHANNEL, handler);
+  activePopupIpcDetach = () => {
+    Electron.ipcMain.removeListener(OPENBOT_SELECTION_SPEECH_POPUP_ACTION_CHANNEL, handler);
+    activePopupIpcDetach = null;
+  };
+}
+
+function ensureLiveSelectionSpeechPopup(
+  platform: NodeJS.Platform,
+  preloadPath?: string,
+): SelectionSpeechPopup | null {
   if (activePopup) return activePopup;
   if (
     typeof Electron.BrowserWindow !== "function" ||
@@ -134,6 +271,7 @@ function ensureLiveSelectionSpeechPopup(platform: NodeJS.Platform): SelectionSpe
             show: false,
             ...(platform === "darwin" ? { type: "panel" as const } : {}),
             webPreferences: {
+              ...(preloadPath ? { preload: preloadPath } : {}),
               contextIsolation: true,
               sandbox: true,
               nodeIntegration: false,
@@ -164,10 +302,12 @@ function ensureLiveSelectionSpeechPopup(platform: NodeJS.Platform): SelectionSpe
   });
   popup.enable();
   activePopup = popup;
+  attachPopupActionIpcListener();
   return popup;
 }
 
 export function dismissSelectionSpeechPopup(): void {
+  clearPopupSafetyTimer();
   activePopup?.finished();
   activePopupNotifyAnchor?.(null);
 }
@@ -777,6 +917,7 @@ function attachPowerLifecycleListeners(): void {
   const onLock = () => {
     suspendedReasons.add("lock");
     cancelActiveSelectionRead();
+    dismissSelectionSpeechPopup();
   };
   const onUnlock = () => {
     suspendedReasons.delete("lock");
@@ -784,6 +925,7 @@ function attachPowerLifecycleListeners(): void {
   const onSuspend = () => {
     suspendedReasons.add("sleep");
     cancelActiveSelectionRead();
+    dismissSelectionSpeechPopup();
   };
   const onResume = () => {
     suspendedReasons.delete("sleep");
@@ -827,12 +969,19 @@ export function getSelectionSpeechState(): SelectionSpeechState {
 export function applySelectionSpeechShortcut(
   config: SelectionSpeechConfig,
   platform: NodeJS.Platform,
-  onTrigger: (payload: SelectionSpeechTriggerPayload) => void,
-  options?: { readonly stateDir?: string },
+  onTrigger: (payload: SelectionSpeechTriggerPayload) => boolean | void,
+  options?: {
+    readonly stateDir?: string;
+    readonly preloadPath?: string;
+    readonly onPopupAction?: (action: SelectionSpeechPopupAction["action"]) => void;
+    readonly autoDismissMs?: number;
+  },
 ): SelectionSpeechState {
   cancelActiveSelectionRead();
+  dismissSelectionSpeechPopup();
   unregisterSelectionSpeechShortcut();
   triggerCallback = onTrigger;
+  popupActionCallback = options?.onPopupAction ?? null;
 
   const trimmed = config.accelerator?.trim() ?? "";
   const normalizedAccelerator = trimmed.length > 0 ? trimmed : null;
@@ -842,6 +991,7 @@ export function applySelectionSpeechShortcut(
   };
 
   if (!currentConfig.enabled || !normalizedAccelerator) {
+    activePopupIpcDetach?.();
     activePopup?.disable();
     activePopup = null;
     activePopupNotifyAnchor = null;
@@ -855,10 +1005,16 @@ export function applySelectionSpeechShortcut(
   let lockFd: number | null = null;
   let registered = false;
   try {
+    if (
+      typeof Electron.globalShortcut.isRegistered === "function" &&
+      Electron.globalShortcut.isRegistered(normalizedAccelerator)
+    ) {
+      return getSelectionSpeechState();
+    }
     if (platform === "darwin") {
+      // Lockfile lives in os.tmpdir() so dev, prod, and multi-instance launches share the same lock.
       const lock = reserveMacShortcutLock(normalizedAccelerator, {
         platform: "darwin",
-        ...(options?.stateDir ? { lockDir: options.stateDir } : {}),
       });
       if (lock.taken) {
         return getSelectionSpeechState();
@@ -870,7 +1026,7 @@ export function applySelectionSpeechShortcut(
     }
 
     attachPowerLifecycleListeners();
-    const popup = ensureLiveSelectionSpeechPopup(platform);
+    const popup = ensureLiveSelectionSpeechPopup(platform, options?.preloadPath);
 
     const ok = Electron.globalShortcut.register(normalizedAccelerator, () => {
       if (suspendedReasons.size > 0) return;
@@ -891,17 +1047,30 @@ export function applySelectionSpeechShortcut(
           if (activeReadAbort === controller) {
             activeReadAbort = null;
           }
-          if (controller.signal.aborted) return;
-          if (text.length > 0 && popup && activePopupNotifyAnchor) {
+          if (controller.signal.aborted) {
+            dismissSelectionSpeechPopup();
+            return;
+          }
+          if (text.length === 0) {
+            dismissSelectionSpeechPopup();
+            triggerCallback?.({ text, fromFocusedApp: false });
+            return;
+          }
+          if (popup && activePopupNotifyAnchor) {
             activePopupNotifyAnchor({ key: `${text.slice(0, 64)}:${text.length}`, text });
             popup.reading();
+            schedulePopupSafetyDismiss(text.length, options?.autoDismissMs);
           }
-          triggerCallback?.({ text, fromFocusedApp: false });
+          const delivered = triggerCallback?.({ text, fromFocusedApp: false });
+          if (delivered === false) {
+            dismissSelectionSpeechPopup();
+          }
         })
         .catch(() => {
           if (activeReadAbort === controller) {
             activeReadAbort = null;
           }
+          dismissSelectionSpeechPopup();
         });
     });
     if (ok) {
@@ -921,14 +1090,17 @@ export function applySelectionSpeechShortcut(
 }
 
 export function disposeSelectionSpeech(): void {
+  clearPopupSafetyTimer();
   cancelActiveSelectionRead();
   unregisterSelectionSpeechShortcut();
+  activePopupIpcDetach?.();
   activePopup?.disable();
   activePopup = null;
   activePopupNotifyAnchor = null;
   powerListenersDetach?.();
   suspendedReasons.clear();
   triggerCallback = null;
+  popupActionCallback = null;
 }
 
 export const readSelectionSpeechConfig = Effect.fn("desktop.selectionSpeech.readConfig")(function* (

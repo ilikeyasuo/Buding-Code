@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Pre-ready GPU settings check reads JSON synchronously before app.whenReady.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as Electron from "electron";
 
 export const SOFTWARE_SESSION_ARGUMENT = "--openbot-software-rendering-session";
@@ -5,6 +8,85 @@ const RESTART_LOOP_LIMIT = 10;
 const RESTART_LOOP_WINDOW_MS = 60_000;
 const REPEATED_FAILURE_LIMIT = 6;
 const REPEATED_FAILURE_WINDOW_MS = 30 * 60_000;
+const IDLE_RESTART_POLL_MS = 5_000;
+
+export function readDisableGpuFromSettingsSync(
+  stateDir: string | undefined,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (env.T3CODE_DISABLE_GPU === "1" || env.OPENBOT_DISABLE_GPU === "1") {
+    return true;
+  }
+  if (!stateDir) return false;
+  for (const filename of ["desktop-settings.json", "app-behavior-v1.json"]) {
+    try {
+      const raw = NodeFS.readFileSync(NodePath.join(stateDir, filename), "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (
+        parsed.disableGpu === true ||
+        parsed.hardwareAcceleration === false ||
+        parsed.useGpu === false
+      ) {
+        return true;
+      }
+    } catch {
+      // Missing or malformed file; check next candidate.
+    }
+  }
+  return false;
+}
+
+export interface IdleRelaunchController {
+  readonly requestWhenIdle: () => void;
+  readonly restartNow: () => void;
+  readonly cancel: () => void;
+}
+
+export function createIdleRelaunchController(options: {
+  readonly isIdle: () => boolean;
+  readonly relaunch: (reason: string) => void;
+  readonly pollMs?: number;
+}): IdleRelaunchController {
+  const pollMs = options.pollMs ?? IDLE_RESTART_POLL_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let triggered = false;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const attempt = () => {
+    clearTimer();
+    if (triggered) return;
+    if (options.isIdle()) {
+      triggered = true;
+      options.relaunch("windows-gpu-software-rendering-when-idle");
+      return;
+    }
+    // oxlint-disable-next-line effecttsgo/global-timers -- Poll until active turns complete before GPU software relaunch.
+    timer = setTimeout(attempt, pollMs);
+    timer.unref?.();
+  };
+
+  return {
+    requestWhenIdle: () => {
+      if (triggered || timer !== null) return;
+      attempt();
+    },
+    restartNow: () => {
+      clearTimer();
+      if (triggered) return;
+      triggered = true;
+      options.relaunch("windows-gpu-software-rendering-now");
+    },
+    cancel: () => {
+      clearTimer();
+    },
+  };
+}
 
 export interface WindowsGpuAppLike {
   readonly commandLine: {

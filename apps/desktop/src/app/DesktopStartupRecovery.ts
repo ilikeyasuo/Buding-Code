@@ -1,12 +1,14 @@
+import * as NodeOS from "node:os";
 import type { DesktopUpdateState } from "@t3tools/contracts";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import type * as Electron from "electron";
+import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -17,6 +19,7 @@ import { m } from "../i18n/messages.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
 import {
+  makeHasCrashDumpSince,
   setActiveStartAttempts,
   StartAttempts,
   type StartAttemptsSummary,
@@ -199,10 +202,22 @@ export const listen: Effect.Effect<
   const renderedHtmlRef = yield* Ref.make("");
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
+  const crashDumpsPath = (() => {
+    try {
+      return typeof Electron.app?.getPath === "function" ? Electron.app.getPath("crashDumps") : "";
+    } catch {
+      return "";
+    }
+  })();
+  const now = yield* Clock.currentTimeMillis;
+  const bootedAt = Math.max(0, now - NodeOS.uptime() * 1_000);
   const startAttempts = environment.stateDir
     ? StartAttempts.begin({
         stateDir: environment.stateDir,
         appVersion: environment.appVersion,
+        now,
+        bootedAt,
+        ...(crashDumpsPath ? { hasCrashDumpSince: makeHasCrashDumpSince(crashDumpsPath) } : {}),
       })
     : null;
   setActiveStartAttempts(startAttempts);
@@ -409,4 +424,32 @@ export const listen: Effect.Effect<
       ),
     );
   });
+
+  if (startAttempts?.loopDetected) {
+    const summary = startAttempts.summary();
+    yield* logWarning("startup crash loop detected; showing safe mode recovery window", {
+      consecutiveFailures: summary.consecutiveFailures,
+      previousOutcome: summary.previousOutcome,
+      lastFailure: summary.lastFailure,
+    });
+    yield* Ref.set(
+      failureRef,
+      Option.some<BackendStartupFailure>({
+        kind: summary.damagedDatabase ? "incompatible-database" : "generic",
+        reason: m(
+          msg`Bud Code did not finish starting ${{ count: String(summary.consecutiveFailures) }} times in a row and opened in Safe Mode.`,
+        ),
+        output: [
+          `Version: ${summary.appVersion}`,
+          `Previous outcome: ${summary.previousOutcome}`,
+          `Last failure: ${summary.lastFailure ?? "unknown"}`,
+          ...(summary.lastGoodVersion ? [`Last good version: ${summary.lastGoodVersion}`] : []),
+        ].join("\n"),
+      }),
+    );
+    yield* show();
+    if (!(yield* Ref.getAndSet(checkedRef, true))) {
+      yield* updates.check("startup-recovery").pipe(Effect.forkScoped);
+    }
+  }
 });

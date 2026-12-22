@@ -180,6 +180,8 @@ export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-fronten
 export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
 export const OPENBOT_CLIENT_COMPUTER_EXECUTE_CHANNEL = "desktop:openbot-client-computer-execute";
 export const OPENBOT_CLIENT_COMPUTER_APPROVE_CHANNEL = "desktop:openbot-client-computer-approve";
+export const OPENBOT_CLIENT_COMPUTER_CANCEL_APPROVAL_CHANNEL =
+  "desktop:openbot-client-computer-cancel-approval";
 export const OPENBOT_CLIENT_COMPUTER_MACHINE_INFO_CHANNEL =
   "desktop:openbot-client-computer-machine-info";
 export const OPENBOT_SCREEN_ASK_OPEN_OVERLAY_CHANNEL = "desktop:openbot-screen-ask-open-overlay";
@@ -236,6 +238,8 @@ export const OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL = "desktop:openbot-show-in-doc
 export const OPENBOT_SELECTION_SPEECH_GET_CHANNEL = "desktop:openbot-selection-speech-get";
 export const OPENBOT_SELECTION_SPEECH_SET_CHANNEL = "desktop:openbot-selection-speech-set";
 export const OPENBOT_SELECTION_SPEECH_TRIGGER_CHANNEL = "desktop:openbot-selection-speech-trigger";
+export const OPENBOT_SELECTION_SPEECH_NOTIFY_FINISHED_CHANNEL =
+  "desktop:openbot-selection-speech-notify-finished";
 export const OPENBOT_SELECTION_SPEECH_POPUP_ACTION_CHANNEL =
   "desktop:openbot-selection-speech-popup-action";
 export const OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL =

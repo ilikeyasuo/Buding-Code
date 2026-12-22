@@ -13,6 +13,7 @@ import {
   detachedBrowserWindowBounds,
   getOpenBotBrowserWindowController,
   installOpenBotBrowserSessionPermissions,
+  isOpenBotDedicatedBrowserPartition,
   normalizeBrowserNavigationUrl,
   partitionForBrowserProfile,
 } from "./browserWindowController.ts";
@@ -189,5 +190,32 @@ describe("browserWindowController helpers", () => {
     expect(results).toEqual([false, false, true]);
     expect(captured.checkHandler?.({}, "geolocation")).toBe(false);
     expect(captured.checkHandler?.({}, "clipboard-sanitized-write")).toBe(true);
+  });
+
+  it("distinguishes dedicated OpenBot browser partitions from BrowserSession-managed Preview partitions", () => {
+    expect(isOpenBotDedicatedBrowserPartition("persist:openbot-browser-shared")).toBe(true);
+    expect(isOpenBotDedicatedBrowserPartition("persist:openbot-browser-profile-work")).toBe(true);
+    expect(isOpenBotDedicatedBrowserPartition("openbot-browser-incognito")).toBe(true);
+    expect(isOpenBotDedicatedBrowserPartition("persist:t3code-preview-abc123")).toBe(false);
+    expect(isOpenBotDedicatedBrowserPartition("t3code-preview-ephemeral-profile-abc123")).toBe(
+      false,
+    );
+  });
+
+  it("tracks environmentId in session state and forwards it to the preview partition resolver", () => {
+    const controller = getOpenBotBrowserWindowController();
+    const seen: Array<{ profileId: string | null; environmentId: string | null | undefined }> = [];
+    controller.configurePreviewPartitionResolver((profileId, environmentId) => {
+      seen.push({ profileId, environmentId });
+      return `persist:t3code-preview-${environmentId ?? "default"}-${profileId ?? "shared"}`;
+    });
+    const next = controller.updateSessionState({
+      environmentId: "env-remote-42",
+      profileId: "work",
+    });
+    expect(next.environmentId).toBe("env-remote-42");
+    expect(next.profileId).toBe("work");
+    expect(seen.at(-1)).toEqual({ profileId: "work", environmentId: "env-remote-42" });
+    controller.configurePreviewPartitionResolver(null);
   });
 });

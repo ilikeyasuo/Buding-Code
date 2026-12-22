@@ -749,11 +749,19 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
   },
   clientComputer: {
     approve: (input: {
+      readonly requestId?: string;
       readonly agentName: string;
       readonly serverName: string;
+      readonly serverDisplayName?: string;
+      readonly timeoutMs?: number;
       readonly command: unknown;
     }): Promise<"deny" | "allow" | "always"> =>
       ipcRenderer.invoke(IpcChannels.OPENBOT_CLIENT_COMPUTER_APPROVE_CHANNEL, input),
+    cancelApproval: (requestId?: string | null): Promise<boolean> =>
+      ipcRenderer.invoke(
+        IpcChannels.OPENBOT_CLIENT_COMPUTER_CANCEL_APPROVAL_CHANNEL,
+        requestId ?? null,
+      ),
   },
   deepLinks: {
     setCallbacksReady: (ready: boolean): Promise<void> =>
@@ -799,6 +807,25 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
     getConfig: () => ipcRenderer.invoke(IpcChannels.OPENBOT_SELECTION_SPEECH_GET_CHANNEL),
     setConfig: (config: { readonly enabled: boolean; readonly accelerator: string | null }) =>
       ipcRenderer.invoke(IpcChannels.OPENBOT_SELECTION_SPEECH_SET_CHANNEL, config),
+    notifyFinished: (): Promise<void> =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SELECTION_SPEECH_NOTIFY_FINISHED_CHANNEL),
+    onPopupAction: (listener: (payload: { readonly action: string }) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (
+          typeof payload === "object" &&
+          payload !== null &&
+          typeof (payload as { action?: unknown }).action === "string"
+        ) {
+          listener({ action: (payload as { action: string }).action });
+        }
+      };
+      ipcRenderer.on(IpcChannels.OPENBOT_SELECTION_SPEECH_POPUP_ACTION_CHANNEL, wrapped);
+      return () =>
+        ipcRenderer.removeListener(
+          IpcChannels.OPENBOT_SELECTION_SPEECH_POPUP_ACTION_CHANNEL,
+          wrapped,
+        );
+    },
     onTrigger: (
       listener: (payload: { readonly text: string; readonly fromFocusedApp: boolean }) => void,
     ) => {

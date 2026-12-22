@@ -18,6 +18,7 @@ import {
   broadcastScreenAskPayload,
   broadcastSelectionSpeechPayload,
   focusAndRevealMain,
+  sendToWindowWhenReady,
 } from "../ipc/methods/openbot.ts";
 import { buildRemoteControlMenuItems } from "../window/BackgroundTray.ts";
 import { scaleInputShapeRectangles } from "../window/BotPanelLevel.ts";
@@ -51,6 +52,7 @@ import {
   matchScreenDisplaySource,
   rememberScreenAskDraft,
   showScreenAskFloatingReply,
+  takeWaylandPortalScreenshotBuffer,
 } from "./screenAskWindow.ts";
 import {
   captureClipboardSnapshot,
@@ -58,7 +60,7 @@ import {
   redactSelectionSecrets,
   restoreClipboardSnapshot,
 } from "./selectionSpeech.ts";
-import { StartAttempts } from "./startAttempts.ts";
+import { countCrashDumps, makeHasCrashDumpSince, StartAttempts } from "./startAttempts.ts";
 import {
   createNonGlassWindow,
   followWindowGlass,
@@ -69,6 +71,8 @@ import {
 } from "./windowAppearance.ts";
 import {
   configureWindowsGpu,
+  createIdleRelaunchController,
+  readDisableGpuFromSettingsSync,
   resetWindowsGpuRecoveryForTest,
   SOFTWARE_SESSION_ARGUMENT,
   windowsGpuRelaunchArguments,
@@ -745,5 +749,153 @@ describe("OpenBot desktop shell parity", () => {
     setInitialNativeFrameTheme("dark", "win32");
     assert.equal(windowBackgroundColor("#111415"), "#111415");
     setInitialNativeFrameTheme("system", "darwin");
+  });
+
+  it("queues Screen Ask and notification IPC until did-finish-load on freshly created windows", () => {
+    const sent: Array<{ channel: string; payload: unknown }> = [];
+    const onceListeners = new Map<string, () => void>();
+    let loading = true;
+    const coldWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => loading,
+        getURL: () => "",
+        send: (channel: string, payload: unknown) => {
+          sent.push({ channel, payload });
+        },
+        once: (event: string, listener: () => void) => {
+          onceListeners.set(event, listener);
+        },
+      },
+    } as unknown as Electron.BrowserWindow;
+
+    assert.isTrue(sendToWindowWhenReady(coldWindow, "test:screen-ask", { imageBase64: "abc" }));
+    assert.isTrue(sendToWindowWhenReady(coldWindow, "test:notification", { id: "n1" }));
+    assert.equal(sent.length, 0);
+
+    loading = false;
+    onceListeners.get("did-finish-load")?.();
+    assert.deepEqual(sent, [
+      { channel: "test:screen-ask", payload: { imageBase64: "abc" } },
+      { channel: "test:notification", payload: { id: "n1" } },
+    ]);
+  });
+
+  it("passes Windows notification AppUserModelId via T3_CLEAR_APP_ID environment variable", () => {
+    let capturedFile = "";
+    let capturedArgs: readonly string[] = [];
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    const ok = clearWindowsNotifications("com.budcode.app.desktop", {
+      platform: "win32",
+      loadNativeNotifier: () => null,
+      execFile: (file, args, options) => {
+        capturedFile = file;
+        capturedArgs = args;
+        capturedEnv = options.env;
+      },
+    });
+    assert.isTrue(ok);
+    assert.equal(capturedFile, "powershell.exe");
+    assert.include(capturedArgs[3] ?? "", "$env:T3_CLEAR_APP_ID");
+    assert.notInclude(capturedArgs[3] ?? "", "$args[0]");
+    assert.equal(capturedArgs.length, 4);
+    assert.equal(capturedEnv?.T3_CLEAR_APP_ID, "com.budcode.app.desktop");
+  });
+
+  it("captures Wayland portal screenshot over org.freedesktop.portal.Screenshot D-Bus", async () => {
+    let messageHandler: ((message: unknown) => void) | undefined;
+    let disconnected = false;
+    const fakeBus = {
+      on: (event: string, listener: (message: unknown) => void) => {
+        if (event === "message") messageHandler = listener;
+      },
+      removeListener: () => undefined,
+      send: () => undefined,
+      disconnect: () => {
+        disconnected = true;
+      },
+      call: async (msg: { member?: string; body?: unknown[] }) => {
+        if (msg.member === "GetNameOwner") {
+          return { destination: ":1.99", body: [":1.10"] };
+        }
+        if (msg.member === "Screenshot") {
+          const handle = "/org/freedesktop/portal/desktop/request/1_99/token1";
+          queueMicrotask(() => {
+            messageHandler?.({
+              type: 4,
+              sender: ":1.10",
+              interface: "org.freedesktop.portal.Request",
+              member: "Response",
+              path: handle,
+              body: [0, { uri: { value: "file:///tmp/portal-shot.png" } }],
+            });
+          });
+          return { body: [handle] };
+        }
+        return { body: [] };
+      },
+    };
+    const buf = await takeWaylandPortalScreenshotBuffer("com.budcode.app.desktop", {
+      createBus: () => fakeBus as never,
+      readUri: async (uri) =>
+        uri === "file:///tmp/portal-shot.png" ? Buffer.from("png-bytes") : null,
+      responseTimeoutMs: 2_000,
+    });
+    assert.deepEqual(buf, Buffer.from("png-bytes"));
+    assert.isTrue(disconnected);
+  });
+
+  it("counts crash dumps, clears osShutdown on cancel, defers Windows GPU whenIdle, and reads disableGpu settings", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "bud-recovery-check-"));
+    try {
+      const dumpPath = NodePath.join(dir, "crash.dmp");
+      await NodeFSP.writeFile(dumpPath, "dump");
+      const mtime = (await NodeFSP.stat(dumpPath)).mtimeMs;
+      assert.equal(countCrashDumps(dir, mtime - 500, mtime + 500), 1);
+      assert.isTrue(makeHasCrashDumpSince(dir)(mtime - 500, mtime + 500));
+
+      const attempt1 = StartAttempts.begin({
+        stateDir: dir,
+        appVersion: "2.0.0",
+        now: mtime - 100,
+      });
+      attempt1.osShutdown();
+      attempt1.clearOsShutdown();
+      // With osShutdown cleared and a crash dump present, next startup classifies previous run as crashed.
+      const attempt2 = StartAttempts.begin({
+        stateDir: dir,
+        appVersion: "2.0.0",
+        now: mtime + 500,
+        bootedAt: 0,
+        hasCrashDumpSince: makeHasCrashDumpSince(dir),
+      });
+      assert.equal(attempt2.summary().previousOutcome, "crashed");
+      assert.equal(attempt2.summary().consecutiveFailures, 1);
+
+      await NodeFSP.writeFile(
+        NodePath.join(dir, "desktop-settings.json"),
+        JSON.stringify({ disableGpu: true }),
+      );
+      assert.isTrue(readDisableGpuFromSettingsSync(dir, {}));
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+
+    vi.useFakeTimers();
+    let busy = true;
+    const relaunches: string[] = [];
+    const idleController = createIdleRelaunchController({
+      isIdle: () => !busy,
+      relaunch: (reason) => relaunches.push(reason),
+      pollMs: 100,
+    });
+    idleController.requestWhenIdle();
+    assert.deepEqual(relaunches, []);
+    vi.advanceTimersByTime(150);
+    assert.deepEqual(relaunches, []);
+    busy = false;
+    vi.advanceTimersByTime(150);
+    assert.deepEqual(relaunches, ["windows-gpu-software-rendering-when-idle"]);
   });
 });

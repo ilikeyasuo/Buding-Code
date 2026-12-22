@@ -46,7 +46,13 @@ import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
-import { configureWindowsGpu } from "../openbot/windowsGpuRecovery.ts";
+import { isClientComputerBusy } from "../openbot/clientComputerRunner.ts";
+import { getActiveStartAttempts } from "../openbot/startAttempts.ts";
+import {
+  configureWindowsGpu,
+  createIdleRelaunchController,
+  readDisableGpuFromSettingsSync,
+} from "../openbot/windowsGpuRecovery.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
@@ -390,6 +396,7 @@ const startup = Effect.gen(function* () {
       ? configureWindowsGpu({
           ownsInstance: true,
           platform: environment.platform,
+          disableGpuInSettings: readDisableGpuFromSettingsSync(environment.stateDir),
         })
       : null;
 
@@ -443,9 +450,14 @@ const startup = Effect.gen(function* () {
         () => undefined,
       );
     };
+    const idleRelaunch = createIdleRelaunchController({
+      isIdle: () => !isClientComputerBusy() && !BackgroundTray.isBackgroundTrayWorkActive(),
+      relaunch: runSoftwareRelaunch,
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => idleRelaunch.cancel()));
     windowsGpuRecovery.onSoftwareRestart({
-      whenIdle: () => runSoftwareRelaunch("windows-gpu-software-rendering-when-idle"),
-      now: () => runSoftwareRelaunch("windows-gpu-software-rendering-now"),
+      whenIdle: () => idleRelaunch.requestWhenIdle(),
+      now: () => idleRelaunch.restartNow(),
     });
   }
   yield* clerk.configure({
@@ -472,6 +484,13 @@ const startup = Effect.gen(function* () {
   yield* updates.configure;
   yield* DesktopRemoteUpdates.listen;
   yield* DesktopStartupRecovery.listen;
+  if (getActiveStartAttempts()?.loopDetected) {
+    yield* logStartupInfo("startup crash loop detected; entering safe mode");
+    yield* applicationMenu.configure.pipe(
+      Effect.ensuring(Deferred.succeed(languageReady, undefined)),
+    );
+    return;
+  }
   // Resolve the saved frontend alongside the backend so the first window usually loads it.
   const frontendStarted = yield* Effect.forkScoped(
     (yield* DesktopCustomFrontend.DesktopCustomFrontend).start,

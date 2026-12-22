@@ -72,6 +72,11 @@ export function clearWindowsNotifications(
     readonly platform: NodeJS.Platform;
     readonly loadNativeNotifier?: () => { clearAll: () => void } | null;
     readonly runPowerShell?: (appId: string) => void;
+    readonly execFile?: (
+      file: string,
+      args: readonly string[],
+      execOptions: NodeChildProcess.ExecFileOptions,
+    ) => void;
   },
 ): boolean {
   if (options.platform !== "win32" || !appUserModelId.trim()) return false;
@@ -101,13 +106,18 @@ export function clearWindowsNotifications(
       return true;
     }
     const script =
-      "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; [Windows.UI.Notifications.ToastNotificationManager]::History.Clear($args[0])";
-    NodeChildProcess.execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", script, appUserModelId],
-      { timeout: WINDOWS_HISTORY_CLEAR_TIMEOUT_MS, windowsHide: true },
-      () => undefined,
-    );
+      "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; [Windows.UI.Notifications.ToastNotificationManager]::History.Clear($env:T3_CLEAR_APP_ID)";
+    const args = ["-NoProfile", "-NonInteractive", "-Command", script];
+    const execOptions: NodeChildProcess.ExecFileOptions = {
+      env: { ...process.env, T3_CLEAR_APP_ID: appUserModelId },
+      timeout: WINDOWS_HISTORY_CLEAR_TIMEOUT_MS,
+      windowsHide: true,
+    };
+    if (options.execFile) {
+      options.execFile("powershell.exe", args, execOptions);
+    } else {
+      NodeChildProcess.execFile("powershell.exe", args, execOptions, () => undefined);
+    }
     return true;
   } catch {
     return false;
