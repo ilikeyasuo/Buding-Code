@@ -1,5 +1,8 @@
-import { defineConfig, type Plugin } from "vite-plus";
+import { build, defineConfig, type Plugin } from "vite-plus";
 import extPackage from "./package.json" with { type: "json" };
+
+const X_CONTENT_SCRIPT = "x-content.js";
+const X_PAGES = ["https://x.com/*", "https://twitter.com/*"];
 
 function budingCodeExtensionManifest(development: boolean): Plugin {
   return {
@@ -9,7 +12,7 @@ function budingCodeExtensionManifest(development: boolean): Plugin {
         manifest_version: 3,
         name: development ? "Buding-Code Browser Bridge (Dev)" : "Buding-Code Browser Bridge",
         description:
-          "Share your Chrome tabs safely with Buding-Code OpenBot agents for DOM inspection, actions, and screenshots.",
+          "Chat with Buding-Code OpenBot agents in Chrome's side panel, capture X replies, and share browser tabs safely.",
         version: extPackage.version,
         icons: {
           16: "icons/icon-16.png",
@@ -26,7 +29,7 @@ function budingCodeExtensionManifest(development: boolean): Plugin {
           },
         },
         side_panel: {
-          default_path: "popup.html",
+          default_path: "sidepanel.html",
         },
         background: {
           service_worker: "background.js",
@@ -43,12 +46,52 @@ function budingCodeExtensionManifest(development: boolean): Plugin {
           "scripting",
           "sidePanel",
         ],
-        host_permissions: ["http://localhost/*", "http://127.0.0.1/*", "https://*/*", "http://*/*"],
+        host_permissions: [
+          "http://localhost/*",
+          "http://127.0.0.1/*",
+          "https://*/*",
+          "http://*/*",
+          ...X_PAGES,
+        ],
+        content_scripts: [
+          {
+            matches: [...X_PAGES, ...(development ? ["http://127.0.0.1/x-fixture/*"] : [])],
+            js: [X_CONTENT_SCRIPT],
+            css: ["x-content.css"],
+            run_at: "document_idle",
+          },
+        ],
       };
       this.emitFile({
         type: "asset",
         fileName: "manifest.json",
         source: `${JSON.stringify(manifest, null, 2)}\n`,
+      });
+    },
+  };
+}
+
+function xContentScript(development: boolean): Plugin {
+  return {
+    name: "buding-code-x-content-script",
+    apply: "build",
+    async closeBundle() {
+      await build({
+        configFile: false,
+        logLevel: "warn",
+        define: { __OPENBOT_X_NOTES__: JSON.stringify(development) },
+        build: {
+          outDir: "dist",
+          emptyOutDir: false,
+          minify: !development,
+          sourcemap: development ? "inline" : false,
+          lib: {
+            entry: "src/x-content.ts",
+            formats: ["iife"],
+            name: "openbotX",
+            fileName: () => X_CONTENT_SCRIPT,
+          },
+        },
       });
     },
   };
@@ -67,6 +110,7 @@ export default defineConfig(({ mode }) => {
       rolldownOptions: {
         input: {
           popup: "popup.html",
+          sidepanel: "sidepanel.html",
           background: "src/background.ts",
         },
         output: {
@@ -75,6 +119,6 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
-    plugins: [budingCodeExtensionManifest(development)],
+    plugins: [budingCodeExtensionManifest(development), xContentScript(development)],
   };
 });

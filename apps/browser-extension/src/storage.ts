@@ -16,8 +16,13 @@ export const STATUS_KEY = "buding.client-browser.status.v1";
 export const SITES_KEY = "buding.client-browser.sites.v1";
 export const ASKS_KEY = "buding.client-browser.asks.v1";
 export const SHARING_GROUP_KEY = "buding.client-browser.group.v1";
+export const X_RULES_KEY = "openbot.x-rules.v1";
+export const X_LABELS_KEY = "openbot.x-labels.v1";
+export const X_CHATS_KEY = "openbot.x-chats.v1";
+export const OPEN_CHAT_KEY = "openbot.open-chat.v1";
 
 export const OPENBOT_GROUP_TITLE = "OpenBot";
+const X_CHATS_KEPT = 20;
 
 export type BridgeConnectionState =
   | "disconnected"
@@ -31,6 +36,12 @@ export interface ExtensionConfig {
   readonly authToken: string;
   readonly sessionId: string;
   readonly sharingEnabled: boolean;
+  readonly xAgentId: string;
+}
+
+export interface XChatTarget {
+  readonly agentId: string;
+  readonly taskId: string | null;
 }
 
 export interface ExtensionStatus {
@@ -81,6 +92,7 @@ export async function readConfig(): Promise<ExtensionConfig> {
         authToken: record && isString(record.authToken) ? record.authToken : "",
         sessionId,
         sharingEnabled: record && isBoolean(record.sharingEnabled) ? record.sharingEnabled : true,
+        xAgentId: record && isString(record.xAgentId) ? record.xAgentId : "",
       },
     });
   }
@@ -89,6 +101,7 @@ export async function readConfig(): Promise<ExtensionConfig> {
     authToken: record && isString(record.authToken) ? record.authToken : "",
     sessionId,
     sharingEnabled: record && isBoolean(record.sharingEnabled) ? record.sharingEnabled : true,
+    xAgentId: record && isString(record.xAgentId) ? record.xAgentId : "",
   };
 }
 
@@ -101,6 +114,7 @@ export async function writeConfig(patch: Partial<ExtensionConfig>): Promise<Exte
     sessionId: patch.sessionId !== undefined ? patch.sessionId.trim() : current.sessionId,
     sharingEnabled:
       patch.sharingEnabled !== undefined ? patch.sharingEnabled : current.sharingEnabled,
+    xAgentId: patch.xAgentId !== undefined ? patch.xAgentId.trim() : current.xAgentId,
   };
   await chrome.storage.local.set({
     [CONFIG_KEY]: {
@@ -108,6 +122,7 @@ export async function writeConfig(patch: Partial<ExtensionConfig>): Promise<Exte
       authToken: next.authToken,
       sessionId: next.sessionId,
       sharingEnabled: next.sharingEnabled,
+      xAgentId: next.xAgentId,
     },
   });
   return next;
@@ -253,4 +268,55 @@ export async function readSharingGroupId(): Promise<number | null> {
 
 export async function writeSharingGroupId(groupId: number | null): Promise<void> {
   await chrome.storage.local.set({ [SHARING_GROUP_KEY]: { groupId } });
+}
+
+function decodeXChatTarget(value: unknown): XChatTarget | null {
+  if (!isDynamicRecord(value) || !isString(value.agentId) || !value.agentId.trim()) return null;
+  return {
+    agentId: value.agentId,
+    taskId: isString(value.taskId) && value.taskId.trim() ? value.taskId : null,
+  };
+}
+
+export async function saveXChat(postId: string, chat: XChatTarget): Promise<void> {
+  const stored = (await chrome.storage.local.get(X_CHATS_KEY))[X_CHATS_KEY];
+  const existing: Array<{ readonly postId: string; readonly chat: XChatTarget }> = isDynamicRecord(
+    stored,
+  )
+    ? Object.entries(stored).flatMap(([id, entry]) => {
+        const parsed = decodeXChatTarget(entry);
+        return parsed ? [{ postId: id, chat: parsed }] : [];
+      })
+    : [];
+  const kept = existing.filter((entry) => entry.postId !== postId).slice(-(X_CHATS_KEPT - 1));
+  const next: Record<string, { agentId: string; taskId: string | null }> = {};
+  for (const entry of [...kept, { postId, chat }]) {
+    next[entry.postId] = { agentId: entry.chat.agentId, taskId: entry.chat.taskId };
+  }
+  await chrome.storage.local.set({ [X_CHATS_KEY]: next });
+}
+
+export async function openXChat(postId: string): Promise<XChatTarget | null> {
+  const stored = (await chrome.storage.local.get(X_CHATS_KEY))[X_CHATS_KEY];
+  if (!isDynamicRecord(stored)) return null;
+  const chat = decodeXChatTarget(stored[postId]);
+  const kept: Record<string, { agentId: string; taskId: string | null }> = {};
+  for (const [id, entry] of Object.entries(stored)) {
+    if (id === postId) continue;
+    const parsed = decodeXChatTarget(entry);
+    if (parsed) kept[id] = { agentId: parsed.agentId, taskId: parsed.taskId };
+  }
+  await chrome.storage.local.set({ [X_CHATS_KEY]: kept });
+  if (chat) {
+    await chrome.storage.local.set({
+      [OPEN_CHAT_KEY]: { agentId: chat.agentId, taskId: chat.taskId },
+    });
+  }
+  return chat;
+}
+
+export async function takeChatToOpen(): Promise<XChatTarget | null> {
+  const value = (await chrome.storage.local.get(OPEN_CHAT_KEY))[OPEN_CHAT_KEY];
+  await chrome.storage.local.remove(OPEN_CHAT_KEY);
+  return decodeXChatTarget(value);
 }

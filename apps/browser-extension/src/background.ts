@@ -1,21 +1,377 @@
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/crypto-random-uuid -- Standalone Chrome MV3 service worker runs outside the Effect runtime.
+import {
+  OPENBOT_BROWSER_EXTENSION_X_RULES_PATH,
+  X_PAGE_RULES_DEFAULT,
+  type XPageRules,
+  type XReplyPayload,
+  decodeXPageRules,
+  xPageRulesHash,
+} from "../../../packages/contracts/src/openbotBrowserExtensionX.ts";
 import { ClientBrowserBridge } from "./bridge.ts";
 import { ASK_CHOICES, type AskChoice, isBoolean, isDynamicRecord, isString } from "./protocol.ts";
-import { removeAllowedSite } from "./storage.ts";
+import {
+  X_LABELS_KEY,
+  X_RULES_KEY,
+  openXChat,
+  readConfig,
+  removeAllowedSite,
+  writeConfig,
+} from "./storage.ts";
+import {
+  DEFAULT_X_LABELS,
+  OPEN_X_CHAT_MESSAGE,
+  OUTBOX_FLUSH_MESSAGE,
+  PANEL_PORT,
+  PANEL_WINDOW_MESSAGE,
+  X_MESSAGE,
+  X_PANEL_MESSAGE,
+  type XLabels,
+  type XRequest,
+  decodeXLabels,
+  decodeXRequest,
+  decodeXSendResult,
+  decodeXStatus,
+} from "./x-messages.ts";
+import { type QueuedPost, readOutbox, retryWait, stillSendable, writeOutbox } from "./x-outbox.ts";
+
+const PANEL_PAGE = "sidepanel.html";
+const OUTBOX_ALARM = "openbot-x-outbox";
+const X_SENT_NOTIFICATION = "openbot-x-sent-";
+const RULES_CHECK_MS = 60 * 60 * 1_000;
 
 const bridge = new ClientBrowserBridge();
 bridge.start();
 
-chrome.runtime.onInstalled.addListener(() => {
+const panels = new Set<chrome.runtime.Port>();
+const panelWindows = new Map<chrome.runtime.Port, number>();
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (
+    port.name !== PANEL_PORT ||
+    !port.sender?.url?.startsWith(chrome.runtime.getURL(PANEL_PAGE))
+  ) {
+    return;
+  }
+  panels.add(port);
+  port.onMessage.addListener((message) => {
+    if (!isString(message) || !message.startsWith(PANEL_WINDOW_MESSAGE)) return;
+    const windowId = Number(message.slice(PANEL_WINDOW_MESSAGE.length));
+    if (Number.isSafeInteger(windowId)) panelWindows.set(port, windowId);
+  });
+  port.onDisconnect.addListener(() => {
+    panels.delete(port);
+    panelWindows.delete(port);
+  });
+});
+
+async function openSidePanel(windowId?: number): Promise<void> {
+  if (windowId !== undefined && Number.isSafeInteger(windowId)) {
+    const opened = await chrome.sidePanel.open({ windowId }).then(
+      () => true,
+      () => false,
+    );
+    if (opened) return;
+  }
+  const focused = await chrome.windows
+    .getLastFocused({ windowTypes: ["normal"] })
+    .catch(() => null);
+  if (focused?.id !== undefined) {
+    const opened = await chrome.sidePanel.open({ windowId: focused.id }).then(
+      () => true,
+      () => false,
+    );
+    if (opened) return;
+  }
+  await chrome.windows
+    .create({
+      url: chrome.runtime.getURL(PANEL_PAGE),
+      type: "popup",
+      focused: true,
+      width: 420,
+      height: 720,
+    })
+    .catch(() => undefined);
+}
+
+async function remoteRules(force = false): Promise<XPageRules | null> {
+  const saved = (await chrome.storage.local.get(X_RULES_KEY))[X_RULES_KEY];
+  const stored = isDynamicRecord(saved) ? decodeXPageRules(saved.rules) : null;
+  const checkedAt =
+    isDynamicRecord(saved) && typeof saved.checkedAt === "number" ? saved.checkedAt : 0;
+  if (!force && Date.now() - checkedAt < RULES_CHECK_MS) return stored;
+
+  const config = await readConfig();
+  if (!config.serverUrl || !config.authToken) return stored;
+
+  try {
+    const have = await xPageRulesHash(stored ?? X_PAGE_RULES_DEFAULT);
+    const url = new URL(`${config.serverUrl}${OPENBOT_BROWSER_EXTENSION_X_RULES_PATH}`);
+    url.searchParams.set("hash", have);
+    const response = await fetch(url, {
+      cache: "no-store",
+      headers: {
+        authorization: `Bearer ${config.authToken}`,
+      },
+    });
+    const body = (await response.json()) as unknown;
+    if (!response.ok || !isDynamicRecord(body) || !isString(body.hash)) return stored;
+    let next = body.hash === have ? stored : null;
+    if (body.rules !== null) {
+      const decoded = decodeXPageRules(body.rules);
+      if (!decoded || (await xPageRulesHash(decoded)) !== body.hash) return stored;
+      next = decoded;
+    }
+    if (next && (await xPageRulesHash(next)) === (await xPageRulesHash(X_PAGE_RULES_DEFAULT))) {
+      next = null;
+    }
+    await chrome.storage.local.set({
+      [X_RULES_KEY]: {
+        rules: next ? { mention: next.mention, selectors: { ...next.selectors } } : null,
+        checkedAt: Date.now(),
+        hash: body.hash,
+      },
+    });
+    return next;
+  } catch {
+    return stored;
+  }
+}
+
+async function savedLabels(): Promise<XLabels> {
+  const stored = (await chrome.storage.local.get(X_LABELS_KEY))[X_LABELS_KEY];
+  return decodeXLabels(stored) ?? DEFAULT_X_LABELS;
+}
+
+function postLine(post: QueuedPost): string {
+  const target = post.payload.posts[post.payload.replyTo];
+  const text = (post.payload.message || target?.text || "").replace(/\s+/gu, " ").trim();
+  return text.length > 120 ? `${text.slice(0, 119)}…` : text;
+}
+
+async function notifyX(id: string, title: string, body: string, post: QueuedPost): Promise<void> {
+  const line = postLine(post);
+  await chrome.notifications
+    .create(id, {
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+      title,
+      message: [body, line].filter(Boolean).join("\n"),
+    })
+    .catch(() => undefined);
+}
+
+async function askPanel<T>(request: XRequest, decode: (value: unknown) => T): Promise<T | null> {
+  if (panels.size === 0) return null;
+  const response = await chrome.runtime
+    .sendMessage({ ...request, kind: X_PANEL_MESSAGE })
+    .catch(() => undefined);
+  return isDynamicRecord(response) ? decode(response) : null;
+}
+
+let outboxChange: Promise<unknown> = Promise.resolve();
+let flushing: Promise<void> | null = null;
+
+function changeOutbox<T>(change: () => Promise<T>): Promise<T> {
+  const next = outboxChange.then(change);
+  outboxChange = next.catch(() => undefined);
+  return next;
+}
+
+function flushOutbox(force = false): Promise<void> {
+  flushing ??= (async () => {
+    try {
+      const now = Date.now();
+      const stored = await readOutbox();
+      const labels = await savedLabels();
+      const queued: QueuedPost[] = [];
+      for (const post of stored) {
+        if (stillSendable(post, now)) {
+          queued.push(post);
+        } else {
+          await notifyX(
+            `openbot-x-dropped-${post.id}`,
+            labels.droppedTitle,
+            labels.droppedBody,
+            post,
+          );
+        }
+      }
+      const kept: QueuedPost[] = [];
+      for (const post of queued) {
+        if (!force && post.nextAt > now) {
+          kept.push(post);
+          continue;
+        }
+        const answer = await askPanel(
+          { kind: X_MESSAGE, action: "send", payload: post.payload, clientMessageId: post.id },
+          decodeXSendResult,
+        );
+        if (answer?.ok) {
+          await notifyX(
+            `${X_SENT_NOTIFICATION}${post.id}`,
+            labels.sentTitle,
+            post.attempts > 0 ? labels.sentBody : "",
+            post,
+          );
+          continue;
+        }
+        const attempts = post.attempts + 1;
+        const reached = answer === null ? false : answer.ok ? true : answer.reached;
+        kept.push({
+          ...post,
+          attempts,
+          nextAt: Date.now() + retryWait(attempts),
+          error:
+            answer && !answer.ok
+              ? answer.error
+              : "Open the Buding-Code side panel to deliver queued X replies.",
+          reachedAt: post.reachedAt ?? (reached ? Date.now() : null),
+        });
+      }
+      const next = await changeOutbox(async () => {
+        const added = (await readOutbox()).filter(
+          (post) => !stored.some((entry) => entry.id === post.id),
+        );
+        const all = [...kept, ...added];
+        await writeOutbox(all);
+        return all;
+      });
+      const due = Math.min(...next.map((post) => post.nextAt));
+      if (Number.isFinite(due)) {
+        await chrome.alarms.create(OUTBOX_ALARM, { when: Math.max(due, Date.now() + 1_000) });
+      } else {
+        await chrome.alarms.clear(OUTBOX_ALARM);
+      }
+    } finally {
+      flushing = null;
+    }
+  })();
+  return flushing;
+}
+
+async function queuePost(payload: XReplyPayload): Promise<void> {
+  const post: QueuedPost = {
+    id: crypto.randomUUID(),
+    payload,
+    createdAt: Date.now(),
+    attempts: 0,
+    nextAt: Date.now(),
+    error: null,
+    reachedAt: null,
+  };
+  await changeOutbox(async () => writeOutbox([...(await readOutbox()), post]));
+  if (flushing) await flushing;
+  await flushOutbox();
+}
+
+async function loadPageScriptsInOpenTabs(): Promise<void> {
+  for (const script of chrome.runtime.getManifest().content_scripts ?? []) {
+    const tabs = await chrome.tabs.query({ url: script.matches }).catch(() => []);
+    for (const tab of tabs) {
+      if (tab.id === undefined || tab.discarded) continue;
+      const target = { tabId: tab.id };
+      if (script.css?.length) {
+        await chrome.scripting.insertCSS({ target, files: script.css }).catch(() => undefined);
+      }
+      if (script.js?.length) {
+        await chrome.scripting.executeScript({ target, files: script.js }).catch(() => undefined);
+      }
+    }
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === OUTBOX_ALARM) {
+    void flushOutbox();
+  }
+});
+
+chrome.notifications.onClicked.addListener((id) => {
+  if (id.startsWith(X_SENT_NOTIFICATION)) {
+    void openSidePanel();
+    void openXChat(id.slice(X_SENT_NOTIFICATION.length)).then(() => {
+      for (const port of panels) port.postMessage(OPEN_X_CHAT_MESSAGE);
+    });
+  }
+  void chrome.notifications.clear(id).catch(() => undefined);
+});
+
+chrome.runtime.onInstalled.addListener((details) => {
   void bridge.refreshTabs().catch(() => undefined);
+  void flushOutbox(true);
+  if (details.reason === "install" || details.reason === "update") {
+    void loadPageScriptsInOpenTabs();
+  }
 });
 
 chrome.runtime.onStartup.addListener(() => {
   void bridge.connect().catch(() => undefined);
+  void flushOutbox(true);
 });
 
+void flushOutbox();
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return undefined;
-  if (!isDynamicRecord(message) || !isString(message.type)) return undefined;
+  const fromExtension = Boolean(sender.url?.startsWith(chrome.runtime.getURL("")));
+
+  // Content script requests from x.com / twitter.com tabs.
+  const xRequest = decodeXRequest(message, X_MESSAGE);
+  if (xRequest && sender.tab) {
+    if (xRequest.action === "rules") {
+      void remoteRules().then(
+        (rules) =>
+          sendResponse({
+            rules: rules ? { mention: rules.mention, selectors: { ...rules.selectors } } : null,
+          }),
+        () => sendResponse({ rules: null }),
+      );
+      return true;
+    }
+    if (xRequest.action === "status") {
+      void (async () => {
+        const config = await readConfig();
+        if (!config.serverUrl || !config.authToken) {
+          sendResponse({
+            ready: false,
+            reason: "signed-out",
+            hint: "Connect Buding-Code in the browser extension first.",
+          });
+          return;
+        }
+        const panelStatus = await askPanel(xRequest, decodeXStatus);
+        if (panelStatus) {
+          if (panelStatus.labels) {
+            await chrome.storage.local
+              .set({ [X_LABELS_KEY]: { ...panelStatus.labels } })
+              .catch(() => undefined);
+          }
+          sendResponse(panelStatus);
+          return;
+        }
+        sendResponse({
+          ready: false,
+          reason: "panel-connecting",
+          hint: "Open the Buding-Code side panel to enable X replies.",
+        });
+      })();
+      return true;
+    }
+    void queuePost(xRequest.payload).catch(() => undefined);
+    sendResponse({ queued: true });
+    return undefined;
+  }
+
+  if (!fromExtension || !isDynamicRecord(message)) return undefined;
+
+  if (message.kind === OUTBOX_FLUSH_MESSAGE) {
+    void flushOutbox(true).then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false }),
+    );
+    return true;
+  }
+
+  if (!isString(message.type)) return undefined;
 
   switch (message.type) {
     case "connect": {
@@ -29,7 +385,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sharingEnabled,
         })
         .then(
-          () => sendResponse({ ok: true }),
+          () => {
+            void remoteRules(true).catch(() => undefined);
+            sendResponse({ ok: true });
+          },
           (error: unknown) =>
             sendResponse({
               ok: false,
@@ -41,6 +400,44 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case "setSharing": {
       if (!isBoolean(message.enabled)) return undefined;
       void bridge.setSharingEnabled(message.enabled).then(
+        () => sendResponse({ ok: true }),
+        (error: unknown) =>
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
+      return true;
+    }
+    case "setXAgentId": {
+      if (!isString(message.agentId)) return undefined;
+      void writeConfig({ xAgentId: message.agentId }).then(
+        () => sendResponse({ ok: true }),
+        (error: unknown) =>
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
+      return true;
+    }
+    case "refreshXRules": {
+      void remoteRules(true).then(
+        (rules) => sendResponse({ ok: true, rules }),
+        (error: unknown) =>
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
+      return true;
+    }
+    case "openSidePanel": {
+      const windowId =
+        typeof message.windowId === "number" && Number.isSafeInteger(message.windowId)
+          ? message.windowId
+          : undefined;
+      void openSidePanel(windowId).then(
         () => sendResponse({ ok: true }),
         (error: unknown) =>
           sendResponse({

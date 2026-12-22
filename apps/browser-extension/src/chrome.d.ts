@@ -5,8 +5,8 @@ declare namespace chrome {
       | number
       | boolean
       | null
-      | StoredValue[]
-      | { [key: string]: StoredValue };
+      | readonly StoredValue[]
+      | { readonly [key: string]: StoredValue };
     interface StorageArea {
       get(keys: string | string[] | null): Promise<{ [key: string]: StoredValue }>;
       set(items: { [key: string]: StoredValue }): Promise<void>;
@@ -29,19 +29,50 @@ declare namespace chrome {
   export namespace sidePanel {
     function setPanelBehavior(behavior: { openPanelOnActionClick: boolean }): Promise<void>;
     function open(options: { tabId: number } | { windowId: number }): Promise<void>;
+    function setOptions(options: {
+      tabId?: number;
+      path?: string;
+      enabled?: boolean;
+    }): Promise<void>;
+    function getOptions(options: { tabId?: number }): Promise<{ enabled?: boolean; path?: string }>;
   }
   export namespace runtime {
     const id: string;
     function getURL(path: string): string;
+    interface ContentScriptEntry {
+      matches: string[];
+      js?: string[];
+      css?: string[];
+    }
     function getManifest(): {
       version: string;
       name: string;
+      content_scripts?: ContentScriptEntry[];
     };
     interface MessageSender {
       tab?: tabs.Tab;
       url?: string;
       origin?: string;
     }
+    interface Port {
+      readonly name: string;
+      readonly sender?: MessageSender;
+      postMessage(message: unknown): void;
+      disconnect(): void;
+      readonly onMessage: {
+        addListener(listener: (message: unknown) => void): void;
+        removeListener(listener: (message: unknown) => void): void;
+      };
+      readonly onDisconnect: {
+        addListener(listener: () => void): void;
+        removeListener(listener: () => void): void;
+      };
+    }
+    function connect(connectInfo?: { name?: string }): Port;
+    const onConnect: {
+      addListener(listener: (port: Port) => void): void;
+      removeListener(listener: (port: Port) => void): void;
+    };
     function sendMessage(message: object): Promise<unknown>;
     type MessageListener = (
       message: unknown,
@@ -56,6 +87,16 @@ declare namespace chrome {
     const onInstalled: {
       addListener(listener: (details: { reason: string; previousVersion?: string }) => void): void;
     };
+  }
+  export namespace scripting {
+    interface InjectionTarget {
+      tabId: number;
+    }
+    function insertCSS(injection: { target: InjectionTarget; files: string[] }): Promise<void>;
+    function executeScript(injection: {
+      target: InjectionTarget;
+      files: string[];
+    }): Promise<unknown[]>;
   }
   export namespace alarms {
     interface Alarm {
@@ -87,11 +128,23 @@ declare namespace chrome {
     function setBadgeBackgroundColor(details: { color: string }): Promise<void>;
   }
   export namespace windows {
+    type WindowType = "normal" | "popup" | "panel" | "app" | "devtools";
     interface Window {
       id?: number;
       focused: boolean;
+      type?: WindowType;
+      tabs?: tabs.Tab[];
     }
+    function getCurrent(): Promise<Window>;
+    function getLastFocused(queryOptions?: { windowTypes?: WindowType[] }): Promise<Window>;
     function update(windowId: number, properties: { focused?: boolean }): Promise<Window>;
+    function create(createData: {
+      url?: string;
+      type?: "normal" | "popup" | "panel";
+      focused?: boolean;
+      width?: number;
+      height?: number;
+    }): Promise<Window>;
   }
   export namespace tabs {
     interface Tab {
@@ -220,3 +273,4 @@ declare var openbotControlQueue: Array<"take" | "release"> | undefined;
 declare var openbotControlWake: (() => void) | undefined;
 declare var openbotControlListening: boolean | undefined;
 declare var openbotAgentPress: { x: number; y: number; until: number } | undefined;
+declare const __OPENBOT_X_NOTES__: boolean;
