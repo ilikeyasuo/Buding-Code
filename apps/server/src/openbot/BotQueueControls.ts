@@ -306,6 +306,21 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
         if (deps.enforceAgentCapacity) {
           yield* deps.enforceAgentCapacity(input.agentId).pipe(Effect.ignore);
         }
+        const attachmentDraftIds = [
+          ...new Set([
+            ...ctx.managedAttachments.map((item) => item.id),
+            ...ctx.delivery.attachments.map((item) => item.id),
+          ]),
+        ];
+        if (ctx.managedAttachments.length > 0) {
+          const upsertAttachment = deps.database.connection.prepare(
+            "INSERT OR IGNORE INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)",
+          );
+          for (const attachment of ctx.managedAttachments) {
+            const { path: filePath, ...summary } = attachment;
+            upsertAttachment.run(summary.id, filePath, encodeUnknownJson(summary));
+          }
+        }
         const title = input.title?.trim() || ctx.delivery.text.trim().slice(0, 72) || "Queued task";
         const created = yield* deps.agentTasks.action({
           _tag: "start",
@@ -313,6 +328,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
           title,
           brief: ctx.delivery.text,
           origin: "user",
+          ...(attachmentDraftIds.length > 0 ? { attachmentDraftIds } : {}),
         });
         if (created._tag !== "task") {
           return yield* failed("Could not create independent task for queued message.");

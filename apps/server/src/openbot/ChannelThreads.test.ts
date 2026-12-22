@@ -20,7 +20,7 @@ import * as Stream from "effect/Stream";
 
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
+import { createBotBrowsingStore, makeBotMemoryReviews } from "./BotMemoryReviews.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot, fakeThreads } from "./OpenBotChannels.testkit.ts";
 import { ChannelThreads, layer } from "./ChannelThreads.ts";
@@ -883,6 +883,121 @@ describe("ChannelThreads", () => {
                     return { transcription: JSON.stringify({ operations: [] }) };
                   }),
               }),
+            ),
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips local memory reviews and browsing consumption when memory mode is off/external, keeps consecutive clicks distinct, and applies 30-day retention on read",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-bot-memory-mode-review-",
+          });
+          const reviewCalls: string[] = [];
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+
+            // 1. Browsing store: consecutive clicks are NOT coalesced; 30-day expired real-epoch steps are filtered in recent().
+            const nowMs = Date.UTC(2026, 11, 22, 12, 0, 0);
+            const browsing = createBotBrowsingStore(
+              channels.database.connection,
+              () => true,
+              () => nowMs,
+            );
+            browsing.record(designBot.id, {
+              at: nowMs - 31 * 24 * 60 * 60 * 1000,
+              kind: "page",
+              host: "old.example.test",
+              path: "/expired",
+              title: "Expired",
+            });
+            browsing.record(designBot.id, {
+              at: nowMs - 10_000,
+              kind: "click",
+              host: "app.example.test",
+              path: "/deploy",
+              name: "Confirm",
+              role: "button",
+            });
+            browsing.record(designBot.id, {
+              at: nowMs - 5_000,
+              kind: "click",
+              host: "app.example.test",
+              path: "/deploy",
+              name: "Confirm",
+              role: "button",
+            });
+            const steps = browsing.recent(designBot.id);
+            expect(steps).toHaveLength(2);
+            expect(steps.every((step) => step.kind === "click")).toBe(true);
+
+            // 2. When memory mode is "hindsight" (and skills are off), BotMemoryReviews skips LLM generation, local writes, and browsing consumption.
+            channels.setAgentMemorySetting(designBot.id, {
+              mode: "hindsight",
+              mcpServerId: "hindsight-mcp",
+            });
+            const dm = ThreadId.make("dm-external-mem");
+            const reviews = yield* makeBotMemoryReviews(channels, {
+              ...fakeThreads().service,
+              botChatProject: () => Effect.succeed(ProjectId.make(designBot.projectId)),
+              reviewChat: () =>
+                Effect.succeed([
+                  {
+                    id: "msg-1",
+                    author: "user" as const,
+                    text: "Remember I prefer TypeScript strict mode.",
+                    turnId: "run-1",
+                    createdAt: "2026-12-10T00:00:00.000Z",
+                    status: "completed" as const,
+                  },
+                ]),
+            });
+            reviews.recordBrowsingStep(designBot.id, {
+              at: nowMs - 2_000,
+              kind: "page",
+              host: "docs.example.test",
+              path: "/ts",
+              title: "TS Docs",
+            });
+            for (let turn = 1; turn <= 10; turn++) {
+              yield* reviews.turnEnded({
+                threadId: dm,
+                id: `run-${turn}`,
+                status: "completed",
+              });
+            }
+            yield* Effect.yieldNow;
+            expect(reviewCalls).toHaveLength(0);
+            expect(channels.botMemories.list(designBot.id)).toHaveLength(0);
+            // Browsing steps were NOT consumed because OpenBot local memory is inactive.
+            expect(reviews.recentBrowsingSteps(designBot.id).length).toBeGreaterThan(0);
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              channelsAt(
+                baseDir,
+                { openbotMemoryReviewInterval: 10, openbotSkillLearning: "off" },
+                [],
+                {
+                  generateTranscriptionPostProcessing: ({ prompt }) => {
+                    reviewCalls.push(prompt);
+                    return Effect.succeed({
+                      transcription: JSON.stringify({
+                        operations: [
+                          { type: "add", inclusion: "essential", text: "Should not be written" },
+                        ],
+                      }),
+                    });
+                  },
+                },
+              ),
             ),
           );
         }),

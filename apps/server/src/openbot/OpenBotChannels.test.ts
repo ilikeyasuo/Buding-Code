@@ -1509,4 +1509,266 @@ describe("OpenBotChannels", () => {
         }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "gates memoriesForProject on OpenBot memory mode, classifies channel vs non-channel work threads, resolves multi-provider windowTokens, and supports code/task/filtered side questions",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-m1-parity-",
+          });
+          const capturedPrompts: string[] = [];
+          const customProviders: ReadonlyArray<ServerProvider> = [
+            {
+              ...provider("codex", "ready"),
+              driver: ProviderDriverKind.make("codex"),
+              models: [
+                {
+                  slug: "gpt-6.3-astra",
+                  name: "GPT-6.3 Astra",
+                  isCustom: false,
+                  isDefault: true,
+                  capabilities: null,
+                },
+              ],
+            },
+            {
+              ...provider("pi", "ready"),
+              driver: ProviderDriverKind.make("pi"),
+              models: [
+                {
+                  slug: "custom-pi-model",
+                  name: "Custom Pi Model",
+                  isCustom: false,
+                  isDefault: true,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "contextWindow",
+                        label: "Context Window",
+                        type: "select",
+                        options: [
+                          { id: "128k", label: "128k", isDefault: true },
+                          { id: "512k", label: "512k" },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ];
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert({ ...designBot, workspacePath: baseDir });
+            channels.bots.upsert({
+              ...designBot,
+              id: "bot-pi",
+              projectId: "project-pi",
+              name: "PiBot",
+              workspacePath: baseDir,
+            });
+
+            // BE-33: resolveModelWindowTokens resolves Codex and ProviderRegistry descriptors.
+            const codexCtx = yield* channels.contextAction({
+              _tag: "status",
+              agentId: designBot.id,
+            });
+            expect(codexCtx.state.windowTokens).toBe(272_000);
+            const piCtx = yield* channels.contextAction({
+              _tag: "status",
+              agentId: "bot-pi",
+            });
+            expect(piCtx.state.windowTokens).toBe(512_000);
+
+            // BE-5: memoriesForProject and isOpenBotMemoryActive gate strictly on mode === "openbot".
+            channels.botMemories.createWithInclusion(
+              designBot.id,
+              "Always check contrast ratios.",
+              "essential",
+            );
+            expect(channels.isOpenBotMemoryActive(designBot.id)).toBe(true);
+            expect(channels.memoriesForProject(designBot.projectId)).toContain(
+              "Always check contrast ratios.",
+            );
+            channels.setAgentMemorySetting(designBot.id, {
+              mode: "hindsight",
+              mcpServerId: "hindsight-mcp",
+            });
+            expect(channels.isOpenBotMemoryActive(designBot.id)).toBe(false);
+            expect(channels.memoriesForProject(designBot.projectId)).toBeNull();
+            channels.setAgentMemorySetting(designBot.id, { mode: "off" });
+            expect(channels.memoriesForProject(designBot.projectId)).toBeNull();
+            channels.setAgentMemorySetting(designBot.id, { mode: "openbot" });
+
+            // BE-1: isChannelWorkThread distinguishes real channel work threads from Agent Tasks / unlinked DMs.
+            yield* openChannel();
+            const channelContextThreadId = channels.service.store.context(
+              "channel-1",
+              designBot.id,
+            ).threadId;
+            channels.links.put({
+              openbotThreadId: channelContextThreadId,
+              t3ThreadId: "openbot:channel-t3-1",
+              agentId: designBot.id,
+            });
+            channels.links.put({
+              openbotThreadId: "openbot:task:task-1",
+              t3ThreadId: "openbot:task-t3-1",
+              agentId: designBot.id,
+            });
+            expect(channels.isChannelWorkThread("openbot:channel-t3-1")).toBe(true);
+            expect(channels.isChannelWorkThread("openbot:task-t3-1")).toBe(false);
+            expect(channels.isChannelWorkThread("openbot:unlinked-dm-1")).toBe(false);
+            channels.markPendingChannelWorkThread("openbot:pending-ch-1");
+            expect(channels.isChannelWorkThread("openbot:pending-ch-1")).toBe(true);
+            channels.clearPendingChannelWorkThread("openbot:pending-ch-1");
+            expect(channels.isChannelWorkThread("openbot:pending-ch-1")).toBe(false);
+
+            // BE-32: askSideQuestion supports "code", Agent Task threads, and filters soft-deleted DM messages.
+            channels.database.connection.exec(`CREATE TABLE IF NOT EXISTS t3_bot_message_marks (
+              bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, message_id TEXT NOT NULL,
+              pinned_at TEXT, pinned_by TEXT, agent_pin INTEGER NOT NULL DEFAULT 0, emoji TEXT, agent_emoji TEXT,
+              deleted_at TEXT,
+              PRIMARY KEY(bot_id, thread_id, message_id)
+            )`);
+            const dmThreadId = ThreadId.make("dm-side-q-1");
+            channels.database.connection
+              .prepare(
+                "INSERT INTO t3_bot_message_marks (bot_id, thread_id, message_id, deleted_at) VALUES (?, ?, ?, ?)",
+              )
+              .run(designBot.id, dmThreadId, "msg-deleted", "2026-12-20T00:00:00.000Z");
+
+            const baseThreads = fakeThreads();
+            channels.runWith({
+              ...channels.service.hooks,
+              chatBoundary: baseThreads.service.chatBoundary,
+              chatCleared: () => Effect.void,
+              localAttention: baseThreads.service.localAttention,
+              readReplies: baseThreads.service.read,
+              chatMessages: (_projectId, threadId) =>
+                Effect.succeed({
+                  title: String(threadId),
+                  messages: [
+                    {
+                      id: MessageId.make("msg-visible"),
+                      author: "user" as const,
+                      text: "Visible context line",
+                      createdAt: "2026-12-20T00:00:00.000Z",
+                      completed: true,
+                    },
+                    {
+                      id: MessageId.make("msg-deleted"),
+                      author: "user" as const,
+                      text: "TOP SECRET DELETED MESSAGE",
+                      createdAt: "2026-12-20T00:01:00.000Z",
+                      completed: true,
+                    },
+                  ],
+                }),
+              searchBotDms: () => Effect.succeed([]),
+              routineChats: baseThreads.service.routineChats,
+              reviewChat: baseThreads.service.reviewChat,
+              awaitDrain: () => Effect.void,
+              settleUnconfirmedStart: () => Effect.void,
+              loadedSnapshot: () => undefined,
+              forgetThread: () => Effect.void,
+              retireThread: () => {},
+              threadOpen: () => Effect.succeed(true),
+              releaseQuestions: () => {},
+              schedule: () => {},
+              busy: () => false,
+              runningTasks: () => 0,
+              interruptTask: () => Effect.void,
+              interrupt: () => Effect.void,
+              steer: () => Effect.succeed("rejected" as const),
+              steerThread: () => Effect.succeed("rejected" as const),
+              contextCharacters: () => 120_000,
+            });
+
+            // Soft-deleted DM message must not leak into prompt.
+            const dmAnswer = yield* channels.askSideQuestion({
+              agentId: designBot.id,
+              threadId: dmThreadId,
+              question: "What was discussed?",
+            });
+            expect(dmAnswer.agentId).toBe(designBot.id);
+            const dmPrompt = capturedPrompts.at(-1) ?? "";
+            expect(dmPrompt).toContain("Visible context line");
+            expect(dmPrompt).not.toContain("TOP SECRET DELETED MESSAGE");
+
+            // "code" agent side question works.
+            const codeAnswer = yield* channels.askSideQuestion({
+              agentId: "code",
+              threadId: ThreadId.make("code-thread-1"),
+              question: "Summarize the file change",
+            });
+            expect(codeAnswer.agentId).toBe("code");
+            expect(codeAnswer.answer).toBe("Side answer ok");
+
+            // Agent Task thread side question includes task transcript.
+            const taskCreated = yield* channels.agentTasks.action({
+              _tag: "start",
+              agentId: designBot.id,
+              title: "Release audit",
+              brief: "Verify release checklist item 42",
+            });
+            expect(taskCreated._tag).toBe("task");
+            if (taskCreated._tag === "task") {
+              channels.agentTasks.recordAssistantMessage(
+                taskCreated.task.id,
+                "Item 42 verified green.",
+                "turn-42",
+              );
+              const taskAnswer = yield* channels.askSideQuestion({
+                agentId: designBot.id,
+                threadId: taskCreated.task.threadId,
+                question: "Did item 42 pass?",
+              });
+              expect(taskAnswer.answer).toBe("Side answer ok");
+              const taskPrompt = capturedPrompts.at(-1) ?? "";
+              expect(taskPrompt).toContain("Verify release checklist item 42");
+              expect(taskPrompt).toContain("Item 42 verified green.");
+            }
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              channelsAt(
+                baseDir,
+                {
+                  projectSettingsOverrides: {
+                    [ProjectId.make(designBot.projectId)]: {
+                      defaultModelSelection: {
+                        instanceId: ProviderInstanceId.make("codex"),
+                        model: "gpt-6.3-astra",
+                      },
+                    },
+                    [ProjectId.make("project-pi")]: {
+                      providerInstances: {
+                        [ProviderInstanceId.make("pi")]: { enabled: true },
+                      },
+                      defaultModelSelection: {
+                        instanceId: ProviderInstanceId.make("pi"),
+                        model: "custom-pi-model",
+                        options: [{ id: "contextWindow", value: "512k" }],
+                      },
+                    },
+                  },
+                },
+                customProviders,
+                {
+                  generateTranscriptionPostProcessing: ({ prompt }) => {
+                    capturedPrompts.push(prompt);
+                    return Effect.succeed({ transcription: "Side answer ok" });
+                  },
+                },
+              ),
+            ),
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

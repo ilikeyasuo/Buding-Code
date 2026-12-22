@@ -48,7 +48,13 @@ import {
   normalizeChannelMessageId,
   toConversationSnapshot,
 } from "./conversationSnapshot.ts";
-import { leavesWorkUndone, stoppedBeforeNextStep } from "./BotApprovalAutomation.ts";
+import {
+  leavesWorkUndone,
+  waitsForUser,
+  type FinishCheckChatLine,
+  type FinishCheckPlan,
+  type FinishCheckStep,
+} from "./BotApprovalAutomation.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { makeTurnCostEstimator } from "./TurnCostEstimator.ts";
 
@@ -101,9 +107,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       channelId: string | undefined;
       observedRunIds: Set<string>;
       observedToolSteps: Set<string>;
+      toolSteps: Map<string, FinishCheckStep>;
+      latestPlan: FinishCheckPlan | null;
       maxTurnsExceeded: boolean;
     }
   >();
+  const continuationOriginByDelivery = new Map<string, string>();
+  const continuationRequestByOrigin = new Map<string, string>();
   const activeTaskTurns = new Map<
     string,
     {
@@ -368,7 +378,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     Stream.runForEach((run) =>
       Effect.gen(function* () {
         channels.markTurnFinished(run.id);
-        channels.botMemories.actions.finishTurn(run.id, run.status);
+        const committed = channels.botMemories.actions.finishTurn(run.id, run.status);
         if (run.status == "failed")
           yield* threads
             .resumeLimitedChat(run, limits)
@@ -383,7 +393,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           ),
         );
         yield* reviews
-          .turnEnded(run)
+          .turnEnded(run, committed)
           .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not record a bot memory turn.", cause),
@@ -477,7 +487,47 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         if (stepChanged && channelId !== undefined) {
           yield* PubSub.publish(channels.events, { type: "turnActivity", channelId });
         }
-        if (item.type === "dynamic_tool") {
+        if (item.type === "todo_list") {
+          running.latestPlan = {
+            explanation: item.explanation ?? null,
+            steps: item.steps.map((step) => ({
+              text: step.text,
+              status: step.status === "running" ? "in_progress" : step.status,
+            })),
+          };
+        } else if (item.type === "command_execution") {
+          running.toolSteps.set(item.id, {
+            kind: "tool",
+            tool: "command_execution",
+            command: item.input,
+            failed: item.status === "failed",
+            ...(item.output ? { result: item.output } : {}),
+          });
+        } else if (item.type === "file_change") {
+          running.toolSteps.set(item.id, {
+            kind: "tool",
+            tool: "file_change",
+            text: item.fileName,
+            failed: item.status === "failed",
+          });
+        } else if (item.type === "file_search" || item.type === "web_search") {
+          running.toolSteps.set(item.id, {
+            kind: "tool",
+            tool: item.type,
+            failed: item.status === "failed",
+          });
+        } else if (item.type === "subagent") {
+          running.toolSteps.set(item.id, {
+            kind: "tool",
+            tool: "subagent",
+            failed: item.status === "failed",
+          });
+        } else if (item.type === "dynamic_tool") {
+          running.toolSteps.set(item.id, {
+            kind: "tool",
+            tool: item.toolName || "dynamic_tool",
+            failed: item.status === "failed",
+          });
           running.observedToolSteps.add(item.id);
           const toolLabel = item.toolName ? `Running ${item.toolName}…` : "Running tool…";
           yield* channels.externalImBridge.updateProgress(item.threadId, toolLabel);
@@ -1058,39 +1108,63 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             });
           }
         }
-        // Plan continuation / finish check for user DM turns that clearly left work undone.
-        if (
-          ended.status === "completed" &&
-          effectiveAnswer &&
+        // Plan continuation / finish check for user DM and Agent Task turns.
+        const isContinuationTurn = continuationOriginByDelivery.has(delivery.id);
+        const chainOrigin = continuationOriginByDelivery.get(delivery.id) ?? delivery.id;
+        const continuationTaskId = context.taskId ?? turn.threadId;
+        continuationOriginByDelivery.delete(delivery.id);
+        if (ended.status !== "completed") {
+          channels.approvalAutomation.continuation.cancel(agentId, continuationTaskId);
+          continuationRequestByOrigin.delete(chainOrigin);
+        } else if (
           !quiet &&
           channels.approvalAutomation.continuation.limit > 0 &&
-          (stoppedBeforeNextStep(effectiveAnswer.text) || leavesWorkUndone(effectiveAnswer.text))
+          channels.safeMode.isOperationAllowed("chat")
         ) {
+          const activeTurn = active.get(turn.threadId);
+          const steps = activeTurn ? [...activeTurn.toolSteps.values()] : [];
+          const plan = activeTurn?.latestPlan ?? null;
+          const worked = steps.length > 0;
+          const answerText = effectiveAnswer?.text ?? "";
+          const originalRequest = continuationRequestByOrigin.get(chainOrigin) ?? delivery.text;
+          const taskMessages = agentTask ? channels.agentTasks.messages(agentTask.id) : [];
+          const priorTaskMessages =
+            effectiveAnswer !== undefined ? taskMessages.slice(0, -1) : taskMessages;
+          const contextLines: FinishCheckChatLine[] = priorTaskMessages
+            .slice(-6)
+            .map((entry) => ({ author: entry.role, text: entry.text }));
+          const continueMode = waitsForUser(answerText) ? ("only" as const) : ("allowed" as const);
+          const finishCheckMode =
+            channels.approvalAutomation.finishCheckEnabled() &&
+            (worked || leavesWorkUndone(answerText) || isContinuationTurn)
+              ? continueMode
+              : ("no" as const);
           const decision = channels.approvalAutomation.continuation.consider({
             agentId,
-            taskId: context.taskId ?? null,
-            deliveryIds: [delivery.id],
-            plan: null,
-            answer: effectiveAnswer.text,
-            finishCheck: channels.approvalAutomation.finishCheckEnabled() ? "allowed" : "no",
-            worked: false,
-            origin: delivery.messageId,
+            taskId: continuationTaskId,
+            deliveryIds: [chainOrigin],
+            plan,
+            answer: answerText,
+            finishCheck: finishCheckMode,
+            worked,
+            origin: chainOrigin,
+            request: originalRequest,
           });
           let continuationPrompt: string | null = null;
           if (decision?.kind === "nextStep" || decision?.kind === "plan") {
             continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
               agentId,
-              context.taskId ?? null,
-              delivery.id,
+              continuationTaskId,
+              chainOrigin,
             );
           } else if (decision?.kind === "check") {
             const checked = yield* channels
               .runFinishCheck(agentId, {
-                request: [delivery.text],
-                context: [],
-                steps: [],
-                plan: null,
-                answer: effectiveAnswer.text,
+                request: [originalRequest],
+                context: contextLines,
+                steps,
+                plan,
+                answer: answerText,
                 earlierGaps: decision.earlierGaps,
                 continuations: decision.continuations,
               })
@@ -1100,28 +1174,39 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             if (checked.gap !== null) {
               const next = channels.approvalAutomation.continuation.afterFinishCheck(
                 agentId,
-                context.taskId ?? null,
+                continuationTaskId,
                 checked.gap,
               );
               if (next) {
                 continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
                   agentId,
-                  context.taskId ?? null,
-                  delivery.id,
+                  continuationTaskId,
+                  chainOrigin,
                 );
               }
             }
           }
           if (continuationPrompt !== null && mailbox.queuedDeliveryIds(agentId).length === 0) {
-            yield* mailbox
+            const enqueued = yield* mailbox
               .enqueue({
                 sender: { kind: "user" },
                 recipientAgentIds: [agentId],
-                ...(context.taskId ? { taskId: context.taskId } : {}),
+                taskId: continuationTaskId,
                 text: continuationPrompt,
                 replyToMessageId: delivery.messageId,
               })
-              .pipe(Effect.ignore);
+              .pipe(Effect.orElseSucceed(() => null));
+            const nextDeliveryId = enqueued?.deliveries[0]?.id;
+            if (nextDeliveryId) {
+              continuationOriginByDelivery.set(nextDeliveryId, chainOrigin);
+              continuationRequestByOrigin.set(chainOrigin, originalRequest);
+              if (continuationRequestByOrigin.size > 200) {
+                const oldest = continuationRequestByOrigin.keys().next().value;
+                if (oldest !== undefined) continuationRequestByOrigin.delete(oldest);
+              }
+            }
+          } else {
+            continuationRequestByOrigin.delete(chainOrigin);
           }
         }
       }
@@ -1370,6 +1455,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             channelId: undefined,
             observedRunIds: new Set([turn.turnId]),
             observedToolSteps: new Set(),
+            toolSteps: new Map(),
+            latestPlan: null,
             maxTurnsExceeded: false,
           });
           if (agentTask) {
@@ -1531,7 +1618,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       agentId,
       inChannel: true,
     });
-    const essentialMemories = channels.isAgentMemoryEnabled(agentId)
+    const essentialMemories = channels.isOpenBotMemoryActive(agentId)
       ? channels.botMemories.essentialBlock(agentId)
       : null;
     const assignment = service.store.assignmentForDelivery(context.delivery.id);
@@ -1556,29 +1643,52 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         (part): part is string => part !== null && part.length > 0,
       );
       const prompt = prefixParts.length > 0 ? `${prefixParts.join("\n\n")}\n\n${text}` : text;
+      let pendingChannelT3ThreadId: string | undefined;
       const started = yield* Effect.result(
-        threads.start({
-          key:
-            attempt > 0
-              ? context.delivery.turnId
-                ? `openbot-delivery:${context.delivery.id}:retry:${context.delivery.turnId}:failover:${attempt}`
-                : `openbot-delivery:${context.delivery.id}:failover:${attempt}`
-              : context.delivery.turnId
-                ? `openbot-delivery:${context.delivery.id}:retry:${context.delivery.turnId}`
-                : `openbot-delivery:${context.delivery.id}`,
-          thread,
-          threadKey: `openbot-thread:${packet.threadId}${generation > 0 ? `:${generation}` : ""}`,
-          bot,
-          modelSelection: selection,
-          title: channel ? `${bot.name} · #${channel.name}` : bot.name,
-          prompt,
-          attachments: mailbox.deliveryAttachments(context.delivery.id).map(toChatAttachment),
-        }),
+        threads
+          .start({
+            key:
+              attempt > 0
+                ? context.delivery.turnId
+                  ? `openbot-delivery:${context.delivery.id}:retry:${context.delivery.turnId}:failover:${attempt}`
+                  : `openbot-delivery:${context.delivery.id}:failover:${attempt}`
+                : context.delivery.turnId
+                  ? `openbot-delivery:${context.delivery.id}:retry:${context.delivery.turnId}`
+                  : `openbot-delivery:${context.delivery.id}`,
+            thread,
+            threadKey: `openbot-thread:${packet.threadId}${generation > 0 ? `:${generation}` : ""}`,
+            bot,
+            modelSelection: selection,
+            title: channel ? `${bot.name} · #${channel.name}` : bot.name,
+            prompt,
+            attachments: mailbox.deliveryAttachments(context.delivery.id).map(toChatAttachment),
+            onThreadId: (launchedThreadId) => {
+              pendingChannelT3ThreadId = launchedThreadId;
+              channels.markPendingChannelWorkThread(launchedThreadId);
+            },
+          })
+          .pipe(
+            Effect.tap((turn) =>
+              Effect.sync(() => {
+                links.put({
+                  openbotThreadId: packet.threadId,
+                  t3ThreadId: turn.threadId,
+                  agentId,
+                });
+              }),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (pendingChannelT3ThreadId !== undefined) {
+                  channels.clearPendingChannelWorkThread(pendingChannelT3ThreadId);
+                }
+              }),
+            ),
+          ),
       );
       if (Result.isSuccess(started)) {
         const turn = started.success;
         channels.markTurnStarted(turn.turnId);
-        links.put({ openbotThreadId: packet.threadId, t3ThreadId: turn.threadId, agentId });
         turns.begin(turn.turnId);
         active.set(turn.threadId, {
           agentId,
@@ -1587,6 +1697,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           channelId: context.channelId,
           observedRunIds: new Set([turn.turnId]),
           observedToolSteps: new Set(),
+          toolSteps: new Map(),
+          latestPlan: null,
           maxTurnsExceeded: false,
         });
         if (claimedExternalChannelKey !== null) {
@@ -1746,6 +1858,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 channelId: context.channelId,
                 observedRunIds: new Set([turn.turnId]),
                 observedToolSteps: new Set(),
+                toolSteps: new Map(),
+                latestPlan: null,
                 maxTurnsExceeded: false,
               });
             }
@@ -2004,6 +2118,37 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       }
       return outcome;
     }),
+    steerThread: Effect.fn("DeliveryRunner.steerThread")(
+      function* (t3ThreadId, turnId, messageId, text) {
+        const link = links.byT3Thread(t3ThreadId);
+        const contextKey = link ? link.openbotThreadId : t3ThreadId;
+        const session = link ? sessions.get(link.openbotThreadId) : undefined;
+        const activeEntry = active.get(t3ThreadId);
+        const activeInstanceId =
+          session?.instanceId ??
+          (activeEntry ? bots.profile(activeEntry.agentId)?.modelSelection?.instanceId : undefined);
+        const release = releaseQuestions(t3ThreadId, turnId);
+        const steer = threads
+          .steer({
+            key: `openbot-steer:${turnId}:${messageId}:${text}`,
+            threadId: t3ThreadId,
+            text,
+          })
+          .pipe(Effect.mapError(channelFailure));
+        // Claude needs the correction before its pending question is cancelled.
+        let outcome: "accepted" | "rejected" | "uncertain";
+        if (activeInstanceId && bots.driverOf(activeInstanceId) == "claudeAgent") {
+          outcome = yield* steer.pipe(Effect.ensuring(release));
+        } else {
+          yield* release;
+          outcome = yield* steer;
+        }
+        if (outcome === "accepted") {
+          limits.recordContextCharacters(contextKey, text.length, session?.key);
+        }
+        return outcome;
+      },
+    ),
   });
 
   if (threads.startCodeScreenAsk) {

@@ -1,6 +1,6 @@
 import type { OpenBotSideQuestionInput, OpenBotSideQuestionTurn } from "@t3tools/contracts";
 
-const SIDE_QUESTION_CHAT_MESSAGES = 60;
+export const SIDE_QUESTION_CHAT_MESSAGES = 60;
 export const SIDE_QUESTION_TEXT_LIMIT = 16_000;
 const MESSAGE_CHARACTERS = 4_000;
 const CHAT_CHARACTERS = 60_000;

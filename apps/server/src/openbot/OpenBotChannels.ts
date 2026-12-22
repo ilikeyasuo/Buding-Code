@@ -62,6 +62,8 @@ import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeCatalogContextWindowTokens,
 } from "../provider/ClaudeModelCatalog.ts";
+import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
+import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import {
   ChatAttachmentId,
   isOpenBotWorkThreadId,
@@ -82,6 +84,7 @@ import {
   ThreadId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type SelectProviderOptionDescriptor,
   type ServerSettingsError,
   type ModelSelection,
   type RuntimeMode,
@@ -137,6 +140,7 @@ import {
 } from "./BotApprovalAutomation.ts";
 import { makeBotQueueControls } from "./BotQueueControls.ts";
 import {
+  SIDE_QUESTION_CHAT_MESSAGES,
   SIDE_QUESTION_TEXT_LIMIT,
   sideQuestionPrompt,
   type SideQuestionMessage,
@@ -353,7 +357,16 @@ export class OpenBotChannels extends Context.Service<
     readonly markTurnFinished: (turnId: string) => void;
     readonly isTurnActive: (turnId: string) => boolean;
     readonly isAgentMemoryEnabled: (agentId: string) => boolean;
+    readonly isOpenBotMemoryActive: (agentId: string) => boolean;
     readonly agentMemoryChoice: (agentId: string) => AgentMemoryMode;
+    readonly markPendingChannelWorkThread: (t3ThreadId: string) => void;
+    readonly clearPendingChannelWorkThread: (t3ThreadId: string) => void;
+    readonly isPendingChannelWorkThread: (t3ThreadId: string) => boolean;
+    readonly isChannelWorkThread: (t3ThreadId: string) => boolean;
+    readonly stopMcpTask: (input: {
+      readonly agentId: string;
+      readonly taskId: string;
+    }) => Effect.Effect<void, { readonly cause: unknown }>;
     readonly agentMemorySettingsView: (agentId: string) => {
       readonly mode: AgentMemoryMode;
       readonly mcpServerId: string | null;
@@ -535,7 +548,7 @@ const make = Effect.gen(function* () {
     database.connection,
     () => adminPolicies.policies().browsingMemoryEnabled,
   );
-  const readDeletedMessageIdsForBot = (botId: string): ReadonlySet<string> => {
+  const readDeletedMessageIdsForBot = (botId: string, threadId?: string): ReadonlySet<string> => {
     const dbConn = database.connection;
     const hasMarksTable = dbConn
       .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='t3_bot_message_marks'")
@@ -545,11 +558,18 @@ const make = Effect.gen(function* () {
       .prepare("SELECT 1 FROM pragma_table_info('t3_bot_message_marks') WHERE name='deleted_at'")
       .get();
     if (!hasDeletedCol) return new Set();
-    const rows = dbConn
-      .prepare(
-        "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND deleted_at IS NOT NULL",
-      )
-      .all(botId);
+    const rows =
+      threadId !== undefined
+        ? dbConn
+            .prepare(
+              "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND deleted_at IS NOT NULL",
+            )
+            .all(botId, threadId)
+        : dbConn
+            .prepare(
+              "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND deleted_at IS NOT NULL",
+            )
+            .all(botId);
     return new Set(rows.map((row) => String(row.message_id)));
   };
   const routines = new ChannelRoutines(database, {
@@ -1545,9 +1565,6 @@ const make = Effect.gen(function* () {
     return null;
   };
   let askUiHandle: Effect.Success<ReturnType<typeof makeBotAskUi>> | null = null;
-  let approvalAutomationHandle: Effect.Success<
-    ReturnType<typeof makeBotApprovalAutomation>
-  > | null = null;
   let archivedThreadsHandle: Effect.Success<ReturnType<typeof makeBotArchivedThreads>> | null =
     null;
   let contextCompactor: ((threadId: string, key: string) => Effect.Effect<void>) | null = null;
@@ -1559,28 +1576,6 @@ const make = Effect.gen(function* () {
       },
       {
         onCreated: Effect.fn("OpenBot.askUiCreated")(function* (request) {
-          if (
-            approvalAutomationHandle?.autoApproves(request.agentId) &&
-            !request.danger &&
-            request.fields.length === 0 &&
-            askUiHandle
-          ) {
-            const approveAction =
-              request.actions.find(
-                (a) => a.id === "approve" || a.id === "confirm" || a.id === "start",
-              ) ?? request.actions[0];
-            if (approveAction && approveAction.id !== "cancel" && approveAction.id !== "deny") {
-              yield* askUiHandle
-                .action({
-                  _tag: "respond",
-                  requestId: request.requestId,
-                  actionId: approveAction.id,
-                  values: {},
-                })
-                .pipe(Effect.asVoid, Effect.ignore);
-              return;
-            }
-          }
           yield* externalImBridge
             .surfaceApproval({
               kind: "askUi",
@@ -2040,18 +2035,32 @@ const make = Effect.gen(function* () {
     agentId: string;
     taskId: string;
   }) {
+    const taskForInput = agentTasks.get(input.taskId);
+    const linkedInputThreadId = links.get(
+      taskForInput?.threadId ?? `openbot:task:${input.taskId}`,
+    )?.t3ThreadId;
     const activeDeliveries = [...mailbox.unfinished(), ...mailbox.queued()].filter(
       (ctx) =>
         ctx.delivery.recipientAgentId === input.agentId &&
-        (ctx.taskId === input.taskId || ctx.delivery.id === input.taskId),
+        (ctx.taskId === input.taskId ||
+          ctx.delivery.id === input.taskId ||
+          (linkedInputThreadId !== undefined && ctx.taskId === linkedInputThreadId)),
     );
     for (const ctx of activeDeliveries) {
       if (ctx.delivery.status === "queued") {
         mailbox.cancelNow(input.agentId, ctx.delivery.id);
-      } else if (ctx.delivery.status === "running" && ctx.delivery.turnId && ctx.taskId) {
-        yield* delivery
-          .interruptTask(ctx.taskId, ctx.delivery.turnId)
-          .pipe(Effect.mapError((error) => ({ cause: error.cause })));
+      } else if (ctx.delivery.status === "running" && ctx.delivery.turnId) {
+        const deliveryTask = ctx.taskId ? agentTasks.get(ctx.taskId) : null;
+        const targetThreadId =
+          (deliveryTask ? links.get(deliveryTask.threadId)?.t3ThreadId : undefined) ??
+          (ctx.taskId ? links.get(`openbot:task:${ctx.taskId}`)?.t3ThreadId : undefined) ??
+          linkedInputThreadId ??
+          ctx.taskId;
+        if (targetThreadId) {
+          yield* delivery
+            .interruptTask(targetThreadId, ctx.delivery.turnId)
+            .pipe(Effect.mapError((error) => ({ cause: error.cause })));
+        }
       }
     }
   });
@@ -3252,6 +3261,24 @@ const make = Effect.gen(function* () {
   const agentMemoryChoice = (agentId: string): AgentMemoryMode =>
     readAgentMemorySetting(agentId).mode;
   const isAgentMemoryEnabled = (agentId: string): boolean => agentMemoryChoice(agentId) !== "off";
+  const isOpenBotMemoryActive = (agentId: string): boolean =>
+    agentMemoryChoice(agentId) === "openbot";
+  const pendingChannelWorkThreads = new Set<string>();
+  const markPendingChannelWorkThread = (t3ThreadId: string): void => {
+    pendingChannelWorkThreads.add(t3ThreadId);
+  };
+  const clearPendingChannelWorkThread = (t3ThreadId: string): void => {
+    pendingChannelWorkThreads.delete(t3ThreadId);
+  };
+  const isPendingChannelWorkThread = (t3ThreadId: string): boolean =>
+    pendingChannelWorkThreads.has(t3ThreadId);
+  const isChannelWorkThread = (t3ThreadId: string): boolean => {
+    if (pendingChannelWorkThreads.has(t3ThreadId)) return true;
+    const link = links.byT3Thread(t3ThreadId);
+    if (link === undefined) return false;
+    const channelId = service.store.channelForThread(link.openbotThreadId);
+    return channelId !== null && service.store.exists(channelId);
+  };
   const agentExternalMemory = (agentId: string): ExternalMemorySource | null => {
     const setting = readAgentMemorySetting(agentId);
     if (setting.mode === "hindsight" && (setting.mcpServerId || setting.localHindsightUrl)) {
@@ -3819,7 +3846,6 @@ const make = Effect.gen(function* () {
     () => ["code", ...bots.all().map((bot) => bot.id)],
     () => runSync(PubSub.publish(events, { type: "approvalAutomation" })),
   );
-  approvalAutomationHandle = approvalAutomation;
   const queueControls = yield* makeBotQueueControls({
     database,
     mailbox,
@@ -3840,12 +3866,24 @@ const make = Effect.gen(function* () {
       if (!running || !running.delivery.turnId) {
         return "rejected" as const;
       }
-      const linkedThreadId = running.taskId
-        ? (links.get(running.taskId)?.t3ThreadId ?? running.taskId)
-        : null;
-      if (!linkedThreadId) return "rejected" as const;
+      let targetThreadId: string | null = null;
+      if (running.channelId && service.store.exists(running.channelId)) {
+        const channelThreadId = service.store.context(running.channelId, input.agentId).threadId;
+        targetThreadId = links.get(channelThreadId)?.t3ThreadId ?? null;
+      } else if (running.taskId) {
+        const task = agentTasks.get(running.taskId);
+        if (task) {
+          targetThreadId = links.get(task.threadId)?.t3ThreadId ?? null;
+        } else {
+          targetThreadId =
+            links.get(`openbot:task:${running.taskId}`)?.t3ThreadId ??
+            links.get(running.taskId)?.t3ThreadId ??
+            running.taskId;
+        }
+      }
+      if (!targetThreadId) return "rejected" as const;
       return yield* delivery
-        .steer(linkedThreadId, running.delivery.turnId, input.deliveryId, input.text)
+        .steerThread(targetThreadId, running.delivery.turnId, input.deliveryId, input.text)
         .pipe(Effect.orElseSucceed(() => "rejected" as const));
     }),
     changed: () => runSync(PubSub.publish(events, { type: "queue" })),
@@ -4004,6 +4042,60 @@ const make = Effect.gen(function* () {
     });
   };
 
+  const parseContextWindowTokenCount = (raw: string | undefined): number | null => {
+    if (!raw) return null;
+    const normalized = raw.trim().toLowerCase().replaceAll(",", "").replaceAll("_", "");
+    const match = /^(\d+(?:\.\d+)?)(k|m)?$/u.exec(normalized);
+    if (!match) return null;
+    const base = Number(match[1]);
+    if (!Number.isFinite(base) || base <= 0) return null;
+    const unit = match[2];
+    const scaled = unit === "m" ? base * 1_000_000 : unit === "k" ? base * 1_000 : base;
+    return scaled >= 1_000 ? Math.round(scaled) : null;
+  };
+
+  const resolveContextWindowFromDescriptors = (
+    descriptors: ReadonlyArray<{ readonly id: string; readonly type: string }> | undefined,
+    selection: ModelSelection,
+  ): number | null => {
+    const contextDescriptor = descriptors?.find(
+      (candidate): candidate is SelectProviderOptionDescriptor =>
+        candidate.type === "select" && candidate.id === "contextWindow",
+    );
+    if (!contextDescriptor) return null;
+    const chosen =
+      getModelSelectionStringOptionValue(selection, "contextWindow") ??
+      contextDescriptor.currentValue ??
+      contextDescriptor.options.find((opt) => opt.isDefault)?.id ??
+      contextDescriptor.options[0]?.id;
+    return parseContextWindowTokenCount(chosen);
+  };
+
+  const inferKnownModelContextWindowTokens = (
+    driver: string | undefined,
+    modelSlug: string,
+  ): number | null => {
+    const slug = modelSlug.trim().toLowerCase();
+    if (slug.length === 0) return null;
+    if (slug.includes("claude")) return 200_000;
+    if (slug.includes("gemini")) return 1_000_000;
+    if (slug.includes("grok-4") || slug.includes("grok-code")) return 256_000;
+    if (slug.includes("grok-3") || slug.includes("grok")) return 131_072;
+    if (slug.includes("codex-spark")) return 128_000;
+    if (slug.includes("gpt-4.1")) return 1_000_000;
+    if (slug.includes("gpt-4o")) return 128_000;
+    if (slug.startsWith("gpt-5") || slug.startsWith("gpt-6") || slug.includes("codex")) {
+      return 272_000;
+    }
+    if (slug.startsWith("o1") || slug.startsWith("o3") || slug.startsWith("o4")) return 200_000;
+    if (slug.includes("deepseek")) return 128_000;
+    if (driver === "codex") return 272_000;
+    if (driver === "claudeAgent") return 200_000;
+    if (driver === "antigravity") return 1_000_000;
+    if (driver === "grok") return 256_000;
+    return null;
+  };
+
   const resolveModelWindowTokens = (agentId: string, threadId: string | null): number | null => {
     if (threadId !== null) {
       const direct = threadContextUsage.get(threadId)?.windowTokens;
@@ -4019,14 +4111,59 @@ const make = Effect.gen(function* () {
       }
     }
     const bot = bots.profile(agentId);
-    if (!bot?.modelSelection) return null;
-    const catalogTokens = resolveClaudeCatalogContextWindowTokens(
-      BUNDLED_CLAUDE_MODEL_CATALOG,
-      bot.modelSelection,
+    const selection = bot?.modelSelection;
+    if (!selection) return null;
+
+    const directOptionTokens = parseContextWindowTokenCount(
+      getModelSelectionStringOptionValue(selection, "contextWindow"),
     );
-    return typeof catalogTokens === "number" && Number.isFinite(catalogTokens) && catalogTokens > 0
-      ? Math.round(catalogTokens)
-      : null;
+
+    const provider =
+      providers.find((entry) => entry.instanceId === selection.instanceId) ??
+      providers.find((entry) =>
+        entry.models.some(
+          (model) => model.slug === selection.model || model.aliases?.includes(selection.model),
+        ),
+      );
+    const matchedModel = provider?.models.find(
+      (model) => model.slug === selection.model || model.aliases?.includes(selection.model),
+    );
+
+    const descriptorTokens = resolveContextWindowFromDescriptors(
+      matchedModel?.capabilities?.optionDescriptors,
+      selection,
+    );
+    if (descriptorTokens !== null) return descriptorTokens;
+
+    const claudeCatalogTokens = resolveClaudeCatalogContextWindowTokens(
+      BUNDLED_CLAUDE_MODEL_CATALOG,
+      selection,
+    );
+    if (
+      typeof claudeCatalogTokens === "number" &&
+      Number.isFinite(claudeCatalogTokens) &&
+      claudeCatalogTokens > 0
+    ) {
+      return Math.round(claudeCatalogTokens);
+    }
+
+    if (directOptionTokens !== null) return directOptionTokens;
+
+    const driver = provider?.driver;
+    const manifestCatalog = driver ? BUNDLED_MODEL_MANIFEST.providers?.[driver] : undefined;
+    const manifestModel = manifestCatalog?.models.find(
+      (entry) => entry.slug === selection.model || entry.aliases?.includes(selection.model),
+    );
+    const manifestProfile = manifestModel?.profile
+      ? manifestCatalog?.profiles[manifestModel.profile]
+      : undefined;
+    const manifestTokens = resolveContextWindowFromDescriptors(
+      manifestProfile?.capabilities?.optionDescriptors,
+      selection,
+    );
+    if (manifestTokens !== null) return manifestTokens;
+
+    return inferKnownModelContextWindowTokens(driver, selection.model);
   };
 
   const resolveUsedTokens = (threadId: string | null): number | null => {
@@ -4265,6 +4402,7 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const SIDE_QUESTION_SOFT_DELETED_PLACEHOLDERS = new Set(["[deleted]", "[message deleted]"]);
   const askSideQuestion = Effect.fn("OpenBot.askSideQuestion")(function* (
     input: OpenBotSideQuestionInput,
   ): Effect.fn.Return<OpenBotSideQuestionResult, OpenBotChannelError> {
@@ -4274,67 +4412,149 @@ const make = Effect.gen(function* () {
         message: "Server is in safe mode; side questions are temporarily disabled.",
       });
     }
-    const bot = bots.profile(input.agentId);
-    if (!bot) {
+    const isCode = input.agentId === "code";
+    const bot = isCode ? undefined : bots.profile(input.agentId);
+    if (!isCode && !bot) {
       return yield* new OpenBotChannelError({
         reason: "not-found",
         message: `Agent ${input.agentId} was not found.`,
       });
     }
-    const choice = limits.choose(bot);
-    if (choice._tag === "none") {
-      return yield* new OpenBotChannelError({
-        reason: "refused",
-        message: `${bot.name} has no model configured.`,
-      });
+    const agentProfile = isCode
+      ? { id: "code", name: "Code", title: "Coding assistant", workspacePath: config.cwd }
+      : { id: bot!.id, name: bot!.name, title: bot!.title, workspacePath: bot!.workspacePath };
+
+    let modelSelection: ModelSelection | null = null;
+    if (isCode) {
+      modelSelection =
+        settings.defaultModelSelection ??
+        bots.workflowSelection({ provider: null, model: null, effort: null });
+      if (!modelSelection) {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: "Code has no model configured.",
+        });
+      }
+    } else {
+      const choice = limits.choose(bot!);
+      if (choice._tag === "none") {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: `${bot!.name} has no model configured.`,
+        });
+      }
+      if (choice._tag === "held") {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: `${bot!.name} is at its usage limit.`,
+        });
+      }
+      modelSelection = choice.selection;
     }
-    if (choice._tag === "held") {
-      return yield* new OpenBotChannelError({
-        reason: "refused",
-        message: `${bot.name} is at its usage limit.`,
-      });
-    }
-    const modelSelection = choice.selection;
 
     const messages: SideQuestionMessage[] = [];
     if (input.channelId && service.store.exists(input.channelId)) {
-      for (const row of service.store.messages(input.channelId).slice(-60)) {
+      for (const row of service.store
+        .messages(input.channelId)
+        .slice(-SIDE_QUESTION_CHAT_MESSAGES)) {
         messages.push({
           author: row.author.kind === "agent" ? "assistant" : "user",
           senderName: row.author.name,
           senderAgentId:
-            row.author.kind === "agent" && row.author.id !== bot.id ? row.author.id : null,
+            row.author.kind === "agent" && row.author.id !== agentProfile.id ? row.author.id : null,
           text: row.message.text,
         });
       }
     } else if (input.threadId) {
-      const chat = yield* delivery
-        .chatMessages(bot.projectId, ThreadId.make(input.threadId), "latest")
-        .pipe(Effect.orElseSucceed(() => null));
-      if (chat) {
-        for (const row of chat.messages.slice(-60)) {
-          messages.push({
-            author: row.author,
-            text: row.text,
-          });
+      const deletedIds = readDeletedMessageIdsForBot(agentProfile.id, input.threadId);
+      const linkByT3 = links.byT3Thread(input.threadId);
+      const matchedTask =
+        agentTasks.getByThreadId(input.threadId) ??
+        agentTasks.get(input.threadId) ??
+        (linkByT3 ? agentTasks.getByThreadId(linkByT3.openbotThreadId) : null);
+      if (matchedTask && (isCode || matchedTask.agentId === agentProfile.id)) {
+        const taskDeletedIds = new Set([
+          ...deletedIds,
+          ...readDeletedMessageIdsForBot(agentProfile.id, matchedTask.threadId),
+        ]);
+        const taskMessages = agentTasks
+          .messages(matchedTask.id)
+          .filter(
+            (entry) =>
+              !taskDeletedIds.has(entry.id) &&
+              !SIDE_QUESTION_SOFT_DELETED_PLACEHOLDERS.has(entry.text.trim().toLowerCase()),
+          )
+          .slice(-SIDE_QUESTION_CHAT_MESSAGES);
+        if (taskMessages.length > 0) {
+          for (const entry of taskMessages) {
+            messages.push({
+              author: entry.role,
+              text: entry.text,
+            });
+          }
+        } else {
+          const linkedT3 = links.get(matchedTask.threadId)?.t3ThreadId ?? input.threadId;
+          const chat = yield* delivery
+            .chatMessages(bot?.projectId ?? null, ThreadId.make(linkedT3), "latest", {
+              includeWorkThreads: true,
+              limit: SIDE_QUESTION_CHAT_MESSAGES,
+              deletedMessageIds: taskDeletedIds,
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (chat) {
+            for (const row of chat.messages
+              .filter(
+                (entry) =>
+                  !taskDeletedIds.has(entry.id) &&
+                  !SIDE_QUESTION_SOFT_DELETED_PLACEHOLDERS.has(entry.text.trim().toLowerCase()),
+              )
+              .slice(-SIDE_QUESTION_CHAT_MESSAGES)) {
+              messages.push({
+                author: row.author,
+                text: row.text,
+              });
+            }
+          }
+        }
+      } else {
+        const chat = yield* delivery
+          .chatMessages(bot?.projectId ?? null, ThreadId.make(input.threadId), "latest", {
+            includeWorkThreads: true,
+            limit: SIDE_QUESTION_CHAT_MESSAGES,
+            deletedMessageIds: deletedIds,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (chat) {
+          for (const row of chat.messages
+            .filter(
+              (entry) =>
+                !deletedIds.has(entry.id) &&
+                !SIDE_QUESTION_SOFT_DELETED_PLACEHOLDERS.has(entry.text.trim().toLowerCase()),
+            )
+            .slice(-SIDE_QUESTION_CHAT_MESSAGES)) {
+            messages.push({
+              author: row.author,
+              text: row.text,
+            });
+          }
         }
       }
     }
 
-    const instructionsFile = yield* readPromptInstructionsFile(bot.workspacePath).pipe(
+    const instructionsFile = yield* readPromptInstructionsFile(agentProfile.workspacePath).pipe(
       Effect.orElseSucceed(() => null),
     );
     const prompt =
       ANSWER_FRAME +
       sideQuestionPrompt(
-        { name: bot.name, title: bot.title },
+        { name: agentProfile.name, title: agentProfile.title },
         messages,
         input,
         instructionsFile?.text ?? null,
       );
     const generated = yield* textGeneration
       .generateTranscriptionPostProcessing({
-        cwd: bot.workspacePath,
+        cwd: agentProfile.workspacePath,
         modelSelection: modelSelection as Parameters<
           typeof textGeneration.generateTranscriptionPostProcessing
         >[0]["modelSelection"],
@@ -4362,7 +4582,7 @@ const make = Effect.gen(function* () {
     const answer = generated.value.transcription.trim().slice(0, SIDE_QUESTION_TEXT_LIMIT);
     return {
       answer,
-      agentId: bot.id,
+      agentId: agentProfile.id,
       model: modelSelection.model,
     };
   });
@@ -4490,7 +4710,8 @@ const make = Effect.gen(function* () {
     folders,
     memoriesForProject: (projectId) => {
       const bot = bots.forProject(projectId);
-      return botMemories.essentialBlock(bot ? bot.id : "code");
+      const agentId = bot ? bot.id : "code";
+      return isOpenBotMemoryActive(agentId) ? botMemories.essentialBlock(agentId) : null;
     },
     mailbox,
     sendMessage,
@@ -4550,7 +4771,13 @@ const make = Effect.gen(function* () {
     markTurnFinished,
     isTurnActive,
     isAgentMemoryEnabled,
+    isOpenBotMemoryActive,
     agentMemoryChoice,
+    markPendingChannelWorkThread,
+    clearPendingChannelWorkThread,
+    isPendingChannelWorkThread,
+    isChannelWorkThread,
+    stopMcpTask,
     agentMemorySettingsView,
     agentExternalMemory,
     setAgentMemorySetting,

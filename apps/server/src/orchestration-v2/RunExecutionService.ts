@@ -1,6 +1,6 @@
 import {
   leavesWorkUndone,
-  stoppedBeforeNextStep,
+  waitsForUser,
   type FinishCheckPlan,
   type FinishCheckStep,
 } from "../openbot/BotApprovalAutomation.ts";
@@ -2489,44 +2489,52 @@ export const layer: Layer.Layer<
                   !input.message.messageId.startsWith("idle-compact:") &&
                   !channels.turns.quietTurn(input.run.id);
                 const latestAnswer = [...botDmAssistantTexts.values()].at(-1) ?? "";
-                const hasOpenPlanSteps =
-                  botDmLatestPlan !== null &&
-                  botDmLatestPlan.steps.some((step) => step.status !== "completed");
                 const shouldConsiderContinuation =
                   isEligibleTurn &&
                   channels.approvalAutomation.continuation.limit > 0 &&
-                  channels.safeMode.isOperationAllowed("chat") &&
-                  (hasOpenPlanSteps ||
-                    stoppedBeforeNextStep(latestAnswer) ||
-                    leavesWorkUndone(latestAnswer));
+                  channels.safeMode.isOperationAllowed("chat");
                 if (shouldConsiderContinuation) {
                   const steps = [...botDmToolSteps.values()];
                   const plan = botDmLatestPlan;
                   const requestText = input.message.text;
                   const continuationWork = Effect.gen(function* () {
+                    const continueMode = waitsForUser(latestAnswer)
+                      ? ("only" as const)
+                      : ("allowed" as const);
+                    const finishCheckMode =
+                      channels.approvalAutomation.finishCheckEnabled() &&
+                      (steps.length > 0 ||
+                        leavesWorkUndone(latestAnswer) ||
+                        isBotDmContinuationTurn)
+                        ? continueMode
+                        : ("no" as const);
                     const decision = channels.approvalAutomation.continuation.consider({
                       agentId: botDmAgent.id,
                       taskId: input.appThread.id,
-                      deliveryIds: [input.run.id],
+                      deliveryIds: [botDmContinuationOrigin],
                       plan,
                       answer: latestAnswer,
-                      finishCheck: channels.approvalAutomation.finishCheckEnabled()
-                        ? "allowed"
-                        : "no",
+                      finishCheck: finishCheckMode,
                       worked: steps.length > 0,
                       origin: botDmContinuationOrigin,
+                      request: requestText,
                     });
                     let continuationPrompt: string | null = null;
                     if (decision?.kind === "nextStep" || decision?.kind === "plan") {
                       continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
                         botDmAgent.id,
                         input.appThread.id,
-                        input.run.id,
+                        botDmContinuationOrigin,
                       );
                     } else if (decision?.kind === "check") {
+                      const originalRequest =
+                        channels.approvalAutomation.continuation.chainRequest(
+                          botDmAgent.id,
+                          input.appThread.id,
+                        ) ?? requestText;
                       const checked = yield* channels
                         .runFinishCheck(botDmAgent.id, {
-                          request: [requestText],
+                          request: [originalRequest],
                           context: [],
                           steps,
                           plan,
@@ -2549,7 +2557,7 @@ export const layer: Layer.Layer<
                           continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
                             botDmAgent.id,
                             input.appThread.id,
-                            input.run.id,
+                            botDmContinuationOrigin,
                           );
                         }
                       }

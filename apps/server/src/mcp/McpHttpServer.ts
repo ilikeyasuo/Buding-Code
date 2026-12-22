@@ -23,7 +23,6 @@ import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effec
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   AuthSessionId,
-  isOpenBotWorkThreadId,
   DeviceToolError,
   managedCapabilityDenial,
   OrchestratorMcpFailure,
@@ -104,7 +103,11 @@ import {
   OpenBotToolkit,
 } from "./toolkits/openbot/tools.ts";
 import * as OpenBotHandlers from "./toolkits/openbot/handlers.ts";
-import { channelBrowserAllowed, OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import {
+  channelBrowserAllowed,
+  currentBotChannel,
+  OpenBotChannels,
+} from "../openbot/OpenBotChannels.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -492,8 +495,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? openbot.value.links.byT3Thread(limited.thread.threadId)
         : undefined;
     const openbotChannel =
-      openbotLink !== undefined ||
-      (limited.thread !== undefined && isOpenBotWorkThreadId(limited.thread.threadId));
+      limited.thread !== undefined &&
+      Option.isSome(openbot) &&
+      ((openbotLink !== undefined && currentBotChannel(openbot.value, openbotLink) !== undefined) ||
+        openbot.value.isPendingChannelWorkThread(limited.thread.threadId));
     const restrictPreview =
       openbotChannel &&
       limited.capabilities.has("preview") &&
@@ -507,7 +512,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         .getThreadShell(limited.thread.threadId)
         .pipe(Effect.orElseSucceed(() => null));
       if (shell !== null) {
-        if (!openbotChannel) openbotBotId = openbot.value.bots.forProject(shell.projectId)?.id;
+        if (openbotBotId === undefined) {
+          openbotBotId = openbot.value.bots.forProject(shell.projectId)?.id;
+        }
         if (openbotBotId && shell.activeRunId) openbotRunId = shell.activeRunId;
       }
     }

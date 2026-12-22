@@ -53,6 +53,9 @@ import * as Feedback from "../feedback/FeedbackService.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ServerHttp from "../http.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import { channelsAt, designBot } from "../openbot/OpenBotChannels.testkit.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
@@ -2150,4 +2153,200 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "classifies non-channel openbot:* Agent Task and DM work threads as bot DM threads rather than channels (BE-1)",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-openbot-be1-" });
+        const observed: Array<McpInvocationContext.McpInvocationScope> = [];
+        const InspectTool = Tool.make("inspect_scope", {
+          description: "Returns the authenticated OpenBot invocation scope.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          dependencies: [McpInvocationContext.McpInvocationContext],
+        });
+        const BotOnlyTool = Tool.make("bot_only_tool", {
+          description: "Visible only to OpenBot bot turns.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+        }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+        const toolkit = Toolkit.make(InspectTool, BotOnlyTool);
+        const handlers = McpToolAccess.toLayer(toolkit, {
+          inspect_scope: McpToolAccess.reads(() =>
+            Effect.gen(function* () {
+              observed.push(yield* McpInvocationContext.McpInvocationContext);
+              return { ok: true };
+            }),
+          ),
+          bot_only_tool: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+        });
+
+        const taskThreadId = ThreadId.make("openbot:agent-task-t3");
+        const dmWorkThreadId = ThreadId.make("openbot:external-im-dm-t3");
+        const channelThreadId = ThreadId.make("openbot:real-channel-t3");
+        const botProjectId = ProjectId.make(designBot.projectId);
+
+        const baseLayer = McpToolkitSupport.makeMcpTestBaseLayer({
+          prefix: "t3-mcp-be1-base-",
+          name: "mcp-be1",
+          environmentDescriptor: descriptorOf(EnvironmentId.make("env-be1"), "BE1"),
+        });
+        const openbotLayer = channelsAt(baseDir);
+        const registryLayer = McpSessionRegistry.layer.pipe(
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-be1-reg-" })),
+          Layer.provide(NodeServices.layer),
+        );
+        const settingsLayer = ServerSettings.layerTest({});
+
+        const envLayer = Layer.mergeAll(registryLayer, openbotLayer, settingsLayer).pipe(
+          Layer.provideMerge(baseLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const registry = yield* McpSessionRegistry.McpSessionRegistry;
+
+          const occurredAt = DateTime.makeUnsafe("2026-12-20T00:00:00.000Z");
+          for (const tid of [taskThreadId, dmWorkThreadId, channelThreadId]) {
+            yield* projections.apply({
+              id: EventId.make(`thread:${tid}`),
+              type: "thread.created",
+              threadId: tid,
+              occurredAt,
+              payload: {
+                ...McpToolAccessTestkit.idleThreadProjection({
+                  ...McpToolAccessTestkit.liveThreadShell(tid),
+                  projectId: botProjectId,
+                }).thread,
+                archivedAt: null,
+              },
+            });
+          }
+
+          channels.bots.upsert({ ...designBot, workspacePath: baseDir });
+          yield* channels.service.command(
+            {
+              type: "save",
+              operationId: "save-be1-channel",
+              channelId: "channel-1",
+              draft: {
+                name: "channel-1",
+                title: "channel-1",
+                instructions: "",
+                members: [{ agentId: designBot.id }],
+                leadAgentId: designBot.id,
+                browser: { kind: "none" },
+              },
+            },
+            { id: "local", name: "Me" },
+          );
+          const channelOpenBotThreadId = channels.service.store.context(
+            "channel-1",
+            designBot.id,
+          ).threadId;
+          channels.links.put({
+            openbotThreadId: channelOpenBotThreadId,
+            t3ThreadId: channelThreadId,
+            agentId: designBot.id,
+          });
+          channels.links.put({
+            openbotThreadId: "openbot:task:task-be1",
+            t3ThreadId: taskThreadId,
+            agentId: designBot.id,
+          });
+
+          const serverLayer = McpHttpServer.layerMcpTransport(
+            McpHttpServer.toolkitRegistration(toolkit, handlers),
+          ).pipe(
+            Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+            Layer.provide(Layer.succeed(OpenBotChannels, channels)),
+            Layer.provide(Layer.succeed(ProjectionStore.ProjectionStoreV2, projections)),
+            Layer.provide(settingsLayer),
+            Layer.provide(ServerHttp.layerBrowserApiCors),
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-be1-srv-" }).pipe(
+                Layer.provide(NodeServices.layer),
+              ),
+            ),
+          );
+          yield* HttpRouter.serve(serverLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(Layer.build);
+          const httpClient = yield* HttpClient.HttpClient;
+
+          const callForThread = (tid: ThreadId) =>
+            Effect.gen(function* () {
+              const issued = yield* registry.issue({
+                threadId: tid,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                capabilities: new Set(["preview"]),
+              });
+              const headers = {
+                accept: "application/json, text/event-stream",
+                authorization: issued.config.authorizationHeader,
+              };
+              const init = yield* httpClient.post("/mcp", {
+                headers,
+                body: HttpBody.text(
+                  `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"be1","version":"1.0.0"}}}`,
+                  "application/json",
+                ),
+              });
+              const sessionHeaders = {
+                ...headers,
+                "mcp-session-id": init.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              };
+              const listed = yield* httpClient.post("/mcp", {
+                headers: sessionHeaders,
+                body: HttpBody.text(
+                  `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+                  "application/json",
+                ),
+              });
+              const listJson = (yield* listed.json) as {
+                result?: { tools?: Array<{ name: string }> };
+              };
+              yield* httpClient.post("/mcp", {
+                headers: sessionHeaders,
+                body: HttpBody.text(
+                  `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inspect_scope","arguments":{}}}`,
+                  "application/json",
+                ),
+              });
+              return {
+                scope: observed.at(-1)!,
+                toolNames: (listJson.result?.tools ?? []).map((t) => t.name),
+              };
+            });
+
+          // 1. Agent Task thread: NOT openbotChannel, keeps preview capability, exposes openbotBotId + bot tools.
+          const taskResult = yield* callForThread(taskThreadId);
+          expect(taskResult.scope.openbotChannel).not.toBe(true);
+          expect(taskResult.scope.openbotBotId).toBe(designBot.id);
+          expect(taskResult.scope.capabilities.has("preview")).toBe(true);
+          expect(taskResult.toolNames).toContain("bot_only_tool");
+
+          // 2. Unlinked non-channel openbot:* DM thread (External IM / MCP / Gemini Live / Screen Ask):
+          // NOT openbotChannel, keeps preview capability, resolves openbotBotId from project shell, exposes bot tools.
+          const dmResult = yield* callForThread(dmWorkThreadId);
+          expect(dmResult.scope.openbotChannel).not.toBe(true);
+          expect(dmResult.scope.openbotBotId).toBe(designBot.id);
+          expect(dmResult.scope.capabilities.has("preview")).toBe(true);
+          expect(dmResult.toolNames).toContain("bot_only_tool");
+
+          // 3. Real channel work thread: IS openbotChannel, strips preview when channel browser is off.
+          const channelResult = yield* callForThread(channelThreadId);
+          expect(channelResult.scope.openbotChannel).toBe(true);
+          expect(channelResult.scope.openbotBotId).toBe(designBot.id);
+          expect(channelResult.scope.capabilities.has("preview")).toBe(false);
+          expect(channelResult.toolNames).toContain("bot_only_tool");
+        }).pipe(Effect.provide(envLayer));
+      }),
+    ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );

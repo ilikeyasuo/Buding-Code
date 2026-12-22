@@ -120,6 +120,13 @@ export interface DeliveryPort {
     messageId: string,
     text: string,
   ): Effect.Effect<"accepted" | "rejected" | "uncertain", ChannelOperationError>;
+  /** Corrects a running turn directly on a T3 thread ID (DM, Agent Task, or channel). */
+  steerThread(
+    t3ThreadId: string,
+    turnId: string,
+    messageId: string,
+    text: string,
+  ): Effect.Effect<"accepted" | "rejected" | "uncertain", ChannelOperationError>;
   /** How much channel history fits the conversation on the bot's thread, in characters. */
   contextCharacters(threadId: string): number;
 }
@@ -147,6 +154,7 @@ export const idleDeliveryPort: DeliveryPort = {
   interruptTask: () => Effect.void,
   interrupt: () => Effect.void,
   steer: () => Effect.succeed("rejected"),
+  steerThread: () => Effect.succeed("rejected"),
   contextCharacters: () => CHANNEL_CONTEXT_CHARACTERS,
 };
 

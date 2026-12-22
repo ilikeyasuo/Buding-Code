@@ -1,7 +1,6 @@
 import { ChannelViewer } from "../openbot/AgentAccessStore.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import {
-  isOpenBotWorkThreadId,
   OPENBOT_ID_PREFIX,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
@@ -1898,11 +1897,13 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+      const isOpenBotChannelThread =
+        openbot._tag === "Some" && openbot.value.isChannelWorkThread(projection.thread.id);
       const shouldInjectOpenBotContext =
         !slashCommand &&
         !goalCommand &&
         !isProviderCommand(providerMessage) &&
-        !isOpenBotWorkThreadId(projection.thread.id) &&
+        !isOpenBotChannelThread &&
         openbot._tag === "Some" &&
         baseUserText.length > 0;
       const openbotPrefixParts: string[] = [];
@@ -1922,7 +1923,7 @@ export const layer: Layer.Layer<
           openbotPrefixParts.push(...developerBlocks);
         }
         const memoryAgentId = bot ? bot.id : "code";
-        if (openbot.value.isAgentMemoryEnabled(memoryAgentId)) {
+        if (openbot.value.isOpenBotMemoryActive(memoryAgentId)) {
           const memories = openbot.value.botMemories.essentialBlock(memoryAgentId);
           if (memories) openbotPrefixParts.push(memories);
         }

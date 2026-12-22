@@ -132,9 +132,14 @@ export class ChannelThreads extends Context.Service<
       quote?: string,
     ) => Effect.Effect<readonly MessageId[], ChannelThreadError>;
     readonly chatMessages: (
-      projectId: string,
+      projectId: string | null,
       threadId: ThreadId,
       ids: readonly MessageId[] | "latest",
+      options?: {
+        readonly includeWorkThreads?: boolean;
+        readonly limit?: number;
+        readonly deletedMessageIds?: ReadonlySet<string>;
+      },
     ) => Effect.Effect<
       {
         title: string;
@@ -169,6 +174,8 @@ export class ChannelThreads extends Context.Service<
       readonly prompt: string;
       /** The files of the message the turn answers, already in T3's attachment store. */
       readonly attachments: ReadonlyArray<ChatAttachment>;
+      /** Invoked with the resolved T3 thread ID right before launching a new thread. */
+      readonly onThreadId?: (threadId: string) => void;
     }) => Effect.Effect<ChannelTurn, ChannelThreadError>;
     readonly wait: (turn: ChannelTurn) => Effect.Effect<TurnEnd, ChannelThreadError>;
     readonly botChatProject: (
@@ -405,58 +412,78 @@ const make = Effect.gen(function* () {
         return targets;
       },
     ),
-    chatMessages: Effect.fn("ChannelThreads.chatMessages")(function* (projectId, threadId, ids) {
-      if (isOpenBotWorkThreadId(threadId)) return null;
-      const shell = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
-      if (!shell || shell.deletedAt != null || shell.projectId != projectId) return null;
-      const messages: BotChatMessage[] = [];
-      if (ids.length) {
-        const records = yield* threads
-          .getThreadRecords(
-            threadId,
-            ["messages"],
-            ids == "latest" ? { recentMessageLimit: 50 } : { messageIds: ids },
-          )
-          .pipe(Effect.mapError(failed("Could not load messages.")));
-        const runs = records.messages.flatMap((item) =>
-          item.role == "assistant" && item.runId ? [item.runId] : [],
-        );
-        const completed = new Set<RunId>();
-        const quiet = new Set<RunId>();
-        if (runs.length) {
-          const result = yield* threads
-            .getThreadRecords(threadId, ["runs"], { runIds: runs })
-            .pipe(Effect.mapError(failed("Could not load message status.")));
-          for (const run of result.runs) {
-            if (run.status != "completed") continue;
-            if (run.openbotNoUpdate) quiet.add(run.id);
-            completed.add(run.id);
+    chatMessages: Effect.fn("ChannelThreads.chatMessages")(
+      function* (projectId, threadId, ids, options) {
+        if (!options?.includeWorkThreads && isOpenBotWorkThreadId(threadId)) return null;
+        const shell = yield* threads
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
+        if (
+          !shell ||
+          shell.deletedAt != null ||
+          (projectId !== null && shell.projectId != projectId)
+        )
+          return null;
+        const limit = options?.limit ?? 60;
+        const messages: BotChatMessage[] = [];
+        if (ids.length) {
+          const recentMessageLimit =
+            options?.deletedMessageIds && options.deletedMessageIds.size > 0
+              ? Math.min(250, limit + options.deletedMessageIds.size + 20)
+              : limit;
+          const records = yield* threads
+            .getThreadRecords(
+              threadId,
+              ["messages"],
+              ids == "latest" ? { recentMessageLimit } : { messageIds: ids },
+            )
+            .pipe(Effect.mapError(failed("Could not load messages.")));
+          const runs = records.messages.flatMap((item) =>
+            item.role == "assistant" && item.runId ? [item.runId] : [],
+          );
+          const completed = new Set<RunId>();
+          const quiet = new Set<RunId>();
+          if (runs.length) {
+            const result = yield* threads
+              .getThreadRecords(threadId, ["runs"], { runIds: runs })
+              .pipe(Effect.mapError(failed("Could not load message status.")));
+            for (const run of result.runs) {
+              if (run.status != "completed") continue;
+              if (run.openbotNoUpdate) quiet.add(run.id);
+              completed.add(run.id);
+            }
+          }
+          for (const item of records.messages) {
+            if (item.streaming || item.role == "system") continue;
+            if (options?.deletedMessageIds?.has(item.id)) continue;
+            if ("deletedAt" in item && (item as { deletedAt?: unknown }).deletedAt != null)
+              continue;
+            if (
+              item.role == "assistant" &&
+              item.runId &&
+              quiet.has(item.runId) &&
+              !item.attachments.length
+            )
+              continue;
+            const text = item.text.trim();
+            if (SOFT_DELETED_PLACEHOLDERS.has(text.toLowerCase())) continue;
+            messages.push({
+              id: item.id,
+              author: item.role,
+              createdAt: DateTime.formatIso(item.createdAt),
+              text: text.length ? text : item.attachments.map((file) => file.name).join(", "),
+              completed: item.runId != null && completed.has(item.runId),
+              runId: item.runId ?? null,
+            });
           }
         }
-        for (const item of records.messages) {
-          if (item.streaming || item.role == "system") continue;
-          if (
-            item.role == "assistant" &&
-            item.runId &&
-            quiet.has(item.runId) &&
-            !item.attachments.length
-          )
-            continue;
-          const text = item.text.trim();
-          messages.push({
-            id: item.id,
-            author: item.role,
-            createdAt: DateTime.formatIso(item.createdAt),
-            text: text.length ? text : item.attachments.map((file) => file.name).join(", "),
-            completed: item.runId != null && completed.has(item.runId),
-            runId: item.runId ?? null,
-          });
-        }
-      }
-      return { title: shell.title, messages, activeRunId: shell.activeRunId ?? null };
-    }),
+        return {
+          title: shell.title,
+          messages: ids == "latest" ? messages.slice(-limit) : messages,
+          activeRunId: shell.activeRunId ?? null,
+        };
+      },
+    ),
     searchBotDms: Effect.fn("ChannelThreads.searchBotDms")(function* (input) {
       const needle = input.query.trim().toLowerCase();
       if (needle.length === 0) return [];
@@ -721,10 +748,12 @@ const make = Effect.gen(function* () {
           reason: `${input.bot.name} has no model. Choose one in its settings.`,
         });
       }
+      const newThreadId = ThreadId.make(prefix + (yield* idOf(input.threadKey)));
+      input.onThreadId?.(newThreadId);
       const launched = yield* launches
         .launch({
           commandId,
-          threadId: ThreadId.make(prefix + (yield* idOf(input.threadKey))),
+          threadId: newThreadId,
           projectId: ProjectId.make(input.bot.projectId),
           title: input.title,
           titleRenamed: true,

@@ -15,6 +15,8 @@ import {
   MessageId,
   ThreadId,
   ProjectId,
+  RunId,
+  TurnItemId,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -2972,6 +2974,226 @@ describe("DeliveryRunner", () => {
             yield* Deferred.await(branchDone);
             unsub();
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "steers and stops running Agent Tasks via queueAction('steer') and MCP stopTask (BE-2), resets memory review counter on explicit commits (BE-4), and chains finishCheck with real tool steps (BE-18)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-m1-runtime-",
+          });
+          const threads = fakeThreads();
+          const interruptedTurns: Array<{ threadId: string; turnId: string }> = [];
+          const trackedThreads: typeof threads.service = {
+            ...threads.service,
+            interrupt: (turn) =>
+              Effect.sync(() => {
+                interruptedTurns.push(turn);
+              }).pipe(Effect.andThen(threads.service.interrupt(turn))),
+            botChatProject: () => Effect.succeed(ProjectId.make(designBot.projectId)),
+            reviewChat: () =>
+              Effect.succeed([
+                {
+                  id: "m-1",
+                  turnId: "explicit-run-1",
+                  author: "user" as const,
+                  text: "Remember I love dark themes",
+                  createdAt: "2026-12-20T00:00:00.000Z",
+                  status: "completed" as const,
+                },
+              ]),
+          };
+          const generationPrompts: string[] = [];
+          let finishCheckCalls = 0;
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+            yield* makeDeliveryRunner(channels, trackedThreads);
+
+            // 1. BE-2: queueAction("steer") and MCP stopTask resolve Agent Task T3 threadId.
+            const startedTask = yield* channels.agentTasks.action({
+              _tag: "start",
+              agentId: designBot.id,
+              title: "Refactor parser",
+              brief: "Start refactoring",
+            });
+            expect(startedTask._tag).toBe("task");
+            if (startedTask._tag !== "task") return;
+            const taskTurn = yield* Queue.take(threads.startedTurns);
+
+            // Queue a follow-up delivery and steer it into the active Agent Task turn.
+            const queued = yield* channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text: "Focus on lexer first",
+            });
+            const queuedId = queued.deliveries[0]!.id;
+            const steered = yield* channels.queueControls.action({
+              _tag: "steer",
+              agentId: designBot.id,
+              deliveryId: queuedId,
+            });
+            expect(steered._tag).toBe("steered");
+            if (steered._tag === "steered") {
+              expect(steered.outcome).toBe("accepted");
+            }
+            expect(yield* Deferred.await(threads.steered)).toEqual({
+              threadId: taskTurn.threadId,
+              text: "Focus on lexer first",
+            });
+
+            // Stop the running Agent Task through stopMcpTask (passing agentTask.id).
+            yield* channels.stopMcpTask({
+              agentId: designBot.id,
+              taskId: startedTask.task.id,
+            });
+            expect(interruptedTurns).toEqual([
+              expect.objectContaining({
+                threadId: taskTurn.threadId,
+                turnId: taskTurn.turnId,
+              }),
+            ]);
+            threads.finishWithMessages(taskTurn.turnId, [], "interrupted");
+            yield* Effect.yieldNow;
+
+            // 2. BE-4: Explicit memory commit in a DM run resets review counter (single finishTurn).
+            const dmThread = ThreadId.make("dm-explicit-commit");
+            const staged = channels.botMemories.actions.handleTool(
+              {
+                threadId: dmThread,
+                turnId: "explicit-run-1",
+                callId: "call-explicit-1",
+                namespace: null,
+                tool: "remember",
+                arguments: {
+                  text: "Prefers dark themes",
+                  inclusion: "essential",
+                },
+              },
+              designBot.id,
+            );
+            expect(staged?.success).toBe(true);
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "explicit-run-1",
+              status: "completed",
+              threadId: dmThread,
+            });
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "explicit-run-2",
+              status: "completed",
+              threadId: dmThread,
+            });
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "explicit-run-3",
+              status: "completed",
+              threadId: dmThread,
+            });
+            yield* TestClock.adjust("16 minutes");
+            yield* Effect.yieldNow;
+            // Turn 1 had an explicit commit (resetting turns to 0), so only 2 unreviewed turns remain (< 3).
+            expect(
+              generationPrompts.filter((prompt) => prompt.includes("Remember I love dark themes")),
+            ).toHaveLength(0);
+
+            // 3. BE-18: Ordinary completed turn with tool steps runs finishCheck with real steps and chains turn 2.
+            const task2 = yield* channels.agentTasks.action({
+              _tag: "start",
+              agentId: designBot.id,
+              title: "Update docs",
+              brief: "Update both README and CHANGELOG",
+            });
+            expect(task2._tag).toBe("task");
+            if (task2._tag !== "task") return;
+            const turnA = yield* Queue.take(threads.startedTurns);
+            yield* Queue.offer(threads.updates, {
+              id: TurnItemId.make("cmd-1"),
+              threadId: ThreadId.make(turnA.threadId),
+              runId: RunId.make(turnA.turnId),
+              ordinal: 1,
+              type: "command_execution",
+              status: "completed",
+              input: "echo updating README",
+              output: "updated README.md",
+              startedAt: DateTime.makeUnsafe("2026-12-20T00:00:00.000Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-20T00:00:01.000Z"),
+              completedAt: DateTime.makeUnsafe("2026-12-20T00:00:01.000Z"),
+            } as unknown as OrchestrationV2TurnItem);
+            yield* Effect.yieldNow;
+            threads.finish(turnA.turnId, "Updated README.md.");
+
+            // Finish check ran and triggered continuation turn 2 on the same chain.
+            const turnB = yield* Queue.take(threads.startedTurns);
+            expect(finishCheckCalls).toBe(1);
+            expect(generationPrompts.at(-1)).toContain("echo updating README");
+            expect(generationPrompts.at(-1)).toContain("Update both README and CHANGELOG");
+
+            yield* Queue.offer(threads.updates, {
+              id: TurnItemId.make("cmd-2"),
+              threadId: ThreadId.make(turnB.threadId),
+              runId: RunId.make(turnB.turnId),
+              ordinal: 2,
+              type: "command_execution",
+              status: "completed",
+              input: "echo updating CHANGELOG",
+              output: "updated CHANGELOG.md",
+              startedAt: DateTime.makeUnsafe("2026-12-20T00:00:02.000Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-20T00:00:03.000Z"),
+              completedAt: DateTime.makeUnsafe("2026-12-20T00:00:03.000Z"),
+            } as unknown as OrchestrationV2TurnItem);
+            yield* Effect.yieldNow;
+            threads.finish(turnB.turnId, "Updated CHANGELOG.md as well.");
+            yield* Effect.yieldNow;
+            // Turn 2's finishCheck saw continuations=1 and earlierGaps from turn 1 (chained === true).
+            expect(finishCheckCalls).toBe(2);
+            const turn2FinishPrompt = generationPrompts.at(-1) ?? "";
+            expect(turn2FinishPrompt).toContain("Update both README and CHANGELOG");
+            expect(turn2FinishPrompt).toContain("Also update CHANGELOG.md.");
+            expect(turn2FinishPrompt).toContain("continued automatically 1 times");
+
+            // 4. BE-18: Non-task user DM continuation reuses the same T3 threadId (never spawns a blank new thread).
+            yield* channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text: "Check staging logs",
+            });
+            channels.service.hooks.schedule(designBot.id);
+            const dmTurn1 = yield* Queue.take(threads.startedTurns);
+            threads.finish(dmTurn1.turnId, "Let me now check the staging logs.");
+            const dmTurn2 = yield* Queue.take(threads.startedTurns);
+            expect(dmTurn2.threadId).toBe(dmTurn1.threadId);
+            threads.finish(dmTurn2.turnId, "Staging logs are clean.");
+            yield* Effect.yieldNow;
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              channelsAt(baseDir, { openbotSkillLearning: "off" }, [], {
+                generateTranscriptionPostProcessing: ({ prompt }) => {
+                  generationPrompts.push(prompt);
+                  if (prompt.includes("OpenBot finish check")) {
+                    finishCheckCalls += 1;
+                    if (finishCheckCalls === 1) {
+                      return Effect.succeed({
+                        transcription: JSON.stringify({
+                          verdict: "continue",
+                          missing: "Also update CHANGELOG.md.",
+                        }),
+                      });
+                    }
+                    return Effect.succeed({
+                      transcription: JSON.stringify({ verdict: "done" }),
+                    });
+                  }
+                  return Effect.succeed({ transcription: JSON.stringify({ operations: [] }) });
+                },
+              }),
+            ),
+          );
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

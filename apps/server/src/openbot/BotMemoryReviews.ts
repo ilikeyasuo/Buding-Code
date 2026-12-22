@@ -78,13 +78,6 @@ function redactBrowsingStep(step: BotMemoryBrowsingStep): BotMemoryBrowsingStep 
   };
 }
 
-const sameBrowsingStep = (a: BotMemoryBrowsingStep, b: BotMemoryBrowsingStep): boolean =>
-  a.kind === b.kind &&
-  a.host === b.host &&
-  a.path === b.path &&
-  (a.name ?? "") === (b.name ?? "") &&
-  (a.role ?? "") === (b.role ?? "");
-
 export interface BotBrowsingStore {
   readonly record: (agentId: string, step: BotMemoryBrowsingStep) => void;
   readonly recent: (agentId: string) => ReadonlyArray<BotMemoryBrowsingStep>;
@@ -94,6 +87,8 @@ export interface BotBrowsingStore {
 export function createBotBrowsingStore(
   db: OpenBotDatabase["connection"],
   enabled: () => boolean = () => true,
+  // oxlint-disable-next-line effecttsgo/global-date -- Default wall-clock reader matches upstream UserBrowsingLog.
+  now: () => number = () => Date.now(),
 ): BotBrowsingStore {
   db.exec(`CREATE TABLE IF NOT EXISTS t3_openbot_browsing_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,12 +164,18 @@ export function createBotBrowsingStore(
     const lastRow = stmtLast.get(agentId) as Record<string, unknown> | undefined;
     if (lastRow) {
       const last = rowToStep(lastRow);
-      if (sameBrowsingStep(last, normalized)) {
+      if (
+        normalized.kind === "page" &&
+        last.kind === "page" &&
+        last.host === normalized.host &&
+        last.path === normalized.path
+      ) {
+        if (normalized.title === undefined || last.title === normalized.title) return;
         stmtUpdateLast.run(
           normalized.at,
-          normalized.title ?? null,
-          normalized.name ?? null,
-          normalized.role ?? null,
+          normalized.title,
+          last.name ?? null,
+          last.role ?? null,
           Number(lastRow.id),
         );
         return;
@@ -202,8 +203,11 @@ export function createBotBrowsingStore(
 
   const recent = (agentId: string): ReadonlyArray<BotMemoryBrowsingStep> => {
     if (!enabled()) return [];
+    const since = now() - USER_BROWSING_RETENTION_MS;
     const rows = stmtList.all(agentId) as Array<Record<string, unknown>>;
-    return rows.map(rowToStep);
+    return rows
+      .map(rowToStep)
+      .filter((step) => step.at < REAL_EPOCH_THRESHOLD_MS || step.at > since);
   };
 
   const consume = (agentId: string, reviewed: ReadonlyArray<BotMemoryBrowsingStep>): void => {
@@ -286,27 +290,38 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
     const agent = service.hooks.agents().find((candidate) => candidate.id == botId);
     const bot = bots.get(botId);
     if (!agent || !bot || service.hooks.spareGeneration?.() == false) return;
+    const memoryEnabled = channels.agentMemoryChoice(botId) === "openbot";
+    if (!memoryEnabled && !skills.enabled(botId)) {
+      advance.run(threadId, runId);
+      return;
+    }
     const deletedIds = readDeletedMessageIds(botId, threadId);
     const messages = yield* threads.reviewChat(threadId, bot.projectId, deletedIds);
     if (!messages) return;
     const start =
       cursor == null ? 0 : messages.findLastIndex((message) => message.turnId == cursor) + 1;
     const excerpt = messages.slice(start);
-    const browsingForReview = recentBrowsingSteps(botId);
+    const browsingForReview = memoryEnabled ? recentBrowsingSteps(botId) : [];
     if (!excerpt.some((message) => message.author == "user") && browsingForReview.length === 0) {
       advance.run(threadId, runId);
       return;
     }
     const base = botMemories.actions.reviewBase(botId);
     const hidden = new Set<string>();
-    const memories = base.memories.map((entry) => {
-      const text = redactSecrets(entry.memory.text);
-      if (entry.memory.text != text) hidden.add(entry.memory.id);
-      return { ...entry, memory: { ...entry.memory, text } };
-    });
+    const memories = memoryEnabled
+      ? base.memories.map((entry) => {
+          const text = redactSecrets(entry.memory.text);
+          if (entry.memory.text != text) hidden.add(entry.memory.id);
+          return { ...entry, memory: { ...entry.memory, text } };
+        })
+      : [];
     const skillInput = yield* skills
       .input(botId, threadId)
       .pipe(Effect.orElseSucceed(() => undefined));
+    if (!memoryEnabled && !skillInput) {
+      advance.run(threadId, runId);
+      return;
+    }
     const redacted = excerpt.map((message) => ({
       ...message,
       text: redactSecrets(message.text),
@@ -348,7 +363,10 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
       (yield* threads.botChatProject(threadId)) != bot.projectId
     )
       return;
-    const changes = result.operations.filter((op) => op.type == "add" || !hidden.has(op.memoryId));
+    const stillMemoryEnabled = channels.agentMemoryChoice(botId) === "openbot";
+    const changes = stillMemoryEnabled
+      ? result.operations.filter((op) => op.type == "add" || !hidden.has(op.memoryId))
+      : [];
     if (changes.length)
       botMemories.actions.applyReview(botId, base, changes, "memory-review-" + runId);
     if (skillInput) {
@@ -368,15 +386,20 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
           );
     }
     advance.run(threadId, runId);
-    consumeReviewedBrowsing(botId, browsingForReview);
+    if (stillMemoryEnabled && browsingForReview.length > 0) {
+      consumeReviewedBrowsing(botId, browsingForReview);
+    }
   }, serial.withPermits(1));
 
-  const turnEnded = Effect.fn("BotMemoryReviews.turnEnded")(function* (run: {
-    readonly threadId: ThreadId;
-    readonly id: string;
-    readonly status: string;
-  }) {
-    const committed = botMemories.actions.finishTurn(run.id, run.status);
+  const turnEnded = Effect.fn("BotMemoryReviews.turnEnded")(function* (
+    run: {
+      readonly threadId: ThreadId;
+      readonly id: string;
+      readonly status: string;
+    },
+    preCommitted?: ReadonlyMap<string, unknown>,
+  ) {
+    const committed = preCommitted ?? botMemories.actions.finishTurn(run.id, run.status);
     const { threadId } = run;
     if (run.status != "completed" || isOpenBotWorkThreadId(threadId) || !anyBot.get()) return;
     const project = yield* threads.botChatProject(threadId);

@@ -530,10 +530,12 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
           () => ["bot-a", "bot-b"],
           () => {},
         );
-        expect(store.autoApproves("bot-a")).toBe(false);
-        yield* store.action({ _tag: "setAgent", agentId: "bot-a", autoApprove: true });
+        // Fresh installs default to defaultAutoApprove: true (1:1 with OpenBot).
+        expect(store.snapshot().defaultAutoApprove).toBe(true);
         expect(store.autoApproves("bot-a")).toBe(true);
-        expect(store.autoApproves("bot-b")).toBe(false);
+        yield* store.action({ _tag: "setAgent", agentId: "bot-a", autoApprove: false });
+        expect(store.autoApproves("bot-a")).toBe(false);
+        expect(store.autoApproves("bot-b")).toBe(true);
 
         // Reload from disk
         const reloaded = yield* makeBotApprovalAutomation(
@@ -541,10 +543,18 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
           () => ["bot-a", "bot-b"],
           () => {},
         );
-        expect(reloaded.autoApproves("bot-a")).toBe(true);
+        expect(reloaded.snapshot().defaultAutoApprove).toBe(true);
+        expect(reloaded.autoApproves("bot-a")).toBe(false);
+        expect(reloaded.autoApproves("bot-b")).toBe(true);
 
-        // PlanContinuation + FinishCheck helpers
+        // PlanContinuation + FinishCheck helpers + state answers that must not continue
         expect(stoppedBeforeNextStep("Let me now check the build logs.")).toBe(true);
+        expect(stoppedBeforeNextStep("I'm running the tests.")).toBe(true);
+        expect(stoppedBeforeNextStep("Estou rodando os testes agora.")).toBe(true);
+        expect(stoppedBeforeNextStep("I'm running as the ubuntu user.")).toBe(false);
+        expect(stoppedBeforeNextStep("I'm running on Claude Opus 5.5.")).toBe(false);
+        expect(stoppedBeforeNextStep("Estou rodando como o usuário ubuntu.")).toBe(false);
+        expect(stoppedBeforeNextStep("Já respondi: estou rodando no servidor Linux.")).toBe(false);
         expect(waitsForUser("Which environment should I deploy to?")).toBe(true);
         expect(
           finishCheckGap({ verdict: "continue", missing: "Run unit tests after editing." }),
@@ -555,13 +565,66 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
         const step1 = cont.consider({
           agentId: "bot-a",
           taskId: null,
-          deliveryIds: ["del-1"],
+          deliveryIds: ["chain-1"],
           plan: null,
-          answer: "Let me now inspect the failing test.",
+          answer: "Updated file A.",
+          finishCheck: "allowed",
           worked: true,
+          origin: "chain-1",
+          request: "Update files A and B",
         });
-        expect(step1).toMatchObject({ kind: "nextStep", current: 1, limit: 2 });
-        expect(cont.claimPrompt("bot-a", null, "del-1")).toContain("Automatic continuation");
+        expect(step1).toEqual({ kind: "check", continuations: 0, earlierGaps: [] });
+        expect(cont.chainRequest("bot-a", null)).toBe("Update files A and B");
+        const next1 = cont.afterFinishCheck("bot-a", null, "Update file B as well.");
+        expect(next1).toMatchObject({ kind: "finishCheck", current: 1, limit: 2 });
+        expect(cont.claimPrompt("bot-a", null, "chain-1")).toContain("Automatic continuation");
+        // Turn 2 with the same chain ID preserves earlierGaps and original request.
+        const step2 = cont.consider({
+          agentId: "bot-a",
+          taskId: null,
+          deliveryIds: ["chain-1"],
+          plan: null,
+          answer: "Still working on B.",
+          finishCheck: "allowed",
+          worked: true,
+          origin: "chain-1",
+          request: "Automatic continuation (1/2)...",
+        });
+        expect(step2).toEqual({
+          kind: "check",
+          continuations: 1,
+          earlierGaps: ["Update file B as well."],
+        });
+        expect(cont.chainRequest("bot-a", null)).toBe("Update files A and B");
+        // Open plan steps must NOT auto-continue over a clarifying question to the user.
+        const planWithQuestion = {
+          explanation: null,
+          steps: [{ text: "Run database migration", status: "in_progress" as const }],
+        };
+        expect(
+          cont.consider({
+            agentId: "bot-b",
+            taskId: "thread-q",
+            deliveryIds: ["q-1"],
+            plan: planWithQuestion,
+            answer: "Which database should I target?",
+            finishCheck: "no",
+            worked: false,
+            origin: "q-1",
+          }),
+        ).toBeNull();
+        expect(
+          cont.consider({
+            agentId: "bot-b",
+            taskId: "thread-q",
+            deliveryIds: ["q-2"],
+            plan: planWithQuestion,
+            answer: "Which database should I target?",
+            finishCheck: "allowed",
+            worked: true,
+            origin: "q-2",
+          }),
+        ).toEqual({ kind: "check", continuations: 0, earlierGaps: [] });
         expect(
           finishCheckPrompt({
             request: ["Fix tests"],
@@ -582,11 +645,26 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
       const db = new OpenBotDatabase(dir);
       yield* db.initialize();
       const mailbox = new MailboxStore(db);
+      const enqueuedAttachments: Array<readonly string[]> = [];
       const tasks = yield* makeBotAgentTasks(db, {
         changed: () => {},
         agentExists: () => true,
         readSourceThreadMessages: () => Effect.succeed([]),
-        enqueueTurn: () => Effect.succeed({}),
+        enqueueTurn: (input) =>
+          Effect.gen(function* () {
+            enqueuedAttachments.push([...input.attachmentDraftIds]);
+            const receipt = yield* mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [input.agentId],
+              text: input.text,
+              draftIds: [...input.attachmentDraftIds],
+              taskId: input.taskId,
+            });
+            return {
+              ...(receipt.deliveries[0]?.id ? { deliveryId: receipt.deliveries[0].id } : {}),
+              messageId: receipt.messageId,
+            };
+          }).pipe(Effect.orElseSucceed(() => ({}))),
         stopTurn: () => Effect.void,
       });
       const drained: string[] = [];
@@ -607,10 +685,24 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
         recipientAgentIds: ["bot-1"],
         text: "First task",
       });
+      const attachedFilePath = `${dir}/spec.txt`;
+      yield* fs.writeFileString(attachedFilePath, "Spec contents");
       const r2 = yield* mailbox.enqueue({
         sender: { kind: "user" },
         recipientAgentIds: ["bot-1"],
         text: "Second task",
+        managedAttachments: [
+          {
+            id: "att-promoted-1",
+            name: "spec.txt",
+            mimeType: "text/plain",
+            size: 13,
+            kind: "file",
+            previewKind: "text",
+            previewUrl: null,
+            path: attachedFilePath,
+          },
+        ],
       });
       const d1 = r1.deliveries[0]!.id;
       const d2 = r2.deliveries[0]!.id;
@@ -646,13 +738,27 @@ describe("BotSideQuestion & BotApprovalAutomation & BotQueueControls", () => {
       });
       expect(mailbox.queuedDeliveryIds("bot-1")).toEqual([d2, d1]);
 
-      // Promote d2 to independent task
+      // Promote d2 to independent task and preserve managedAttachments (BE-34).
       const promoted = yield* controls.action({
         _tag: "promoteToTask",
         agentId: "bot-1",
         deliveryId: d2,
       });
       expect(promoted._tag).toBe("promoted");
+      if (promoted._tag === "promoted") {
+        expect(enqueuedAttachments).toEqual([["att-promoted-1"]]);
+        const taskMsgs = tasks.messages(promoted.taskId);
+        expect(taskMsgs[0]?.attachmentIds).toEqual(["att-promoted-1"]);
+        const promotedDeliveryId = tasks.latestDelivery(promoted.taskId)?.deliveryId;
+        expect(promotedDeliveryId).toBeDefined();
+        const promotedCtx = promotedDeliveryId ? mailbox.getDelivery(promotedDeliveryId) : null;
+        expect(promotedCtx?.managedAttachments.map((a) => a.id)).toEqual(["att-promoted-1"]);
+        expect(promotedCtx?.delivery.attachments.map((a) => a.id)).toEqual(["att-promoted-1"]);
+        // Cancel the newly created task delivery so the remainder of the test asserts only d1.
+        if (promotedDeliveryId) {
+          yield* mailbox.cancel("bot-1", promotedDeliveryId);
+        }
+      }
       expect(mailbox.queuedDeliveryIds("bot-1")).toEqual([d1]);
 
       // Edit hold expires automatically after 60s and triggers drain
