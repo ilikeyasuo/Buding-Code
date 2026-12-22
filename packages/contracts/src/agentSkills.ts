@@ -27,6 +27,8 @@ export const InstalledAgentSkill = Schema.Struct({
   description: Schema.String,
   targets: Schema.Array(AgentSkillTargetId),
   primaryPath: Schema.String,
+  source: Schema.optionalKey(Schema.String),
+  sourceName: Schema.optionalKey(Schema.String),
 });
 export type InstalledAgentSkill = typeof InstalledAgentSkill.Type;
 
@@ -49,6 +51,15 @@ export const OnlineAgentSkillItem = Schema.Struct({
   installs: Schema.Int,
 });
 export type OnlineAgentSkillItem = typeof OnlineAgentSkillItem.Type;
+
+export const OnlineRepoSkillSummary = Schema.Struct({
+  skillId: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  relativeDir: Schema.String,
+  files: Schema.Array(Schema.String),
+});
+export type OnlineRepoSkillSummary = typeof OnlineRepoSkillSummary.Type;
 
 export class AgentSkillsError extends Schema.TaggedError<AgentSkillsError>()("AgentSkillsError", {
   message: Schema.String,
@@ -87,6 +98,22 @@ export const AgentSkillsAction = Schema.Union([
     skillId: Schema.NonEmptyString,
     targets: Schema.Array(AgentSkillTargetId),
   }),
+  Schema.TaggedStruct("inspectSource", {
+    source: Schema.NonEmptyString,
+  }),
+  Schema.TaggedStruct("installSource", {
+    source: Schema.NonEmptyString,
+    skillIds: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    targets: Schema.Array(AgentSkillTargetId),
+  }),
+  Schema.TaggedStruct("syncSource", {
+    source: Schema.NonEmptyString,
+    targets: Schema.Array(AgentSkillTargetId),
+  }),
+  Schema.TaggedStruct("removeSource", {
+    source: Schema.NonEmptyString,
+    targets: Schema.optionalKey(Schema.Array(AgentSkillTargetId)),
+  }),
 ]);
 export type AgentSkillsAction = typeof AgentSkillsAction.Type;
 
@@ -109,6 +136,15 @@ export const AgentSkillsResult = Schema.Union([
     description: Schema.String,
     instructions: Schema.String,
     files: Schema.Array(Schema.String),
+  }),
+  Schema.TaggedStruct("sourceInspected", {
+    source: Schema.String,
+    repoUrl: Schema.String,
+    name: Schema.String,
+    description: Schema.String,
+    version: Schema.optionalKey(Schema.String),
+    hasPluginExtras: Schema.Boolean,
+    skills: Schema.Array(OnlineRepoSkillSummary),
   }),
 ]);
 export type AgentSkillsResult = typeof AgentSkillsResult.Type;

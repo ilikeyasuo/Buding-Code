@@ -23863,6 +23863,9 @@
     " is this gateway."
   ],
   "28dd9f7e0c17b984": ["Installed ", ["skill"]],
+  "04f82218c6166958": ["Installed bundle ", ["source"]],
+  "b0702b5cd05a9ec8": "Synced bundle across selected agents",
+  "4d289edaba7dc6ad": "Bundle removed",
   "fe946584c1dcdf65": "Skill saved",
   "5540c86174aa52b9": "Synced skill across selected agents",
   "c1da65c47f81e1d7": "Skill removed",
@@ -23872,8 +23875,19 @@
   "d87e7a2bb3c542f4": "Testing",
   "859bca352bbbf958": "Git & PR",
   "3c82a5e53686a818": "Online Skills Store",
-  "2467614c9e9a4434": "Search online skills",
-  "9b2acb3015b7c78f": "Search online skills (e.g. react, nextjs, rust, review, ui)...",
+  "9797577f1db5855b": "Search online skills or paste a GitHub URL",
+  "8dca1a831905bd99": "Search skills or paste a GitHub URL (e.g. https://github.com/mattpocock/skills)...",
+  "de7f446026fe37da": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " skill"],
+        "other": [["count"], " skills"]
+      }
+    ]
+  ],
+  "cf91ddb16aa0afcb": "Close repository inspector",
   "6604f117073fcc46": "Close preview",
   "86dc16acb720018f": "Installed Agent Skills",
   "4a006fd07a7acc85": "Skill name (e.g. code-review)",
@@ -23881,6 +23895,9 @@
   "fd2c60df137914bf": "Markdown instructions for SKILL.md...",
   "8710e8d25f631827": "Filter installed skills",
   "38f05eaa0103c494": "Filter installed skills...",
+  "241a0b63fa33b0f4": "Collapse bundle",
+  "7f00933f7fb95a62": "Expand bundle",
+  "cbd8f0fa47dd6a14": "Uninstall bundle",
   "d759de73b7d930e2": "Bot Skills",
   "d5f712e0a0463887": "Create a bot first to install marketplace skills or manage its local skills.",
   "4608a54e21cf3bfc": "OpenBot Skills Marketplace",
@@ -23899,10 +23916,36 @@
       "v": "v"
     }
   ],
-  "7fc4c8b8c2481e8c": "Browse and install community coding agent skills directly from the online skills registry (skills.sh) with one click.",
+  "034cd8c6ef068f84": "Browse community skill bundles from skills.sh or paste a GitHub repository URL to install a full suite in one click.",
+  "929157cf3115c872": "Inspecting…",
+  "23384b3b94eb859e": "Inspect repo",
+  "d1b0a0245b217d74": "Skills install into each selected agent's standard SKILL.md directory.",
+  "e331d08980dde6ab": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "f1841dffbbb3c726": "Install bundle",
+  "3bebc10ae94ed98e": [
+    "Install ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " selected"
+  ],
   "2b6ccc456f09494b": "Install to selected agents",
   "4fc99f18a0f19409": "Loading online skills…",
-  "6b5d2268654f044a": "No matching skills found. Try another search keyword.",
+  "4635a1380c2c6440": "No matching skills found. Try another search keyword or paste a GitHub URL.",
+  "42282f777830e630": "Bundle",
   "5f8ad1e530cc6591": [
     {
       "i": 1,
@@ -23910,12 +23953,16 @@
     },
     " installs"
   ],
+  "2dbb1076e45f0565": "Reinstall bundle",
+  "5f6f945bcbdb9943": "Inspect",
   "ff280b5689b03eb6": "Reinstall",
   "87670daf6b215113": "Create custom SKILL.md skills, edit instructions, or sync skills across agents.",
   "b8800fc503214780": "Edit skill",
   "068bcd85fa2aabb7": "Create custom skill",
   "7c10f0b29093b984": "Scanning agent skill directories…",
   "cc8af1fe58c34dd1": "No installed agent skills yet. Install any skill from the store above or create a custom skill.",
+  "203b1567efe9a8a9": "Syncing…",
+  "a8bbcf64e07f9c59": "Sync bundle",
   "24ff6e2760fd26d8": "Sync",
   "9ff536106e15854e": "Manage local skills and GitHub imports for each persistent OpenBot bot.",
   "159a4174db03adf0": "You do not have permission to manage skills on this environment.",

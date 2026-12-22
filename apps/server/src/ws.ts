@@ -4471,7 +4471,35 @@ const layerWsRpc = (
             input._tag === "getModelSettings"
               ? withChannels((api) => api.meetAction(input))
               : withChannelsMutation((api) => api.meetAction(input), "manage"),
-          [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
+          [WS_METHODS.agentSkillsAction]: (input) =>
+            handleAgentSkillsAction(input).pipe(
+              Effect.tap(() => {
+                if (
+                  input._tag !== "save" &&
+                  input._tag !== "remove" &&
+                  input._tag !== "syncTargets" &&
+                  input._tag !== "installOnline" &&
+                  input._tag !== "installSource" &&
+                  input._tag !== "syncSource" &&
+                  input._tag !== "removeSource"
+                ) {
+                  return Effect.void;
+                }
+                return providerRegistry.getProviders.pipe(
+                  Effect.flatMap((providers) => {
+                    const cwds = new Set(
+                      providers.flatMap(
+                        (provider) => provider.workspaceSnapshots?.map((s) => s.cwd) ?? [],
+                      ),
+                    );
+                    return Effect.forEach(cwds, (cwd) => providerRegistry.rescanWorkspace(cwd), {
+                      discard: true,
+                    });
+                  }),
+                  Effect.ignoreCause({ log: true }),
+                );
+              }),
+            ),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.webhooks(target)

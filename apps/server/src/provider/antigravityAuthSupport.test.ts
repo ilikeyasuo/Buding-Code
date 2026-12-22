@@ -760,4 +760,57 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
     }),
   );
+
+  it.effect(
+    "references Bud-managed skills bootstrap plugin and ~/.gemini/config/plugins via profile plugins.json",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const managedPluginsDir = path.join(profileDirectory, "bud-managed-plugins");
+        const userPluginsDir = path.join(userHome, ".gemini", "config", "plugins");
+        const userPluginsJson = path.join(userHome, ".gemini", "config", "plugins.json");
+        const profilePluginsJson = path.join(profileDirectory, "config", "plugins.json");
+        const profilePluginsLink = path.join(profileDirectory, "config", "plugins");
+
+        yield* fs.makeDirectory(path.join(userPluginsDir, "superpowers-bootstrap"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(userPluginsJson, '{"entries":[{"path":"/extra-plugins"}]}');
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(decodeJson(yield* fs.readFileString(profilePluginsJson))).toEqual({
+          inherits: [{ path: userPluginsJson }],
+          entries: [{ path: managedPluginsDir }, { path: userPluginsDir }],
+        });
+        expect(
+          yield* fs.exists(path.join(managedPluginsDir, "bud-skills-bootstrap", "plugin.json")),
+        ).toBe(true);
+        expect(
+          yield* fs.readFileString(
+            path.join(managedPluginsDir, "bud-skills-bootstrap", "rules", "AGENTS.md"),
+          ),
+        ).toContain("Available skills");
+        expect(yield* fs.exists(profilePluginsLink)).toBe(false);
+
+        // Removing global plugins still keeps the built-in Bud skills bootstrap plugin active.
+        yield* fs.remove(userPluginsDir, { recursive: true });
+        yield* fs.remove(userPluginsJson);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(decodeJson(yield* fs.readFileString(profilePluginsJson))).toEqual({
+          entries: [{ path: managedPluginsDir }],
+        });
+
+        // Profile-owned plugins.json is preserved without being overwritten.
+        yield* fs.makeDirectory(userPluginsDir, { recursive: true });
+        yield* fs.writeFileString(profilePluginsJson, '{"entries":[{"path":"/own-plugins"}]}');
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readFileString(profilePluginsJson)).toBe(
+          '{"entries":[{"path":"/own-plugins"}]}',
+        );
+      }),
+  );
 });

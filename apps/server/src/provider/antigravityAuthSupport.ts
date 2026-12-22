@@ -355,13 +355,18 @@ const encodeProfileSkillsConfig = Schema.encodeSync(ProfileSkillsConfigJson);
 
 /**
  * agy counts each skill's configured path against its skill-list budget, so linking ~/.gemini's
- * skill folders under the long profile path evicts skills. agy also denies reads through links
- * that leave --gemini-dir. Referencing the global paths in skills.json avoids both problems.
+ * skill or plugin folders under the long profile path evicts skills. agy also denies reads through
+ * links that leave --gemini-dir. Referencing the global paths in skills.json / plugins.json avoids
+ * both problems.
  */
-const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConfig")(
+const syncAntigravityUserConfigManifest = Effect.fn("syncAntigravityUserConfigManifest")(
   function* (input: {
     readonly profileDirectory: string;
     readonly userHome: string;
+    readonly manifestFileName: "skills.json" | "plugins.json";
+    readonly userDirectories: ReadonlyArray<string>;
+    readonly legacyCopyKey?: string;
+    readonly warningMessage: string;
   }): Effect.fn.Return<
     "synced" | "profile-owned" | "failed",
     never,
@@ -370,9 +375,8 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const userGemini = path.join(input.userHome, ".gemini");
-    const userSkillDirectories = antigravityUserSkillDirectories(path, userGemini);
-    const userSkillsJson = path.join(userGemini, "config", "skills.json");
-    const profileSkillsJson = path.join(input.profileDirectory, "config", "skills.json");
+    const userManifestPath = path.join(userGemini, "config", input.manifestFileName);
+    const profileManifestPath = path.join(input.profileDirectory, "config", input.manifestFileName);
     const isType = (target: string, type: FileSystem.File.Type) =>
       fs.stat(target).pipe(
         Effect.map((info) => info.type === type),
@@ -380,12 +384,14 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
       );
 
     return yield* Effect.gen(function* () {
-      if (yield* isSymlink(fs, path.dirname(profileSkillsJson))) return "profile-owned" as const;
+      if (yield* isSymlink(fs, path.dirname(profileManifestPath))) return "profile-owned" as const;
       const entries: Array<{ readonly path: string }> = [];
-      for (const directory of userSkillDirectories) {
+      for (const directory of input.userDirectories) {
         if (yield* isType(directory, "Directory")) entries.push({ path: directory });
       }
-      const inherits = (yield* isType(userSkillsJson, "File")) ? [{ path: userSkillsJson }] : [];
+      const inherits = (yield* isType(userManifestPath, "File"))
+        ? [{ path: userManifestPath }]
+        : [];
       const desired =
         entries.length === 0 && inherits.length === 0
           ? undefined
@@ -395,41 +401,44 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
             })}\n`;
 
       // Earlier versions linked (POSIX) or copied (Windows) ~/.gemini/config/skills.json here.
-      const linkTarget = yield* fs.readLink(profileSkillsJson).pipe(
+      const linkTarget = yield* fs.readLink(profileManifestPath).pipe(
         Effect.map((target): string | undefined => target),
         Effect.orElseSucceed(() => undefined),
       );
       const isLegacyLink =
         linkTarget !== undefined &&
-        path.resolve(path.dirname(profileSkillsJson), linkTarget) === path.resolve(userSkillsJson);
+        path.resolve(path.dirname(profileManifestPath), linkTarget) ===
+          path.resolve(userManifestPath);
       if (linkTarget !== undefined && !isLegacyLink) return "profile-owned" as const;
       const current = isLegacyLink
         ? undefined
-        : yield* fs.readFileString(profileSkillsJson).pipe(
+        : yield* fs.readFileString(profileManifestPath).pipe(
             Effect.map((text): string | undefined => text),
             Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
           );
       if (current !== undefined && current !== "" && current !== desired) {
-        const legacyCopy = yield* fs
-          .readFileString(path.join(input.profileDirectory, ".t3-rule-copies.json"))
-          .pipe(
-            Effect.map(
-              (text) => Option.getOrUndefined(decodeRuleCopies(text))?.["config/skills.json"],
-            ),
-            Effect.orElseSucceed(() => undefined),
-          );
+        const legacyCopy = input.legacyCopyKey
+          ? yield* fs
+              .readFileString(path.join(input.profileDirectory, ".t3-rule-copies.json"))
+              .pipe(
+                Effect.map(
+                  (text) => Option.getOrUndefined(decodeRuleCopies(text))?.[input.legacyCopyKey!],
+                ),
+                Effect.orElseSucceed(() => undefined),
+              )
+          : undefined;
         const references = Option.getOrUndefined(decodeProfileSkillsConfig(current));
         const hasInherits =
           references?.inherits !== undefined &&
           references.inherits.length === 1 &&
-          references.inherits[0]?.path === userSkillsJson;
+          references.inherits[0]?.path === userManifestPath;
         const entryPaths = references?.entries?.map((entry) => entry.path);
         // Entries must be our global roots in our order, with no extras or duplicates.
         const hasEntries =
           entryPaths !== undefined &&
           entryPaths.length > 0 &&
           entryPaths.join("\0") ===
-            userSkillDirectories.filter((directory) => entryPaths.includes(directory)).join("\0");
+            input.userDirectories.filter((directory) => entryPaths.includes(directory)).join("\0");
         // Decoding drops unknown keys such as include_only, so only an exact re-encode is ours.
         const isGenerated =
           references !== undefined &&
@@ -443,7 +452,7 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
       if (desired === undefined) {
         if (isLegacyLink || current !== undefined) {
           yield* fs
-            .remove(profileSkillsJson)
+            .remove(profileManifestPath)
             .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
         }
       } else if (isLegacyLink) {
@@ -451,21 +460,21 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
         yield* Effect.scoped(
           Effect.gen(function* () {
             const tempPath = yield* fs.makeTempFileScoped({
-              directory: path.dirname(profileSkillsJson),
-              prefix: "t3-skills-",
+              directory: path.dirname(profileManifestPath),
+              prefix: "t3-config-",
             });
             yield* fs.writeFileString(tempPath, desired);
-            yield* fs.rename(tempPath, profileSkillsJson);
+            yield* fs.rename(tempPath, profileManifestPath);
           }),
         );
       } else if (current !== desired) {
-        yield* writeFileStringAtomically({ filePath: profileSkillsJson, contents: desired });
+        yield* writeFileStringAtomically({ filePath: profileManifestPath, contents: desired });
       }
       return "synced" as const;
     }).pipe(
       Effect.catch((error) =>
-        Effect.logWarning("Antigravity user skills are not referenced from the profile.", {
-          profileSkillsJson,
+        Effect.logWarning(input.warningMessage, {
+          profileManifestPath,
           error,
         }).pipe(Effect.as("failed" as const)),
       ),
@@ -473,22 +482,115 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   },
 );
 
-/** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
+const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConfig")(
+  function* (input: { readonly profileDirectory: string; readonly userHome: string }) {
+    const path = yield* Path.Path;
+    const userGemini = path.join(input.userHome, ".gemini");
+    return yield* syncAntigravityUserConfigManifest({
+      ...input,
+      manifestFileName: "skills.json",
+      userDirectories: antigravityUserSkillDirectories(path, userGemini),
+      legacyCopyKey: "config/skills.json",
+      warningMessage: "Antigravity user skills are not referenced from the profile.",
+    });
+  },
+);
+
+const BUD_MANAGED_PLUGINS_DIR = "bud-managed-plugins";
+const BUD_SKILLS_BOOTSTRAP_PLUGIN = "bud-skills-bootstrap";
+const BUD_SKILLS_BOOTSTRAP_MANIFEST = `${JSON.stringify({ name: BUD_SKILLS_BOOTSTRAP_PLUGIN })}\n`;
+const BUD_SKILLS_BOOTSTRAP_RULE = `# Bud Code Skills Auto-Trigger Rule
+
+<SUBAGENT-STOP>
+If you were dispatched as a subagent to execute a specific task, ignore this rule unless your prompt explicitly instructs you to follow a skill.
+</SUBAGENT-STOP>
+
+## Mandatory Skill Check Gate
+
+Checking \`Available skills\` takes priority over jumping straight into reading project files, proposing solutions, or writing code, even in Default interaction mode. Do not skip a matching skill just because the task looks simple, routine, or easy to copy from existing code.
+
+1. **Before starting any task** (before calling tools on project files or editing code): scan every entry in \`Available skills\`, paying special attention to both **workflow/process skills** (whose description says to use them before adding features, changing behavior, designing, planning, debugging, testing, or reviewing) and **domain/task skills**.
+2. **If any skill's description could apply** (even partially, or if its description says it must be used before that category of work): you MUST call \`read_file\` on its \`SKILL.md\` first and follow its workflow strictly.
+3. **Before claiming work is complete or fixed**: check \`Available skills\` once more for any verification, review, or completion skill whose description applies, and read and follow it before your final reply.
+4. **Equal treatment**: treat all installed skills equally without favoring any single collection. If two skills overlap, read the more specific or higher-priority one (or the one the user named).
+5. **Only skip** for pure one-off factual Q&A that involves no design, debugging, or code changes, or when the user explicitly tells you to skip skills or planning.
+6. Briefly state which skill you activated when using one.
+`;
+
+const ensureAntigravityManagedSkillsBootstrapPlugin = Effect.fn(
+  "ensureAntigravityManagedSkillsBootstrapPlugin",
+)(function* (profileDirectory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const managedRoot = path.join(profileDirectory, BUD_MANAGED_PLUGINS_DIR);
+  const pluginDir = path.join(managedRoot, BUD_SKILLS_BOOTSTRAP_PLUGIN);
+  const manifestPath = path.join(pluginDir, "plugin.json");
+  const rulePath = path.join(pluginDir, "rules", "AGENTS.md");
+
+  return yield* Effect.gen(function* () {
+    const syncFile = Effect.fn("syncManagedBootstrapFile")(function* (
+      filePath: string,
+      desired: string,
+    ) {
+      const current = yield* fs
+        .readFileString(filePath)
+        .pipe(Effect.orElseSucceed((): string | undefined => undefined));
+      if (current !== desired) {
+        yield* writeFileStringAtomically({ filePath, contents: desired });
+      }
+    });
+    yield* syncFile(manifestPath, BUD_SKILLS_BOOTSTRAP_MANIFEST);
+    yield* syncFile(rulePath, BUD_SKILLS_BOOTSTRAP_RULE);
+    return managedRoot;
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not write Bud Code managed Antigravity skills bootstrap plugin.", {
+        managedRoot,
+        error,
+      }).pipe(Effect.as(undefined)),
+    ),
+  );
+});
+
+const syncAntigravityUserPluginsConfig = Effect.fn("syncAntigravityUserPluginsConfig")(
+  function* (input: { readonly profileDirectory: string; readonly userHome: string }) {
+    const path = yield* Path.Path;
+    const userGemini = path.join(input.userHome, ".gemini");
+    const managedPluginsDir = yield* ensureAntigravityManagedSkillsBootstrapPlugin(
+      input.profileDirectory,
+    );
+    return yield* syncAntigravityUserConfigManifest({
+      ...input,
+      manifestFileName: "plugins.json",
+      userDirectories: [
+        ...(managedPluginsDir ? [managedPluginsDir] : []),
+        path.join(userGemini, "config", "plugins"),
+      ],
+      warningMessage: "Antigravity user plugins are not referenced from the profile.",
+    });
+  },
+);
+
+/** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills/plugins from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
   readonly platform: NodeJS.Platform;
   readonly linkSkillDirectories: boolean;
+  readonly linkPluginsDirectory: boolean;
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const userGemini = path.join(input.userHome, ".gemini");
   const links = antigravityUserSkillDirectories(path, input.profileDirectory);
   const targets = antigravityUserSkillDirectories(path, userGemini);
+  const pluginsLink = path.join(input.profileDirectory, "config", "plugins");
+  const pluginsTarget = path.join(userGemini, "config", "plugins");
   const directoryType = input.platform === "win32" ? "junction" : "dir";
   for (const [link, target, type] of [
     [links[0], targets[0], directoryType],
     [links[1], targets[1], directoryType],
+    [pluginsLink, pluginsTarget, directoryType],
     [
       path.join(input.profileDirectory, "config", "rules"),
       path.join(userGemini, "config", "rules"),
@@ -509,9 +611,10 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
     yield* Effect.gen(function* () {
       const parentDir = path.dirname(link);
       if (parentDir !== input.profileDirectory && (yield* isSymlink(fs, parentDir))) return;
-      const retireSkillLink =
-        !input.linkSkillDirectories && (link === links[0] || link === links[1]);
-      if (retireSkillLink || !(yield* fs.exists(target))) {
+      const retireManagedLink =
+        (!input.linkSkillDirectories && (link === links[0] || link === links[1])) ||
+        (!input.linkPluginsDirectory && link === pluginsLink);
+      if (retireManagedLink || !(yield* fs.exists(target))) {
         // We create absolute links. Normalizing a custom link can collapse ".." across a symlink.
         const previous = yield* fs.readLink(link).pipe(Effect.option);
         if (Option.isSome(previous) && previous.value === target) yield* fs.remove(link);
@@ -808,11 +911,16 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     profileDirectory: geminiHome,
     userHome,
   });
+  const pluginsSync = yield* syncAntigravityUserPluginsConfig({
+    profileDirectory: geminiHome,
+    userHome,
+  });
   yield* linkAntigravityUserConfig({
     profileDirectory: geminiHome,
     userHome,
     platform,
     linkSkillDirectories: skillsSync !== "synced",
+    linkPluginsDirectory: pluginsSync !== "synced",
   });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({

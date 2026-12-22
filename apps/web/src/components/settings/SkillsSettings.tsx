@@ -9,13 +9,18 @@ import {
   type EnvironmentId,
   type InstalledAgentSkill,
   type OnlineAgentSkillItem,
+  type OnlineRepoSkillSummary,
   type OpenBotBot,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   DownloadIcon,
   EyeIcon,
+  Link2Icon,
+  PackageIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -34,6 +39,7 @@ import { openBotDialog } from "../BotDialog";
 import { MemberAvatar } from "../channels/ChannelAvatar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
@@ -61,6 +67,120 @@ interface OnlinePreview {
   readonly description: string;
   readonly instructions: string;
   readonly files: ReadonlyArray<string>;
+}
+
+interface InspectedSourceBundle {
+  readonly source: string;
+  readonly repoUrl: string;
+  readonly name: string;
+  readonly description: string;
+  readonly version?: string;
+  readonly hasPluginExtras: boolean;
+  readonly skills: ReadonlyArray<OnlineRepoSkillSummary>;
+}
+
+type OnlineStoreEntry =
+  | {
+      readonly kind: "bundle";
+      readonly source: string;
+      readonly items: ReadonlyArray<OnlineAgentSkillItem>;
+      readonly maxInstalls: number;
+    }
+  | {
+      readonly kind: "single";
+      readonly item: OnlineAgentSkillItem;
+    };
+
+type InstalledListEntry =
+  | {
+      readonly kind: "bundle";
+      readonly source: string;
+      readonly sourceName: string;
+      readonly skills: ReadonlyArray<InstalledAgentSkill>;
+      readonly targets: ReadonlyArray<AgentSkillTargetId>;
+    }
+  | {
+      readonly kind: "single";
+      readonly skill: InstalledAgentSkill;
+    };
+
+function looksLikeSkillSource(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/u.test(trimmed)) return false;
+  if (/^(?:https?:\/\/)?(?:www\.)?(?:github\.com|skills\.sh)\/[^/\s]+\/[^/\s]+/iu.test(trimmed)) {
+    return true;
+  }
+  if (/^git@github\.com:[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+/iu.test(trimmed)) {
+    return true;
+  }
+  return /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/u.test(trimmed);
+}
+
+function groupOnlineStoreEntries(
+  items: ReadonlyArray<OnlineAgentSkillItem>,
+): ReadonlyArray<OnlineStoreEntry> {
+  const bySource = new Map<string, OnlineAgentSkillItem[]>();
+  const order: string[] = [];
+  for (const item of items) {
+    const existing = bySource.get(item.source);
+    if (existing) {
+      existing.push(item);
+    } else {
+      bySource.set(item.source, [item]);
+      order.push(item.source);
+    }
+  }
+  const entries: OnlineStoreEntry[] = [];
+  for (const source of order) {
+    const group = bySource.get(source) ?? [];
+    if (group.length >= 2) {
+      entries.push({
+        kind: "bundle",
+        source,
+        items: group,
+        maxInstalls: group.reduce((max, item) => Math.max(max, item.installs), 0),
+      });
+    } else if (group[0]) {
+      entries.push({ kind: "single", item: group[0] });
+    }
+  }
+  return entries;
+}
+
+function groupInstalledSkills(
+  skills: ReadonlyArray<InstalledAgentSkill>,
+): ReadonlyArray<InstalledListEntry> {
+  const bySource = new Map<string, InstalledAgentSkill[]>();
+  for (const skill of skills) {
+    if (!skill.source) continue;
+    const list = bySource.get(skill.source);
+    if (list) list.push(skill);
+    else bySource.set(skill.source, [skill]);
+  }
+  const emittedSources = new Set<string>();
+  const entries: InstalledListEntry[] = [];
+  for (const skill of skills) {
+    const source = skill.source;
+    const group = source ? bySource.get(source) : undefined;
+    if (source && group && group.length >= 2) {
+      if (emittedSources.has(source)) continue;
+      emittedSources.add(source);
+      const targetSet = new Set<AgentSkillTargetId>();
+      for (const member of group) {
+        for (const t of member.targets) targetSet.add(t);
+      }
+      entries.push({
+        kind: "bundle",
+        source,
+        sourceName: group[0]?.sourceName ?? source,
+        skills: group,
+        targets: AGENT_SKILL_TARGETS.filter((t) => targetSet.has(t)),
+      });
+    } else {
+      entries.push({ kind: "single", skill });
+    }
+  }
+  return entries;
 }
 
 function formatInstalls(count: number): string {
@@ -141,6 +261,9 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
   const [onlineItems, setOnlineItems] = useState<ReadonlyArray<OnlineAgentSkillItem>>([]);
   const [loadingOnline, setLoadingOnline] = useState(canManage);
   const [preview, setPreview] = useState<OnlinePreview | null>(null);
+  const [inspectedBundle, setInspectedBundle] = useState<InspectedSourceBundle | null>(null);
+  const [selectedBundleSkills, setSelectedBundleSkills] = useState<ReadonlyArray<string>>([]);
+  const [expandedBundles, setExpandedBundles] = useState<ReadonlyArray<string>>([]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [installedFilter, setInstalledFilter] = useState("");
   const [draft, setDraft] = useState<SkillDraft | null>(null);
@@ -236,8 +359,112 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
     });
     setBusyKey(null);
     if (res._tag === "Success" && res.value._tag === "preview") {
+      setInspectedBundle(null);
       setPreview(res.value);
     }
+  };
+
+  const handleInspectSource = async (source: string) => {
+    const trimmed = source.trim();
+    if (!trimmed) return;
+    setBusyKey(`inspect:${trimmed}`);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "inspectSource", source: trimmed },
+    });
+    setBusyKey(null);
+    if (res._tag === "Success" && res.value._tag === "sourceInspected") {
+      setPreview(null);
+      setInspectedBundle({
+        source: res.value.source,
+        repoUrl: res.value.repoUrl,
+        name: res.value.name,
+        description: res.value.description,
+        ...(res.value.version ? { version: res.value.version } : {}),
+        hasPluginExtras: res.value.hasPluginExtras,
+        skills: res.value.skills,
+      });
+      setSelectedBundleSkills(res.value.skills.map((item) => item.skillId));
+    }
+  };
+
+  const handleInstallSource = async (
+    source: string,
+    skillIds?: ReadonlyArray<string>,
+    targetsOverride?: ReadonlyArray<AgentSkillTargetId>,
+  ) => {
+    const key = `install-source:${source}`;
+    setBusyKey(key);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "installSource",
+        source,
+        ...(skillIds && skillIds.length > 0 ? { skillIds: [...skillIds] } : {}),
+        targets: [
+          ...(targetsOverride && targetsOverride.length > 0 ? targetsOverride : selectedTargets),
+        ],
+      },
+    });
+    setBusyKey(null);
+    if (res._tag === "Success" && res.value._tag === "listed") {
+      applyListed(res.value.targets, res.value.skills);
+      toastManager.add({
+        type: "success",
+        title: gt`Installed bundle ${{ source }}`,
+      });
+    }
+  };
+
+  const handleSyncSource = async (source: string) => {
+    setBusyKey(`sync-source:${source}`);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "syncSource", source, targets: [...selectedTargets] },
+    });
+    setBusyKey(null);
+    if (res._tag === "Success" && res.value._tag === "listed") {
+      applyListed(res.value.targets, res.value.skills);
+      toastManager.add({ type: "success", title: gt`Synced bundle across selected agents` });
+    }
+  };
+
+  const handleRemoveSource = async (source: string) => {
+    setBusyKey(`remove-source:${source}`);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "removeSource", source },
+    });
+    setBusyKey(null);
+    if (res._tag === "Success" && res.value._tag === "listed") {
+      applyListed(res.value.targets, res.value.skills);
+      toastManager.add({ type: "success", title: gt`Bundle removed` });
+    }
+  };
+
+  const handleQuerySubmit = () => {
+    const trimmed = onlineQuery.trim();
+    if (looksLikeSkillSource(trimmed)) {
+      void handleInspectSource(trimmed);
+      return;
+    }
+    setActiveTopic("");
+    void searchOnline(onlineQuery);
+  };
+
+  const toggleBundleSkill = (skillId: string, checked: boolean) => {
+    setSelectedBundleSkills((current) => {
+      if (checked) {
+        return current.includes(skillId) ? current : [...current, skillId];
+      }
+      return current.filter((item) => item !== skillId);
+    });
+  };
+
+  const toggleExpandedBundle = (source: string) => {
+    setExpandedBundles((current) =>
+      current.includes(source) ? current.filter((item) => item !== source) : [...current, source],
+    );
   };
 
   const handleEditInstalled = async (skillId: string) => {
@@ -303,7 +530,9 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
     }
   };
 
-  const installedIds = new Set(installedSkills.map((item) => item.id.toLowerCase()));
+  const installedTargetsById = new Map(
+    installedSkills.map((item) => [item.id.toLowerCase(), new Set(item.targets)]),
+  );
   const targetLabels = new Map(targets.map((item) => [item.id, item.label]));
   const filteredInstalled = installedFilter.trim()
     ? installedSkills.filter((item) => {
@@ -311,10 +540,21 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
         return (
           item.name.toLowerCase().includes(needle) ||
           item.id.toLowerCase().includes(needle) ||
-          item.description.toLowerCase().includes(needle)
+          item.description.toLowerCase().includes(needle) ||
+          (item.source?.toLowerCase().includes(needle) ?? false)
         );
       })
     : installedSkills;
+  const queryIsSource = looksLikeSkillSource(onlineQuery);
+  const storeEntries = groupOnlineStoreEntries(onlineItems);
+  const installedEntries = groupInstalledSkills(filteredInstalled);
+  const isSkillInstalledInSelected = (skillId: string) => {
+    const installedTargets = installedTargetsById.get(skillId.toLowerCase());
+    return (
+      installedTargets !== undefined &&
+      selectedTargets.every((target) => installedTargets.has(target))
+    );
+  };
 
   const topics = [
     { id: "skill", label: gt`Popular` },
@@ -387,8 +627,8 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
         title={gt`Online Skills Store`}
         description={
           <T>
-            Browse and install community coding agent skills directly from the online skills
-            registry (skills.sh) with one click.
+            Browse community skill bundles from skills.sh or paste a GitHub repository URL to
+            install a full suite in one click.
           </T>
         }
         headerAction={
@@ -407,29 +647,38 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
         <div className="space-y-3 p-4">
           <div className="flex gap-2">
             <Input
-              aria-label={gt`Search online skills`}
-              placeholder={gt`Search online skills (e.g. react, nextjs, rust, review, ui)...`}
+              aria-label={gt`Search online skills or paste a GitHub URL`}
+              placeholder={gt`Search skills or paste a GitHub URL (e.g. https://github.com/mattpocock/skills)...`}
               value={onlineQuery}
               onChange={(event) => setOnlineQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  setActiveTopic("");
-                  void searchOnline(onlineQuery);
+                  handleQuerySubmit();
                 }
               }}
             />
             <Button
               type="button"
               size="sm"
-              disabled={loadingOnline}
-              onClick={() => {
-                setActiveTopic("");
-                void searchOnline(onlineQuery);
-              }}
+              disabled={loadingOnline || busyKey !== null}
+              onClick={handleQuerySubmit}
             >
-              <SearchIcon className="size-3.5" aria-hidden />
-              <T>Search</T>
+              {queryIsSource ? (
+                <>
+                  <Link2Icon className="size-3.5" aria-hidden />
+                  {busyKey === `inspect:${onlineQuery.trim()}` ? (
+                    <T>Inspecting…</T>
+                  ) : (
+                    <T>Inspect repo</T>
+                  )}
+                </>
+              ) : (
+                <>
+                  <SearchIcon className="size-3.5" aria-hidden />
+                  <T>Search</T>
+                </>
+              )}
             </Button>
           </div>
 
@@ -450,6 +699,144 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
               </Button>
             ))}
           </div>
+
+          {inspectedBundle ? (
+            <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <PackageIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                    <span className="text-sm font-medium">{inspectedBundle.name}</span>
+                    <Badge size="sm" variant="secondary">
+                      {gt`${plural(
+                        { count: inspectedBundle.skills.length },
+                        {
+                          one: part`${{ count: inspectedBundle.skills.length }} skill`,
+                          other: part`${{ count: inspectedBundle.skills.length }} skills`,
+                        },
+                      )}`}
+                    </Badge>
+                    {inspectedBundle.version ? (
+                      <Badge size="sm" variant="outline">
+                        {inspectedBundle.version}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {inspectedBundle.description ? (
+                    <p className="text-xs text-muted-foreground">{inspectedBundle.description}</p>
+                  ) : null}
+                  {inspectedBundle.hasPluginExtras ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        Skills install into each selected agent&apos;s standard SKILL.md directory.
+                      </T>
+                    </p>
+                  ) : null}
+                </div>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Close repository inspector`}
+                  onClick={() => setInspectedBundle(null)}
+                >
+                  <XIcon className="size-3.5" aria-hidden />
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  <T>
+                    <Var>{selectedBundleSkills.length}</Var> of{" "}
+                    <Var>{inspectedBundle.skills.length}</Var> selected
+                  </T>
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busyKey !== null}
+                    onClick={() =>
+                      setSelectedBundleSkills(inspectedBundle.skills.map((item) => item.skillId))
+                    }
+                  >
+                    <T>Select all</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busyKey !== null}
+                    onClick={() => setSelectedBundleSkills([])}
+                  >
+                    <T>Clear</T>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="max-h-60 divide-y divide-border overflow-auto rounded-md border border-border bg-background">
+                {inspectedBundle.skills.map((skill) => {
+                  const checked = selectedBundleSkills.includes(skill.skillId);
+                  const alreadyInstalled = isSkillInstalledInSelected(skill.skillId);
+                  return (
+                    <label
+                      key={skill.skillId}
+                      className="flex cursor-pointer items-start gap-2.5 px-3 py-2 text-xs hover:bg-muted/30"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        disabled={busyKey !== null}
+                        onCheckedChange={(next) => toggleBundleSkill(skill.skillId, next === true)}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-medium text-foreground">
+                            {skill.name}
+                          </span>
+                          {alreadyInstalled ? (
+                            <Badge size="sm" variant="success">
+                              <T>Installed</T>
+                            </Badge>
+                          ) : null}
+                        </div>
+                        {skill.description ? (
+                          <p className="line-clamp-2 text-muted-foreground">{skill.description}</p>
+                        ) : null}
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busyKey !== null || selectedBundleSkills.length === 0}
+                  onClick={() =>
+                    void handleInstallSource(
+                      inspectedBundle.source,
+                      selectedBundleSkills.length === inspectedBundle.skills.length
+                        ? undefined
+                        : selectedBundleSkills,
+                    )
+                  }
+                >
+                  <DownloadIcon className="size-3" aria-hidden />
+                  {busyKey === `install-source:${inspectedBundle.source}` ? (
+                    <T>Installing…</T>
+                  ) : selectedBundleSkills.length === inspectedBundle.skills.length ? (
+                    <T>Install bundle</T>
+                  ) : (
+                    <T>
+                      Install <Var>{selectedBundleSkills.length}</Var> selected
+                    </T>
+                  )}
+                </Button>
+              </div>
+            </div>
+          ) : null}
 
           {preview ? (
             <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
@@ -494,16 +881,104 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
             <p className="py-4 text-xs text-muted-foreground">
               <T>Loading online skills…</T>
             </p>
-          ) : onlineItems.length === 0 ? (
+          ) : storeEntries.length === 0 ? (
             <p className="py-4 text-xs text-muted-foreground">
-              <T>No matching skills found. Try another search keyword.</T>
+              <T>No matching skills found. Try another search keyword or paste a GitHub URL.</T>
             </p>
           ) : (
             <div className="grid gap-2 sm:grid-cols-2">
-              {onlineItems.map((item) => {
-                const isInstalled = installedIds.has(item.skillId.toLowerCase());
+              {storeEntries.map((entry) => {
+                if (entry.kind === "bundle") {
+                  const allInstalled = entry.items.every((item) =>
+                    isSkillInstalledInSelected(item.skillId),
+                  );
+                  const installingBundle = busyKey === `install-source:${entry.source}`;
+                  const inspectingBundle = busyKey === `inspect:${entry.source}`;
+                  const visibleSkills = entry.items.slice(0, 4);
+                  const hiddenCount = entry.items.length - visibleSkills.length;
+                  return (
+                    <div
+                      key={`bundle:${entry.source}`}
+                      className="flex flex-col justify-between gap-2.5 rounded-lg border border-border p-3"
+                    >
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-sm font-medium">
+                            <PackageIcon
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden
+                            />
+                            <span className="truncate font-mono">{entry.source}</span>
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {allInstalled ? (
+                              <Badge size="sm" variant="success">
+                                <T>Installed</T>
+                              </Badge>
+                            ) : (
+                              <Badge size="sm" variant="secondary">
+                                <T>Bundle</T>
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {visibleSkills.map((item) => (
+                            <Badge key={item.id} size="sm" variant="outline">
+                              {item.name}
+                            </Badge>
+                          ))}
+                          {hiddenCount > 0 ? (
+                            <Badge size="sm" variant="outline">
+                              +{hiddenCount}
+                            </Badge>
+                          ) : null}
+                          {entry.maxInstalls > 0 ? (
+                            <Badge size="sm" variant="outline">
+                              <T>
+                                <Var>{formatInstalls(entry.maxInstalls)}</Var> installs
+                              </T>
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={allInstalled ? "outline" : "default"}
+                          disabled={busyKey !== null}
+                          onClick={() => void handleInstallSource(entry.source)}
+                        >
+                          <DownloadIcon className="size-3" aria-hidden />
+                          {installingBundle ? (
+                            <T>Installing…</T>
+                          ) : allInstalled ? (
+                            <T>Reinstall bundle</T>
+                          ) : (
+                            <T>Install bundle</T>
+                          )}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleInspectSource(entry.source)}
+                        >
+                          <EyeIcon className="size-3" aria-hidden />
+                          {inspectingBundle ? <T>Loading…</T> : <T>Inspect</T>}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const { item } = entry;
+                const isInstalled = isSkillInstalledInSelected(item.skillId);
                 const installing = busyKey === `install:${item.source}/${item.skillId}`;
                 const previewing = busyKey === `preview:${item.source}/${item.skillId}`;
+                const inspectingSource = busyKey === `inspect:${item.source}`;
                 return (
                   <div
                     key={item.id}
@@ -529,7 +1004,7 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
                         ) : null}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         type="button"
                         size="xs"
@@ -556,6 +1031,18 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
                         <EyeIcon className="size-3" aria-hidden />
                         {previewing ? <T>Loading…</T> : <T>Preview</T>}
                       </Button>
+                      {looksLikeSkillSource(item.source) ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleInspectSource(item.source)}
+                        >
+                          <PackageIcon className="size-3" aria-hidden />
+                          {inspectingSource ? <T>Loading…</T> : <T>Bundle</T>}
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -686,61 +1173,210 @@ function AgentSkillsMarketplace({ environmentId }: { readonly environmentId: Env
             </p>
           ) : (
             <div className="divide-y divide-border rounded-lg border border-border">
-              {filteredInstalled.map((skill) => (
-                <div
-                  key={skill.id}
-                  className="flex flex-wrap items-start justify-between gap-2 p-3"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-medium">{skill.name}</span>
-                      {skill.targets.map((targetId) => (
-                        <Badge key={targetId} size="sm" variant="secondary">
-                          {targetLabels.get(targetId) ?? targetId}
-                        </Badge>
-                      ))}
+              {installedEntries.map((entry) => {
+                if (entry.kind === "bundle") {
+                  const expanded = expandedBundles.includes(entry.source);
+                  const updating = busyKey === `install-source:${entry.source}`;
+                  const syncing = busyKey === `sync-source:${entry.source}`;
+                  return (
+                    <div key={`installed-bundle:${entry.source}`}>
+                      <div className="flex flex-wrap items-start justify-between gap-2 p-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={expanded ? gt`Collapse bundle` : gt`Expand bundle`}
+                              onClick={() => toggleExpandedBundle(entry.source)}
+                            >
+                              {expanded ? (
+                                <ChevronDownIcon className="size-3.5" aria-hidden />
+                              ) : (
+                                <ChevronRightIcon className="size-3.5" aria-hidden />
+                              )}
+                            </Button>
+                            <PackageIcon
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden
+                            />
+                            <span className="text-sm font-medium">{entry.sourceName}</span>
+                            <Badge size="sm" variant="outline">
+                              {gt`${plural(
+                                { count: entry.skills.length },
+                                {
+                                  one: part`${{ count: entry.skills.length }} skill`,
+                                  other: part`${{ count: entry.skills.length }} skills`,
+                                },
+                              )}`}
+                            </Badge>
+                            {entry.targets.map((targetId) => (
+                              <Badge key={targetId} size="sm" variant="secondary">
+                                {targetLabels.get(targetId) ?? targetId}
+                              </Badge>
+                            ))}
+                          </div>
+                          <p className="truncate pl-7 font-mono text-xs text-muted-foreground">
+                            {entry.source}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={busyKey !== null}
+                            onClick={() => void handleSyncSource(entry.source)}
+                          >
+                            <RefreshCwIcon className="size-3" aria-hidden />
+                            {syncing ? <T>Syncing…</T> : <T>Sync bundle</T>}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={busyKey !== null}
+                            onClick={() =>
+                              void handleInstallSource(entry.source, undefined, entry.targets)
+                            }
+                          >
+                            <DownloadIcon className="size-3" aria-hidden />
+                            {updating ? <T>Updating…</T> : <T>Update</T>}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            aria-label={gt`Uninstall bundle`}
+                            disabled={busyKey !== null}
+                            onClick={() => void handleRemoveSource(entry.source)}
+                          >
+                            <Trash2Icon className="size-3" aria-hidden />
+                          </Button>
+                        </div>
+                      </div>
+
+                      {expanded ? (
+                        <div className="divide-y divide-border border-t border-border bg-muted/20 pl-7">
+                          {entry.skills.map((skill) => (
+                            <div
+                              key={skill.id}
+                              className="flex flex-wrap items-start justify-between gap-2 p-2.5"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-xs font-medium">
+                                    {skill.name}
+                                  </span>
+                                  {skill.targets.map((targetId) => (
+                                    <Badge key={targetId} size="sm" variant="secondary">
+                                      {targetLabels.get(targetId) ?? targetId}
+                                    </Badge>
+                                  ))}
+                                </div>
+                                {skill.description ? (
+                                  <p className="text-xs text-muted-foreground">
+                                    {skill.description}
+                                  </p>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={busyKey !== null}
+                                  onClick={() => void handleEditInstalled(skill.id)}
+                                >
+                                  <PencilIcon className="size-3" aria-hidden />
+                                  <T>Edit</T>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={busyKey !== null}
+                                  onClick={() => void handleSyncSkill(skill.id)}
+                                >
+                                  <RefreshCwIcon className="size-3" aria-hidden />
+                                  <T>Sync</T>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  aria-label={gt`Uninstall`}
+                                  disabled={busyKey !== null}
+                                  onClick={() => void handleRemoveSkill(skill.id)}
+                                >
+                                  <Trash2Icon className="size-3" aria-hidden />
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
-                    {skill.description ? (
-                      <p className="text-xs text-muted-foreground">{skill.description}</p>
-                    ) : null}
-                    <p className="truncate font-mono text-xs text-muted-foreground">
-                      {skill.primaryPath}
-                    </p>
+                  );
+                }
+
+                const { skill } = entry;
+                return (
+                  <div
+                    key={skill.id}
+                    className="flex flex-wrap items-start justify-between gap-2 p-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium">{skill.name}</span>
+                        {skill.targets.map((targetId) => (
+                          <Badge key={targetId} size="sm" variant="secondary">
+                            {targetLabels.get(targetId) ?? targetId}
+                          </Badge>
+                        ))}
+                      </div>
+                      {skill.description ? (
+                        <p className="text-xs text-muted-foreground">{skill.description}</p>
+                      ) : null}
+                      <p className="truncate font-mono text-xs text-muted-foreground">
+                        {skill.primaryPath}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={busyKey !== null}
+                        onClick={() => void handleEditInstalled(skill.id)}
+                      >
+                        <PencilIcon className="size-3" aria-hidden />
+                        <T>Edit</T>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={busyKey !== null}
+                        onClick={() => void handleSyncSkill(skill.id)}
+                      >
+                        <RefreshCwIcon className="size-3" aria-hidden />
+                        <T>Sync</T>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-label={gt`Uninstall`}
+                        disabled={busyKey !== null}
+                        onClick={() => void handleRemoveSkill(skill.id)}
+                      >
+                        <Trash2Icon className="size-3" aria-hidden />
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleEditInstalled(skill.id)}
-                    >
-                      <PencilIcon className="size-3" aria-hidden />
-                      <T>Edit</T>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleSyncSkill(skill.id)}
-                    >
-                      <RefreshCwIcon className="size-3" aria-hidden />
-                      <T>Sync</T>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      aria-label={gt`Uninstall`}
-                      disabled={busyKey !== null}
-                      onClick={() => void handleRemoveSkill(skill.id)}
-                    >
-                      <Trash2Icon className="size-3" aria-hidden />
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

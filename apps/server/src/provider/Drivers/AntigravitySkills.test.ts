@@ -542,4 +542,83 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
         assert.equal(dirReads.get(path.resolve(extraSkills)), 1);
       }),
   );
+
+  it.effect("reads plugin skills declared in profile and user plugins.json once", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const input = yield* makeWorkspace();
+      const userPlugins = path.join(input.userHome, ".gemini", "config", "plugins");
+      const extraPlugins = path.join(input.userHome, "extra-plugins");
+      const superpowersSkill = path.join(
+        userPlugins,
+        "superpowers",
+        "skills",
+        "brainstorming",
+        "SKILL.md",
+      );
+      const extraSkill = path.join(extraPlugins, "helper", "skills", "lint", "SKILL.md");
+
+      yield* fileSystem.makeDirectory(
+        path.join(userPlugins, "superpowers", ".antigravity-plugin"),
+        {
+          recursive: true,
+        },
+      );
+      yield* fileSystem.writeFileString(
+        path.join(userPlugins, "superpowers", ".antigravity-plugin", "plugin.json"),
+        JSON.stringify({ name: "superpowers" }),
+      );
+      yield* writeSkill(
+        path.dirname(superpowersSkill),
+        "---\nname: brainstorming\ndescription: Plan before building.\n---\n",
+      );
+
+      yield* fileSystem.makeDirectory(path.join(extraPlugins, "helper"), { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(extraPlugins, "helper", "plugin.json"),
+        JSON.stringify({ name: "helper" }),
+      );
+      yield* writeSkill(
+        path.dirname(extraSkill),
+        "---\nname: lint\ndescription: Run lint checks.\n---\n",
+      );
+
+      const userPluginsJson = path.join(input.userHome, ".gemini", "config", "plugins.json");
+      yield* fileSystem.writeFileString(
+        userPluginsJson,
+        JSON.stringify({ entries: [{ path: extraPlugins }] }),
+      );
+      yield* fileSystem.makeDirectory(path.join(input.profileDirectory, "config"), {
+        recursive: true,
+      });
+      yield* fileSystem.writeFileString(
+        path.join(input.profileDirectory, "config", "plugins.json"),
+        JSON.stringify({
+          inherits: [{ path: userPluginsJson }],
+          entries: [{ path: userPlugins }],
+        }),
+      );
+
+      const skills = yield* discoverAntigravitySkills(input);
+      assert.deepEqual(skills, [
+        {
+          name: "brainstorming",
+          displayName: "superpowers:brainstorming",
+          description: "Plan before building.",
+          path: superpowersSkill,
+          scope: "user",
+          enabled: true,
+        },
+        {
+          name: "lint",
+          displayName: "helper:lint",
+          description: "Run lint checks.",
+          path: extraSkill,
+          scope: "user",
+          enabled: true,
+        },
+      ]);
+    }),
+  );
 });

@@ -4125,7 +4125,6 @@
     " bots"
   ],
   "246548713fddbef9": "Editar las preferencias y los atajos de teclado del entorno.",
-  "2467614c9e9a4434": "Search online skills",
   "246f4ced8ab2303e": "Obtener la rama base",
   "247271111f0b1553": ["Iniciar sesión en ", ["server"]],
   "24894c6827082fb9": "Eliminar rama",
@@ -4679,6 +4678,9 @@
   "28d9a5e72cd58a02": "Master password",
   "28dc849a7db65cd8": "Destino SSH",
   "28dd9f7e0c17b984": ["Installed ", ["skill"]],
+  "04f82218c6166958": ["Installed bundle ", ["source"]],
+  "b0702b5cd05a9ec8": "Synced bundle across selected agents",
+  "4d289edaba7dc6ad": "Bundle removed",
   "28eaa9e001ad71f9": "Create a customer record with full contact, billing, and tracking details.",
   "28fc6699e376211f": "Select at least one agent or switch to All agents.",
   "28fdf0a0fe944330": "Esta compresión TIFF no es compatible.",
@@ -6748,6 +6750,9 @@
     ]
   ],
   "38f05eaa0103c494": "Filter installed skills...",
+  "241a0b63fa33b0f4": "Collapse bundle",
+  "7f00933f7fb95a62": "Expand bundle",
+  "cbd8f0fa47dd6a14": "Uninstall bundle",
   "38f796092bf8ccab": "Cerrar",
   "38fde2d59c82c5f1": "Fusionar una pull request",
   "390b19792f7b1601": [
@@ -7276,6 +7281,19 @@
   "3c7763243445b28d": "Detener servidor",
   "3c7e71927fd34fac": "Sigue con exactitud cada palabra pronunciada y empieza a leer justo en la palabra que elijas. Sin ella, el resaltado es aproximado. El modelo es solo para uso no comercial.",
   "3c82a5e53686a818": "Online Skills Store",
+  "9797577f1db5855b": "Search online skills or paste a GitHub URL",
+  "8dca1a831905bd99": "Search skills or paste a GitHub URL (e.g. https://github.com/mattpocock/skills)...",
+  "de7f446026fe37da": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " skill"],
+        "other": [["count"], " skills"]
+      }
+    ]
+  ],
+  "cf91ddb16aa0afcb": "Close repository inspector",
   "3c857a9759c68dc6": "Regenerando…",
   "3c8915c9260b5385": "Texto de los controles de la barra de herramientas",
   "3c8a9de1773bb67a": "¿Descartar tu comentario?",
@@ -10027,6 +10045,8 @@
     }
   ],
   "4fc99f18a0f19409": "Loading online skills…",
+  "4635a1380c2c6440": "No matching skills found. Try another search keyword or paste a GitHub URL.",
+  "42282f777830e630": "Bundle",
   "4fca00950ff1db87": "Regenerando título",
   "4fcad24f8b86e331": [
     [
@@ -11740,6 +11760,8 @@
     },
     " installs"
   ],
+  "2dbb1076e45f0565": "Reinstall bundle",
+  "5f6f945bcbdb9943": "Inspect",
   "5f906399845f916b": "Email",
   "5f9284ed52ff7256": [
     "Puede que sea una issue y no una ",
@@ -13221,7 +13243,6 @@
   "6b573d2e7f85073a": "Thin",
   "6b5bbc72e918c699": "URL with secret",
   "6b5cfc0d648bb246": "Scroll to latest message",
-  "6b5d2268654f044a": "No matching skills found. Try another search keyword.",
   "6b5f4968cdc321b8": [["count"], " detenidos"],
   "6b608cfb8e3d6161": "Pull request apilada",
   "6b6212d36b26cd7c": "Could not update the routine result destination.",
@@ -16008,7 +16029,6 @@
   "7fb7c49543b38696": "p. ej., Revisar incidencias de Sentry",
   "7fb7ec3e37bcad13": "No se pudo guardar. Inténtalo de nuevo.",
   "7fb949a3145125c8": "Emparejando…",
-  "7fc4c8b8c2481e8c": "Browse and install community coding agent skills directly from the online skills registry (skills.sh) with one click.",
   "7fc94d902652fb8a": "Backup, rolling update, health checks, and rollback steps",
   "7fcb886f4ebe478b": "Inspect our recent changes in the codebase and add high-signal automated tests for the riskiest paths.",
   "7fd226b539c077b0": "Datos de accesibilidad",
@@ -18913,7 +18933,6 @@
   "9b207e808b17bba9": "Desvincular pull requests por estado",
   "9b20df3e21a3d401": "Rename",
   "9b276e430faae83a": "Conectar app de escritorio",
-  "9b2acb3015b7c78f": "Search online skills (e.g. react, nextjs, rust, review, ui)...",
   "9b2c37550a7641c3": "No se pudo iniciar la subida",
   "9b2f20b559c51668": "No local commands executed in this session yet.",
   "9b383f94f8f2773c": ["Entre semana a las ", ["time"]],
@@ -24963,6 +24982,8 @@
   "cc79e9adf707d227": ["De ", ["sources"]],
   "cc7e63f86b258b1b": "Site visibility",
   "cc8af1fe58c34dd1": "No installed agent skills yet. Install any skill from the store above or create a custom skill.",
+  "203b1567efe9a8a9": "Syncing…",
+  "a8bbcf64e07f9c59": "Sync bundle",
   "cc8b314963696d13": "Starred",
   "cc8b5716a766fe74": "El archivo aún se está cargando. Inténtalo de nuevo en un momento.",
   "cc8e87df9bd2d18f": [
@@ -29890,6 +29911,32 @@
       "i": 1,
       "v": "v"
     }
+  ],
+  "034cd8c6ef068f84": "Browse community skill bundles from skills.sh or paste a GitHub repository URL to install a full suite in one click.",
+  "929157cf3115c872": "Inspecting…",
+  "23384b3b94eb859e": "Inspect repo",
+  "d1b0a0245b217d74": "Skills install into each selected agent's standard SKILL.md directory.",
+  "e331d08980dde6ab": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "f1841dffbbb3c726": "Install bundle",
+  "3bebc10ae94ed98e": [
+    "Install ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " selected"
   ],
   "f55a471ba147d590": "Remote CLI endpoint",
   "f55fe29a9259fa1b": "Suelta archivos .json de Bud Code o VS Code",
