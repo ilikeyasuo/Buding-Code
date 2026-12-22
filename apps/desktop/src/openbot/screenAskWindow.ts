@@ -1,8 +1,13 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Wayland xdg-desktop-portal screenshot reads temporary file returned by D-Bus URI.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeURL from "node:url";
 import type {
   DesktopScreenAskDraft,
   DesktopScreenAskFloatingReplyInput,
   DesktopScreenAskRepliesUpdate,
 } from "@t3tools/contracts";
+import { Message, MessageFlag, MessageType, Variant, sessionBus, type MessageBus } from "dbus-next";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -19,7 +24,6 @@ import {
   OPENBOT_SCREEN_ASK_OVERLAY_FREEZE_CHANNEL,
 } from "../ipc/channels.ts";
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
-import { captureLinuxWindow } from "../snapShot/LinuxSnapShot.ts";
 import {
   macHotkeyHeldByAnotherApp,
   releaseMacShortcutLock,
@@ -669,11 +673,227 @@ function encodeFreezePreviewDataUrl(image: Electron.NativeImage): string {
   return image.toDataURL();
 }
 
+const PORTAL_DESTINATION = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH = "/org/freedesktop/portal/desktop";
+const PORTAL_REQUEST_INTERFACE = "org.freedesktop.portal.Request";
+const PORTAL_SCREENSHOT_INTERFACE = "org.freedesktop.portal.Screenshot";
+const DBUS_SERVICE = "org.freedesktop.DBus";
+const PORTAL_CALL_TIMEOUT_MS = 5_000;
+const PORTAL_RESPONSE_TIMEOUT_MS = 30_000;
+const PORTAL_MAX_SCREENSHOT_BYTES = 256 * 1024 * 1024;
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bounded D-Bus portal screenshot timeout.
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function readPortalScreenshotUri(uri: string): Promise<Buffer | null> {
+  const filePath = NodeURL.fileURLToPath(uri);
+  try {
+    const file = await NodeFSP.open(filePath, "r");
+    try {
+      const stats = await file.stat();
+      if (!stats.isFile() || stats.size <= 0 || stats.size > PORTAL_MAX_SCREENSHOT_BYTES) {
+        return null;
+      }
+      return await file.readFile();
+    } finally {
+      await file.close();
+    }
+  } finally {
+    await NodeFSP.rm(filePath, { force: true }).catch(() => undefined);
+  }
+}
+
+export async function takeWaylandPortalScreenshotBuffer(
+  appId: string,
+  options?: {
+    readonly createBus?: () => MessageBus;
+    readonly readUri?: (uri: string) => Promise<Buffer | null>;
+    readonly responseTimeoutMs?: number;
+  },
+): Promise<Buffer | null> {
+  let bus: MessageBus | null = null;
+  try {
+    bus = options?.createBus ? options.createBus() : sessionBus();
+    bus.on("error", () => undefined);
+
+    const quietCall = (message: ConstructorParameters<typeof Message>[0]) =>
+      withTimeout(bus!.call(new Message(message)), PORTAL_CALL_TIMEOUT_MS, message.member ?? "dbus")
+        .then(() => undefined)
+        .catch(() => undefined);
+
+    await quietCall({
+      destination: DBUS_SERVICE,
+      path: "/org/freedesktop/DBus",
+      interface: DBUS_SERVICE,
+      member: "StartServiceByName",
+      signature: "su",
+      body: [PORTAL_DESTINATION, 0],
+    });
+
+    const ownerReply = await withTimeout(
+      bus.call(
+        new Message({
+          destination: DBUS_SERVICE,
+          path: "/org/freedesktop/DBus",
+          interface: DBUS_SERVICE,
+          member: "GetNameOwner",
+          signature: "s",
+          body: [PORTAL_DESTINATION],
+        }),
+      ),
+      PORTAL_CALL_TIMEOUT_MS,
+      "GetNameOwner",
+    );
+    const sender =
+      Array.isArray(ownerReply?.body) && typeof ownerReply.body[0] === "string"
+        ? ownerReply.body[0]
+        : null;
+    const uniqueName = typeof ownerReply?.destination === "string" ? ownerReply.destination : null;
+    if (!sender || !uniqueName) return null;
+
+    await quietCall({
+      destination: sender,
+      path: PORTAL_PATH,
+      interface: "org.freedesktop.host.portal.Registry",
+      member: "Register",
+      signature: "sa{sv}",
+      body: [appId, {}],
+    });
+
+    const token = `openbot_${NodeCrypto.randomUUID().replaceAll("-", "")}`;
+    const namespace = `${PORTAL_PATH}/request/${uniqueName.slice(1).replaceAll(".", "_")}`;
+    let handle = `${namespace}/${token}`;
+
+    await withTimeout(
+      bus.call(
+        new Message({
+          destination: DBUS_SERVICE,
+          path: "/org/freedesktop/DBus",
+          interface: DBUS_SERVICE,
+          member: "AddMatch",
+          signature: "s",
+          body: [
+            `type='signal',sender='${sender}',interface='${PORTAL_REQUEST_INTERFACE}',member='Response',path_namespace='${namespace}'`,
+          ],
+        }),
+      ),
+      PORTAL_CALL_TIMEOUT_MS,
+      "AddMatch",
+    );
+
+    const pendingResponses = new Map<string, unknown>();
+    let deliverResponse: ((body: unknown) => void) | undefined;
+    const onMessage = (message: Message) => {
+      if (message.type !== MessageType.SIGNAL || message.sender !== sender) return;
+      if (message.interface !== PORTAL_REQUEST_INTERFACE || message.member !== "Response") return;
+      if (deliverResponse && message.path === handle) {
+        deliverResponse(message.body);
+      } else if (pendingResponses.size < 8 && typeof message.path === "string") {
+        pendingResponses.set(message.path, message.body);
+      }
+    };
+    bus.on("message", onMessage);
+
+    let answered = false;
+    try {
+      const screenshotReply = await withTimeout(
+        bus.call(
+          new Message({
+            destination: sender,
+            path: PORTAL_PATH,
+            interface: PORTAL_SCREENSHOT_INTERFACE,
+            member: "Screenshot",
+            signature: "sa{sv}",
+            body: [
+              "",
+              {
+                handle_token: new Variant("s", token),
+                interactive: new Variant("b", false),
+                modal: new Variant("b", false),
+              },
+            ],
+          }),
+        ),
+        PORTAL_CALL_TIMEOUT_MS,
+        "Screenshot",
+      );
+      if (Array.isArray(screenshotReply?.body) && typeof screenshotReply.body[0] === "string") {
+        handle = screenshotReply.body[0];
+      }
+
+      const responseBody = await withTimeout(
+        new Promise<unknown>((resolve) => {
+          deliverResponse = resolve;
+          if (pendingResponses.has(handle)) {
+            resolve(pendingResponses.get(handle));
+          }
+        }),
+        options?.responseTimeoutMs ?? PORTAL_RESPONSE_TIMEOUT_MS,
+        "portal screenshot response",
+      );
+      answered = true;
+
+      if (!Array.isArray(responseBody) || responseBody.length < 2) return null;
+      const [status, results] = responseBody as [unknown, unknown];
+      if (status !== 0 || typeof results !== "object" || results === null) return null;
+      const uriVariant = (results as Record<string, unknown>).uri as
+        | { value?: unknown }
+        | string
+        | undefined;
+      const uri =
+        typeof uriVariant === "string"
+          ? uriVariant
+          : typeof uriVariant?.value === "string"
+            ? uriVariant.value
+            : null;
+      if (!uri) return null;
+      const reader = options?.readUri ?? readPortalScreenshotUri;
+      return await reader(uri);
+    } finally {
+      bus.removeListener("message", onMessage);
+      if (!answered) {
+        try {
+          bus.send(
+            new Message({
+              destination: sender,
+              path: handle,
+              interface: PORTAL_REQUEST_INTERFACE,
+              member: "Close",
+              flags: MessageFlag.NO_REPLY_EXPECTED,
+            }),
+          );
+        } catch {}
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    try {
+      bus?.disconnect();
+    } catch {}
+  }
+}
+
 async function captureWaylandPortalImage(appId: string): Promise<Electron.NativeImage | null> {
   try {
-    const snapshot = await captureLinuxWindow(appId);
-    if (!snapshot || snapshot.png.length === 0) return null;
-    const image = Electron.nativeImage.createFromBuffer(snapshot.png);
+    const png = await takeWaylandPortalScreenshotBuffer(appId);
+    if (!png || png.length === 0) return null;
+    const image = Electron.nativeImage.createFromBuffer(png);
     return image.isEmpty() ? null : image;
   } catch {
     return null;
@@ -918,10 +1138,16 @@ export function setScreenAskShortcut(
   let lockFd: number | null = null;
   let registered = false;
   try {
+    if (
+      typeof Electron.globalShortcut.isRegistered === "function" &&
+      Electron.globalShortcut.isRegistered(normalized)
+    ) {
+      return { registered: false, accelerator: null };
+    }
     if (options?.platform === "darwin") {
+      // Lockfile lives in os.tmpdir() so dev, prod, and multi-instance launches share the same lock.
       const lock = reserveMacShortcutLock(normalized, {
         platform: "darwin",
-        ...(options.stateDir ? { lockDir: options.stateDir } : {}),
       });
       if (lock.taken) {
         return { registered: false, accelerator: null };

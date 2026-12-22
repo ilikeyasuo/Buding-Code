@@ -223,6 +223,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(PreviewIpc.importBrowserCookies);
   yield* ipc.handle(OpenBotIpc.clientComputerExecute);
   yield* ipc.handle(OpenBotIpc.clientComputerApprove);
+  yield* ipc.handle(OpenBotIpc.clientComputerCancelApproval);
   yield* ipc.handle(OpenBotIpc.clientComputerMachineInfo);
   yield* ipc.handle(OpenBotIpc.webLinkCallbacksSetReady);
   yield* ipc.handle(OpenBotIpc.screenAskOpenOverlay);
@@ -255,6 +256,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(OpenBotIpc.showInDockSet);
   yield* ipc.handle(OpenBotIpc.selectionSpeechGet);
   yield* ipc.handle(OpenBotIpc.selectionSpeechSet);
+  yield* ipc.handle(OpenBotIpc.selectionSpeechNotifyFinished);
   yield* ipc.handle(OpenBotIpc.browserPipOpen);
   yield* ipc.handle(OpenBotIpc.browserPipDock);
   yield* ipc.handle(OpenBotIpc.browserPipClose);

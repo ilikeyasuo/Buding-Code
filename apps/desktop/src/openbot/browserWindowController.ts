@@ -28,6 +28,7 @@ export interface OpenBotBrowserBounds {
 export type OpenBotBrowserControllerRole = "agent" | "human" | "none";
 
 export interface OpenBotBrowserSessionDescriptor {
+  readonly environmentId?: string | null;
   readonly tabId?: string | null;
   readonly botId?: string | null;
   readonly botName?: string | null;
@@ -43,6 +44,7 @@ export interface OpenBotBrowserSessionDescriptor {
 export interface OpenBotBrowserWindowState {
   readonly pipOpen: boolean;
   readonly windowOpen: boolean;
+  readonly environmentId: string | null;
   readonly tabId: string | null;
   readonly botId: string | null;
   readonly botName: string | null;
@@ -240,6 +242,13 @@ export function partitionForBrowserProfile(profileId: string | null | undefined)
   if (trimmed === "incognito") return "openbot-browser-incognito";
   const safe = trimmed.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
   return `persist:openbot-browser-profile-${safe || "default"}`;
+}
+
+/** True only for standalone OpenBot partitions; Preview-managed `t3code-preview-*` sessions own their own permission handlers in `BrowserSession.ts`. */
+export function isOpenBotDedicatedBrowserPartition(partition: string): boolean {
+  return (
+    partition.startsWith("persist:openbot-browser-") || partition === "openbot-browser-incognito"
+  );
 }
 
 // Strict permission allowlist for untrusted web pages inside OpenBot PiP / detached browser views.
@@ -626,8 +635,9 @@ export function isOpenBotBrowserWindow(window: Electron.BrowserWindow): boolean 
 interface ManagedBrowserSurface {
   readonly mode: "pip" | "window";
   readonly window: Electron.BrowserWindow;
-  readonly contentView: Electron.WebContentsView;
-  readonly partition: string;
+  contentView: Electron.WebContentsView;
+  partition: string;
+  cleanupLegacyCookieSync: (() => void) | null;
 }
 
 class OpenBotBrowserWindowController {
@@ -635,7 +645,9 @@ class OpenBotBrowserWindowController {
   #platform: NodeJS.Platform = "darwin";
   #preloadPath: string | null = null;
   #pagePreloadPath: string | null = null;
-  #resolvePreviewPartition: ((profileId: string | null) => string | null) | null = null;
+  #resolvePreviewPartition:
+    | ((profileId: string | null, environmentId?: string | null) => string | null)
+    | null = null;
   #onEvent: ((event: OpenBotBrowserWindowEvent) => void) | null = null;
   #pip: ManagedBrowserSurface | null = null;
   #detached: ManagedBrowserSurface | null = null;
@@ -646,6 +658,7 @@ class OpenBotBrowserWindowController {
   #state: OpenBotBrowserWindowState = {
     pipOpen: false,
     windowOpen: false,
+    environmentId: null,
     tabId: null,
     botId: null,
     botName: null,
@@ -671,21 +684,17 @@ class OpenBotBrowserWindowController {
   }
 
   configurePreviewPartitionResolver(
-    resolver: ((profileId: string | null) => string | null) | null,
+    resolver: ((profileId: string | null, environmentId?: string | null) => string | null) | null,
   ): void {
     this.#resolvePreviewPartition = resolver;
   }
 
-  #resolvePartition(profileId: string | null): string {
-    const fallbackPartition = partitionForBrowserProfile(profileId);
-    if (profileId?.trim() === "incognito") {
-      return fallbackPartition;
-    }
-    const livePreviewPartition = this.#resolvePreviewPartition?.(profileId) ?? null;
+  #resolvePartition(profileId: string | null, environmentId: string | null): string {
+    const livePreviewPartition = this.#resolvePreviewPartition?.(profileId, environmentId) ?? null;
     if (livePreviewPartition && livePreviewPartition.trim().length > 0) {
       return livePreviewPartition;
     }
-    return fallbackPartition;
+    return partitionForBrowserProfile(profileId);
   }
 
   configurePersistence(stateDir: string): void {
@@ -766,7 +775,7 @@ class OpenBotBrowserWindowController {
   openPip(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
     this.#applyDescriptor(descriptor);
     const existing = this.#pip;
-    const partition = this.#resolvePartition(this.#state.profileId);
+    const partition = this.#resolvePartition(this.#state.profileId, this.#state.environmentId);
 
     if (existing && !existing.window.isDestroyed()) {
       if (existing.partition !== partition) {
@@ -895,7 +904,7 @@ class OpenBotBrowserWindowController {
   openDetachedWindow(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
     this.#applyDescriptor(descriptor);
     const existing = this.#detached;
-    const partition = this.#resolvePartition(this.#state.profileId);
+    const partition = this.#resolvePartition(this.#state.profileId, this.#state.environmentId);
 
     if (existing && !existing.window.isDestroyed()) {
       if (existing.partition !== partition) {
@@ -1026,17 +1035,31 @@ class OpenBotBrowserWindowController {
   updateSessionState(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
     const previousUrl = this.#state.url;
     const changed = this.#applyDescriptor(descriptor);
-    if (!changed) {
+    const nextPartition = this.#resolvePartition(this.#state.profileId, this.#state.environmentId);
+    const pipPartitionChanged =
+      this.#pip !== null &&
+      !this.#pip.window.isDestroyed() &&
+      this.#pip.partition !== nextPartition;
+    const detachedPartitionChanged =
+      this.#detached !== null &&
+      !this.#detached.window.isDestroyed() &&
+      this.#detached.partition !== nextPartition;
+
+    if (!changed && !pipPartitionChanged && !detachedPartitionChanged) {
       return this.#state;
     }
     if (this.#pip && !this.#pip.window.isDestroyed()) {
-      if (this.#state.url && this.#state.url !== previousUrl) {
+      if (this.#pip.partition !== nextPartition) {
+        this.#switchSurfacePartition(this.#pip, nextPartition, PIP_CHROME_HEIGHT);
+      } else if (this.#state.url && this.#state.url !== previousUrl) {
         this.#syncSurfaceUrl(this.#pip, this.#state.url);
       }
       this.#syncChrome(this.#pip);
     }
     if (this.#detached && !this.#detached.window.isDestroyed()) {
-      if (this.#state.url && this.#state.url !== previousUrl) {
+      if (this.#detached.partition !== nextPartition) {
+        this.#switchSurfacePartition(this.#detached, nextPartition, WINDOW_CHROME_HEIGHT);
+      } else if (this.#state.url && this.#state.url !== previousUrl) {
         this.#syncSurfaceUrl(this.#detached, this.#state.url);
       }
       this.#syncChrome(this.#detached);
@@ -1054,6 +1077,8 @@ class OpenBotBrowserWindowController {
   #applyDescriptor(descriptor: OpenBotBrowserSessionDescriptor): boolean {
     const normalizedUrl =
       descriptor.url !== undefined ? normalizeBrowserNavigationUrl(descriptor.url) : undefined;
+    const nextEnvironmentId =
+      descriptor.environmentId !== undefined ? descriptor.environmentId : this.#state.environmentId;
     const nextTabId = descriptor.tabId !== undefined ? descriptor.tabId : this.#state.tabId;
     const nextBotId = descriptor.botId !== undefined ? descriptor.botId : this.#state.botId;
     const nextBotName = descriptor.botName !== undefined ? descriptor.botName : this.#state.botName;
@@ -1071,6 +1096,7 @@ class OpenBotBrowserWindowController {
         : this.#state.takeoverActive;
 
     const changed =
+      nextEnvironmentId !== this.#state.environmentId ||
       nextTabId !== this.#state.tabId ||
       nextBotId !== this.#state.botId ||
       nextBotName !== this.#state.botName ||
@@ -1087,6 +1113,7 @@ class OpenBotBrowserWindowController {
 
     this.#state = {
       ...this.#state,
+      environmentId: nextEnvironmentId,
       tabId: nextTabId,
       botId: nextBotId,
       botName: nextBotName,
@@ -1100,13 +1127,17 @@ class OpenBotBrowserWindowController {
     return true;
   }
 
-  #mountSurface(
+  #createContentView(
     mode: "pip" | "window",
     window: Electron.BrowserWindow,
     partition: string,
-    chromeHeight: number,
-  ): ManagedBrowserSurface {
-    if (typeof Electron.session?.fromPartition === "function") {
+    getSurface: () => ManagedBrowserSurface,
+  ): {
+    readonly contentView: Electron.WebContentsView;
+    readonly cleanupLegacyCookieSync: (() => void) | null;
+  } {
+    const dedicatedPartition = isOpenBotDedicatedBrowserPartition(partition);
+    if (dedicatedPartition && typeof Electron.session?.fromPartition === "function") {
       installOpenBotBrowserSessionPermissions(Electron.session.fromPartition(partition));
     }
     const contentView = new Electron.WebContentsView({
@@ -1121,11 +1152,8 @@ class OpenBotBrowserWindowController {
     });
     window.contentView.addChildView(contentView);
 
-    const surface: ManagedBrowserSurface = { mode, window, contentView, partition };
-    this.#layoutContentView(surface, chromeHeight);
-
     const wc = contentView.webContents;
-    if (wc.session) {
+    if (dedicatedPartition && wc.session) {
       installOpenBotBrowserSessionPermissions(wc.session);
     }
     wc.setWindowOpenHandler(({ url }) => {
@@ -1148,16 +1176,28 @@ class OpenBotBrowserWindowController {
       });
     }
 
+    let cleanupLegacyCookieSync: (() => void) | null = null;
     const legacyProfilePartition = partitionForBrowserProfile(this.#state.profileId);
-    if (legacyProfilePartition !== partition && this.#state.profileId !== "incognito") {
+    if (
+      legacyProfilePartition !== partition &&
+      this.#state.profileId !== "incognito" &&
+      !partition.startsWith("t3code-preview-ephemeral-")
+    ) {
       void syncBrowserPartitionCookies(legacyProfilePartition, partition);
-      window.once("closed", () => {
+      const onCloseSync = () => {
         void syncBrowserPartitionCookies(partition, legacyProfilePartition);
-      });
+      };
+      window.once("closed", onCloseSync);
+      cleanupLegacyCookieSync = () => {
+        if (!window.isDestroyed()) {
+          window.removeListener("closed", onCloseSync);
+        }
+      };
     }
 
     const syncFromContent = () => {
-      if (wc.isDestroyed()) return;
+      const surface = getSurface();
+      if (surface.contentView !== contentView || wc.isDestroyed()) return;
       const currentUrl = wc.getURL();
       const safeUrl = normalizeBrowserNavigationUrl(currentUrl);
       const currentTitle = wc.getTitle().trim();
@@ -1181,6 +1221,8 @@ class OpenBotBrowserWindowController {
     wc.on("did-start-loading", syncFromContent);
     wc.on("did-stop-loading", syncFromContent);
     wc.on("did-navigate", (_event, url) => {
+      const surface = getSurface();
+      if (surface.contentView !== contentView) return;
       syncFromContent();
       const safeUrl = normalizeBrowserNavigationUrl(url);
       if (safeUrl) {
@@ -1189,6 +1231,62 @@ class OpenBotBrowserWindowController {
     });
     wc.on("did-navigate-in-page", syncFromContent);
     wc.on("page-title-updated", syncFromContent);
+
+    return { contentView, cleanupLegacyCookieSync };
+  }
+
+  #switchSurfacePartition(
+    surface: ManagedBrowserSurface,
+    nextPartition: string,
+    chromeHeight: number,
+  ): void {
+    if (surface.window.isDestroyed() || surface.partition === nextPartition) return;
+    const previousView = surface.contentView;
+    surface.cleanupLegacyCookieSync?.();
+    surface.cleanupLegacyCookieSync = null;
+
+    const { contentView, cleanupLegacyCookieSync } = this.#createContentView(
+      surface.mode,
+      surface.window,
+      nextPartition,
+      () => surface,
+    );
+    surface.contentView = contentView;
+    surface.partition = nextPartition;
+    surface.cleanupLegacyCookieSync = cleanupLegacyCookieSync;
+
+    try {
+      surface.window.contentView.removeChildView(previousView);
+    } catch {
+      // Ignore if already removed.
+    }
+    try {
+      if (!previousView.webContents.isDestroyed()) {
+        previousView.webContents.close();
+      }
+    } catch {
+      // Ignore cleanup errors on disposed WebContentsView.
+    }
+
+    this.#layoutContentView(surface, chromeHeight);
+    this.#syncSurfaceUrl(surface, this.#state.url);
+  }
+
+  #mountSurface(
+    mode: "pip" | "window",
+    window: Electron.BrowserWindow,
+    partition: string,
+    chromeHeight: number,
+  ): ManagedBrowserSurface {
+    let surface!: ManagedBrowserSurface;
+    const { contentView, cleanupLegacyCookieSync } = this.#createContentView(
+      mode,
+      window,
+      partition,
+      () => surface,
+    );
+    surface = { mode, window, contentView, partition, cleanupLegacyCookieSync };
+    this.#layoutContentView(surface, chromeHeight);
 
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());

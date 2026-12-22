@@ -8,6 +8,41 @@ import { compareSemverVersions } from "@t3tools/shared/semver";
 
 export const START_ATTEMPTS_FILE = "openbot-start-attempts-v1.json";
 export const START_FAILURE_LIMIT = 3;
+const CRASH_DUMP_DEPTH = 3;
+
+export function countCrashDumps(directory: string, from: number, to: number, depth = 0): number {
+  if (depth >= CRASH_DUMP_DEPTH || !directory) return 0;
+  const entries = Effect.runSync(
+    Effect.try({
+      try: () => NodeFS.readdirSync(directory, { withFileTypes: true }),
+      catch: (cause) => new StartAttemptsFailure({ cause }),
+    }).pipe(Effect.orElseSucceed((): NodeFS.Dirent[] => [])),
+  );
+  let count = 0;
+  for (const entry of entries) {
+    const entryPath = NodePath.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      count += countCrashDumps(entryPath, from, to, depth + 1);
+    } else if (entry.isFile() && entry.name.endsWith(".dmp")) {
+      const modifiedAt = Effect.runSync(
+        Effect.try({
+          try: () => NodeFS.statSync(entryPath).mtimeMs,
+          catch: (cause) => new StartAttemptsFailure({ cause }),
+        }).pipe(Effect.orElseSucceed(() => Number.NaN)),
+      );
+      if (modifiedAt >= from && modifiedAt < to) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+export function makeHasCrashDumpSince(
+  crashDumpsPath: string,
+): (startedAt: number, now: number) => boolean {
+  return (startedAt, now) => countCrashDumps(crashDumpsPath, startedAt, now) > 0;
+}
 
 const StartFailure = Schema.Literals(["error", "exception", "crash"]);
 export type StartFailure = typeof StartFailure.Type;
@@ -199,6 +234,12 @@ export class StartAttempts {
     const attempt = this.#record.attempt;
     if (!attempt) return;
     this.#update({ attempt: { ...attempt, osShutdown: true } });
+  }
+
+  clearOsShutdown(): void {
+    const attempt = this.#record.attempt;
+    if (!attempt || !attempt.osShutdown) return;
+    this.#update({ attempt: { ...attempt, osShutdown: false } });
   }
 
   finished(): void {

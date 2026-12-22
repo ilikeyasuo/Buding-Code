@@ -1,8 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Desktop main-process runner directly executes local filesystem and shell actions.
 
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -47,9 +49,46 @@ const MAX_RUN_TIMEOUT_MS = 300_000;
 export type ClientComputerApproval = (typeof APPROVAL_ANSWERS)[number];
 
 export interface ClientComputerApprovalRequest {
+  readonly requestId?: string;
   readonly agentName: string;
   readonly serverName: string;
+  readonly serverDisplayName?: string;
+  readonly timeoutMs?: number;
   readonly command: OpenBotClientComputerCommand;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const activeApprovalControllersById = new Map<string, AbortController>();
+const activeApprovalControllers = new Set<AbortController>();
+
+export function cancelClientComputerApproval(requestId?: string | null): boolean {
+  const normalizedId = requestId?.trim();
+  if (normalizedId) {
+    const controller = activeApprovalControllersById.get(normalizedId);
+    if (!controller) return false;
+    activeApprovalControllersById.delete(normalizedId);
+    activeApprovalControllers.delete(controller);
+    controller.abort(new Error("Approval cancelled."));
+    return true;
+  }
+  if (activeApprovalControllers.size === 0) return false;
+  const controllers = [...activeApprovalControllers];
+  activeApprovalControllers.clear();
+  activeApprovalControllersById.clear();
+  for (const controller of controllers) {
+    controller.abort(new Error("Approval cancelled."));
+  }
+  return true;
+}
+
+function resolveApprovalServerLabel(request: ClientComputerApprovalRequest): string {
+  const displayName = request.serverDisplayName?.trim();
+  if (displayName) return displayName;
+  const rawName = request.serverName.trim();
+  if (!rawName || UUID_PATTERN.test(rawName)) {
+    return m(msg("a connected server"));
+  }
+  return rawName;
 }
 
 export interface ClientComputerImageLike {
@@ -88,21 +127,25 @@ function formatApprovalDetail(command: OpenBotClientComputerCommand): string {
     case "run":
       return `${command.command}\n(${command.cwd ?? "~"})`;
     case "read_file":
-      return `Read file: ${command.path}`;
+      return m(msg`Read file: ${{ path: command.path }}`);
     case "write_file":
-      return `${command.append ? "Append to" : "Write"} file: ${command.path}`;
+      return command.append
+        ? m(msg`Append to file: ${{ path: command.path }}`)
+        : m(msg`Write file: ${{ path: command.path }}`);
     case "list_directory":
-      return `List folder: ${command.path}`;
+      return m(msg`List folder: ${{ path: command.path }}`);
     case "open":
-      return `Open: ${command.target}`;
+      return m(msg`Open: ${{ target: command.target }}`);
     case "screenshot":
-      return "Take a screenshot of this display.";
+      return m(msg("Take a screenshot of this display."));
     case "rename":
-      return `Rename device to: ${command.name}`;
+      return m(msg`Rename device to: ${{ name: command.name }}`);
     case "computer_use":
       return `${command.tool}(${JSON.stringify(command.arguments).slice(0, 400)})`;
     case "computer_tools":
-      return `Inspect computer tools${command.tool ? `: ${command.tool}` : ""}`;
+      return command.tool
+        ? m(msg`Inspect computer tools: ${{ tool: command.tool }}`)
+        : m(msg("Inspect computer tools"));
   }
 }
 
@@ -110,11 +153,15 @@ export async function requestClientComputerApproval(
   request: ClientComputerApprovalRequest,
   options: {
     readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
     readonly dialog?: Pick<typeof import("electron").dialog, "showMessageBox">;
     readonly targetWindow?: Electron.BrowserWindow | null;
     readonly attention?: () => void;
   } = {},
 ): Promise<ClientComputerApproval> {
+  if (options.signal?.aborted) {
+    return "deny";
+  }
   const electron = options.dialog ? null : await loadElectronModule();
   const dialog = options.dialog ?? electron?.dialog;
   if (!dialog || typeof dialog.showMessageBox !== "function") {
@@ -134,21 +181,66 @@ export async function requestClientComputerApproval(
       // Ignore attention failures in headless or test environments.
     }
   }
+
+  const controller = new AbortController();
+  const requestId = request.requestId?.trim() || null;
+  if (requestId) {
+    const previous = activeApprovalControllersById.get(requestId);
+    if (previous) {
+      activeApprovalControllers.delete(previous);
+      previous.abort(new Error("Superseded by a newer approval request."));
+    }
+    activeApprovalControllersById.set(requestId, controller);
+  }
+  activeApprovalControllers.add(controller);
+
+  const onExternalAbort = () => {
+    controller.abort(options.signal?.reason);
+  };
+  options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+  const timeoutMs = options.timeoutMs ?? request.timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bounded approval prompt timeout.
+    timer = setTimeout(() => {
+      controller.abort(new Error("Approval timed out."));
+    }, timeoutMs);
+    timer.unref?.();
+  }
+
+  const serverLabel = resolveApprovalServerLabel(request);
   const messageBoxOptions: Electron.MessageBoxOptions = {
     type: "question",
     title: m(msg("Approve computer action")),
     message: m(
-      msg`${{ agent: request.agentName }} on ${{ server: request.serverName }} wants to run an action on this computer.`,
+      msg`${{ agent: request.agentName }} on ${{ server: serverLabel }} wants to run an action on this computer.`,
     ),
     detail: formatApprovalDetail(request.command),
     buttons: [m(msg("Deny")), m(msg("Allow")), m(msg("Always allow"))],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
-    ...(options.signal ? { signal: options.signal } : {}),
+    signal: controller.signal,
   };
-  const { response } = await dialog.showMessageBox(messageBoxOptions);
-  return APPROVAL_ANSWERS[response] ?? "deny";
+  try {
+    const { response } = await dialog.showMessageBox(messageBoxOptions);
+    if (controller.signal.aborted) {
+      return "deny";
+    }
+    return APPROVAL_ANSWERS[response] ?? "deny";
+  } catch {
+    return "deny";
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    options.signal?.removeEventListener("abort", onExternalAbort);
+    activeApprovalControllers.delete(controller);
+    if (requestId && activeApprovalControllersById.get(requestId) === controller) {
+      activeApprovalControllersById.delete(requestId);
+    }
+  }
 }
 
 export function resolveCuaDriverBinary(
@@ -235,10 +327,16 @@ export interface ClientComputerRunnerDeps {
     tool: string,
     args: Record<string, unknown>,
   ) => Promise<ClientComputerExecutionResponse | null>;
+  readonly cuaDriverSocketPath?: string | null;
+  readonly userDataPath?: string | null;
 }
 
 let activeTurnCount = 0;
 let displayAwakeController: ComputerUseDisplayAwake | null = null;
+
+export function isClientComputerBusy(): boolean {
+  return activeTurnCount > 0 || activeApprovalControllers.size > 0;
+}
 
 function ensureDisplayAwakeController(platform: NodeJS.Platform): ComputerUseDisplayAwake {
   if (!displayAwakeController) {
@@ -277,6 +375,7 @@ function beginComputerUseDisplayAwake(platform: NodeJS.Platform): () => void {
 }
 
 export async function disposeClientComputerRunner(): Promise<void> {
+  cancelClientComputerApproval();
   activeTurnCount = 0;
   displayAwakeController?.release();
   displayAwakeController = null;
@@ -1616,6 +1715,165 @@ function run(argv) {
 }
 `;
 
+const CUA_DRIVER_WINDOWS_PIPE_PATTERN = /^\\\\\.\\pipe\\openbot-cua-[0-9a-f-]{36}$/u;
+const CUA_DRIVER_SOCKET_TIMEOUT_MS = 30_000;
+const CUA_DRIVER_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const CUA_DRIVER_CLIENT_SESSION_ID = "bud-client-computer";
+
+export function resolveCuaDriverDaemonSocketPath(
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  userDataPath?: string | null,
+): string | null {
+  const explicit = env.CUA_DRIVER_SOCKET?.trim();
+  if (explicit) return explicit;
+  const resolvedUserData = userDataPath?.trim();
+  if (!resolvedUserData) return null;
+  if (platform === "win32") {
+    try {
+      const pipeFile = NodePath.join(resolvedUserData, "cua-driver", "pipe-name");
+      const pipeName = NodeFS.readFileSync(pipeFile, "utf8").trim();
+      return CUA_DRIVER_WINDOWS_PIPE_PATTERN.test(pipeName) ? pipeName : null;
+    } catch {
+      return null;
+    }
+  }
+  const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
+  const parent =
+    platform === "linux" && runtimeDir && NodePath.isAbsolute(runtimeDir)
+      ? runtimeDir
+      : NodeOS.tmpdir();
+  const digest = NodeCrypto.createHash("sha256")
+    .update(resolvedUserData)
+    .digest("hex")
+    .slice(0, 12);
+  const candidate = NodePath.join(parent, `openbot-cua-${digest}`, "driver.sock");
+  return NodeFS.existsSync(candidate) ? candidate : null;
+}
+
+function decodeCuaDriverResultPayload(result: unknown): ClientComputerExecutionResponse | null {
+  if (typeof result === "string") {
+    return { ok: true, text: capHeadTailText(result), image: null };
+  }
+  if (typeof result !== "object" || result === null) {
+    return null;
+  }
+  const record = result as Record<string, unknown>;
+  if (Array.isArray(record.content)) {
+    const textParts: string[] = [];
+    let image: string | null = null;
+    for (const item of record.content) {
+      if (typeof item !== "object" || item === null) continue;
+      const block = item as Record<string, unknown>;
+      if (block.type === "text" && typeof block.text === "string") {
+        textParts.push(block.text);
+      } else if (block.type === "image" && typeof block.data === "string" && image === null) {
+        image = block.data;
+      }
+    }
+    const text =
+      textParts.length > 0
+        ? textParts.join("\n")
+        : record.structuredContent !== undefined
+          ? JSON.stringify(record.structuredContent)
+          : "";
+    if (record.isError === true) {
+      return fail("failed", capHeadTailText(text || "cua-driver tool call failed."));
+    }
+    return { ok: true, text: capHeadTailText(text), image };
+  }
+  if (typeof record.text === "string") {
+    return {
+      ok: true,
+      text: capHeadTailText(record.text),
+      image: typeof record.image === "string" ? record.image : null,
+    };
+  }
+  if (record.structuredContent !== undefined) {
+    return {
+      ok: true,
+      text: capHeadTailText(JSON.stringify(record.structuredContent)),
+      image: null,
+    };
+  }
+  return { ok: true, text: capHeadTailText(JSON.stringify(record)), image: null };
+}
+
+export async function runCuaDriverDaemonTool(
+  socketPath: string,
+  tool: string,
+  args: Record<string, unknown>,
+  timeoutMs = CUA_DRIVER_SOCKET_TIMEOUT_MS,
+): Promise<ClientComputerExecutionResponse | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: ClientComputerExecutionResponse | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(value);
+    };
+
+    const socket = NodeNet.connect(socketPath);
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bounded socket read timeout for cua-driver daemon call.
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    timer.unref?.();
+
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.once("connect", () => {
+      const payload = {
+        method: "call",
+        name: tool,
+        args,
+        session_id: CUA_DRIVER_CLIENT_SESSION_ID,
+        client_kind: "cli",
+      };
+      try {
+        socket.write(`${JSON.stringify(payload)}\n`);
+      } catch {
+        finish(null);
+      }
+    });
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      if (Buffer.byteLength(buffer, "utf8") > CUA_DRIVER_MAX_RESPONSE_BYTES) {
+        finish(null);
+        return;
+      }
+      const newlineIndex = buffer.indexOf("\n");
+      if (newlineIndex === -1) return;
+      const line = buffer.slice(0, newlineIndex).trim();
+      if (!line) {
+        finish(null);
+        return;
+      }
+      try {
+        const answer = JSON.parse(line) as { ok?: unknown; result?: unknown; error?: unknown };
+        if (answer.ok === false) {
+          finish(
+            fail(
+              "failed",
+              typeof answer.error === "string" ? answer.error : "cua-driver refused the request.",
+            ),
+          );
+          return;
+        }
+        if (answer.ok === true) {
+          finish(decodeCuaDriverResultPayload(answer.result));
+          return;
+        }
+        finish(null);
+      } catch {
+        finish(null);
+      }
+    });
+    socket.on("error", () => finish(null));
+    socket.once("end", () => finish(null));
+  });
+}
+
 async function runCuaDriverTool(
   driverBinary: string,
   tool: string,
@@ -1689,14 +1947,27 @@ async function runComputerUseAction(
       const delegated = await deps.delegateCuaDriver(tool, args);
       if (delegated !== null) return delegated;
     } else {
-      const driverBinary = resolveCuaDriverBinary(
-        platform,
-        deps.env ?? process.env,
-        undefined,
-        deps.arch,
-      );
+      const env = deps.env ?? process.env;
+      let resolvedUserData = deps.userDataPath ?? null;
+      if (!resolvedUserData) {
+        try {
+          const electron = await loadElectronModule();
+          resolvedUserData = electron?.app?.getPath?.("userData") ?? null;
+        } catch {
+          resolvedUserData = null;
+        }
+      }
+      const socketPath =
+        deps.cuaDriverSocketPath !== undefined
+          ? deps.cuaDriverSocketPath
+          : resolveCuaDriverDaemonSocketPath(platform, env, resolvedUserData);
+      if (socketPath) {
+        const daemonResult = await runCuaDriverDaemonTool(socketPath, tool, args);
+        if (daemonResult !== null) return daemonResult;
+      }
+      const driverBinary = resolveCuaDriverBinary(platform, env, undefined, deps.arch);
       if (driverBinary) {
-        const delegated = await runCuaDriverTool(driverBinary, tool, args, deps.env ?? process.env);
+        const delegated = await runCuaDriverTool(driverBinary, tool, args, env);
         if (delegated !== null) return delegated;
       }
     }
@@ -2059,7 +2330,6 @@ async function runComputerUseAction(
                 await execLinux("ydotool", [
                   "mousemove",
                   "--wheel",
-                  "--",
                   "-x",
                   String(Math.round(deltaX)),
                   "-y",

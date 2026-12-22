@@ -24,6 +24,7 @@ import * as DesktopClerk from "../app/DesktopClerk.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopPrimaryPaste from "../app/DesktopPrimaryPaste.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import * as DesktopShutdown from "../app/DesktopShutdown.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
@@ -60,10 +61,20 @@ import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { installBotPanels, isBotPanel } from "./BotPanels.ts";
 import { keepBotPanelLevel } from "./BotPanelLevel.ts";
+import { isClientComputerBusy } from "../openbot/clientComputerRunner.ts";
 import { openExternalWithPreference } from "../openbot/externalLinkOpener.ts";
 import { getActiveStartAttempts } from "../openbot/startAttempts.ts";
-import { followWindowGlass, isWindowGlassActive } from "../openbot/windowAppearance.ts";
+import {
+  followAppearance,
+  followWindowGlass,
+  isWindowGlassActive,
+  setInitialNativeFrameTheme,
+} from "../openbot/windowAppearance.ts";
 import { getActiveWindowsGpuRecovery } from "../openbot/windowsGpuRecovery.ts";
+import {
+  isBackgroundTrayWorkActive,
+  updateActiveBackgroundTrayHiddenWhileWorking,
+} from "./BackgroundTray.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -433,6 +444,7 @@ export const make = Effect.gen(function* () {
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
   const electronApp = yield* ElectronApp.ElectronApp;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
+  const desktopShutdown = yield* Effect.serviceOption(DesktopShutdown.DesktopShutdown);
   const backendReadyRef = yield* Ref.make(false);
   let backendHasStarted = false;
   let mainClosedDuringStartup = false;
@@ -500,6 +512,7 @@ export const make = Effect.gen(function* () {
     const iconPaths = yield* assets.iconPaths;
     const iconOption = getIconOption(iconPaths, environment.platform);
     shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+    setInitialNativeFrameTheme(shouldUseDarkColors ? "dark" : "light", environment.platform);
     const persistedSettings = yield* desktopSettings.get;
     const persistedBounds = persistedSettings.mainWindowBounds;
     const displayBoundsResult = yield* Effect.sync(() => {
@@ -560,7 +573,24 @@ export const make = Effect.gen(function* () {
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
       followWindowGlass(window, environment.platform, { explicit: true });
+    } else {
+      followAppearance(window);
     }
+    const syncTrayHiddenWhileWorking = () => {
+      if (window.isDestroyed()) {
+        updateActiveBackgroundTrayHiddenWhileWorking(false);
+        return;
+      }
+      const hidden = !window.isVisible() || window.isMinimized();
+      updateActiveBackgroundTrayHiddenWhileWorking(
+        hidden && (isClientComputerBusy() || isBackgroundTrayWorkActive()),
+      );
+    };
+    window.on("hide", syncTrayHiddenWhileWorking);
+    window.on("minimize", syncTrayHiddenWhileWorking);
+    window.on("show", () => updateActiveBackgroundTrayHiddenWhileWorking(false));
+    window.on("restore", () => updateActiveBackgroundTrayHiddenWhileWorking(false));
+    window.once("closed", () => updateActiveBackgroundTrayHiddenWhileWorking(false));
     let boundsPersistFiber: Fiber.Fiber<void, never> | undefined;
     let pendingBoundsPersistFiber: Fiber.Fiber<void, never> | undefined;
     let boundsPersistenceEnabled = persistedBounds === null || restoredPersistedBounds;
@@ -1090,6 +1120,7 @@ export const make = Effect.gen(function* () {
           if (sessionEndQuitStarted || !sessionEnding || wParam.some((byte) => byte !== 0)) return;
           sessionEnding = false;
           getActiveWindowsGpuRecovery()?.setSessionEnding(false);
+          getActiveStartAttempts()?.clearOsShutdown();
           runFork(Ref.set(desktopState.quitting, false));
         });
       }
@@ -1098,7 +1129,14 @@ export const make = Effect.gen(function* () {
         sessionEndQuitStarted = true;
         getActiveWindowsGpuRecovery()?.setSessionEnding(true);
         getActiveStartAttempts()?.osShutdown();
-        runFork(Ref.set(desktopState.quitting, true).pipe(Effect.andThen(flushBoundsPersist)));
+        runFork(
+          Ref.set(desktopState.quitting, true).pipe(
+            Effect.andThen(flushBoundsPersist),
+            Effect.andThen(
+              Option.isSome(desktopShutdown) ? desktopShutdown.value.request : Effect.void,
+            ),
+          ),
+        );
       });
     }
 

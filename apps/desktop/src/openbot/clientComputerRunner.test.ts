@@ -1,12 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Unit test exercises local temp directories against the Node desktop runner.
 
 import * as NodeFSP from "node:fs/promises";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  cancelClientComputerApproval,
   capHeadTailText,
   CLIENT_COMPUTER_IMAGE_LIMIT,
   encodeComputerImage,
@@ -14,6 +16,7 @@ import {
   getClientComputerMachineInfo,
   mapClientComputerPlatform,
   requestClientComputerApproval,
+  runCuaDriverDaemonTool,
   type ClientComputerImageLike,
 } from "./clientComputerRunner.ts";
 
@@ -807,7 +810,7 @@ describe("clientComputerRunner", () => {
       { command: "ydotool", args: ["mousemove", "--absolute", "-x", "100", "-y", "120"] },
       { command: "ydotool", args: ["click", "0x80"] },
       { command: "ydotool", args: ["mousemove", "--absolute", "-x", "50", "-y", "60"] },
-      { command: "ydotool", args: ["mousemove", "--wheel", "--", "-x", "0", "-y", "-3"] },
+      { command: "ydotool", args: ["mousemove", "--wheel", "-x", "0", "-y", "-3"] },
     ]);
 
     const delegated = await executeClientComputerCommand(
@@ -828,5 +831,113 @@ describe("clientComputerRunner", () => {
       text: "delegated:browser_prepare:default",
       image: null,
     });
+  });
+
+  it("supports approval cancellation by requestId, human-readable serverDisplayName, and UUID fallback", async () => {
+    let seenMessage = "";
+    let seenSignal: AbortSignal | undefined;
+
+    const pending = requestClientComputerApproval(
+      {
+        requestId: "req-cancel-1",
+        agentName: "Atlas",
+        serverName: "550e8400-e29b-41d4-a716-446655440000",
+        serverDisplayName: "Studio Mac",
+        command: { kind: "read_file", path: "/tmp/notes.md" },
+      },
+      {
+        attention: () => undefined,
+        dialog: {
+          showMessageBox: async (firstArg) => {
+            const opts = firstArg as Electron.MessageBoxOptions;
+            seenMessage = opts.message;
+            seenSignal = opts.signal;
+            return await new Promise((resolve) => {
+              opts.signal?.addEventListener(
+                "abort",
+                () => resolve({ response: 0, checkboxChecked: false }),
+                { once: true },
+              );
+            });
+          },
+        },
+      },
+    );
+
+    expect(seenMessage).toContain("Studio Mac");
+    expect(seenMessage).not.toContain("550e8400-e29b-41d4-a716-446655440000");
+    expect(seenSignal?.aborted).toBe(false);
+    expect(cancelClientComputerApproval("req-cancel-1")).toBe(true);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(await pending).toBe("deny");
+
+    let uuidFallbackMessage = "";
+    const denied = await requestClientComputerApproval(
+      {
+        agentName: "Atlas",
+        serverName: "550e8400-e29b-41d4-a716-446655440000",
+        command: { kind: "screenshot" },
+      },
+      {
+        attention: () => undefined,
+        dialog: {
+          showMessageBox: async (firstArg) => {
+            const opts = firstArg as Electron.MessageBoxOptions;
+            uuidFallbackMessage = opts.message;
+            return { response: 0, checkboxChecked: false };
+          },
+        },
+      },
+    );
+    expect(denied).toBe("deny");
+    expect(uuidFallbackMessage).not.toContain("550e8400-e29b-41d4-a716-446655440000");
+  });
+
+  it("delegates computer_use calls to a running cua-driver daemon socket before OS fallback", async () => {
+    const socketPath = NodePath.join(tempDir, "driver.sock");
+    const received: Array<Record<string, unknown>> = [];
+    const server = NodeNet.createServer((socket) => {
+      socket.setEncoding("utf8");
+      let buf = "";
+      socket.on("data", (chunk: string) => {
+        buf += chunk;
+        const idx = buf.indexOf("\n");
+        if (idx === -1) return;
+        const req = JSON.parse(buf.slice(0, idx)) as Record<string, unknown>;
+        received.push(req);
+        socket.end(
+          `${JSON.stringify({
+            ok: true,
+            result: {
+              content: [
+                { type: "text", text: `daemon:${String(req.name)}` },
+                { type: "image", data: "aW1nZGF0YQ==" },
+              ],
+            },
+          })}\n`,
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const direct = await runCuaDriverDaemonTool(socketPath, "click", { x: 12, y: 34 });
+      expect(direct).toEqual({ ok: true, text: "daemon:click", image: "aW1nZGF0YQ==" });
+      expect(received[0]?.method).toBe("call");
+      expect(received[0]?.name).toBe("click");
+
+      const viaRunner = await executeClientComputerCommand(
+        { kind: "computer_use", tool: "mouse_click", arguments: { x: 1, y: 2 } },
+        {
+          platform: "darwin",
+          home: tempDir,
+          acquireDisplayAwake: () => () => undefined,
+          cuaDriverSocketPath: socketPath,
+        },
+      );
+      expect(viaRunner).toEqual({ ok: true, text: "daemon:mouse_click", image: "aW1nZGF0YQ==" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

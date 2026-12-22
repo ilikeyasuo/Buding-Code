@@ -20,6 +20,7 @@ import {
   OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL,
   OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL,
 } from "../ipc/channels.ts";
+import { sendToWindowWhenReady } from "../openbot/windowIpcReady.ts";
 import { getScreenAskShortcut, openScreenAskOverlay } from "../openbot/screenAskWindow.ts";
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
 import * as MacPermissions from "../permissions/MacPermissions.ts";
@@ -114,6 +115,10 @@ let pendingRemoteControlState: BackgroundTrayRemoteControlState = {
 
 export function getActiveBackgroundTray(): BackgroundTrayController | null {
   return activeController;
+}
+
+export function isBackgroundTrayWorkActive(): boolean {
+  return pendingComputerUseState.active || pendingRemoteControlState.memberNames.length > 0;
 }
 
 export function updateActiveBackgroundTrayHiddenWhileWorking(hidden: boolean): void {
@@ -869,17 +874,18 @@ export const installBackgroundTray: Effect.Effect<
             if (win.isMinimized()) win.restore();
             win.show();
             win.focus();
-            win.webContents.send(OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, payload);
+            sendToWindowWhenReady(win, OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, payload);
             return;
           }
           runFork(
             desktopWindow.revealOrCreateMain.pipe(
-              Effect.tap(() =>
+              Effect.tap((recreated) =>
                 Effect.sync(() => {
-                  const recreated = currentMain();
-                  if (recreated && !recreated.isDestroyed()) {
-                    recreated.webContents.send(OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, payload);
-                  }
+                  sendToWindowWhenReady(
+                    recreated ?? currentMain(),
+                    OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL,
+                    payload,
+                  );
                 }),
               ),
               Effect.ignoreCause,
