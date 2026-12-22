@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Desktop main-process runner directly executes local filesystem and shell actions.
 
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -12,7 +13,9 @@ import type {
   OpenBotClientComputerFailureCode,
   OpenBotClientComputerPlatform,
 } from "@t3tools/contracts";
+import { msg } from "gt-i18n";
 
+import { m } from "../i18n/messages.ts";
 import {
   caffeinateDisplayHold,
   ComputerUseDisplayAwake,
@@ -26,11 +29,148 @@ const OUTPUT_TAIL_BYTES = 70_000;
 const BINARY_PROBE_BYTES = 8_000;
 const DIRECTORY_ENTRY_LIMIT = 1_000;
 const IMAGE_FILE_LIMIT_BYTES = 30_000_000;
+export const CLIENT_COMPUTER_IMAGE_LIMIT = 700_000;
+const IMAGE_ENCODING_STEPS = [
+  { side: 1600, quality: 80 },
+  { side: 1600, quality: 60 },
+  { side: 1280, quality: 60 },
+  { side: 1024, quality: 50 },
+  { side: 800, quality: 45 },
+] as const;
+const APPROVAL_ANSWERS = ["deny", "allow", "always"] as const;
 const KILL_GRACE_MS = 2_000;
 const STREAM_DRAIN_MS = 500;
 const ERROR_LIMIT_CHARS = 2_000;
 const DEFAULT_RUN_TIMEOUT_MS = 30_000;
 const MAX_RUN_TIMEOUT_MS = 300_000;
+
+export type ClientComputerApproval = (typeof APPROVAL_ANSWERS)[number];
+
+export interface ClientComputerApprovalRequest {
+  readonly agentName: string;
+  readonly serverName: string;
+  readonly command: OpenBotClientComputerCommand;
+}
+
+export interface ClientComputerImageLike {
+  readonly isEmpty: () => boolean;
+  readonly getSize: () => { readonly width: number; readonly height: number };
+  readonly resize: (options: {
+    readonly width: number;
+    readonly height: number;
+    readonly quality?: "good" | "better" | "best";
+  }) => ClientComputerImageLike;
+  readonly toJPEG: (quality: number) => Buffer;
+}
+
+export function encodeComputerImage(
+  image: ClientComputerImageLike,
+  maxBase64Length = CLIENT_COMPUTER_IMAGE_LIMIT,
+): ClientComputerCapturedImage | null {
+  if (image.isEmpty()) return null;
+  const size = image.getSize();
+  if (size.width <= 0 || size.height <= 0) return null;
+  for (const step of IMAGE_ENCODING_STEPS) {
+    const scale = Math.min(1, step.side / Math.max(size.width, size.height));
+    const width = Math.max(1, Math.round(size.width * scale));
+    const height = Math.max(1, Math.round(size.height * scale));
+    const sized = scale < 1 ? image.resize({ width, height, quality: "good" }) : image;
+    const base64 = sized.toJPEG(step.quality).toString("base64");
+    if (base64.length <= maxBase64Length) {
+      return { base64, width, height };
+    }
+  }
+  return null;
+}
+
+function formatApprovalDetail(command: OpenBotClientComputerCommand): string {
+  switch (command.kind) {
+    case "run":
+      return `${command.command}\n(${command.cwd ?? "~"})`;
+    case "read_file":
+      return `Read file: ${command.path}`;
+    case "write_file":
+      return `${command.append ? "Append to" : "Write"} file: ${command.path}`;
+    case "list_directory":
+      return `List folder: ${command.path}`;
+    case "open":
+      return `Open: ${command.target}`;
+    case "screenshot":
+      return "Take a screenshot of this display.";
+    case "rename":
+      return `Rename device to: ${command.name}`;
+    case "computer_use":
+      return `${command.tool}(${JSON.stringify(command.arguments).slice(0, 400)})`;
+    case "computer_tools":
+      return `Inspect computer tools${command.tool ? `: ${command.tool}` : ""}`;
+  }
+}
+
+export async function requestClientComputerApproval(
+  request: ClientComputerApprovalRequest,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly dialog?: Pick<typeof import("electron").dialog, "showMessageBox">;
+    readonly targetWindow?: Electron.BrowserWindow | null;
+    readonly attention?: () => void;
+  } = {},
+): Promise<ClientComputerApproval> {
+  const electron = options.dialog ? null : await loadElectronModule();
+  const dialog = options.dialog ?? electron?.dialog;
+  if (!dialog || typeof dialog.showMessageBox !== "function") {
+    return "deny";
+  }
+  if (options.attention) {
+    options.attention();
+  } else {
+    try {
+      electron?.app?.dock?.bounce?.("informational");
+      const target =
+        options.targetWindow && !options.targetWindow.isDestroyed() ? options.targetWindow : null;
+      if (target && !target.isFocused()) {
+        target.flashFrame(true);
+      }
+    } catch {
+      // Ignore attention failures in headless or test environments.
+    }
+  }
+  const messageBoxOptions: Electron.MessageBoxOptions = {
+    type: "question",
+    title: m(msg("Approve computer action")),
+    message: m(
+      msg`${{ agent: request.agentName }} on ${{ server: request.serverName }} wants to run an action on this computer.`,
+    ),
+    detail: formatApprovalDetail(request.command),
+    buttons: [m(msg("Deny")), m(msg("Allow")), m(msg("Always allow"))],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
+  const { response } = await dialog.showMessageBox(messageBoxOptions);
+  return APPROVAL_ANSWERS[response] ?? "deny";
+}
+
+export function resolveCuaDriverBinary(
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  resourcesPath?: string,
+  arch?: string,
+): string | null {
+  const configured = env.CUA_DRIVER_EXECUTABLE?.trim();
+  if (configured && NodeFS.existsSync(configured)) {
+    return configured;
+  }
+  const binaryName = platform === "win32" ? "cua-driver.exe" : "cua-driver";
+  const baseResources =
+    resourcesPath ??
+    (typeof (process as NodeJS.Process & { resourcesPath?: unknown }).resourcesPath === "string"
+      ? (process as NodeJS.Process & { resourcesPath: string }).resourcesPath
+      : null);
+  if (!baseResources || !arch) return null;
+  const candidate = NodePath.join(baseResources, "cua-driver", platform, arch, binaryName);
+  return NodeFS.existsSync(candidate) ? candidate : null;
+}
 
 const IMAGE_EXTENSIONS = new Set([
   ".png",
@@ -66,6 +206,7 @@ export interface ClientComputerCapturedImage {
 
 export interface ClientComputerRunnerDeps {
   readonly platform: NodeJS.Platform;
+  readonly arch?: string;
   readonly home?: string;
   readonly shell?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -82,6 +223,18 @@ export interface ClientComputerRunnerDeps {
   readonly runLinuxTool?: (command: string, args: readonly string[]) => Promise<string>;
   readonly getSystemIdleTime?: () => number;
   readonly acquireDisplayAwake?: () => () => void;
+  readonly approveCommand?: (
+    request: ClientComputerApprovalRequest,
+  ) => Promise<ClientComputerApproval>;
+  readonly approvalContext?: {
+    readonly agentName: string;
+    readonly serverName: string;
+    readonly requireApproval?: boolean;
+  };
+  readonly delegateCuaDriver?: (
+    tool: string,
+    args: Record<string, unknown>,
+  ) => Promise<ClientComputerExecutionResponse | null>;
 }
 
 let activeTurnCount = 0;
@@ -500,13 +653,11 @@ async function defaultCaptureScreenshot(
       "Could not capture primary display screenshot (check Screen Recording permission).",
     );
   }
-  const size = matched.thumbnail.getSize();
-  const pngBuffer = matched.thumbnail.toPNG();
-  return {
-    base64: pngBuffer.toString("base64"),
-    width: size.width,
-    height: size.height,
-  };
+  const encoded = encodeComputerImage(matched.thumbnail);
+  if (!encoded) {
+    throw new Error("Could not encode primary display screenshot within the wire size limit.");
+  }
+  return encoded;
 }
 
 async function defaultReadImageFile(filePath: string): Promise<ClientComputerCapturedImage | null> {
@@ -514,18 +665,15 @@ async function defaultReadImageFile(filePath: string): Promise<ClientComputerCap
   if (electron) {
     const image = electron.nativeImage.createFromPath(filePath);
     if (!image.isEmpty()) {
-      const size = image.getSize();
-      return {
-        base64: image.toPNG().toString("base64"),
-        width: size.width,
-        height: size.height,
-      };
+      return encodeComputerImage(image);
     }
   }
   const raw = await NodeFSP.readFile(filePath);
   if (raw.length === 0) return null;
+  const base64 = raw.toString("base64");
+  if (base64.length > CLIENT_COMPUTER_IMAGE_LIMIT) return null;
   return {
-    base64: raw.toString("base64"),
+    base64,
     width: 0,
     height: 0,
   };
@@ -1427,6 +1575,97 @@ function run(argv) {
 }
 `;
 
+const JXA_TYPE_UNICODE_SCRIPT = `
+ObjC.import("ApplicationServices");
+function postKeyCode(keyCode) {
+  const down = $.CGEventCreateKeyboardEvent(null, keyCode, true);
+  const up = $.CGEventCreateKeyboardEvent(null, keyCode, false);
+  $.CGEventPost($.kCGHIDEventTap, down);
+  $.CGEventPost($.kCGHIDEventTap, up);
+}
+function postUnicodeChunk(chunk) {
+  if (!chunk || chunk.length === 0) return;
+  const ns = $(chunk);
+  const len = ns.length;
+  const units = [];
+  for (let i = 0; i < len; i += 1) {
+    units.push(ns.characterAtIndex(i));
+  }
+  const down = $.CGEventCreateKeyboardEvent(null, 0, true);
+  const up = $.CGEventCreateKeyboardEvent(null, 0, false);
+  $.CGEventKeyboardSetUnicodeString(down, units.length, units);
+  $.CGEventKeyboardSetUnicodeString(up, units.length, units);
+  $.CGEventPost($.kCGHIDEventTap, down);
+  $.CGEventPost($.kCGHIDEventTap, up);
+}
+function run(argv) {
+  const text = String(argv[0] || "").replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+  const lines = text.split("\\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const segs = lines[i].split("\\t");
+    for (let j = 0; j < segs.length; j += 1) {
+      const seg = segs[j];
+      for (let k = 0; k < seg.length; k += 16) {
+        postUnicodeChunk(seg.slice(k, k + 16));
+      }
+      if (j + 1 < segs.length) postKeyCode(48);
+    }
+    if (i + 1 < lines.length) postKeyCode(36);
+  }
+  return "ok";
+}
+`;
+
+async function runCuaDriverTool(
+  driverBinary: string,
+  tool: string,
+  args: Record<string, unknown>,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<ClientComputerExecutionResponse | null> {
+  return new Promise((resolve) => {
+    NodeChildProcess.execFile(
+      driverBinary,
+      ["call", tool, JSON.stringify(args)],
+      { env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      (error, stdout) => {
+        if (error) {
+          resolve(null);
+          return;
+        }
+        const trimmed = (stdout ?? "").trim();
+        if (!trimmed) {
+          resolve(null);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(trimmed) as {
+            ok?: unknown;
+            text?: unknown;
+            image?: unknown;
+            message?: unknown;
+          };
+          if (parsed.ok === true && typeof parsed.text === "string") {
+            resolve({
+              ok: true,
+              text: parsed.text,
+              image: typeof parsed.image === "string" ? parsed.image : null,
+            });
+            return;
+          }
+          if (parsed.ok === false && typeof parsed.message === "string") {
+            resolve(fail("failed", parsed.message));
+            return;
+          }
+        } catch {
+          resolve({ ok: true, text: capHeadTailText(trimmed), image: null });
+          return;
+        }
+        resolve(null);
+      },
+    );
+  });
+}
+
 async function runComputerUseAction(
   tool: string,
   args: Record<string, unknown>,
@@ -1446,6 +1685,22 @@ async function runComputerUseAction(
     : beginComputerUseDisplayAwake(platform);
 
   try {
+    if (deps.delegateCuaDriver) {
+      const delegated = await deps.delegateCuaDriver(tool, args);
+      if (delegated !== null) return delegated;
+    } else {
+      const driverBinary = resolveCuaDriverBinary(
+        platform,
+        deps.env ?? process.env,
+        undefined,
+        deps.arch,
+      );
+      if (driverBinary) {
+        const delegated = await runCuaDriverTool(driverBinary, tool, args, deps.env ?? process.env);
+        if (delegated !== null) return delegated;
+      }
+    }
+
     const normalized = tool.trim().toLowerCase();
     if (normalized === "screenshot") {
       try {
@@ -1567,9 +1822,14 @@ async function runComputerUseAction(
       if (!text) return fail("failed", "Missing 'text' argument.");
       try {
         if (platform === "darwin") {
-          await execAppleScript(
-            `tell application "System Events" to keystroke "${escapeAppleScriptString(text)}"`,
-          );
+          // AppleScript `keystroke` drops Unicode/emojis and breaks on embedded newlines; use CGEvent Unicode typing for those.
+          if (/[^\x20-\x7e]/u.test(text)) {
+            await execJxa(JXA_TYPE_UNICODE_SCRIPT, [text]);
+          } else {
+            await execAppleScript(
+              `tell application "System Events" to keystroke "${escapeAppleScriptString(text)}"`,
+            );
+          }
         } else if (platform === "win32") {
           await execPowerShell(PS_SEND_KEYS_SCRIPT, [escapeSendKeysLiteral(text)]);
         } else {
@@ -1701,25 +1961,32 @@ async function runComputerUseAction(
             String(Math.round(toY)),
           ]);
         } else {
-          await runLinuxWithFallback(execLinux, [
-            [
-              "xdotool",
-              [
-                "mousemove",
-                "--sync",
-                String(Math.round(fromX)),
-                String(Math.round(fromY)),
-                "mousedown",
-                "1",
-                "mousemove",
-                "--sync",
-                String(Math.round(toX)),
-                String(Math.round(toY)),
-                "mouseup",
-                "1",
-              ],
-            ],
-          ]);
+          const rx1 = String(Math.round(fromX));
+          const ry1 = String(Math.round(fromY));
+          const rx2 = String(Math.round(toX));
+          const ry2 = String(Math.round(toY));
+          try {
+            await execLinux("xdotool", [
+              "mousemove",
+              "--sync",
+              rx1,
+              ry1,
+              "mousedown",
+              "1",
+              "mousemove",
+              "--sync",
+              rx2,
+              ry2,
+              "mouseup",
+              "1",
+            ]);
+          } catch {
+            // Wayland fallback via ydotool (0x40 = left button down, 0x80 = left button up).
+            await execLinux("ydotool", ["mousemove", "--absolute", "-x", rx1, "-y", ry1]);
+            await execLinux("ydotool", ["click", "0x40"]);
+            await execLinux("ydotool", ["mousemove", "--absolute", "-x", rx2, "-y", ry2]);
+            await execLinux("ydotool", ["click", "0x80"]);
+          }
         }
         return {
           ok: true,
@@ -1774,7 +2041,32 @@ async function runComputerUseAction(
             );
           }
           if (xdotoolArgs.length > 0) {
-            await runLinuxWithFallback(execLinux, [["xdotool", xdotoolArgs]]);
+            try {
+              await execLinux("xdotool", xdotoolArgs);
+            } catch {
+              // Wayland fallback via ydotool wheel scrolling.
+              if (x !== null && y !== null) {
+                await execLinux("ydotool", [
+                  "mousemove",
+                  "--absolute",
+                  "-x",
+                  String(Math.round(x)),
+                  "-y",
+                  String(Math.round(y)),
+                ]);
+              }
+              if (deltaX !== 0 || deltaY !== 0) {
+                await execLinux("ydotool", [
+                  "mousemove",
+                  "--wheel",
+                  "--",
+                  "-x",
+                  String(Math.round(deltaX)),
+                  "-y",
+                  String(Math.round(deltaY)),
+                ]);
+              }
+            }
           }
         }
         return {
@@ -1854,6 +2146,23 @@ export async function executeClientComputerCommand(
   command: OpenBotClientComputerCommand,
   deps: ClientComputerRunnerDeps,
 ): Promise<ClientComputerExecutionResponse> {
+  if (deps.approvalContext?.requireApproval) {
+    const decision = deps.approveCommand
+      ? await deps.approveCommand({
+          agentName: deps.approvalContext.agentName,
+          serverName: deps.approvalContext.serverName,
+          command,
+        })
+      : await requestClientComputerApproval({
+          agentName: deps.approvalContext.agentName,
+          serverName: deps.approvalContext.serverName,
+          command,
+        });
+    if (decision === "deny") {
+      return fail("denied", "The action was denied by the user.");
+    }
+  }
+
   const platform = deps.platform;
   const env = deps.env ?? process.env;
   const home = deps.home ?? NodeOS.homedir();

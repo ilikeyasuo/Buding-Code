@@ -7168,6 +7168,7 @@
   "726cc5ad31195d82": "기본 외부 브라우저",
   "a8c269b8489843f9": "채팅 및 도구의 외부 링크를 열 브라우저를 선택합니다.",
   "7c45c7d692f6f483": ["시스템 기본값 (", ["name"], ")"],
+  "d1b864976b6ffaf9": "Choose app…",
   "369c141785c57023": "macOS 반투명 유리 창",
   "057a25e6f46a5f31": "macOS에서 기본 반투명 창 바이브런시 효과를 사용합니다.",
   "ab93267f19dd5bad": "macOS 자동화 권한",
@@ -14244,9 +14245,10 @@
   "778974ab6b1dfd1e": "NEAR 지갑 서명 콜백을 수신했습니다",
   "3516797ff4bd0b11": ["원격 데스크톱 세션 ", ["count"], "개를 중지했습니다"],
   "bf037d9355a57eaa": "모든 원격 데스크톱 세션을 중지했습니다",
-  "aa2927c2cd929e87": [["name"], "에 대해 긴급 중지를 실행했습니다"],
   "ba27d6f23812c0b9": "No selected text found to read aloud",
   "0d8694914b819514": "Could not read selected text aloud",
+  "ce51adb5a608cff8": "Opened in default browser",
+  "cc4b5db1a8591d73": ["Could not open ", ["name"], "."],
   "778996e87f60995b": "기기 컨트롤",
   "778f3284af2b6990": "This file is not a picture we can use.",
   "7791742364cd45b9": [
@@ -20631,6 +20633,7 @@
   "ae286e68c57057fb": "파일을 읽을 수 없습니다",
   "ae2de8bebd7bc2eb": "1월",
   "ae32659cee40115c": "MCP 서버 초대 링크를 열었습니다",
+  "3571bd7e60b72281": "Opened team server invite link",
   "ae38902a1e844e8a": "체크아웃을 전환하지 못했습니다",
   "ae3f2cf068bdab63": [
     [
@@ -21463,6 +21466,7 @@
   ],
   "b5134688112a377f": "Review the current UI flow I share with you and give concrete, high-impact visual and ergonomic improvements.",
   "b515eb25220c6468": "Dismiss reply",
+  "cc059f86f0920d11": "Shared",
   "b51f8e52b9ae1673": "Any chat",
   "b522a0f7e58274df": [
     "이 앱과 ",

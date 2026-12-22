@@ -1439,15 +1439,27 @@ export function BrowserDock({
     revealTargetThread(result.value.tabId);
   };
 
-  const browserWindowDescriptor = () => ({
-    tabId: context.tabId,
-    botId: targetBot?.id ?? null,
-    botName: targetBot?.name ?? null,
-    url: context.url,
-    title: context.title,
-    controller: context.controller,
-    takeoverActive: context.takeover != null,
-  });
+  const browserWindowDescriptor = () => {
+    const ref = targetThreadRef ?? context.threadRef;
+    const snapshot = ref ? readThreadPreviewState(ref).snapshot : null;
+    const rawProfileId = snapshot?.profileId ?? null;
+    const profileId = rawProfileId ?? (targetBot?.id ? `bot-${targetBot.id}` : "shared");
+    const profileName =
+      rawProfileId === INCOGNITO_BROWSER_PROFILE_ID
+        ? gt`Private`
+        : (targetBot?.name ?? rawProfileId ?? gt`Shared`);
+    return {
+      tabId: context.tabId,
+      botId: targetBot?.id ?? null,
+      botName: targetBot?.name ?? null,
+      profileId,
+      profileName,
+      url: context.url,
+      title: context.title,
+      controller: context.controller,
+      takeoverActive: context.takeover != null,
+    };
+  };
 
   const handleTogglePip = async () => {
     if (desktopBrowserWindow.supported) {

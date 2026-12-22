@@ -1,4 +1,5 @@
 import type {
+  DesktopExternalLinkBrowser,
   DesktopExternalLinkBrowsers,
   DesktopExternalLinkPreference,
   DesktopKeepAwakeChange,
@@ -9,6 +10,7 @@ import type {
   DesktopWindowAppearanceState,
   MacAutomationResult,
   MacAutomationTarget,
+  OpenBotClientComputerCommand,
 } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
 
@@ -126,7 +128,9 @@ export interface OpenBotDesktopBridge {
       preference: DesktopExternalLinkPreference,
     ) => Promise<DesktopExternalLinkPreference>;
     readonly listBrowsers: () => Promise<DesktopExternalLinkBrowsers>;
+    readonly chooseApp?: () => Promise<DesktopExternalLinkBrowser | null>;
     readonly open: (url: string, options?: { readonly preferChrome?: boolean }) => Promise<boolean>;
+    readonly onFallback?: (listener: (fallback: { readonly name: string }) => void) => () => void;
   };
   readonly windowAppearance?: {
     readonly get: () => Promise<DesktopWindowAppearanceState>;
@@ -135,7 +139,26 @@ export interface OpenBotDesktopBridge {
     ) => Promise<DesktopWindowAppearanceState>;
   };
   readonly notifications?: OpenBotDesktopNotificationsBridge;
-  readonly desktopNotifications?: OpenBotDesktopNotificationsBridge;
+  readonly clientComputer?: {
+    readonly approve: (input: {
+      readonly agentName: string;
+      readonly serverName: string;
+      readonly command: OpenBotClientComputerCommand;
+    }) => Promise<"deny" | "allow" | "always">;
+  };
+  readonly deepLinks?: {
+    readonly setCallbacksReady: (ready: boolean) => Promise<void>;
+  };
+  readonly screenAsk?: {
+    readonly onRouteToDock: (
+      listener: (payload: {
+        readonly serverId: string;
+        readonly agentId: string;
+        readonly messageId: string;
+        readonly title?: string;
+      }) => void,
+    ) => () => void;
+  };
   readonly selectionSpeech?: {
     readonly getConfig: () => Promise<OpenBotSelectionSpeechState>;
     readonly setConfig: (
@@ -414,8 +437,7 @@ export const DEFAULT_SELECTION_SPEECH_ACCELERATOR = "CommandOrControl+Shift+R";
 
 export function readOpenBotDesktopNotificationsBridge(): OpenBotDesktopNotificationsBridge | null {
   const bridge = readOpenBotDesktopBridge();
-  if (!bridge) return null;
-  return bridge.desktopNotifications ?? bridge.notifications ?? null;
+  return bridge?.notifications ?? null;
 }
 
 export function useDesktopLoginItem() {
@@ -559,6 +581,11 @@ export function useDesktopExternalLinks() {
     if (settled) setPreferenceState(settled);
   };
 
+  const chooseApp = async (): Promise<DesktopExternalLinkBrowser | null> => {
+    if (!api?.chooseApp) return null;
+    return await api.chooseApp().catch(() => null);
+  };
+
   return {
     supported: Boolean(api),
     loaded,
@@ -566,6 +593,8 @@ export function useDesktopExternalLinks() {
     preference,
     browsers,
     setPreference,
+    chooseApp,
+    onFallback: api?.onFallback,
   } as const;
 }
 

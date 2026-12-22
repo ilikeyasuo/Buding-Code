@@ -13,29 +13,67 @@ import {
   MAC_AUTOMATION_BUNDLE_IDS,
   requestMacAutomation,
 } from "../permissions/MacAutomation.ts";
+import {
+  broadcastBrowserWindowEvent,
+  broadcastScreenAskPayload,
+  broadcastSelectionSpeechPayload,
+  focusAndRevealMain,
+} from "../ipc/methods/openbot.ts";
 import { buildRemoteControlMenuItems } from "../window/BackgroundTray.ts";
 import { scaleInputShapeRectangles } from "../window/BotPanelLevel.ts";
 import {
   computeCoveredAreas,
   ComputerUseDisplayAwake,
+  parseX11WmctrlWindows,
   withoutOverlapRectangles,
 } from "../window/ComputerUseOverlay.ts";
-import { decodeMacBrowsers, openExternalWithPreference } from "./externalLinkOpener.ts";
+import { clearWindowsNotifications } from "./desktopNotifications.ts";
+import {
+  decodeMacBrowsers,
+  externalLinkAppName,
+  isSafeMailtoUrl,
+  openExternalWithPreference,
+} from "./externalLinkOpener.ts";
 import { KeepAwake } from "./keepAwake.ts";
 import { createLinuxAutostartLoginItem, isEnabledAutostartEntry } from "./loginItem.ts";
+import {
+  macHotkeyHeldByAnotherApp,
+  parseAcceleratorForMacProbe,
+  releaseMacShortcutLock,
+  reserveMacShortcutLock,
+} from "./macHotkeyProbe.ts";
 import {
   clearScreenAskDraft,
   computeFloatingReplyBounds,
   getScreenAskDraft,
+  isLinuxWaylandSession,
+  matchesLower32BitDisplayId,
+  matchScreenDisplaySource,
   rememberScreenAskDraft,
+  showScreenAskFloatingReply,
 } from "./screenAskWindow.ts";
-import { redactSelectionSecrets } from "./selectionSpeech.ts";
+import {
+  captureClipboardSnapshot,
+  computeSelectionPopupPlacement,
+  redactSelectionSecrets,
+  restoreClipboardSnapshot,
+} from "./selectionSpeech.ts";
+import { StartAttempts } from "./startAttempts.ts";
 import {
   createNonGlassWindow,
   followWindowGlass,
   isWindowGlassActive,
+  setInitialNativeFrameTheme,
   setWindowAppearanceGlass,
+  windowBackgroundColor,
 } from "./windowAppearance.ts";
+import {
+  configureWindowsGpu,
+  resetWindowsGpuRecoveryForTest,
+  SOFTWARE_SESSION_ARGUMENT,
+  windowsGpuRelaunchArguments,
+  type WindowsGpuAppLike,
+} from "./windowsGpuRecovery.ts";
 
 describe("OpenBot desktop shell parity", () => {
   afterEach(() => {
@@ -400,4 +438,312 @@ describe("OpenBot desktop shell parity", () => {
       ]);
     }),
   );
+
+  it.effect(
+    "allows safe mailto: external links and emits onFallback when custom browser fails",
+    () =>
+      Effect.gen(function* () {
+        assert.isTrue(isSafeMailtoUrl("mailto:team@example.com?subject=Hello"));
+        assert.isFalse(isSafeMailtoUrl("mailto:bad\nheader@example.com"));
+        assert.equal(externalLinkAppName("/Applications/Google Chrome.app"), "Google Chrome");
+        assert.equal(externalLinkAppName("C:\\Program Files\\Brave\\brave.exe"), "brave");
+
+        const openedMailto: string[] = [];
+        const mailtoOk = yield* openExternalWithPreference("mailto:team@example.com", {
+          platform: "darwin",
+          preference: { target: { kind: "default" } },
+          openDefault: async (url) => {
+            openedMailto.push(url);
+          },
+        });
+        assert.isTrue(mailtoOk);
+        assert.deepEqual(openedMailto, ["mailto:team@example.com"]);
+
+        const fallbacks: string[] = [];
+        const fallbackOk = yield* openExternalWithPreference("https://example.com", {
+          platform: "linux",
+          preference: { target: { kind: "app", path: "/nonexistent/custom-browser-bin" } },
+          openDefault: async () => undefined,
+          onFallback: (fb) => {
+            fallbacks.push(fb.name);
+          },
+        });
+        assert.isBoolean(fallbackOk);
+        if (fallbackOk) {
+          assert.deepEqual(fallbacks, ["custom-browser-bin"]);
+        }
+      }),
+  );
+
+  it("routes broadcasts to live main window and calls revealOrCreateMain when closed", async () => {
+    const sent: Array<{ channel: string; payload: unknown }> = [];
+    let revealed = 0;
+    const makeFakeWin = () =>
+      ({
+        isDestroyed: () => false,
+        isMinimized: () => false,
+        restore: () => {},
+        show: () => {},
+        focus: () => {},
+        webContents: {
+          isDestroyed: () => false,
+          send: (channel: string, payload: unknown) => {
+            sent.push({ channel, payload });
+          },
+        },
+      }) as unknown as Electron.BrowserWindow;
+
+    const recreated = makeFakeWin();
+    broadcastScreenAskPayload(
+      {
+        getMain: () => null,
+        revealOrCreateMain: async () => {
+          revealed += 1;
+          return recreated;
+        },
+      },
+      { imageBase64: "abc", mimeType: "image/png", windowTitle: null },
+    );
+    await Promise.resolve();
+    assert.equal(revealed, 1);
+    assert.lengthOf(sent, 1);
+
+    // Closed main window must NOT broadcast selection speech or browser events to arbitrary windows.
+    broadcastSelectionSpeechPayload(
+      { getMain: () => null, revealOrCreateMain: async () => null },
+      { text: "hello", fromFocusedApp: false },
+    );
+    broadcastBrowserWindowEvent(
+      { getMain: () => null, revealOrCreateMain: async () => null },
+      { type: "closed", source: "pip", tabId: null },
+    );
+    assert.lengthOf(sent, 1);
+
+    focusAndRevealMain({
+      getMain: () => null,
+      revealOrCreateMain: async () => {
+        revealed += 1;
+        return recreated;
+      },
+    });
+    await Promise.resolve();
+    assert.equal(revealed, 2);
+  });
+
+  it("preserves rich clipboard snapshot formats and computes Selection Speech popup bounds", async () => {
+    const fakeImg = { isEmpty: () => false } as Electron.NativeImage;
+    const customBuf = Buffer.from([1, 2, 3]);
+    const snapshot = await captureClipboardSnapshot({
+      readText: () => "plain",
+      readHTML: () => "<b>plain</b>",
+      readRTF: () => "{\\rtf1 plain}",
+      readBookmark: () => ({ title: "Docs", url: "https://example.com" }),
+      readImage: () => fakeImg,
+      availableFormats: () => ["text/plain", "text/html", "org.custom.mime"],
+      readBuffer: (fmt) => (fmt === "org.custom.mime" ? customBuf : Buffer.alloc(0)),
+    });
+    assert.equal(snapshot.html, "<b>plain</b>");
+    assert.equal(snapshot.image, fakeImg);
+    assert.lengthOf(snapshot.extraBuffers, 1);
+
+    const written: { data?: unknown; buffers: Array<[string, Buffer]> } = { buffers: [] };
+    restoreClipboardSnapshot(snapshot, {
+      write: (data) => {
+        written.data = data;
+      },
+      writeBuffer: (fmt, buf) => {
+        written.buffers.push([fmt, buf]);
+      },
+    });
+    assert.deepEqual(written.data, {
+      text: "plain",
+      html: "<b>plain</b>",
+      rtf: "{\\rtf1 plain}",
+      bookmark: "Docs",
+      image: fakeImg,
+    });
+    assert.equal(written.buffers[0]?.[0], "org.custom.mime");
+
+    const placed = computeSelectionPopupPlacement(
+      {
+        getDisplayNearestPoint: () =>
+          ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) as Electron.Display,
+      },
+      {
+        anchor: { key: "k1", text: "Hello", bounds: { x: 200, y: 300, width: 120, height: 24 } },
+        pointer: { x: 260, y: 310 },
+        state: { id: 1, reading: true },
+      },
+    );
+    assert.isAbove(placed.bounds.width, 104);
+    assert.isDefined(placed.state.origin);
+  });
+
+  it("matches lower-32-bit Linux display IDs, probes macOS hotkeys, and routes Screen Ask to Agent Dock", async () => {
+    assert.isTrue(matchesLower32BitDisplayId(4294967296 + 42, "42"));
+    assert.isFalse(matchesLower32BitDisplayId(100, "42"));
+    const matched = matchScreenDisplaySource([{ display_id: "42", name: "DP-1" }], 4294967296 + 42);
+    assert.equal(matched?.name, "DP-1");
+    assert.isTrue(isLinuxWaylandSession("linux", { WAYLAND_DISPLAY: "wayland-0" }));
+    assert.isFalse(isLinuxWaylandSession("darwin", { WAYLAND_DISPLAY: "wayland-0" }));
+
+    assert.deepEqual(parseAcceleratorForMacProbe("CommandOrControl+Shift+Space"), {
+      code: "Space",
+      ctrl: false,
+      alt: false,
+      shift: true,
+      meta: true,
+    });
+    assert.isTrue(
+      macHotkeyHeldByAnotherApp("CommandOrControl+Shift+Space", {
+        platform: "darwin",
+        carbon: {
+          register: () => -9878,
+          unregister: () => 0,
+          applicationTarget: () => null,
+        },
+      }),
+    );
+
+    const lockDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "bud-hotkey-lock-"));
+    try {
+      const first = reserveMacShortcutLock("Command+Shift+K", { platform: "darwin", lockDir });
+      assert.isFalse(first.taken);
+      if (first.fd !== null) {
+        const second = reserveMacShortcutLock("Command+Shift+K", { platform: "darwin", lockDir });
+        assert.isTrue(second.taken);
+        assert.isNull(second.fd);
+        releaseMacShortcutLock(first.fd);
+        const third = reserveMacShortcutLock("Command+Shift+K", { platform: "darwin", lockDir });
+        assert.isFalse(third.taken);
+        releaseMacShortcutLock(third.fd);
+      }
+    } finally {
+      await NodeFSP.rm(lockDir, { recursive: true, force: true });
+    }
+
+    let routed = false;
+    const openedFloating = await showScreenAskFloatingReply(
+      {
+        serverId: "s1",
+        agentId: "a1",
+        messageId: "m1",
+        title: "Ask",
+        selection: { x: 10, y: 10, width: 100, height: 80 },
+      },
+      undefined,
+      {
+        preferAgentDock: true,
+        onRouteToAgentDock: () => {
+          routed = true;
+        },
+      },
+    );
+    assert.isFalse(openedFloating);
+    assert.isTrue(routed);
+  });
+
+  it("clears Windows notification history, tracks StartAttempts crash loops, and switches Windows GPU to software mode", async () => {
+    let clearedAll = 0;
+    assert.isTrue(
+      clearWindowsNotifications("com.budcode.app", {
+        platform: "win32",
+        loadNativeNotifier: () => ({
+          clearAll: () => {
+            clearedAll += 1;
+          },
+        }),
+      }),
+    );
+    assert.equal(clearedAll, 1);
+
+    const stateDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "bud-start-attempts-"));
+    try {
+      const a1 = StartAttempts.begin({ stateDir, appVersion: "1.0.0", now: 1_000 });
+      a1.failed("error");
+      const a2 = StartAttempts.begin({ stateDir, appVersion: "1.0.0", now: 2_000 });
+      a2.failed("error");
+      const a3 = StartAttempts.begin({ stateDir, appVersion: "1.0.0", now: 3_000 });
+      a3.failed("error");
+      assert.isTrue(a3.failureLimitReached);
+      const a4 = StartAttempts.begin({ stateDir, appVersion: "1.0.0", now: 4_000 });
+      assert.isTrue(a4.loopDetected);
+      a4.finished();
+      const a5 = StartAttempts.begin({ stateDir, appVersion: "1.0.0", now: 5_000 });
+      assert.isFalse(a5.loopDetected);
+      assert.equal(a5.summary().lastGoodVersion, "1.0.0");
+    } finally {
+      await NodeFSP.rm(stateDir, { recursive: true, force: true });
+    }
+
+    resetWindowsGpuRecoveryForTest();
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const switches: string[] = [];
+    let disabledHw = false;
+    let idleRestartRequested = 0;
+    const fakeApp: WindowsGpuAppLike = {
+      commandLine: { appendSwitch: (name) => switches.push(name) },
+      disableHardwareAcceleration: () => {
+        disabledHw = true;
+      },
+      once: (ev, fn) => listeners.set(ev, fn),
+      on: (ev, fn) => listeners.set(ev, fn),
+      relaunch: () => {},
+      quit: () => {},
+    };
+    const gpu = configureWindowsGpu({
+      ownsInstance: true,
+      platform: "win32",
+      argv: ["app.exe"],
+      electronApp: fakeApp,
+      now: () => 1_000,
+    });
+    gpu.onSoftwareRestart({
+      whenIdle: () => {
+        idleRestartRequested += 1;
+      },
+      now: () => {},
+    });
+    assert.include(switches, "disable-gpu-process-crash-limit");
+    assert.isFalse(disabledHw);
+    for (let i = 0; i < 6; i += 1) {
+      listeners.get("child-process-gone")?.({}, { type: "GPU", reason: "crashed" });
+    }
+    assert.equal(idleRestartRequested, 1);
+    assert.deepEqual(windowsGpuRelaunchArguments(), [SOFTWARE_SESSION_ARGUMENT]);
+
+    resetWindowsGpuRecoveryForTest();
+    const swArgv = ["app.exe", SOFTWARE_SESSION_ARGUMENT];
+    const gpuSw = configureWindowsGpu({
+      ownsInstance: true,
+      platform: "win32",
+      argv: swArgv,
+      electronApp: fakeApp,
+    });
+    assert.isTrue(gpuSw.softwareSession);
+    assert.isTrue(disabledHw);
+    assert.notInclude(swArgv, SOFTWARE_SESSION_ARGUMENT);
+  });
+
+  it("parses X11 wmctrl window bounds and computes light/dark appearance colors", () => {
+    const parsed = parseX11WmctrlWindows(
+      "0x04000001  0 1234 100 200 800 600 navigator.Firefox host Example Page\n",
+    );
+    assert.deepEqual(parsed, [
+      {
+        windowId: 0x04000001,
+        pid: 1234,
+        appName: "Firefox",
+        title: "Example Page",
+        zIndex: 1,
+        bounds: { x: 100, y: 200, width: 800, height: 600 },
+      },
+    ]);
+
+    setInitialNativeFrameTheme("light", "win32");
+    assert.equal(windowBackgroundColor("#111415"), "#f5f5f6");
+    setInitialNativeFrameTheme("dark", "win32");
+    assert.equal(windowBackgroundColor("#111415"), "#111415");
+    setInitialNativeFrameTheme("system", "darwin");
+  });
 });

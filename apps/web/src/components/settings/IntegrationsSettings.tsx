@@ -1708,6 +1708,15 @@ function PreferredExternalBrowserSetting() {
               void externalLinks.setPreference({ target: { kind: "default" } });
               return;
             }
+            if (value === "__choose_app__") {
+              void externalLinks.chooseApp().then((chosen) => {
+                if (!chosen) return;
+                void externalLinks.setPreference({
+                  target: { kind: "app", path: chosen.path },
+                });
+              });
+              return;
+            }
             void externalLinks.setPreference({
               target: { kind: "app", path: value },
             });
@@ -1741,6 +1750,7 @@ function PreferredExternalBrowserSetting() {
                 {browser.name}
               </SelectItem>
             ))}
+            <SelectItem value="__choose_app__">{gt`Choose app…`}</SelectItem>
           </SelectPopup>
         </Select>
       }

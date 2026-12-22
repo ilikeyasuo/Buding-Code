@@ -47,6 +47,7 @@ import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironm
 import * as DesktopClockFormat from "../../app/DesktopClockFormat.ts";
 import * as DesktopCustomFrontend from "../../app/DesktopCustomFrontend.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import { setWindowAppearanceTheme } from "../../openbot/windowAppearance.ts";
 import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
 import {
   BOT_PANEL_XWAYLAND_FILE,
@@ -441,8 +442,10 @@ export const setTheme = DesktopIpc.makeIpcMethod({
   payload: DesktopThemeSchema,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.window.setTheme")(function* (theme) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const electronTheme = yield* ElectronTheme.ElectronTheme;
     yield* electronTheme.setSource(theme);
+    setWindowAppearanceTheme(theme, environment.platform);
   }),
 });
 

@@ -14,8 +14,10 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
+import { msg } from "gt-i18n";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { m } from "../i18n/messages.ts";
 
 const EXTERNAL_LINK_STATE_FILE = "openbot-external-link.json";
 const { logWarning } = makeComponentLogger("desktop-external-links");
@@ -65,9 +67,61 @@ function webPage(url: string): string | null {
   return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : null;
 }
 
+export function isSafeMailtoUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  if (parsed.protocol !== "mailto:") return false;
+  // Reject control characters or line breaks in mailto targets.
+  return !/[\u0000-\u001f\u007f]/u.test(url);
+}
+
 function commandWords(command: string): string[] {
   if (NodeFS.existsSync(command)) return [command];
   return Array.from(command.matchAll(/"([^"]*)"|[^\s"]+/g), (match) => match[1] ?? match[0]);
+}
+
+function programOf(command: string): string {
+  return commandWords(command)[0] ?? command;
+}
+
+export function externalLinkAppName(targetPath: string): string {
+  const trimmed = targetPath.trim().replace(/[\\/]+$/u, "");
+  const base = NodePath.basename(trimmed.replaceAll("\\", "/"));
+  return base.replace(/\.(?:app|exe|cmd|bat)$/iu, "") || trimmed;
+}
+
+export interface DesktopExternalLinkFallback {
+  readonly name: string;
+}
+
+export async function chooseExternalLinkApp(options: {
+  readonly platform: NodeJS.Platform;
+  readonly parentWindow?: Electron.BrowserWindow | null;
+}): Promise<DesktopExternalLinkBrowser | null> {
+  if (typeof Electron.dialog?.showOpenDialog !== "function") {
+    return null;
+  }
+  const dialogOptions: Electron.OpenDialogOptions = {
+    title: m(msg("Choose browser or application")),
+    properties: ["openFile"],
+    ...(options.platform === "darwin"
+      ? {
+          defaultPath: "/Applications",
+          filters: [{ name: m(msg("Applications")), extensions: ["app"] }],
+        }
+      : options.platform === "win32"
+        ? {
+            filters: [{ name: m(msg("Applications")), extensions: ["exe", "cmd", "bat"] }],
+          }
+        : {}),
+  };
+  const parent =
+    options.parentWindow && !options.parentWindow.isDestroyed() ? options.parentWindow : null;
+  const result = parent
+    ? await Electron.dialog.showOpenDialog(parent, dialogOptions)
+    : await Electron.dialog.showOpenDialog(dialogOptions);
+  const selectedPath = result.canceled ? undefined : result.filePaths[0];
+  return selectedPath ? { name: externalLinkAppName(selectedPath), path: selectedPath } : null;
 }
 
 function windowsSystemTool(tool: string): string {
@@ -298,10 +352,13 @@ export const openExternalWithPreference = Effect.fn("desktop.externalLinks.open"
     readonly openDefault?: (targetUrl: string) => Promise<void>;
     readonly openDefaultEffect?: (targetUrl: string) => Effect.Effect<boolean>;
     readonly preferChrome?: boolean;
+    readonly onFallback?: (fallback: DesktopExternalLinkFallback) => void;
   },
 ): Effect.fn.Return<boolean> {
   const preference = options.preference ?? cachedPreference;
   const page = webPage(url);
+  const mailto = !page && isSafeMailtoUrl(url);
+  let fallbackAppName: string | null = null;
 
   if (preference.target.kind === "app" && page) {
     const launched = yield* Effect.result(
@@ -312,6 +369,9 @@ export const openExternalWithPreference = Effect.fn("desktop.externalLinks.open"
       path: preference.target.path,
       cause: String(launched.failure.cause),
     });
+    fallbackAppName = externalLinkAppName(
+      options.platform === "darwin" ? preference.target.path : programOf(preference.target.path),
+    );
   } else if (options.preferChrome && page) {
     const chrome = yield* findChrome(options.platform);
     if (chrome) {
@@ -320,8 +380,23 @@ export const openExternalWithPreference = Effect.fn("desktop.externalLinks.open"
     }
   }
 
+  if (mailto) {
+    const openedMailto = yield* Effect.result(
+      Effect.tryPromise({
+        try: () =>
+          (options.openDefault ?? ((targetUrl) => Electron.shell.openExternal(targetUrl)))(url),
+        catch: (cause) => new ExternalLinkFailure({ cause }),
+      }),
+    );
+    return Result.isSuccess(openedMailto);
+  }
+
   if ((options.platform !== "linux" || !page) && options.openDefaultEffect) {
-    return yield* options.openDefaultEffect(url);
+    const ok = yield* options.openDefaultEffect(url);
+    if (ok && fallbackAppName) {
+      options.onFallback?.({ name: fallbackAppName });
+    }
+    return ok;
   }
 
   const openDefault = () =>
@@ -335,5 +410,8 @@ export const openExternalWithPreference = Effect.fn("desktop.externalLinks.open"
       catch: (cause) => new ExternalLinkFailure({ cause }),
     }),
   );
+  if (Result.isSuccess(fallback) && fallbackAppName) {
+    options.onFallback?.({ name: fallbackAppName });
+  }
   return Result.isSuccess(fallback);
 });

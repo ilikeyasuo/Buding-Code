@@ -10,6 +10,7 @@ export const DEFAULT_LINUX_PASSWORD_STORE: LinuxPasswordStorePreference = "auto"
 
 // Chromium matches desktop names case-sensitively and stops at the first recognized value.
 const ELECTRON_LIBSECRET_DESKTOPS = new Set([
+  "COSMIC",
   "Deepin",
   "GNOME",
   "Pantheon",
@@ -22,6 +23,15 @@ const ELECTRON_LIBSECRET_DESKTOPS = new Set([
 const ELECTRON_KDE_DESKTOP = "KDE";
 // Chromium recognizes LXQt and still selects basic text for it, so it does need a forced backend.
 const ELECTRON_UNPROTECTED_DESKTOPS = new Set(["LXQt"]);
+const LEGACY_KEYRING_SESSIONS = new Set([
+  "kde4",
+  "kde-plasma",
+  "deepin",
+  "gnome",
+  "mate",
+  "ukui",
+  "xubuntu",
+]);
 
 export function normalizeLinuxPasswordStorePreference(
   value: unknown,
@@ -45,8 +55,6 @@ export function resolveLinuxPasswordStoreSwitch(input: {
   return electronSelectsProtectedBackend(input.env) ? null : "gnome-libsecret";
 }
 
-// DESKTOP_SESSION and legacy KDE markers can be stale, so only trust exact XDG_CURRENT_DESKTOP values.
-
 function electronSelectsProtectedBackend(env: NodeJS.ProcessEnv): boolean {
   for (const name of splitDesktopNameList(env.XDG_CURRENT_DESKTOP)) {
     const trimmed = name.trim();
@@ -61,7 +69,19 @@ function electronSelectsProtectedBackend(env: NodeJS.ProcessEnv): boolean {
     }
   }
 
-  return false;
+  const session = env.DESKTOP_SESSION?.trim();
+  if (session === "kde") {
+    return env.KDE_SESSION_VERSION !== undefined;
+  }
+  if (session !== undefined && LEGACY_KEYRING_SESSIONS.has(session)) {
+    return true;
+  }
+
+  return (
+    Boolean(session?.includes("xfce")) ||
+    env.GNOME_DESKTOP_SESSION_ID !== undefined ||
+    (env.KDE_FULL_SESSION !== undefined && env.KDE_SESSION_VERSION !== undefined)
+  );
 }
 
 function splitDesktopNameList(value: string | undefined): string[] {

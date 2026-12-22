@@ -242,6 +242,129 @@ export function partitionForBrowserProfile(profileId: string | null | undefined)
   return `persist:openbot-browser-profile-${safe || "default"}`;
 }
 
+// Strict permission allowlist for untrusted web pages inside OpenBot PiP / detached browser views.
+// Denies camera, microphone, geolocation, notifications, openExternal, usb/hid/serial, and local-fonts.
+const ALLOWED_OPENBOT_BROWSER_PERMISSIONS: ReadonlySet<string> = new Set([
+  "clipboard-sanitized-write",
+  "fullscreen",
+  "pointerLock",
+  "loopback-network",
+]);
+
+export function canCheckOpenBotBrowserPermission(permission: string): boolean {
+  return ALLOWED_OPENBOT_BROWSER_PERMISSIONS.has(permission);
+}
+
+export function canRequestOpenBotBrowserPermission(
+  permission: string,
+  details?: { readonly isMainFrame?: boolean },
+): boolean {
+  if (details && details.isMainFrame === false) return false;
+  return ALLOWED_OPENBOT_BROWSER_PERMISSIONS.has(permission);
+}
+
+const guardedBrowserSessions = new WeakSet<Electron.Session>();
+
+export function installOpenBotBrowserSessionPermissions(targetSession: Electron.Session): void {
+  if (guardedBrowserSessions.has(targetSession)) return;
+  guardedBrowserSessions.add(targetSession);
+  if (typeof targetSession.setPermissionRequestHandler === "function") {
+    targetSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+      callback(
+        canRequestOpenBotBrowserPermission(permission, {
+          isMainFrame:
+            typeof details === "object" && details !== null && "isMainFrame" in details
+              ? Boolean((details as { isMainFrame?: unknown }).isMainFrame)
+              : true,
+        }),
+      );
+    });
+  }
+  if (typeof targetSession.setPermissionCheckHandler === "function") {
+    targetSession.setPermissionCheckHandler((_webContents, permission) =>
+      canCheckOpenBotBrowserPermission(permission),
+    );
+  }
+}
+
+export async function syncBrowserPartitionCookies(
+  sourcePartition: string,
+  targetPartition: string,
+): Promise<number> {
+  if (!sourcePartition || !targetPartition || sourcePartition === targetPartition) return 0;
+  if (typeof Electron.session?.fromPartition !== "function") return 0;
+  try {
+    const sourceSession = Electron.session.fromPartition(sourcePartition);
+    const targetSession = Electron.session.fromPartition(targetPartition);
+    const cookies = await sourceSession.cookies.get({});
+    let synced = 0;
+    for (const cookie of cookies) {
+      const domain = cookie.domain?.replace(/^\./u, "");
+      if (!domain) continue;
+      const scheme = cookie.secure ? "https" : "http";
+      const path = cookie.path || "/";
+      const details: Electron.CookiesSetDetails = {
+        url: `${scheme}://${domain}${path}`,
+        name: cookie.name,
+        value: cookie.value,
+        path,
+        ...(cookie.secure !== undefined ? { secure: cookie.secure } : {}),
+        ...(cookie.httpOnly !== undefined ? { httpOnly: cookie.httpOnly } : {}),
+        ...(cookie.domain?.startsWith(".") ? { domain: cookie.domain } : {}),
+        ...(cookie.expirationDate !== undefined ? { expirationDate: cookie.expirationDate } : {}),
+        ...(cookie.sameSite && cookie.sameSite !== "unspecified"
+          ? { sameSite: cookie.sameSite }
+          : {}),
+      };
+      try {
+        await targetSession.cookies.set(details);
+        synced += 1;
+      } catch {
+        // Skip cookies rejected by Chromium's host-only/secure rules.
+      }
+    }
+    return synced;
+  } catch {
+    return 0;
+  }
+}
+
+const BROWSER_PAGE_GUARDS_FALLBACK_SCRIPT = `(() => {
+  if (globalThis.__openbotBrowserPageGuarded) return;
+  globalThis.__openbotBrowserPageGuarded = true;
+  try {
+    if (typeof globalThis.print === "function") {
+      Object.defineProperty(globalThis, "print", { value: () => undefined, configurable: true, writable: true });
+    }
+  } catch {}
+  try {
+    const navProto = globalThis.Navigator && globalThis.Navigator.prototype;
+    if (navProto) {
+      for (const name of ["setAppBadge", "clearAppBadge"]) {
+        if (typeof navProto[name] === "function") {
+          Object.defineProperty(navProto, name, { value: () => Promise.resolve(), configurable: true, writable: true });
+        }
+      }
+    }
+  } catch {}
+  try {
+    const credProto = globalThis.CredentialsContainer && globalThis.CredentialsContainer.prototype;
+    const origGet = credProto && credProto.get;
+    if (typeof origGet === "function") {
+      Object.defineProperty(credProto, "get", {
+        value: function(options) {
+          if (options && options.publicKey && options.mediation !== "conditional") {
+            return Promise.reject(new DOMException("The operation either timed out or was not allowed.", "NotAllowedError"));
+          }
+          return origGet.apply(this, arguments);
+        },
+        configurable: true,
+        writable: true,
+      });
+    }
+  } catch {}
+})();`;
+
 export function normalizeBrowserNavigationUrl(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
@@ -511,6 +634,8 @@ class OpenBotBrowserWindowController {
   #mainWindow: Electron.BrowserWindow | null = null;
   #platform: NodeJS.Platform = "darwin";
   #preloadPath: string | null = null;
+  #pagePreloadPath: string | null = null;
+  #resolvePreviewPartition: ((profileId: string | null) => string | null) | null = null;
   #onEvent: ((event: OpenBotBrowserWindowEvent) => void) | null = null;
   #pip: ManagedBrowserSurface | null = null;
   #detached: ManagedBrowserSurface | null = null;
@@ -539,6 +664,28 @@ class OpenBotBrowserWindowController {
 
   configurePreload(preloadPath: string): void {
     this.#preloadPath = preloadPath;
+  }
+
+  configurePagePreload(pagePreloadPath: string): void {
+    this.#pagePreloadPath = pagePreloadPath;
+  }
+
+  configurePreviewPartitionResolver(
+    resolver: ((profileId: string | null) => string | null) | null,
+  ): void {
+    this.#resolvePreviewPartition = resolver;
+  }
+
+  #resolvePartition(profileId: string | null): string {
+    const fallbackPartition = partitionForBrowserProfile(profileId);
+    if (profileId?.trim() === "incognito") {
+      return fallbackPartition;
+    }
+    const livePreviewPartition = this.#resolvePreviewPartition?.(profileId) ?? null;
+    if (livePreviewPartition && livePreviewPartition.trim().length > 0) {
+      return livePreviewPartition;
+    }
+    return fallbackPartition;
   }
 
   configurePersistence(stateDir: string): void {
@@ -619,7 +766,7 @@ class OpenBotBrowserWindowController {
   openPip(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
     this.#applyDescriptor(descriptor);
     const existing = this.#pip;
-    const partition = partitionForBrowserProfile(this.#state.profileId);
+    const partition = this.#resolvePartition(this.#state.profileId);
 
     if (existing && !existing.window.isDestroyed()) {
       if (existing.partition !== partition) {
@@ -748,7 +895,7 @@ class OpenBotBrowserWindowController {
   openDetachedWindow(descriptor: OpenBotBrowserSessionDescriptor): OpenBotBrowserWindowState {
     this.#applyDescriptor(descriptor);
     const existing = this.#detached;
-    const partition = partitionForBrowserProfile(this.#state.profileId);
+    const partition = this.#resolvePartition(this.#state.profileId);
 
     if (existing && !existing.window.isDestroyed()) {
       if (existing.partition !== partition) {
@@ -959,9 +1106,13 @@ class OpenBotBrowserWindowController {
     partition: string,
     chromeHeight: number,
   ): ManagedBrowserSurface {
+    if (typeof Electron.session?.fromPartition === "function") {
+      installOpenBotBrowserSessionPermissions(Electron.session.fromPartition(partition));
+    }
     const contentView = new Electron.WebContentsView({
       webPreferences: {
         partition,
+        ...(this.#pagePreloadPath ? { preload: this.#pagePreloadPath } : {}),
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -974,11 +1125,36 @@ class OpenBotBrowserWindowController {
     this.#layoutContentView(surface, chromeHeight);
 
     const wc = contentView.webContents;
+    if (wc.session) {
+      installOpenBotBrowserSessionPermissions(wc.session);
+    }
     wc.setWindowOpenHandler(({ url }) => {
       const safe = normalizeBrowserNavigationUrl(url);
       if (safe) void wc.loadURL(safe).catch(() => undefined);
       return { action: "deny" };
     });
+    wc.on("will-navigate", (event, targetUrl) => {
+      if (!normalizeBrowserNavigationUrl(targetUrl)) {
+        event.preventDefault();
+      }
+    });
+    if (!this.#pagePreloadPath) {
+      wc.on("dom-ready", () => {
+        if (!wc.isDestroyed()) {
+          void wc
+            .executeJavaScript(BROWSER_PAGE_GUARDS_FALLBACK_SCRIPT, true)
+            .catch(() => undefined);
+        }
+      });
+    }
+
+    const legacyProfilePartition = partitionForBrowserProfile(this.#state.profileId);
+    if (legacyProfilePartition !== partition && this.#state.profileId !== "incognito") {
+      void syncBrowserPartitionCookies(legacyProfilePartition, partition);
+      window.once("closed", () => {
+        void syncBrowserPartitionCookies(partition, legacyProfilePartition);
+      });
+    }
 
     const syncFromContent = () => {
       if (wc.isDestroyed()) return;

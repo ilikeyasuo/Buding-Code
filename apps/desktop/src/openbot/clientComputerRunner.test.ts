@@ -8,9 +8,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
   capHeadTailText,
+  CLIENT_COMPUTER_IMAGE_LIMIT,
+  encodeComputerImage,
   executeClientComputerCommand,
   getClientComputerMachineInfo,
   mapClientComputerPlatform,
+  requestClientComputerApproval,
+  type ClientComputerImageLike,
 } from "./clientComputerRunner.ts";
 
 describe("clientComputerRunner", () => {
@@ -680,5 +684,149 @@ describe("clientComputerRunner", () => {
       { command: "xdotool", args: ["mousemove", "--sync", "42", "84"] },
       { command: "wmctrl", args: ["-lGp"] },
     ]);
+  });
+
+  it("progressively downscales screenshots as JPEG within CLIENT_COMPUTER_IMAGE_LIMIT", () => {
+    const attempts: Array<{ width: number; height: number; quality: number }> = [];
+    const makeImage = (width: number, height: number): ClientComputerImageLike => ({
+      isEmpty: () => false,
+      getSize: () => ({ width, height }),
+      resize: ({ width: nextW, height: nextH }) => makeImage(nextW, nextH),
+      toJPEG: (quality: number) => {
+        attempts.push({ width, height, quality });
+        // Simulate large JPEG until side <= 1024.
+        const byteCount = width > 1024 ? CLIENT_COMPUTER_IMAGE_LIMIT : 120;
+        return Buffer.alloc(byteCount, 0x41);
+      },
+    });
+    const encoded = encodeComputerImage(makeImage(3200, 2000));
+    expect(encoded).not.toBeNull();
+    expect(encoded?.width).toBe(1024);
+    expect(encoded?.height).toBe(640);
+    expect(encoded?.base64.length).toBeLessThanOrEqual(CLIENT_COMPUTER_IMAGE_LIMIT);
+    expect(attempts.map((step) => `${step.width}@${step.quality}`)).toEqual([
+      "1600@80",
+      "1600@60",
+      "1280@60",
+      "1024@50",
+    ]);
+  });
+
+  it("prompts via native OS dialog for approval and enforces deny decisions", async () => {
+    let attentionCalled = 0;
+    const approval = await requestClientComputerApproval(
+      {
+        agentName: "Atlas",
+        serverName: "Work",
+        command: { kind: "run", command: "echo hi", cwd: null, timeoutMs: 5_000 },
+      },
+      {
+        attention: () => {
+          attentionCalled += 1;
+        },
+        dialog: {
+          showMessageBox: async () => ({ response: 2, checkboxChecked: false }),
+        },
+      },
+    );
+    expect(attentionCalled).toBe(1);
+    expect(approval).toBe("always");
+
+    const denied = await executeClientComputerCommand(
+      { kind: "run", command: "echo blocked", cwd: tempDir, timeoutMs: 5_000 },
+      {
+        platform: testPlatform,
+        home: tempDir,
+        approvalContext: { agentName: "Atlas", serverName: "Work", requireApproval: true },
+        approveCommand: async () => "deny",
+      },
+    );
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) {
+      expect(denied.code).toBe("denied");
+    }
+  });
+
+  it("uses JXA Unicode typing on macOS for non-ASCII/newlines, ydotool fallback on Linux, and cua-driver delegation", async () => {
+    const jxaCalls: Array<{ script: string; args: readonly string[] }> = [];
+    const macUnicodeRes = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "type_text", arguments: { text: "你好\n🚀" } },
+      {
+        platform: "darwin",
+        home: tempDir,
+        acquireDisplayAwake: () => () => undefined,
+        runJxaScript: async (script, args = []) => {
+          jxaCalls.push({ script, args });
+          return "ok";
+        },
+      },
+    );
+    expect(macUnicodeRes.ok).toBe(true);
+    expect(jxaCalls).toHaveLength(1);
+    expect(jxaCalls[0]?.script).toContain("CGEventKeyboardSetUnicodeString");
+    expect(jxaCalls[0]?.args).toEqual(["你好\n🚀"]);
+
+    const linuxFallbacks: Array<{ command: string; args: readonly string[] }> = [];
+    const linuxDeps = {
+      platform: "linux" as const,
+      home: tempDir,
+      acquireDisplayAwake: () => () => undefined,
+      runLinuxTool: async (command: string, args: readonly string[]) => {
+        if (command === "xdotool") throw new Error("xdotool unavailable on Wayland");
+        linuxFallbacks.push({ command, args });
+        return "";
+      },
+    };
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "mouse_drag",
+            arguments: { fromX: 10, fromY: 20, toX: 100, toY: 120 },
+          },
+          linuxDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeClientComputerCommand(
+          {
+            kind: "computer_use",
+            tool: "mouse_scroll",
+            arguments: { x: 50, y: 60, deltaX: 0, deltaY: -3 },
+          },
+          linuxDeps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(linuxFallbacks).toEqual([
+      { command: "ydotool", args: ["mousemove", "--absolute", "-x", "10", "-y", "20"] },
+      { command: "ydotool", args: ["click", "0x40"] },
+      { command: "ydotool", args: ["mousemove", "--absolute", "-x", "100", "-y", "120"] },
+      { command: "ydotool", args: ["click", "0x80"] },
+      { command: "ydotool", args: ["mousemove", "--absolute", "-x", "50", "-y", "60"] },
+      { command: "ydotool", args: ["mousemove", "--wheel", "--", "-x", "0", "-y", "-3"] },
+    ]);
+
+    const delegated = await executeClientComputerCommand(
+      { kind: "computer_use", tool: "browser_prepare", arguments: { profile: "default" } },
+      {
+        platform: "darwin",
+        home: tempDir,
+        acquireDisplayAwake: () => () => undefined,
+        delegateCuaDriver: async (tool, args) => ({
+          ok: true,
+          text: `delegated:${tool}:${String(args.profile)}`,
+          image: null,
+        }),
+      },
+    );
+    expect(delegated).toEqual({
+      ok: true,
+      text: "delegated:browser_prepare:default",
+      image: null,
+    });
   });
 });

@@ -9,6 +9,7 @@ import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { enqueueOpenBotDeepLink, parseOpenBotWebDeepLink } from "../../openBotDeepLinkStore";
+import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { useRouter } from "@tanstack/react-router";
@@ -82,6 +83,17 @@ function threadShowingBrowser(
     threadRef,
   );
   return surface?.kind === "preview" ? threadRef : null;
+}
+
+function isImmediateOpenBotCallback(url: string): boolean {
+  const parsed = parseOpenBotWebDeepLink(url);
+  return (
+    parsed !== null &&
+    (parsed.kind === "mcp-auth" ||
+      parsed.kind === "slack-workspace" ||
+      parsed.kind === "discord-guild" ||
+      parsed.kind === "near-signature")
+  );
 }
 
 export function DesktopWebLinkCoordinator() {
@@ -250,13 +262,23 @@ export function DesktopWebLinkCoordinator() {
             title: gt`Received MCP OAuth callback`,
           });
           return;
-        case "invite":
-          await router.navigate({ to: "/settings/tools", hash: "mcp-access" });
-          toastManager.add({
-            type: "info",
-            title: gt`Opened MCP server invite link`,
-          });
+        case "invite": {
+          const isMcpInvite = /^openbot:\/\/mcp-invite(?:[/?#]|$)/iu.test(openBotLink.url);
+          if (isMcpInvite) {
+            await router.navigate({ to: "/settings/tools", hash: "mcp-access" });
+            toastManager.add({
+              type: "info",
+              title: gt`Opened MCP server invite link`,
+            });
+          } else {
+            await router.navigate({ to: "/settings/platform" });
+            toastManager.add({
+              type: "info",
+              title: gt`Opened team server invite link`,
+            });
+          }
           return;
+        }
         case "slack-workspace":
           openOpenBotWorkspaceModal("integrations", { integrationsTab: "messaging" });
           toastManager.add({
@@ -349,11 +371,33 @@ export function DesktopWebLinkCoordinator() {
     window.history.replaceState(window.history.state, "", nextUrl);
   }, []);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Forward OAuth/signing callbacks immediately without blocking on full workspace readiness and notify main once subscribed so cold-start callbacks never drop.
+  useEffect(() => {
+    if (webLinks === undefined) return;
+    let active = true;
+    const deepLinks = readOpenBotDesktopBridge()?.deepLinks;
+    const unsubscribe = webLinks.onOpen((url) => {
+      if (!isImmediateOpenBotCallback(url)) return;
+      receiveLink(url);
+    });
+    queueMicrotask(() => {
+      if (active) void deepLinks?.setCallbacksReady(true).catch(() => undefined);
+    });
+    return () => {
+      active = false;
+      void deepLinks?.setCallbacksReady(false).catch(() => undefined);
+      unsubscribe();
+    };
+  }, [webLinks]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to desktop web link opens over the bridge and marks the renderer ready
   useEffect(() => {
     if (!ready || webLinks === undefined) return;
     let subscribed = true;
-    const unsubscribe = webLinks.onOpen(receiveLink);
+    const unsubscribe = webLinks.onOpen((url) => {
+      if (isImmediateOpenBotCallback(url)) return;
+      receiveLink(url);
+    });
     queueMicrotask(() => {
       if (subscribed) void webLinks.setReady(true).catch(() => undefined);
     });

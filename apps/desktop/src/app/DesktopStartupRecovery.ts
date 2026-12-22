@@ -16,6 +16,11 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
+import {
+  setActiveStartAttempts,
+  StartAttempts,
+  type StartAttemptsSummary,
+} from "../openbot/startAttempts.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
@@ -125,16 +130,27 @@ function buildStartupRecoveryHtml(input: {
   readonly failure: BackendStartupFailure;
   readonly offer: StartupRecoveryOffer;
   readonly logDir: string;
+  readonly startAttempts?: StartAttemptsSummary | null;
+  readonly safeMode?: boolean;
 }): string {
   const offer = describeOffer(input.offer);
   const output = input.failure.output.trim();
+  const safeModeBanner = input.safeMode
+    ? `<p class="muted">${escapeHtml(
+        m(
+          msg`Safe Mode active after ${{ count: String(input.startAttempts?.consecutiveFailures ?? 0) }} consecutive startup failures${input.startAttempts?.lastGoodVersion ? ` (last working version: ${input.startAttempts.lastGoodVersion})` : ""}.`,
+        ),
+      )}</p>`
+    : "";
   const footer =
-    input.failure.kind === "incompatible-database"
+    input.failure.kind === "incompatible-database" || input.safeMode
       ? m(msg`Version ${{ version: input.appVersion }}. Logs: ${{ logDir: input.logDir }}`)
       : m(
           msg`Version ${{ version: input.appVersion }}. Bud Code tries again in the background. Logs: ${{ logDir: input.logDir }}`,
         );
-  const title = escapeHtml(m(msg("Bud Code could not start")));
+  const title = escapeHtml(
+    input.safeMode ? m(msg("Bud Code Safe Mode Recovery")) : m(msg("Bud Code could not start")),
+  );
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${title}</title><style>
 :root{color-scheme:light dark;--bg:#fff;--fg:#111;--muted:#666;--line:#ddd;--code:#f4f4f4}
 @media (prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--muted:#999;--line:#333;--code:#111}}
@@ -147,6 +163,7 @@ h1{font-size:18px;margin:0}p{margin:0}.muted{color:var(--muted)}
 pre{flex:1;min-height:60px;margin:0;overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:6px;padding:10px;font:11px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 </style></head><body>
 <h1>${title}</h1>
+${safeModeBanner}
 <p>${escapeHtml(input.failure.reason)}</p>
 <p>${escapeHtml(offer.text)}</p>
 <div class="actions">${offer.action}${actionLink("copy", m(msg("Copy details")))}${actionLink("quit", m(msg({ context: "button, quits the app" })`Quit`))}</div>
@@ -182,6 +199,19 @@ export const listen: Effect.Effect<
   const renderedHtmlRef = yield* Ref.make("");
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
+  const startAttempts = environment.stateDir
+    ? StartAttempts.begin({
+        stateDir: environment.stateDir,
+        appVersion: environment.appVersion,
+      })
+    : null;
+  setActiveStartAttempts(startAttempts);
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      startAttempts?.quitting();
+      setActiveStartAttempts(null);
+    }),
+  );
   const { latest, changes: updateChanges } = yield* updates.subscribe;
   const updateStateRef = yield* Ref.make(latest);
 
@@ -200,6 +230,10 @@ export const listen: Effect.Effect<
       failure: failure.value,
       offer: yield* offer,
       logDir: environment.logDir,
+      startAttempts: startAttempts?.summary() ?? null,
+      safeMode: Boolean(
+        startAttempts && (startAttempts.loopDetected || startAttempts.failureLimitReached),
+      ),
     });
     if ((yield* Ref.getAndSet(renderedHtmlRef, html)) === html) return;
     void window.value.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
@@ -335,11 +369,13 @@ export const listen: Effect.Effect<
       Effect.fn("desktop.startupRecovery.onStartupChange")(function* (startup) {
         if (startup._tag === "Ready") {
           backendHasStarted = true;
+          startAttempts?.finished();
           yield* Ref.set(failureRef, Option.none());
           yield* closeWhenMainReady;
           return;
         }
         if (startup._tag !== "Failing") return;
+        startAttempts?.failed("error", startup.kind === "incompatible-database");
         // Keep the first crash details, but replace them if a retry found a specific refusal.
         const previous = yield* Ref.get(failureRef);
         if (

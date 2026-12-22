@@ -46,6 +46,7 @@ import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
+import { configureWindowsGpu } from "../openbot/windowsGpuRecovery.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
@@ -384,6 +385,14 @@ const startup = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const previewPasskeys = yield* PreviewPasskeys.PreviewPasskeys;
 
+  const windowsGpuRecovery =
+    environment.platform === "win32"
+      ? configureWindowsGpu({
+          ownsInstance: true,
+          platform: environment.platform,
+        })
+      : null;
+
   yield* shellEnvironment.installIntoProcess;
   const hasCommandLinePasswordStore =
     preReadyElectronOptions.linuxPasswordStoreCommandLine !== null;
@@ -428,6 +437,17 @@ const startup = Effect.gen(function* () {
   const languageReady = yield* Deferred.make<void>();
   const lifecycleContext =
     yield* Effect.context<DesktopLifecycle.DesktopLifecycleRuntimeServices>();
+  if (windowsGpuRecovery) {
+    const runSoftwareRelaunch = (reason: string) => {
+      void Effect.runPromiseWith(lifecycleContext)(lifecycle.relaunch(reason)).catch(
+        () => undefined,
+      );
+    };
+    windowsGpuRecovery.onSoftwareRestart({
+      whenIdle: () => runSoftwareRelaunch("windows-gpu-software-rendering-when-idle"),
+      now: () => runSoftwareRelaunch("windows-gpu-software-rendering-now"),
+    });
+  }
   yield* clerk.configure({
     relaunch: (reason, execPath, reportFailure) =>
       lifecycle

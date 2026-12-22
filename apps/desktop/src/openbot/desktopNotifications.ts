@@ -1,13 +1,33 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Optional Windows Action Center clearing uses native module/PowerShell bridge.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeModule from "node:module";
 import type {
   DesktopNotificationClickEvent,
   DesktopNotificationSendInput,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
+import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import { m } from "../i18n/messages.ts";
 
 const RETAINED_NOTIFICATION_LIMIT = 50;
+const NOTIFICATION_PERMISSION_STATE_FILE = "openbot-notification-permission.json";
+const WINDOWS_HISTORY_CLEAR_TIMEOUT_MS = 5_000;
+
+const { logWarning } = makeComponentLogger("desktop-notifications");
+
+const NotificationPermissionStateSchema = Schema.fromJsonString(
+  Schema.Struct({
+    permissionRequested: Schema.Boolean,
+  }),
+);
+const decodePermissionState = Schema.decodeEffect(NotificationPermissionStateSchema);
+const encodePermissionState = Schema.encodeEffect(NotificationPermissionStateSchema);
 
 const NOTIFICATION_SETTINGS_URLS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
@@ -46,7 +66,58 @@ function showRetainedNotification(notification: Electron.Notification): void {
   notification.show();
 }
 
-export function forgetRetainedNotifications(): boolean {
+export function clearWindowsNotifications(
+  appUserModelId: string,
+  options: {
+    readonly platform: NodeJS.Platform;
+    readonly loadNativeNotifier?: () => { clearAll: () => void } | null;
+    readonly runPowerShell?: (appId: string) => void;
+  },
+): boolean {
+  if (options.platform !== "win32" || !appUserModelId.trim()) return false;
+  try {
+    if (options.loadNativeNotifier) {
+      const notifier = options.loadNativeNotifier();
+      if (notifier) {
+        notifier.clearAll();
+        return true;
+      }
+    } else {
+      const requireModule = NodeModule.createRequire(import.meta.url);
+      const nativeMod = requireModule("@indutny/simple-windows-notifications") as {
+        Notifier?: new (appId: string) => { clearAll: () => void };
+      };
+      if (typeof nativeMod?.Notifier === "function") {
+        new nativeMod.Notifier(appUserModelId).clearAll();
+        return true;
+      }
+    }
+  } catch {
+    // Fall back to WinRT ToastNotificationManager PowerShell invocation when native addon is absent.
+  }
+  try {
+    if (options.runPowerShell) {
+      options.runPowerShell(appUserModelId);
+      return true;
+    }
+    const script =
+      "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; [Windows.UI.Notifications.ToastNotificationManager]::History.Clear($args[0])";
+    NodeChildProcess.execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script, appUserModelId],
+      { timeout: WINDOWS_HISTORY_CLEAR_TIMEOUT_MS, windowsHide: true },
+      () => undefined,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function forgetRetainedNotifications(options?: {
+  readonly platform?: NodeJS.Platform;
+  readonly appUserModelId?: string;
+}): boolean {
   const anyRetained = retained.size > 0;
   for (const notification of retained) {
     try {
@@ -54,8 +125,58 @@ export function forgetRetainedNotifications(): boolean {
     } catch {}
   }
   retained.clear();
-  return anyRetained;
+  const clearedWindows =
+    options?.platform === "win32" && options.appUserModelId
+      ? clearWindowsNotifications(options.appUserModelId, { platform: "win32" })
+      : false;
+  return anyRetained || clearedWindows;
 }
+
+export const requestNotificationPermission = Effect.fn("desktop.notifications.requestPermission")(
+  function* (options: {
+    readonly platform: NodeJS.Platform;
+    readonly stateDir: string;
+    readonly appName: string;
+    readonly focusWindow?: () => void;
+    readonly showWelcome?: () => boolean;
+  }): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+    if (options.platform !== "darwin") return false;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const statePath = path.join(options.stateDir, NOTIFICATION_PERMISSION_STATE_FILE);
+    const existing = yield* fileSystem.readFileString(statePath).pipe(
+      Effect.flatMap((raw) => decodePermissionState(raw)),
+      Effect.orElseSucceed(() => ({ permissionRequested: false })),
+    );
+    if (existing.permissionRequested) return false;
+
+    yield* Effect.gen(function* () {
+      const encoded = yield* encodePermissionState({ permissionRequested: true });
+      yield* fileSystem.makeDirectory(options.stateDir, { recursive: true });
+      yield* fileSystem.writeFileString(statePath, `${encoded}\n`);
+    }).pipe(
+      Effect.catch((error) =>
+        logWarning("failed to persist macOS notification permission state", {
+          statePath,
+          error: String(error),
+        }),
+      ),
+    );
+
+    if (options.showWelcome) {
+      return options.showWelcome();
+    }
+    return sendDesktopNotification(
+      {
+        title: options.appName,
+        body: m(msg("Desktop notifications are enabled.")),
+        tag: "notification-permission-welcome",
+        silent: true,
+      },
+      options.focusWindow ? { focusWindow: options.focusWindow } : {},
+    );
+  },
+);
 
 function isDesktopNotificationSupported(): boolean {
   try {

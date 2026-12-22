@@ -7340,6 +7340,7 @@
   "726cc5ad31195d82": "Preferred external browser",
   "a8c269b8489843f9": "Choose which browser opens external links from chats and tools.",
   "7c45c7d692f6f483": ["System default (", ["name"], ")"],
+  "d1b864976b6ffaf9": "Choose app…",
   "369c141785c57023": "macOS vibrancy glass window",
   "057a25e6f46a5f31": "Use native translucent window vibrancy on macOS.",
   "ab93267f19dd5bad": "macOS Automation permissions",
@@ -14672,9 +14673,10 @@
   "778974ab6b1dfd1e": "Received NEAR wallet signature callback",
   "3516797ff4bd0b11": ["Stopped ", ["count"], " remote desktop sessions"],
   "bf037d9355a57eaa": "Stopped all remote desktop sessions",
-  "aa2927c2cd929e87": ["Emergency stop triggered for ", ["name"]],
   "ba27d6f23812c0b9": "No selected text found to read aloud",
   "0d8694914b819514": "Could not read selected text aloud",
+  "ce51adb5a608cff8": "Opened in default browser",
+  "cc4b5db1a8591d73": ["Could not open ", ["name"], "."],
   "778996e87f60995b": "Device controls",
   "778f3284af2b6990": "This file is not a picture we can use.",
   "7791742364cd45b9": [
@@ -21229,6 +21231,7 @@
   "ae286e68c57057fb": "Could not read file",
   "ae2de8bebd7bc2eb": "January",
   "ae32659cee40115c": "Opened MCP server invite link",
+  "3571bd7e60b72281": "Opened team server invite link",
   "ae38902a1e844e8a": "Failed to switch checkout",
   "ae3f2cf068bdab63": [
     [
@@ -22121,6 +22124,7 @@
   ],
   "b5134688112a377f": "Review the current UI flow I share with you and give concrete, high-impact visual and ergonomic improvements.",
   "b515eb25220c6468": "Dismiss reply",
+  "cc059f86f0920d11": "Shared",
   "b51f8e52b9ae1673": "Any chat",
   "b522a0f7e58274df": [
     "Update this app and ",

@@ -27,6 +27,7 @@ import {
   DESKTOP_FILE_EXCLUSIONS,
   packWindowsServerAsar,
   pruneOnnxBindings,
+  renderMacBaselineEntitlements,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
@@ -933,9 +934,67 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
     assert.match(entitlements, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/u);
     assert.match(entitlements, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u);
+    assert.match(
+      entitlements,
+      /<key>com\.apple\.security\.personal-information\.calendars<\/key>\s*<true\/>/u,
+    );
+    assert.match(
+      entitlements,
+      /<key>com\.apple\.security\.personal-information\.location<\/key>\s*<true\/>/u,
+    );
     assert.notInclude(entitlements, "keychain-access-groups");
     assert.notInclude(entitlements, "com.apple.developer.web-browser.public-key-credential");
+
+    const baseline = renderMacBaselineEntitlements();
+    assert.match(
+      baseline,
+      /<key>com\.apple\.security\.automation\.apple-events<\/key>\s*<true\/>/u,
+    );
+    assert.match(baseline, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u);
+    assert.match(baseline, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/u);
+    assert.match(
+      baseline,
+      /<key>com\.apple\.security\.personal-information\.calendars<\/key>\s*<true\/>/u,
+    );
+    assert.match(
+      baseline,
+      /<key>com\.apple\.security\.personal-information\.location<\/key>\s*<true\/>/u,
+    );
   });
+
+  it.effect("emits macOS TCC usage descriptions and unified Linux protocol/WMClass metadata", () =>
+    Effect.gen(function* () {
+      const macConfig = yield* createBuildConfig("mac", "dmg", "1.2.3", false, false, undefined, {
+        entitlementsPath: "/tmp/entitlements.mac.plist",
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+      const mac = macConfig.mac as {
+        entitlements?: string;
+        extendInfo?: Record<string, unknown>;
+      };
+      assert.strictEqual(mac.entitlements, "/tmp/entitlements.mac.plist");
+      assert.isString(mac.extendInfo?.NSRemindersUsageDescription);
+      assert.isString(mac.extendInfo?.NSRemindersFullAccessUsageDescription);
+      assert.isString(mac.extendInfo?.NSLocationUsageDescription);
+      assert.isString(mac.extendInfo?.NSLocationWhenInUseUsageDescription);
+      assert.isString(mac.extendInfo?.NSContactsUsageDescription);
+
+      const linuxConfig = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "1.2.3",
+        false,
+        false,
+        undefined,
+        undefined,
+      ).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+      const linux = linuxConfig.linux as {
+        protocols?: Array<{ name: string; schemes: string[] }>;
+        desktop?: { entry?: { StartupWMClass?: string } };
+      };
+      assert.deepStrictEqual(linux.protocols?.[0]?.schemes, ["budcode", "budcode-dev", "openbot"]);
+      assert.strictEqual(linux.desktop?.entry?.StartupWMClass, "com.budcode.app.desktop");
+    }),
+  );
 
   it("grants in-app browser passkey entitlements only when the provisioning profile does", () => {
     const configuration = { appId: "com.t3tools.t3code", teamId: "ABC1234567" };

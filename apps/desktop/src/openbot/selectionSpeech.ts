@@ -8,6 +8,13 @@ import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL } from "../ipc/channels.ts";
+import {
+  macHotkeyHeldByAnotherApp,
+  releaseMacShortcutLock,
+  reserveMacShortcutLock,
+} from "./macHotkeyProbe.ts";
+import { createNonGlassWindow } from "./windowAppearance.ts";
 
 const SELECTION_SPEECH_STATE_FILE = "selection-speech.json";
 const MAX_SELECTION_CHARS = 12_000;
@@ -81,10 +88,89 @@ let currentConfig: SelectionSpeechConfig = {
   accelerator: DEFAULT_SELECTION_SPEECH_ACCELERATOR,
 };
 let registeredAccelerator: string | null = null;
+let registeredLockFd: number | null = null;
 let triggerCallback: ((payload: SelectionSpeechTriggerPayload) => void) | null = null;
 let activeReadAbort: AbortController | null = null;
+let activePopup: SelectionSpeechPopup | null = null;
+let activePopupNotifyAnchor: ((anchor: SelectionSpeechAnchor | null) => void) | null = null;
 const suspendedReasons = new Set<"lock" | "sleep">();
 let powerListenersDetach: (() => void) | null = null;
+
+function buildSelectionSpeechPopupHtml(): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.pill{display:flex;align-items:center;gap:6px;height:100%;padding:0 10px;border-radius:999px;background:rgba(20,23,26,0.92);color:#f4f6f8;border:1px solid rgba(255,255,255,0.14);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:#38bdf8;flex-shrink:0}
+.label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style></head><body><div class="pill"><span class="dot"></span><span class="label">Reading selection…</span></div></body></html>`;
+}
+
+function ensureLiveSelectionSpeechPopup(platform: NodeJS.Platform): SelectionSpeechPopup | null {
+  if (activePopup) return activePopup;
+  if (
+    typeof Electron.BrowserWindow !== "function" ||
+    typeof Electron.screen?.getCursorScreenPoint !== "function" ||
+    typeof Electron.screen?.getDisplayNearestPoint !== "function"
+  ) {
+    return null;
+  }
+  const popup = new SelectionSpeechPopup({
+    screen: Electron.screen,
+    createWindow: (bounds) => {
+      const win = createNonGlassWindow(
+        () =>
+          new Electron.BrowserWindow({
+            ...bounds,
+            frame: false,
+            transparent: true,
+            resizable: false,
+            movable: false,
+            minimizable: false,
+            maximizable: false,
+            fullscreenable: false,
+            focusable: false,
+            skipTaskbar: true,
+            alwaysOnTop: true,
+            show: false,
+            ...(platform === "darwin" ? { type: "panel" as const } : {}),
+            webPreferences: {
+              contextIsolation: true,
+              sandbox: true,
+              nodeIntegration: false,
+            },
+          }),
+      );
+      win.setAlwaysOnTop(true, platform === "darwin" ? "floating" : "normal");
+      win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      win.webContents.on("will-navigate", (event) => event.preventDefault());
+      return win;
+    },
+    loadWindow: async (win) => {
+      await win.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(buildSelectionSpeechPopupHtml())}`,
+      );
+    },
+    sendState: (win, state) => {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return false;
+      win.webContents.send(OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL, state);
+      return true;
+    },
+    watch: (changed) => {
+      activePopupNotifyAnchor = changed;
+      return () => {
+        if (activePopupNotifyAnchor === changed) activePopupNotifyAnchor = null;
+      };
+    },
+  });
+  popup.enable();
+  activePopup = popup;
+  return popup;
+}
+
+export function dismissSelectionSpeechPopup(): void {
+  activePopup?.finished();
+  activePopupNotifyAnchor?.(null);
+}
 
 function execFileStdout(
   command: string,
@@ -142,6 +228,422 @@ async function isMacFocusedElementSecure(signal?: AbortSignal): Promise<boolean>
   return result?.trim() === "SECURE";
 }
 
+export interface ClipboardSnapshot {
+  readonly text: string;
+  readonly html: string;
+  readonly rtf: string;
+  readonly bookmarkTitle: string;
+  readonly bookmarkUrl: string;
+  readonly image: Electron.NativeImage | null;
+  readonly formats: readonly string[];
+  readonly extraBuffers: ReadonlyArray<{ readonly format: string; readonly buffer: Buffer }>;
+}
+
+const STANDARD_CLIPBOARD_FORMATS = new Set([
+  "text/plain",
+  "text/html",
+  "text/rtf",
+  "image/png",
+  "image/jpeg",
+]);
+
+export interface ClipboardSnapshotReader {
+  readonly readText?: () => string | Promise<string>;
+  readonly readHTML?: () => string | Promise<string>;
+  readonly readRTF?: () => string | Promise<string>;
+  readonly readBookmark?: () => { readonly title: string; readonly url: string };
+  readonly readImage?: () => Electron.NativeImage;
+  readonly availableFormats?: () => string[];
+  readonly readBuffer?: (format: string) => Buffer;
+}
+
+export interface ClipboardSnapshotWriter {
+  readonly write?: (data: {
+    readonly text?: string;
+    readonly html?: string;
+    readonly rtf?: string;
+    readonly bookmark?: string;
+    readonly image?: Electron.NativeImage;
+  }) => void;
+  readonly writeText?: (text: string) => void;
+  readonly writeBuffer?: (format: string, buffer: Buffer) => void;
+  readonly clear?: () => void;
+}
+
+export async function captureClipboardSnapshot(
+  clipboard: ClipboardSnapshotReader = Electron.clipboard as unknown as ClipboardSnapshotReader,
+): Promise<ClipboardSnapshot> {
+  let text = "";
+  let html = "";
+  let rtf = "";
+  let bookmarkTitle = "";
+  let bookmarkUrl = "";
+  let image: Electron.NativeImage | null = null;
+  let formats: string[] = [];
+  const extraBuffers: Array<{ readonly format: string; readonly buffer: Buffer }> = [];
+
+  try {
+    if (typeof clipboard.readText === "function") {
+      text = (await Promise.resolve(clipboard.readText())) ?? "";
+    }
+  } catch {}
+  try {
+    if (typeof clipboard.readHTML === "function") {
+      html = (await Promise.resolve(clipboard.readHTML())) ?? "";
+    }
+  } catch {}
+  try {
+    if (typeof clipboard.readRTF === "function") {
+      rtf = (await Promise.resolve(clipboard.readRTF())) ?? "";
+    }
+  } catch {}
+  try {
+    if (typeof clipboard.readBookmark === "function") {
+      const bm = clipboard.readBookmark();
+      bookmarkTitle = bm?.title ?? "";
+      bookmarkUrl = bm?.url ?? "";
+    }
+  } catch {}
+  try {
+    if (typeof clipboard.readImage === "function") {
+      const img = clipboard.readImage();
+      if (img && typeof img.isEmpty === "function" && !img.isEmpty()) {
+        image = img;
+      }
+    }
+  } catch {}
+  try {
+    if (typeof clipboard.availableFormats === "function") {
+      formats = clipboard.availableFormats();
+      if (typeof clipboard.readBuffer === "function") {
+        for (const format of formats) {
+          if (STANDARD_CLIPBOARD_FORMATS.has(format)) continue;
+          try {
+            const buf = clipboard.readBuffer(format);
+            if (buf && buf.length > 0 && buf.length <= 2 * 1024 * 1024) {
+              extraBuffers.push({ format, buffer: Buffer.from(buf) });
+            }
+          } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  return { text, html, rtf, bookmarkTitle, bookmarkUrl, image, formats, extraBuffers };
+}
+
+export function restoreClipboardSnapshot(
+  snapshot: ClipboardSnapshot,
+  clipboard: ClipboardSnapshotWriter = Electron.clipboard as unknown as ClipboardSnapshotWriter,
+): void {
+  const hasRichContent =
+    snapshot.html.length > 0 ||
+    snapshot.rtf.length > 0 ||
+    snapshot.bookmarkUrl.length > 0 ||
+    snapshot.image !== null;
+
+  if (hasRichContent && typeof clipboard.write === "function") {
+    clipboard.write({
+      ...(snapshot.text.length > 0 ? { text: snapshot.text } : {}),
+      ...(snapshot.html.length > 0 ? { html: snapshot.html } : {}),
+      ...(snapshot.rtf.length > 0 ? { rtf: snapshot.rtf } : {}),
+      ...(snapshot.bookmarkUrl.length > 0 ? { bookmark: snapshot.bookmarkTitle } : {}),
+      ...(snapshot.image ? { image: snapshot.image } : {}),
+    });
+  } else if (snapshot.text.length > 0) {
+    clipboard.writeText?.(snapshot.text);
+  } else if (typeof clipboard.clear === "function") {
+    clipboard.clear();
+  } else {
+    clipboard.writeText?.("");
+  }
+
+  if (typeof clipboard.writeBuffer === "function") {
+    for (const entry of snapshot.extraBuffers) {
+      try {
+        clipboard.writeBuffer(entry.format, entry.buffer);
+      } catch {}
+    }
+  }
+}
+
+export interface SelectionSpeechAnchor {
+  readonly key: string;
+  readonly text: string;
+  readonly bounds?: Electron.Rectangle | null;
+}
+
+export interface SelectionSpeechPopupState {
+  readonly id: number;
+  readonly reading: boolean;
+  readonly closing?: boolean;
+  readonly level?: number;
+  readonly origin?: { readonly x: number; readonly y: number };
+}
+
+export interface SelectionSpeechPopupAction {
+  readonly id: number;
+  readonly action: "play" | "stop" | "settings" | "dismiss";
+}
+
+export const SELECTION_POPUP_BUTTON_SIZE = 32;
+export const SELECTION_POPUP_WIDTH = 104;
+export const SELECTION_POPUP_GROWTH = { width: 56, height: 12 } as const;
+const SELECTION_POPUP_PLAYER_HEIGHT = SELECTION_POPUP_BUTTON_SIZE + SELECTION_POPUP_GROWTH.height;
+const SELECTION_POPUP_GAP = 8;
+
+export function computeSelectionPopupPlacement(
+  screenApi: Pick<Electron.Screen, "getDisplayNearestPoint">,
+  input: {
+    readonly anchor: SelectionSpeechAnchor;
+    readonly pointer: Electron.Point;
+    readonly state: SelectionSpeechPopupState;
+  },
+  width = SELECTION_POPUP_WIDTH,
+): { readonly bounds: Electron.Rectangle; readonly state: SelectionSpeechPopupState } {
+  const rect = input.anchor.bounds ?? { ...input.pointer, width: 0, height: 0 };
+  const near =
+    input.pointer.x >= rect.x - SELECTION_POPUP_GAP &&
+    input.pointer.x <= rect.x + rect.width + SELECTION_POPUP_GAP &&
+    input.pointer.y >= rect.y - SELECTION_POPUP_GAP &&
+    input.pointer.y <= rect.y + rect.height + SELECTION_POPUP_GAP;
+  const center = near ? input.pointer.x : rect.x + rect.width / 2;
+  const area = screenApi.getDisplayNearestPoint({
+    x: Math.round(center),
+    y: Math.round(rect.y),
+  }).workArea;
+  const bottom = rect.y + rect.height + SELECTION_POPUP_GAP;
+  const spaceAbove = rect.y - SELECTION_POPUP_GAP - area.y;
+  const below =
+    spaceAbove < SELECTION_POPUP_PLAYER_HEIGHT + SELECTION_POPUP_GAP &&
+    area.y + area.height - bottom > spaceAbove;
+  const fitToScreen = (w: number, h: number): Electron.Rectangle => ({
+    x: Math.round(
+      Math.max(
+        area.x + SELECTION_POPUP_GAP,
+        Math.min(center - w / 2, area.x + area.width - w - SELECTION_POPUP_GAP),
+      ),
+    ),
+    y: Math.round(
+      Math.max(
+        area.y + SELECTION_POPUP_GAP,
+        Math.min(
+          below ? bottom : rect.y - SELECTION_POPUP_GAP - h,
+          area.y + area.height - h - SELECTION_POPUP_GAP,
+        ),
+      ),
+    ),
+    width: w,
+    height: h,
+  });
+  const compact = fitToScreen(width, SELECTION_POPUP_BUTTON_SIZE);
+  if (!input.state.reading) return { bounds: compact, state: input.state };
+  const bounds = fitToScreen(width + SELECTION_POPUP_GROWTH.width, SELECTION_POPUP_PLAYER_HEIGHT);
+  return {
+    bounds,
+    state: { ...input.state, origin: { x: compact.x - bounds.x, y: compact.y - bounds.y } },
+  };
+}
+
+export interface SelectionSpeechPopupOptions {
+  readonly screen: Pick<Electron.Screen, "getCursorScreenPoint" | "getDisplayNearestPoint">;
+  readonly createWindow: (bounds: Electron.Rectangle) => Electron.BrowserWindow;
+  readonly loadWindow: (window: Electron.BrowserWindow) => Promise<void>;
+  readonly sendState: (window: Electron.BrowserWindow, state: SelectionSpeechPopupState) => boolean;
+  readonly watch: (changed: (anchor: SelectionSpeechAnchor | null) => void) => () => void;
+}
+
+export class SelectionSpeechPopup {
+  readonly #options: SelectionSpeechPopupOptions;
+  #window: Electron.BrowserWindow | null = null;
+  #width = SELECTION_POPUP_WIDTH;
+  #nextId = 0;
+  #lastKey: string | null = null;
+  #playback: "idle" | "waiting" | "active" = "idle";
+  #visible: {
+    anchor: SelectionSpeechAnchor;
+    pointer: Electron.Point;
+    state: SelectionSpeechPopupState;
+  } | null = null;
+  #closeTimer: ReturnType<typeof setTimeout> | null = null;
+  #unwatch: (() => void) | null = null;
+
+  constructor(options: SelectionSpeechPopupOptions) {
+    this.#options = options;
+  }
+
+  get rendererId(): number | undefined {
+    return this.#window?.webContents.id;
+  }
+
+  enable(): void {
+    this.#unwatch ??= this.#options.watch((anchor) => this.#update(anchor));
+  }
+
+  disable(): void {
+    this.#unwatch?.();
+    this.#unwatch = null;
+    this.#lastKey = null;
+    this.#playback = "idle";
+    this.#visible = null;
+    this.#cancelClose();
+    if (this.#window && !this.#window.isDestroyed()) {
+      this.#window.destroy();
+    }
+    this.#window = null;
+    this.#width = SELECTION_POPUP_WIDTH;
+  }
+
+  ready(width: number): void {
+    if (this.#width === width && this.#window?.isVisible()) return;
+    this.#width = width;
+    this.#present();
+  }
+
+  action({ id, action }: SelectionSpeechPopupAction): SelectionSpeechAnchor | null {
+    if (action === "dismiss" && this.#closeTimer && id === this.#nextId) {
+      this.#finishClose();
+      return null;
+    }
+    const current = this.#visible;
+    if (!current || current.state.id !== id || !this.#window?.isVisible()) return null;
+    if (action === "settings" || action === "dismiss") {
+      this.#hide();
+      return action === "settings" ? current.anchor : null;
+    }
+    if (current.state.reading !== (action === "stop")) return null;
+    return current.anchor;
+  }
+
+  reading(): void {
+    this.#playback = this.#visible ? "active" : "waiting";
+    if (!this.#visible) return;
+    this.#visible.state = { ...this.#visible.state, id: ++this.#nextId, reading: true };
+    this.#present();
+  }
+
+  publishLevel(level: number): boolean {
+    if (!this.#visible?.state.reading) return this.#playback === "waiting";
+    if (!this.#window?.isVisible()) return true;
+    return this.#options.sendState(this.#window, { ...this.#visible.state, level });
+  }
+
+  finished(): void {
+    this.#playback = "idle";
+    if (this.#visible?.state.reading) this.#hide();
+  }
+
+  #hide(): void {
+    const current = this.#visible;
+    if (!current) return;
+    this.#visible = null;
+    const window = this.#window;
+    if (!window || window.isDestroyed() || !window.isVisible()) return;
+    if (
+      current.state.reading &&
+      this.#options.sendState(window, { id: ++this.#nextId, reading: true, closing: true })
+    ) {
+      window.setIgnoreMouseEvents(true);
+      // oxlint-disable-next-line effecttsgo/global-timers -- Brief exit fade animation window matching OpenBot.
+      this.#closeTimer = setTimeout(() => this.#finishClose(), 600);
+    } else {
+      window.hide();
+    }
+  }
+
+  #cancelClose(): void {
+    if (!this.#closeTimer) return;
+    clearTimeout(this.#closeTimer);
+    this.#closeTimer = null;
+    if (this.#window && !this.#window.isDestroyed()) {
+      this.#window.setIgnoreMouseEvents(false);
+    }
+  }
+
+  #finishClose(): void {
+    if (this.#window && !this.#window.isDestroyed()) {
+      this.#window.hide();
+    }
+    this.#cancelClose();
+  }
+
+  #update(anchor: SelectionSpeechAnchor | null): void {
+    const sameSelection = anchor?.key === this.#lastKey;
+    this.#lastKey = anchor?.key ?? null;
+    if (this.#playback === "active") return;
+    if (!anchor) {
+      this.#hide();
+      return;
+    }
+    if (sameSelection && this.#playback === "idle") {
+      if (!this.#visible) return;
+      const previous = this.#visible.anchor.bounds;
+      const next = anchor.bounds;
+      if (
+        previous?.x === next?.x &&
+        previous?.y === next?.y &&
+        previous?.width === next?.width &&
+        previous?.height === next?.height
+      ) {
+        return;
+      }
+      this.#visible.anchor = anchor;
+      this.#present();
+      return;
+    }
+    const reading = this.#playback === "waiting";
+    if (reading) this.#playback = "active";
+    this.#visible = {
+      anchor,
+      pointer: this.#options.screen.getCursorScreenPoint(),
+      state: { id: ++this.#nextId, reading },
+    };
+    if (this.#window && !this.#window.isDestroyed()) {
+      this.#present();
+      return;
+    }
+    const window = this.#options.createWindow(
+      computeSelectionPopupPlacement(this.#options.screen, this.#visible, SELECTION_POPUP_WIDTH)
+        .bounds,
+    );
+    this.#window = window;
+    window.once("closed", () => {
+      if (this.#window !== window) return;
+      this.#window = null;
+      this.#cancelClose();
+      this.#visible = null;
+      this.#lastKey = null;
+    });
+    window.webContents.once("render-process-gone", () => {
+      if (!window.isDestroyed()) window.destroy();
+    });
+    void this.#options.loadWindow(window).then(
+      () => {
+        if (window === this.#window && !window.isDestroyed() && !window.isVisible()) {
+          this.#present();
+        }
+      },
+      () => {
+        if (!window.isDestroyed()) window.destroy();
+      },
+    );
+  }
+
+  #present(): void {
+    const window = this.#window;
+    if (!window || window.isDestroyed() || !this.#visible || !this.#width) return;
+    this.#cancelClose();
+    const { bounds, state } = computeSelectionPopupPlacement(
+      this.#options.screen,
+      this.#visible,
+      this.#width,
+    );
+    window.setBounds(bounds, false);
+    if (!this.#options.sendState(window, state)) return;
+    if (!window.isVisible()) window.showInactive();
+  }
+}
+
 async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) return "";
   try {
@@ -176,10 +678,13 @@ async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
   );
   if (axResult.length > 0 || signal?.aborted) return axResult;
 
-  // Non-destructive clipboard copy fallback when Accessibility AXSelectedText is unavailable.
-  const previousText = await Promise.resolve(Electron.clipboard.readText());
+  // Non-destructive clipboard copy fallback preserving rich/non-text formats (HTML, RTF, images, bookmarks).
+  const previousClipboard = await captureClipboardSnapshot(
+    Electron.clipboard as unknown as ClipboardSnapshotReader,
+  );
   sentinelSequence += 1;
   const sentinel = `__bud_sel_${sentinelSequence}__`;
+  let copiedText: string | null = null;
   try {
     Electron.clipboard.writeText(sentinel);
     await execFileStdout(
@@ -191,6 +696,7 @@ async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
     await Effect.runPromise(Effect.sleep("90 millis"), { signal }).catch(() => undefined);
     if (signal?.aborted) return "";
     const copied = await Promise.resolve(Electron.clipboard.readText());
+    copiedText = copied;
     if (copied && copied !== sentinel) {
       return normalizeSelectedText(copied);
     }
@@ -200,8 +706,12 @@ async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
   } finally {
     try {
       const latest = await Promise.resolve(Electron.clipboard.readText());
-      if (latest !== previousText) {
-        Electron.clipboard.writeText(previousText);
+      // Restore only if the user did not copy something else in the meantime.
+      if (latest === sentinel || (copiedText !== null && latest === copiedText)) {
+        restoreClipboardSnapshot(
+          previousClipboard,
+          Electron.clipboard as unknown as ClipboardSnapshotWriter,
+        );
       }
     } catch {
       // Ignore clipboard restore failures.
@@ -292,15 +802,18 @@ function attachPowerLifecycleListeners(): void {
 }
 
 function unregisterSelectionSpeechShortcut(): void {
-  if (!registeredAccelerator) return;
-  try {
-    if (typeof Electron.globalShortcut?.unregister === "function") {
-      Electron.globalShortcut.unregister(registeredAccelerator);
+  if (registeredAccelerator) {
+    try {
+      if (typeof Electron.globalShortcut?.unregister === "function") {
+        Electron.globalShortcut.unregister(registeredAccelerator);
+      }
+    } catch {
+      // Ignore globalShortcut cleanup errors during shutdown or tests.
     }
-  } catch {
-    // Ignore globalShortcut cleanup errors during shutdown or tests.
+    registeredAccelerator = null;
   }
-  registeredAccelerator = null;
+  releaseMacShortcutLock(registeredLockFd);
+  registeredLockFd = null;
 }
 
 export function getSelectionSpeechState(): SelectionSpeechState {
@@ -315,6 +828,7 @@ export function applySelectionSpeechShortcut(
   config: SelectionSpeechConfig,
   platform: NodeJS.Platform,
   onTrigger: (payload: SelectionSpeechTriggerPayload) => void,
+  options?: { readonly stateDir?: string },
 ): SelectionSpeechState {
   cancelActiveSelectionRead();
   unregisterSelectionSpeechShortcut();
@@ -328,6 +842,9 @@ export function applySelectionSpeechShortcut(
   };
 
   if (!currentConfig.enabled || !normalizedAccelerator) {
+    activePopup?.disable();
+    activePopup = null;
+    activePopupNotifyAnchor = null;
     return getSelectionSpeechState();
   }
 
@@ -335,13 +852,33 @@ export function applySelectionSpeechShortcut(
     return getSelectionSpeechState();
   }
 
-  attachPowerLifecycleListeners();
-
+  let lockFd: number | null = null;
+  let registered = false;
   try {
+    if (platform === "darwin") {
+      const lock = reserveMacShortcutLock(normalizedAccelerator, {
+        platform: "darwin",
+        ...(options?.stateDir ? { lockDir: options.stateDir } : {}),
+      });
+      if (lock.taken) {
+        return getSelectionSpeechState();
+      }
+      lockFd = lock.fd;
+      if (macHotkeyHeldByAnotherApp(normalizedAccelerator, { platform: "darwin" })) {
+        return getSelectionSpeechState();
+      }
+    }
+
+    attachPowerLifecycleListeners();
+    const popup = ensureLiveSelectionSpeechPopup(platform);
+
     const ok = Electron.globalShortcut.register(normalizedAccelerator, () => {
       if (suspendedReasons.size > 0) return;
       // Pressing the shortcut while an OS selection read is already in flight cancels it cleanly.
-      if (cancelActiveSelectionRead()) return;
+      if (cancelActiveSelectionRead()) {
+        dismissSelectionSpeechPopup();
+        return;
+      }
       const focusedWindow = Electron.BrowserWindow.getFocusedWindow();
       if (focusedWindow && !focusedWindow.isDestroyed()) {
         triggerCallback?.({ text: "", fromFocusedApp: true });
@@ -355,6 +892,10 @@ export function applySelectionSpeechShortcut(
             activeReadAbort = null;
           }
           if (controller.signal.aborted) return;
+          if (text.length > 0 && popup && activePopupNotifyAnchor) {
+            activePopupNotifyAnchor({ key: `${text.slice(0, 64)}:${text.length}`, text });
+            popup.reading();
+          }
           triggerCallback?.({ text, fromFocusedApp: false });
         })
         .catch(() => {
@@ -364,10 +905,16 @@ export function applySelectionSpeechShortcut(
         });
     });
     if (ok) {
+      registered = true;
       registeredAccelerator = normalizedAccelerator;
+      registeredLockFd = lockFd;
     }
   } catch {
     registeredAccelerator = null;
+  } finally {
+    if (!registered && lockFd !== null) {
+      releaseMacShortcutLock(lockFd);
+    }
   }
 
   return getSelectionSpeechState();
@@ -376,6 +923,9 @@ export function applySelectionSpeechShortcut(
 export function disposeSelectionSpeech(): void {
   cancelActiveSelectionRead();
   unregisterSelectionSpeechShortcut();
+  activePopup?.disable();
+  activePopup = null;
+  activePopupNotifyAnchor = null;
   powerListenersDetach?.();
   suspendedReasons.clear();
   triggerCallback = null;

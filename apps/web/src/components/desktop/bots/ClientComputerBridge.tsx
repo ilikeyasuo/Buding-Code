@@ -26,6 +26,7 @@ import { usePrimaryEnvironmentId } from "../../../state/environments";
 import { localEnvironmentIdAtom } from "../../../state/primaryEnvironment";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { readOpenBotDesktopBridge } from "../../../openbotDesktopBridge";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import {
@@ -1137,12 +1138,35 @@ export function ClientComputerBridge() {
         pending.command.kind !== "computer_tools" && currentSettings.accessMode === "ask";
 
       if (needsApproval) {
-        void window.desktopBridge?.revealWindow?.().catch(() => {});
-        const decision = await requestClientComputerApproval({
-          environmentId: envId,
-          pending,
-          timeoutMs: APPROVAL_TIMEOUT_MS,
-        });
+        const nativeApprove = readOpenBotDesktopBridge()?.clientComputer?.approve;
+        let decision: "allow" | "allow-all" | "deny" | "timeout" | "cancelled";
+        if (nativeApprove) {
+          let timeoutId: number | undefined;
+          const nativeResult = await Promise.race([
+            nativeApprove({
+              agentName: pending.agentName,
+              serverName: envId,
+              command: pending.command,
+            }).catch(() => "deny" as const),
+            new Promise<"timeout">((resolve) => {
+              timeoutId = window.setTimeout(() => resolve("timeout"), APPROVAL_TIMEOUT_MS);
+            }),
+          ]);
+          if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+          if (nativeResult === "always") {
+            setClientComputerSettings({ accessMode: "full" });
+            decision = "allow";
+          } else {
+            decision = nativeResult;
+          }
+        } else {
+          void window.desktopBridge?.revealWindow?.().catch(() => {});
+          decision = await requestClientComputerApproval({
+            environmentId: envId,
+            pending,
+            timeoutMs: APPROVAL_TIMEOUT_MS,
+          });
+        }
         if (decision === "deny") {
           await runClientComputerAction({
             environmentId: envId,

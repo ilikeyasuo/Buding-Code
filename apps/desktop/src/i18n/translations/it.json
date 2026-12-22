@@ -29,6 +29,13 @@
   "542df728e6d87def": "Check the releases page for updates.",
   "c53bda742e62e95f": "Open releases",
   "d23471b4cf1b8ab7": "Your organization's managed policy stopped Bud Code from starting. Send the details below to your IT administrator.",
+  "6f76b17e82bf1050": [
+    "Safe Mode active after ",
+    ["count"],
+    " consecutive startup failures",
+    ["_gt_1"],
+    "."
+  ],
   "4b99117c06a10209": ["Version ", ["version"], ". Logs: ", ["logDir"]],
   "1bcc81b928a5c9ce": [
     "Version ",
@@ -36,6 +43,7 @@
     ". Bud Code tries again in the background. Logs: ",
     ["logDir"]
   ],
+  "a443218474237f08": "Bud Code Safe Mode Recovery",
   "cf90cdb07c0b7ca4": "Bud Code could not start",
   "2a1bb6d6e945a5e9": "Copia dettagli",
   "36376190a4b2e0fa": "Esci",
@@ -230,7 +238,15 @@
   "6c8785315112f93b": "PiP",
   "3e2e38a7e8a656bd": ["Ready for ", ["botName"]],
   "4ff46da0942d0761": "Enter a URL above or start a browser task",
+  "0494261ea79254a0": "Approve computer action",
+  "6f1dad441fdc09db": [["agent"], " on ", ["server"], " wants to run an action on this computer."],
+  "1b724aa461039271": "Deny",
+  "a4620bf76d66be52": "Allow",
+  "bb83060b761c8f25": "Always allow",
+  "f282a75fafecaa5c": "Desktop notifications are enabled.",
   "1fca63bfc34e1bd0": "Le notifiche funzionano.",
+  "47ea69c5aceae582": "Choose browser or application",
+  "7ac87729d43b5d44": "Applications",
   "b9544fc1efef97ba": "Apri chat",
   "6a29e1b969d552b8": "In attesa di risposta…",
   "f3ff0e3448460f67": "Force Reload",

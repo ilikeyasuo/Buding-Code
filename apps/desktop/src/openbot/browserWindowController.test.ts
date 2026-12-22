@@ -1,3 +1,4 @@
+import type * as Electron from "electron";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -5,10 +6,13 @@ import {
   BROWSER_PIP_MIN_WIDTH,
   DETACHED_BROWSER_MIN_HEIGHT,
   DETACHED_BROWSER_MIN_WIDTH,
+  canCheckOpenBotBrowserPermission,
+  canRequestOpenBotBrowserPermission,
   constrainBrowserPictureInPictureBounds,
   decodePersistedBrowserWindowBounds,
   detachedBrowserWindowBounds,
   getOpenBotBrowserWindowController,
+  installOpenBotBrowserSessionPermissions,
   normalizeBrowserNavigationUrl,
   partitionForBrowserProfile,
 } from "./browserWindowController.ts";
@@ -129,5 +133,61 @@ describe("browserWindowController helpers", () => {
       pipBounds: null,
       windowBounds: null,
     });
+  });
+
+  it("enforces strict permission request and check handlers on OpenBot browser partitions", () => {
+    expect(canCheckOpenBotBrowserPermission("clipboard-sanitized-write")).toBe(true);
+    expect(canCheckOpenBotBrowserPermission("fullscreen")).toBe(true);
+    expect(canCheckOpenBotBrowserPermission("media")).toBe(false);
+    expect(canCheckOpenBotBrowserPermission("geolocation")).toBe(false);
+    expect(canCheckOpenBotBrowserPermission("notifications")).toBe(false);
+    expect(canCheckOpenBotBrowserPermission("openExternal")).toBe(false);
+
+    expect(
+      canRequestOpenBotBrowserPermission("clipboard-sanitized-write", { isMainFrame: true }),
+    ).toBe(true);
+    expect(
+      canRequestOpenBotBrowserPermission("clipboard-sanitized-write", { isMainFrame: false }),
+    ).toBe(false);
+    expect(canRequestOpenBotBrowserPermission("openExternal", { isMainFrame: true })).toBe(false);
+
+    const captured: {
+      reqHandler:
+        | ((
+            wc: unknown,
+            permission: string,
+            cb: (granted: boolean) => void,
+            details?: { isMainFrame?: boolean },
+          ) => void)
+        | null;
+      checkHandler: ((wc: unknown, permission: string) => boolean) | null;
+    } = { reqHandler: null, checkHandler: null };
+    let installCount = 0;
+
+    const fakeSession = {
+      setPermissionRequestHandler: (fn: NonNullable<typeof captured.reqHandler>) => {
+        installCount += 1;
+        captured.reqHandler = fn;
+      },
+      setPermissionCheckHandler: (fn: NonNullable<typeof captured.checkHandler>) => {
+        captured.checkHandler = fn;
+      },
+    } as unknown as Electron.Session;
+
+    installOpenBotBrowserSessionPermissions(fakeSession);
+    installOpenBotBrowserSessionPermissions(fakeSession);
+    expect(installCount).toBe(1);
+
+    const results: boolean[] = [];
+    captured.reqHandler?.({}, "media", (granted) => results.push(granted), { isMainFrame: true });
+    captured.reqHandler?.({}, "openExternal", (granted) => results.push(granted), {
+      isMainFrame: true,
+    });
+    captured.reqHandler?.({}, "clipboard-sanitized-write", (granted) => results.push(granted), {
+      isMainFrame: true,
+    });
+    expect(results).toEqual([false, false, true]);
+    expect(captured.checkHandler?.({}, "geolocation")).toBe(false);
+    expect(captured.checkHandler?.({}, "clipboard-sanitized-write")).toBe(true);
   });
 });

@@ -20,7 +20,7 @@ import {
   OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL,
   OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL,
 } from "../ipc/channels.ts";
-import { openScreenAskOverlay } from "../openbot/screenAskWindow.ts";
+import { getScreenAskShortcut, openScreenAskOverlay } from "../openbot/screenAskWindow.ts";
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
 import * as MacPermissions from "../permissions/MacPermissions.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
@@ -75,6 +75,7 @@ export interface BackgroundTrayOptions {
   readonly isWindowVisible: () => boolean;
   readonly isQuitting: () => boolean;
   readonly isMainWindow?: (window: Electron.BrowserWindow) => boolean;
+  readonly getScreenAskAccelerator?: () => string | null;
   readonly onShowWindow: () => void;
   readonly onToggleWindow: () => void;
   readonly onAskScreen: () => void;
@@ -92,6 +93,7 @@ export interface BackgroundTrayController {
   readonly setKeepRunningInBackground: (enabled: boolean, options?: { persist?: boolean }) => void;
   readonly getShowInDock: () => boolean;
   readonly setShowInDock: (enabled: boolean, options?: { persist?: boolean }) => void;
+  readonly setHiddenWhileWorking: (hidden: boolean) => void;
   readonly setComputerUseState: (state: BackgroundTrayComputerUseState) => void;
   readonly setRemoteControlState: (state: BackgroundTrayRemoteControlState) => void;
   readonly attachWindow: (window: Electron.BrowserWindow) => void;
@@ -100,6 +102,7 @@ export interface BackgroundTrayController {
 }
 
 let activeController: BackgroundTrayController | null = null;
+let pendingHiddenWhileWorking = false;
 let pendingComputerUseState: BackgroundTrayComputerUseState = {
   active: false,
   targetApp: null,
@@ -111,6 +114,15 @@ let pendingRemoteControlState: BackgroundTrayRemoteControlState = {
 
 export function getActiveBackgroundTray(): BackgroundTrayController | null {
   return activeController;
+}
+
+export function updateActiveBackgroundTrayHiddenWhileWorking(hidden: boolean): void {
+  pendingHiddenWhileWorking = hidden;
+  activeController?.setHiddenWhileWorking(hidden);
+}
+
+export function refreshActiveBackgroundTray(): void {
+  activeController?.refresh();
 }
 
 export function updateActiveBackgroundTrayComputerUse(state: BackgroundTrayComputerUseState): void {
@@ -310,9 +322,28 @@ function buildComputerUseMenuItems(
   ];
 }
 
-function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
+function createMacMenuSymbol(
+  symbolName: string,
+  platform: NodeJS.Platform,
+): Electron.NativeImage | undefined {
+  if (platform !== "darwin") return undefined;
+  try {
+    const api = Electron.nativeImage as typeof Electron.nativeImage & {
+      createMenuSymbol?: (name: string) => Electron.NativeImage;
+    };
+    if (typeof api?.createMenuSymbol === "function") {
+      return api.createMenuSymbol(symbolName);
+    }
+  } catch {
+    // Ignore SF Symbol failures on older macOS / mocked environments.
+  }
+  return undefined;
+}
+
+export function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
   let keepRunningInBackground = options.initialKeepRunningInBackground ?? false;
   let showInDock = options.initialShowInDock ?? true;
+  let hiddenWhileWorking = false;
   let computerUse: BackgroundTrayComputerUseState = {
     active: false,
     targetApp: null,
@@ -386,6 +417,7 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     if (destroyed || !isElectronTraySupported()) return false;
     return (
       keepRunningInBackground ||
+      hiddenWhileWorking ||
       hiddenInBackground ||
       computerUse.active ||
       remoteControl.memberNames.length > 0
@@ -409,12 +441,18 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     const versionLabel = options.appVersion
       ? `${options.appName} ${options.appVersion}`
       : options.appName;
+    const screenAskAccelerator = options.getScreenAskAccelerator?.() ?? null;
+    const menuIcon = (symbol: string) => {
+      const icon = createMacMenuSymbol(symbol, options.platform);
+      return icon ? { icon } : {};
+    };
     const template: Electron.MenuItemConstructorOptions[] = [
       ...buildRemoteControlMenuItems(remoteControl, options.onStopAllRemoteDesktop),
       ...buildComputerUseMenuItems(computerUse),
       {
         id: "toggle-window",
         label: toggleWindowLabel(),
+        ...menuIcon("macwindow"),
         click: () => options.onToggleWindow(),
       },
       {
@@ -426,6 +464,8 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
       {
         id: "ask-screen",
         label: m(msg("Ask Screen")),
+        ...menuIcon("viewfinder"),
+        ...(screenAskAccelerator ? { accelerator: screenAskAccelerator } : {}),
         click: () => options.onAskScreen(),
       },
       {
@@ -436,6 +476,8 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
       {
         id: "open-settings",
         label: m(msg("Open Settings")),
+        ...menuIcon("gearshape"),
+        ...(options.platform === "darwin" ? { accelerator: "Command+," } : {}),
         click: () => options.onOpenSettings(),
       },
       ...(options.onCheckForUpdates
@@ -443,6 +485,7 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
             {
               id: "check-for-updates",
               label: m(msg("Check for Updates...")),
+              ...menuIcon("arrow.triangle.2.circlepath"),
               click: () => options.onCheckForUpdates?.(),
             },
           ]
@@ -475,6 +518,7 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
       {
         id: "quit",
         label: m(msg("Quit")),
+        ...menuIcon("xmark.rectangle"),
         click: () => options.onQuit(),
       },
     ];
@@ -555,6 +599,12 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     broadcastShowInDock(enabled);
     syncTray();
     syncMacDock();
+  }
+
+  function setHiddenWhileWorking(hidden: boolean): void {
+    if (hiddenWhileWorking === hidden) return;
+    hiddenWhileWorking = hidden;
+    syncTray();
   }
 
   function setComputerUseState(next: BackgroundTrayComputerUseState): void {
@@ -640,6 +690,7 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     setKeepRunningInBackground,
     getShowInDock: () => showInDock,
     setShowInDock,
+    setHiddenWhileWorking,
     setComputerUseState,
     setRemoteControlState,
     attachWindow,
@@ -796,6 +847,7 @@ export const installBackgroundTray: Effect.Effect<
     isWindowVisible,
     isQuitting,
     isMainWindow: (window) => currentMain() === window,
+    getScreenAskAccelerator: () => getScreenAskShortcut(),
     onShowWindow: () => {
       runFork(desktopWindow.revealOrCreateMain.pipe(Effect.ignoreCause));
     },
@@ -837,6 +889,7 @@ export const installBackgroundTray: Effect.Effect<
         {
           preloadPath: screenAskPreloadPath,
           platform: environment.platform,
+          appId: environment.appUserModelId,
           onPermissionMissing: handleScreenAskPermissionMissing,
         },
       ).catch((error) => {
@@ -907,6 +960,9 @@ export const installBackgroundTray: Effect.Effect<
   });
 
   activeController = controller;
+  if (pendingHiddenWhileWorking) {
+    controller.setHiddenWhileWorking(true);
+  }
   if (pendingComputerUseState.active) {
     controller.setComputerUseState(pendingComputerUseState);
   }

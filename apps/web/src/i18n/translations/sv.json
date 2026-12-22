@@ -7363,6 +7363,7 @@
   "726cc5ad31195d82": "Föredragen extern webbläsare",
   "a8c269b8489843f9": "Välj vilken webbläsare som öppnar externa länkar från chattar och verktyg.",
   "7c45c7d692f6f483": ["Systemstandard (", ["name"], ")"],
+  "d1b864976b6ffaf9": "Choose app…",
   "369c141785c57023": "macOS-glasfönster med vibrancy",
   "057a25e6f46a5f31": "Använd inbyggd halvgenomskinlig fönstervibrancy på macOS.",
   "ab93267f19dd5bad": "Behörigheter för macOS-automatisering",
@@ -14742,9 +14743,10 @@
   "778974ab6b1dfd1e": "Tog emot NEAR-plånbokssignaturåteranrop",
   "3516797ff4bd0b11": ["Stoppade ", ["count"], " fjärrskrivbordssessioner"],
   "bf037d9355a57eaa": "Stoppade alla fjärrskrivbordssessioner",
-  "aa2927c2cd929e87": ["Nödstopp utlöst för ", ["name"]],
   "ba27d6f23812c0b9": "No selected text found to read aloud",
   "0d8694914b819514": "Could not read selected text aloud",
+  "ce51adb5a608cff8": "Opened in default browser",
+  "cc4b5db1a8591d73": ["Could not open ", ["name"], "."],
   "778996e87f60995b": "Enhetskontroller",
   "778f3284af2b6990": "This file is not a picture we can use.",
   "7791742364cd45b9": [
@@ -21317,6 +21319,7 @@
   "ae286e68c57057fb": "Kunde inte läsa filen",
   "ae2de8bebd7bc2eb": "januari",
   "ae32659cee40115c": "Öppnade inbjudningslänk till MCP-server",
+  "3571bd7e60b72281": "Opened team server invite link",
   "ae38902a1e844e8a": "Det gick inte att byta utcheckning",
   "ae3f2cf068bdab63": [
     [
@@ -22228,6 +22231,7 @@
   ],
   "b5134688112a377f": "Review the current UI flow I share with you and give concrete, high-impact visual and ergonomic improvements.",
   "b515eb25220c6468": "Dismiss reply",
+  "cc059f86f0920d11": "Shared",
   "b51f8e52b9ae1673": "Any chat",
   "b522a0f7e58274df": [
     "Uppdatera den här appen och ",
