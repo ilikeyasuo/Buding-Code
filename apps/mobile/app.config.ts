@@ -203,6 +203,25 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
           initialLayout: "./src/widgets/AgentActivityWidget.tsx",
         },
       },
+      {
+        name: "HomeWidget",
+        displayName: "Custom Widget",
+        description: "Show an interactive custom widget created by an agent or OpenBot.",
+        ios: {
+          supportedFamilies: ["systemSmall", "systemMedium", "systemLarge"],
+          initialLayout: "./src/widgets/HomeWidget.tsx",
+        },
+        android: {
+          minWidth: 180,
+          minHeight: 130,
+          minResizeWidth: 130,
+          minResizeHeight: 110,
+          targetCellWidth: 4,
+          targetCellHeight: 2,
+          resizeMode: "both",
+          initialLayout: "./src/widgets/HomeWidget.android.tsx",
+        },
+      },
     ],
   },
 ];
@@ -496,6 +515,7 @@ const config: ExpoConfig = {
       },
     ],
     "./plugins/withIosCocoaPodsUuidCache.cjs",
+    ["./plugins/withOpenBotAppIntents.cjs", { groupIdentifier: `group.${iosBundleIdentifier}` }],
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.

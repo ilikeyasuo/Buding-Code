@@ -1460,6 +1460,13 @@ function MemoryChangesSheetContent(props: {
   );
 }
 
+const CACHE_EXPIRY_PRESETS = [
+  { ms: 60_000, label: msg("1m") },
+  { ms: 300_000, label: msg("5m") },
+  { ms: 900_000, label: msg("15m") },
+  { ms: 1_800_000, label: msg("30m") },
+] as const;
+
 function ContextUsageSheetContent(props: {
   readonly environmentId: EnvironmentId;
   readonly agents: ReadonlyArray<OpenBotOverlayAgent>;
@@ -1656,6 +1663,69 @@ function ContextUsageSheetContent(props: {
           {m(msg("Loading context usage…"))}
         </Text>
       )}
+
+      {result ? (
+        <View
+          layout={{ gap: 10, padding: 14, borderWidth: 1 }}
+          style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 14 }}
+        >
+          <View
+            layout={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            <View layout={{ flex: 1, gap: 2 }}>
+              <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
+                {m(msg("Compact on cache expiry"))}
+              </Text>
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {m(msg("Automatically compact idle context before prompt cache expires."))}
+              </Text>
+            </View>
+            <Button
+              compact
+              tone={result.cacheExpiryEnabled ? "primary" : "secondary"}
+              disabled={!canOperate || busy}
+              label={result.cacheExpiryEnabled ? m(msg("On")) : m(msg("Off"))}
+              onPress={() =>
+                void exec({
+                  _tag: "setCacheExpiry",
+                  enabled: !result.cacheExpiryEnabled,
+                  delayMs: result.cacheExpiryDelayMs,
+                })
+              }
+            />
+          </View>
+          {result.cacheExpiryEnabled ? (
+            <View layout={{ gap: 6, paddingTop: 4 }}>
+              <Text fontSize={12} color={theme.secondary}>
+                {m(msg("Cache expiry delay"))}
+              </Text>
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {CACHE_EXPIRY_PRESETS.map((preset) => (
+                  <Button
+                    key={preset.ms}
+                    compact
+                    tone={result.cacheExpiryDelayMs === preset.ms ? "primary" : "secondary"}
+                    disabled={!canOperate || busy}
+                    label={m(preset.label)}
+                    onPress={() =>
+                      void exec({
+                        _tag: "setCacheExpiry",
+                        enabled: true,
+                        delayMs: preset.ms,
+                      })
+                    }
+                  />
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
     </ScrollPage>
   );
 }

@@ -8,6 +8,7 @@ import {
   DEFAULT_PBKDF2_ITERATIONS,
   DEFAULT_SHA256_ITERATIONS,
   formatPbkdf2PinHash,
+  hasOpenBotUnlockMethod,
   hashOpenBotPinWithSalt,
   openbotPinBlockedUntil,
   parsePbkdf2PinHash,
@@ -62,9 +63,12 @@ function loadConfig(): OpenBotAppLockConfig {
     const raw = SecureStore.getItem(STORAGE_KEY, STORE_OPTIONS);
     if (!raw) return DEFAULT_OPENBOT_LOCK_CONFIG;
     const parsed = JSON.parse(raw) as Partial<OpenBotAppLockConfig>;
+    const pinHash = typeof parsed.pinHash === "string" ? parsed.pinHash : null;
+    const biometricEnabled =
+      parsed.biometricEnabled === true || (parsed.biometricEnabled !== false && pinHash !== null);
     return {
-      enabled: parsed.enabled === true && typeof parsed.pinHash === "string",
-      pinHash: typeof parsed.pinHash === "string" ? parsed.pinHash : null,
+      enabled: parsed.enabled === true && (pinHash !== null || biometricEnabled),
+      pinHash,
       pinLength:
         typeof parsed.pinLength === "number" &&
         Number.isInteger(parsed.pinLength) &&
@@ -72,7 +76,7 @@ function loadConfig(): OpenBotAppLockConfig {
         parsed.pinLength <= 6
           ? parsed.pinLength
           : null,
-      biometricEnabled: parsed.biometricEnabled !== false,
+      biometricEnabled,
       protectApp: parsed.protectApp === true,
       privacyCurtain: parsed.privacyCurtain !== false,
       protectVault: parsed.protectVault !== false,
@@ -82,6 +86,7 @@ function loadConfig(): OpenBotAppLockConfig {
         typeof parsed.lockAfterMs === "number" && parsed.lockAfterMs >= 0
           ? parsed.lockAfterMs
           : DEFAULT_OPENBOT_LOCK_CONFIG.lockAfterMs,
+      lockWithPhone: parsed.lockWithPhone !== false,
     };
   } catch {
     return DEFAULT_OPENBOT_LOCK_CONFIG;
@@ -183,17 +188,26 @@ type RegistryLike = {
 };
 
 export function persistOpenBotLockConfig(registry: RegistryLike, next: OpenBotAppLockConfig): void {
+  const normalized: OpenBotAppLockConfig = {
+    ...next,
+    enabled: next.enabled && hasOpenBotUnlockMethod(next),
+  };
   try {
-    SecureStore.setItem(STORAGE_KEY, JSON.stringify(next), STORE_OPTIONS);
+    SecureStore.setItem(STORAGE_KEY, JSON.stringify(normalized), STORE_OPTIONS);
   } catch {}
   const current = registry.get(openbotAppLockAtom);
   registry.set(openbotAppLockAtom, {
     ...current,
-    config: next,
-    unlockedAt: next.enabled ? Date.now() : null,
+    config: normalized,
+    unlockedAt: normalized.enabled ? Date.now() : null,
   });
-  void configureOpenBotNativeAppLock(next.enabled, next.enabled && next.protectApp);
-  void setOpenBotSecureScreen(next.enabled && (next.protectApp || next.privacyCurtain));
+  void configureOpenBotNativeAppLock(
+    normalized.enabled,
+    normalized.enabled && normalized.lockWithPhone !== false,
+  );
+  void setOpenBotSecureScreen(
+    normalized.enabled && (normalized.protectApp || normalized.privacyCurtain),
+  );
 }
 
 export function lockOpenBotNow(registry: RegistryLike): void {

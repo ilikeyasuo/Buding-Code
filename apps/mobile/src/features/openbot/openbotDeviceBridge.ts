@@ -20,6 +20,7 @@ interface NativeLocationFix {
   readonly longitude: number;
   readonly accuracyMeters?: number | null;
   readonly timestampMs: number;
+  readonly place?: string | null;
 }
 
 declare class OpenBotLocationNativeModule extends NativeModule {
@@ -160,12 +161,15 @@ export async function readNativeLocation(
     const capturedAt = Number.isFinite(fix.timestampMs)
       ? new Date(fix.timestampMs).toISOString()
       : new Date().toISOString();
+    const place =
+      typeof fix.place === "string" && fix.place.trim().length > 0 ? fix.place.trim() : undefined;
     return {
       status: "found",
       location: {
         latitude: fix.latitude,
         longitude: fix.longitude,
         ...(accuracyMeters !== undefined ? { accuracyMeters } : {}),
+        ...(place !== undefined ? { place } : {}),
         capturedAt,
       },
     };

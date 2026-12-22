@@ -30,6 +30,16 @@ class T3AgentNotificationsModule : Module() {
       appContext.reactContext?.let { AgentNotifications.showcase(it, scheme, data) }
     }
 
+    Function("publishLocalActivity") { scheme: String, propsJson: String, staleDateMs: Double ->
+      appContext.reactContext?.let {
+        AgentNotifications.publishLocalActivity(it, scheme, propsJson, staleDateMs)
+      }
+    }
+
+    Function("endLocalActivity") {
+      appContext.reactContext?.let { AgentNotifications.endLocalActivity(it) }
+    }
+
     Function("setThreadOnScreen") { path: String? ->
       AgentNotifications.setThreadOnScreen(path)
     }

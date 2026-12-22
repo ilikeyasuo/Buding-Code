@@ -13,6 +13,7 @@ export interface OpenBotAppLockConfig {
   readonly protectRemoteDesktop: boolean;
   readonly protectHub: boolean;
   readonly lockAfterMs: number;
+  readonly lockWithPhone?: boolean;
 }
 
 export interface OpenBotPinAttempts {
@@ -29,12 +30,15 @@ export interface OpenBotAppLockState {
 export interface PinCryptoAdapter {
   readonly randomBytes: (length: number) => Uint8Array;
   readonly sha256: (bytes: Uint8Array) => Uint8Array;
+  readonly pbkdf2Sha256?: (password: string, saltHex: string, iterations: number) => Uint8Array;
 }
 
 const FREE_FAILURES = 4;
 const FAILURE_DELAYS_MS = [30_000, 60_000, 300_000, 900_000, 3_600_000] as const;
 const SHA256_PREFIX = "sha256:v2:";
 const SHA256_ITERATIONS = 1_000;
+const PBKDF2_PREFIX = "pbkdf2:v3:";
+export const DEFAULT_PBKDF2_ITERATIONS = 30_000;
 const SALT_BYTES = 16;
 
 export const DEFAULT_OPENBOT_LOCK_CONFIG: OpenBotAppLockConfig = {
@@ -48,6 +52,7 @@ export const DEFAULT_OPENBOT_LOCK_CONFIG: OpenBotAppLockConfig = {
   protectRemoteDesktop: true,
   protectHub: false,
   lockAfterMs: 5 * 60_000,
+  lockWithPhone: true,
 };
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -74,6 +79,53 @@ function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
+}
+
+function hmacSha256(
+  key: Uint8Array,
+  message: Uint8Array,
+  sha256: (b: Uint8Array) => Uint8Array,
+): Uint8Array {
+  const blockSize = 64;
+  const keyBlock = new Uint8Array(blockSize);
+  keyBlock.set(key.length > blockSize ? sha256(key) : key, 0);
+  const oPad = new Uint8Array(blockSize + 32);
+  const iPad = new Uint8Array(blockSize + message.length);
+  for (let i = 0; i < blockSize; i++) {
+    oPad[i] = keyBlock[i]! ^ 0x5c;
+    iPad[i] = keyBlock[i]! ^ 0x36;
+  }
+  iPad.set(message, blockSize);
+  const inner = sha256(iPad);
+  oPad.set(inner, blockSize);
+  return sha256(oPad);
+}
+
+function derivePbkdf2Sha256Hex(
+  pin: string,
+  saltHex: string,
+  iterations: number,
+  cryptoAdapter: PinCryptoAdapter,
+): string | null {
+  const cleanPin = pin.trim();
+  if (cryptoAdapter.pbkdf2Sha256) {
+    return bytesToHex(cryptoAdapter.pbkdf2Sha256(cleanPin, saltHex, iterations));
+  }
+  const salt = hexToBytes(saltHex);
+  if (!salt) return null;
+  const passwordBytes = utf8Bytes(cleanPin);
+  const block1 = new Uint8Array(salt.length + 4);
+  block1.set(salt, 0);
+  block1[salt.length + 3] = 1;
+  let u = hmacSha256(passwordBytes, block1, cryptoAdapter.sha256);
+  const out = new Uint8Array(u);
+  for (let round = 1; round < iterations; round++) {
+    u = hmacSha256(passwordBytes, u, cryptoAdapter.sha256);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = out[i]! ^ u[i]!;
+    }
+  }
+  return bytesToHex(out);
 }
 
 function deriveSaltedSha256Hex(
@@ -111,15 +163,33 @@ export function hashLegacyFnv1aPin(pin: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-/** Salted iterated SHA-256 PIN digest (`sha256:v2:<saltHex>:<digestHex>`). */
-export function hashOpenBotPinWithCrypto(pin: string, cryptoAdapter: PinCryptoAdapter): string {
+/** Legacy v2 salted SHA-256 hash retained for testing transparent migration to PBKDF2 v3. */
+export function hashLegacySha256PinWithCrypto(
+  pin: string,
+  cryptoAdapter: PinCryptoAdapter,
+): string {
   const salt = cryptoAdapter.randomBytes(SALT_BYTES);
   const digestHex = deriveSaltedSha256Hex(pin, salt, cryptoAdapter);
   return `${SHA256_PREFIX}${bytesToHex(salt)}:${digestHex}`;
 }
 
+/** 30,000-round PBKDF2-HMAC-SHA256 PIN digest (`pbkdf2:v3:<iterations>:<saltHex>:<digestHex>`). */
+export function hashOpenBotPinWithCrypto(
+  pin: string,
+  cryptoAdapter: PinCryptoAdapter,
+  iterations = DEFAULT_PBKDF2_ITERATIONS,
+): string {
+  const saltHex = bytesToHex(cryptoAdapter.randomBytes(SALT_BYTES));
+  const safeIterations = Math.max(1, Math.floor(iterations));
+  const digestHex = derivePbkdf2Sha256Hex(pin, saltHex, safeIterations, cryptoAdapter);
+  if (!digestHex) {
+    return hashLegacySha256PinWithCrypto(pin, cryptoAdapter);
+  }
+  return `${PBKDF2_PREFIX}${safeIterations}:${saltHex}:${digestHex}`;
+}
+
 export function isLegacyOpenBotPinHash(storedHash: string): boolean {
-  return !storedHash.startsWith(SHA256_PREFIX);
+  return !storedHash.startsWith(PBKDF2_PREFIX);
 }
 
 export function verifyOpenBotPinHashWithCrypto(
@@ -127,6 +197,22 @@ export function verifyOpenBotPinHashWithCrypto(
   storedHash: string,
   cryptoAdapter: PinCryptoAdapter,
 ): { readonly valid: boolean; readonly needsMigration: boolean } {
+  const pbkdf2Match = /^pbkdf2:v3:(\d+):([0-9a-f]{16,128}):([0-9a-f]{64})$/u.exec(storedHash);
+  if (pbkdf2Match) {
+    const iterations = Number.parseInt(pbkdf2Match[1]!, 10);
+    const saltHex = pbkdf2Match[2]!;
+    const expectedHex = pbkdf2Match[3]!;
+    if (!Number.isInteger(iterations) || iterations <= 0) {
+      return { valid: false, needsMigration: false };
+    }
+    const actualHex = derivePbkdf2Sha256Hex(pin, saltHex, iterations, cryptoAdapter);
+    if (!actualHex) return { valid: false, needsMigration: false };
+    const valid = constantTimeEqual(actualHex, expectedHex);
+    return {
+      valid,
+      needsMigration: valid && iterations < DEFAULT_PBKDF2_ITERATIONS,
+    };
+  }
   if (storedHash.startsWith(SHA256_PREFIX)) {
     const body = storedHash.slice(SHA256_PREFIX.length);
     const sep = body.indexOf(":");
@@ -136,7 +222,8 @@ export function verifyOpenBotPinHashWithCrypto(
     const salt = hexToBytes(saltHex);
     if (!salt || expectedHex.length !== 64) return { valid: false, needsMigration: false };
     const actualHex = deriveSaltedSha256Hex(pin, salt, cryptoAdapter);
-    return { valid: constantTimeEqual(actualHex, expectedHex), needsMigration: false };
+    const valid = constantTimeEqual(actualHex, expectedHex);
+    return { valid, needsMigration: valid };
   }
   const valid = constantTimeEqual(hashLegacyFnv1aPin(pin), storedHash);
   return { valid, needsMigration: valid };
@@ -179,20 +266,20 @@ export function isOpenBotScopeProtected(
 export function isOpenBotScopeLocked(
   state: OpenBotAppLockState,
   scope: OpenBotLockScope,
-  now = Date.now(),
+  _now = Date.now(),
 ): boolean {
   if (!isOpenBotScopeProtected(state.config, scope)) return false;
-  if (state.unlockedAt === null) return true;
-  if (state.config.lockAfterMs === 0) return false;
-  return now - state.unlockedAt >= state.config.lockAfterMs;
+  return state.unlockedAt === null;
 }
 
 export function shouldLockAfterAway(
   state: OpenBotAppLockState,
   awayDurationMs: number | undefined,
+  phoneLocked = false,
 ): boolean {
-  if (awayDurationMs === undefined) return false;
   if (!state.config.enabled || !hasOpenBotUnlockMethod(state.config)) return false;
   if (state.unlockedAt === null) return false;
-  return state.config.lockAfterMs > 0 && awayDurationMs >= state.config.lockAfterMs;
+  if (phoneLocked && state.config.lockWithPhone !== false) return true;
+  if (awayDurationMs === undefined) return false;
+  return awayDurationMs >= state.config.lockAfterMs;
 }

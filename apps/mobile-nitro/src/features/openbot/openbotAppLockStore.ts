@@ -45,9 +45,11 @@ const ATTEMPTS_KEY = "t3code.openbot.app-lock.attempts.v1";
 const nativePinCrypto: PinCryptoAdapter = {
   randomBytes: (length) => new Uint8Array(t3Platform().randomBytes(length)),
   sha256: (bytes) => new Uint8Array(t3Platform().digest("SHA-256", toArrayBuffer(bytes))),
+  pbkdf2Sha256: (password, saltHex, iterations) =>
+    new Uint8Array(t3Platform().pbkdf2Sha256(password, saltHex, iterations)),
 };
 
-/** Salted iterated SHA-256 PIN digest (`sha256:v2:<saltHex>:<digestHex>`). */
+/** 30,000-round PBKDF2-HMAC-SHA256 PIN digest (`pbkdf2:v3:30000:<saltHex>:<digestHex>`). */
 export function hashOpenBotPin(
   pin: string,
   cryptoAdapter: PinCryptoAdapter = nativePinCrypto,
@@ -116,6 +118,7 @@ function loadConfig(): OpenBotAppLockConfig {
         typeof parsed.lockAfterMs === "number" && parsed.lockAfterMs >= 0
           ? parsed.lockAfterMs
           : DEFAULT_OPENBOT_LOCK_CONFIG.lockAfterMs,
+      lockWithPhone: parsed.lockWithPhone !== false,
     };
     syncOpenBotPrivacyCurtain(config);
     return config;
@@ -174,9 +177,10 @@ export function lockOpenBotNow(registry: RegistryLike): void {
 export function lockOpenBotIfAwayTooLong(
   registry: RegistryLike,
   awayDurationMs: number | undefined,
+  phoneLocked = false,
 ): void {
   const current = registry.get(openbotAppLockAtom);
-  if (shouldLockAfterAway(current, awayDurationMs)) {
+  if (shouldLockAfterAway(current, awayDurationMs, phoneLocked)) {
     lockOpenBotNow(registry);
   }
 }

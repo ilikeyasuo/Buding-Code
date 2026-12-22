@@ -33,6 +33,11 @@ import {
   openbotAppLockAtom,
   setOpenBotSecureScreen,
 } from "./openbotAppLockStore";
+import {
+  isLoopbackViewerProxyAvailable,
+  startLoopbackViewerProxy,
+  type LoopbackViewerProxyHandle,
+} from "./remoteViewerProxy";
 
 const AUTH_MODES: readonly RemoteDesktopAuthMode[] = [
   "temp_only",
@@ -258,6 +263,12 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   >("connecting");
   const [statsOpen, setStatsOpen] = useState(false);
   const [webrtcStats, setWebrtcStats] = useState<WebRtcConnectionStats | null>(null);
+  const [useLoopbackProxy, setUseLoopbackProxy] = useState(() => isLoopbackViewerProxyAvailable());
+  const [proxyState, setProxyState] = useState<{
+    readonly url: string;
+    readonly handle: LoopbackViewerProxyHandle | null;
+    readonly error: string | null;
+  } | null>(null);
 
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
   const host = snapshot?.host ?? null;
@@ -286,6 +297,43 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   const selectedDisplayId =
     activeStreamSession?.selectedDisplayId ?? sunshine?.selectedDisplayId ?? null;
   const isViewerActive = Boolean(viewingSessionId || activeViewerUrl);
+  const activeProxyEnabled = Boolean(activeViewerUrl && viewMode === "stream" && useLoopbackProxy);
+  const proxyHandle =
+    activeProxyEnabled && proxyState?.url === activeViewerUrl ? proxyState.handle : null;
+  const proxyError =
+    activeProxyEnabled && proxyState?.url === activeViewerUrl ? proxyState.error : null;
+  const proxyStarting = activeProxyEnabled && !proxyHandle && !proxyError;
+  const effectiveViewerUrl = activeProxyEnabled
+    ? (proxyHandle?.localUrl ?? (proxyError ? activeViewerUrl : null))
+    : activeViewerUrl;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts and tears down the native 127.0.0.1 loopback proxy for the active stream URL
+  useEffect(() => {
+    if (!activeViewerUrl || viewMode !== "stream" || !useLoopbackProxy) return;
+    let cancelled = false;
+    let activeHandle: LoopbackViewerProxyHandle | null = null;
+    void startLoopbackViewerProxy(activeViewerUrl)
+      .then((handle) => {
+        if (cancelled) {
+          void handle.stop();
+          return;
+        }
+        activeHandle = handle;
+        setProxyState({ url: activeViewerUrl, handle, error: null });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setProxyState({
+          url: activeViewerUrl,
+          handle: null,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    return () => {
+      cancelled = true;
+      if (activeHandle) void activeHandle.stop();
+    };
+  }, [activeViewerUrl, viewMode, useLoopbackProxy]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the device screen awake and sets secure screen while an interactive remote desktop viewer is open
   useEffect(() => {
@@ -722,6 +770,11 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
             label={m(msg("Require device unlock before viewing"))}
             value={requireUnlock}
             onValueChange={setRequireUnlock}
+          />
+          <SettingsSwitchRow
+            label={m(msg("Route live stream via loopback proxy"))}
+            value={useLoopbackProxy}
+            onValueChange={setUseLoopbackProxy}
           />
 
           {canManageDesktop ? (
@@ -1190,6 +1243,18 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                 </View>
               ) : null}
 
+              {proxyHandle ? (
+                <Text className="text-xs text-foreground-muted">
+                  {`127.0.0.1:${proxyHandle.port}`}
+                </Text>
+              ) : null}
+
+              {proxyError ? (
+                <Text className="text-xs text-foreground-muted">
+                  {m(msg`Loopback proxy fallback: ${{ reason: proxyError }}`)}
+                </Text>
+              ) : null}
+
               {streamFallbackReason ? (
                 <View className="flex-row items-center justify-between gap-2">
                   <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
@@ -1210,10 +1275,17 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                 </View>
               ) : null}
 
-              {viewMode === "stream" && activeViewerUrl ? (
+              {viewMode === "stream" && proxyStarting ? (
+                <View className="h-64 items-center justify-center rounded-lg bg-black px-4">
+                  <Text className="text-xs text-white/80">
+                    {m(msg("Starting loopback viewer proxy…"))}
+                  </Text>
+                </View>
+              ) : viewMode === "stream" && effectiveViewerUrl ? (
                 <View className="h-64 overflow-hidden rounded-lg bg-black">
                   <WebView
-                    source={{ uri: activeViewerUrl }}
+                    key={effectiveViewerUrl}
+                    source={{ uri: effectiveViewerUrl }}
                     javaScriptEnabled
                     mediaPlaybackRequiresUserAction={false}
                     allowsInlineMediaPlayback

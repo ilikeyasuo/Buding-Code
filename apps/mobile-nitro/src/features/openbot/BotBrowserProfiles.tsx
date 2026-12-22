@@ -5,6 +5,7 @@ import type {
   EnvironmentId,
   OpenBotAgentBrowserProfile,
   OpenBotBot,
+  OpenBotBrowserProfile,
   OpenBotBrowserProfilesAction,
   OpenBotClientBrowserAction,
 } from "@t3tools/contracts";
@@ -21,9 +22,12 @@ import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+
+const BROWSER_PROFILE_HUES = [215, 30, 150, 320, 55, 185, 245, 0] as const;
 
 function agentProfileKey(profile: OpenBotAgentBrowserProfile | undefined): string {
   if (!profile || profile.kind === "shared") return "shared";
@@ -368,6 +372,10 @@ function BrowserProfilesBody({
 
   const [busy, setBusy] = useState(false);
   const [profileName, setProfileName] = useState("");
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [editingProfileName, setEditingProfileName] = useState("");
+  const [editingProfileHue, setEditingProfileHue] = useState<number | null>(null);
+  const [editRev, setEditRev] = useState(0);
   const [proxyAddress, setProxyAddress] = useState("");
   const [inputRev, setInputRev] = useState(0);
 
@@ -402,6 +410,37 @@ function BrowserProfilesBody({
     return true;
   };
 
+  const startEditProfile = (profile: OpenBotBrowserProfile) => {
+    setEditingProfileId(profile.id);
+    setEditingProfileName(profile.name);
+    setEditingProfileHue(profile.hue);
+    setEditRev((rev) => rev + 1);
+  };
+
+  const cancelEditProfile = () => {
+    setEditingProfileId(null);
+    setEditingProfileName("");
+    setEditingProfileHue(null);
+  };
+
+  const saveEditProfile = (profile: OpenBotBrowserProfile) => {
+    const name = editingProfileName.trim();
+    if (!name) return;
+    const hue =
+      editingProfileHue !== null &&
+      (BROWSER_PROFILE_HUES as readonly number[]).includes(editingProfileHue)
+        ? editingProfileHue
+        : undefined;
+    void exec({
+      _tag: "updateProfile",
+      profileId: profile.id,
+      name,
+      ...(hue !== undefined ? { hue } : {}),
+    }).then((ok) => {
+      if (ok) cancelEditProfile();
+    });
+  };
+
   return (
     <View layout={{ gap: 12, paddingTop: 4 }}>
       <View layout={{ gap: 6 }}>
@@ -415,6 +454,7 @@ function BrowserProfilesBody({
         ) : (
           snapshot.profiles.map((profile) => {
             const assignedProxyId = snapshot.assignments[profile.id] ?? profile.proxyId ?? null;
+            const isEditing = editingProfileId === profile.id;
             return (
               <View
                 key={profile.id}
@@ -429,26 +469,117 @@ function BrowserProfilesBody({
                     gap: 8,
                   }}
                 >
-                  <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
-                    {profile.name}
-                  </Text>
-                  <Button
-                    compact
-                    tone="danger"
-                    disabled={!canManage || busy}
-                    label={m(msg("Delete"))}
-                    onPress={() => {
-                      void confirmAlert({
-                        title: m(msg("Delete browser profile?")),
-                        message: profile.name,
-                        confirmTitle: m(msg("Delete")),
-                        destructive: true,
-                      }).then((confirmed) => {
-                        if (confirmed) void exec({ _tag: "deleteProfile", profileId: profile.id });
-                      });
-                    }}
-                  />
+                  <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <View
+                      layout={{ width: 10, height: 10 }}
+                      style={{ background: `hsl(${profile.hue}, 70%, 50%)`, cornerRadius: 5 }}
+                    />
+                    <Text
+                      fontSize={13}
+                      fontWeight="medium"
+                      color={theme.foreground}
+                      numberOfLines={1}
+                      layout={{ flex: 1 }}
+                    >
+                      {profile.name}
+                    </Text>
+                  </View>
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    {!isEditing ? (
+                      <Button
+                        compact
+                        tone="secondary"
+                        disabled={!canManage || busy}
+                        label={m(msg("Edit"))}
+                        onPress={() => startEditProfile(profile)}
+                      />
+                    ) : null}
+                    <Button
+                      compact
+                      tone="danger"
+                      disabled={!canManage || busy}
+                      label={m(msg("Delete"))}
+                      onPress={() => {
+                        void confirmAlert({
+                          title: m(msg("Delete browser profile?")),
+                          message: profile.name,
+                          confirmTitle: m(msg("Delete")),
+                          destructive: true,
+                        }).then((confirmed) => {
+                          if (!confirmed) return;
+                          void exec({ _tag: "deleteProfile", profileId: profile.id }).then((ok) => {
+                            if (ok && editingProfileId === profile.id) cancelEditProfile();
+                          });
+                        });
+                      }}
+                    />
+                  </View>
                 </View>
+                {isEditing ? (
+                  <View
+                    layout={{ gap: 8, padding: 8 }}
+                    style={{ background: theme.screen, cornerRadius: 8 }}
+                  >
+                    <View
+                      layout={{
+                        paddingLeft: 8,
+                        paddingRight: 8,
+                        paddingTop: 4,
+                        paddingBottom: 4,
+                      }}
+                      style={{ background: theme.subtle, cornerRadius: 6 }}
+                    >
+                      <TextInput
+                        key={`edit-profile-${profile.id}-${editRev}`}
+                        defaultValue={editingProfileName}
+                        placeholder={m(msg("Profile name"))}
+                        onBeforeTextChange={(edit) =>
+                          edit.proposedText.length > 80 ? edit.text : edit.proposedText
+                        }
+                        onTextChanged={(event) => setEditingProfileName(event.text)}
+                        layout={{ minHeight: 28 }}
+                      />
+                    </View>
+                    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      {BROWSER_PROFILE_HUES.map((hue) => {
+                        const selected = (editingProfileHue ?? profile.hue) === hue;
+                        return (
+                          <Pressable
+                            key={hue}
+                            onPress={() => {
+                              if (canManage && !busy) setEditingProfileHue(hue);
+                            }}
+                          >
+                            <View
+                              layout={{ width: 24, height: 24, borderWidth: 2 }}
+                              style={{
+                                background: `hsl(${hue}, 70%, 50%)`,
+                                cornerRadius: 12,
+                                borderColor: selected ? theme.foreground : "transparent",
+                              }}
+                            />
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    <View layout={{ flexDirection: "row", gap: 6 }}>
+                      <Button
+                        compact
+                        tone="primary"
+                        disabled={!canManage || busy || !editingProfileName.trim()}
+                        label={m(msg("Save"))}
+                        onPress={() => saveEditProfile(profile)}
+                      />
+                      <Button
+                        compact
+                        tone="secondary"
+                        disabled={busy}
+                        label={m(msg("Cancel"))}
+                        onPress={cancelEditProfile}
+                      />
+                    </View>
+                  </View>
+                ) : null}
                 {snapshot.proxies.length > 0 ? (
                   <View
                     layout={{

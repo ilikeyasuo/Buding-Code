@@ -5,11 +5,13 @@ import android.app.Activity
 import android.app.Application
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -69,7 +71,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -117,6 +121,21 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     if (algorithm !in DIGESTS) throw IllegalArgumentException("Unsupported digest algorithm $algorithm")
     val output = MessageDigest.getInstance(algorithm).digest(data.toByteArray())
     return ArrayBuffer.copy(ByteBuffer.wrap(output))
+  }
+
+  override fun pbkdf2Sha256(password: String, saltHex: String, iterations: Double): ArrayBuffer {
+    val rounds = iterations.toInt().coerceAtLeast(1)
+    require(saltHex.isNotEmpty() && saltHex.length % 2 == 0) { "Invalid PBKDF2 salt" }
+    val salt = ByteArray(saltHex.length / 2) { index ->
+      saltHex.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+    }
+    val spec = PBEKeySpec(password.toCharArray(), salt, rounds, 256)
+    return try {
+      val derived = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+      ArrayBuffer.copy(ByteBuffer.wrap(derived))
+    } finally {
+      spec.clearPassword()
+    }
   }
 
   override fun getSecureItem(key: String): String? = AndroidSecureStore.get(key)
@@ -284,6 +303,9 @@ class HybridT3Platform : HybridT3PlatformSpec() {
   override fun getAppState(): String = AndroidDeviceSignals.appState
 
   override fun getLastBackgroundDurationMs(): Double? = AndroidDeviceSignals.lastBackgroundDurationMs
+
+  override fun wasPhoneLockedSinceLastActive(): Boolean =
+    AndroidDeviceSignals.wasPhoneLockedSinceLastActive
 
   override fun setAppStateListener(listener: Callback<(state: String) -> Unit>?) {
     AndroidDeviceSignals.appStateListener = listener
@@ -649,14 +671,14 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     return manager.requestPinAppWidget(provider, null, callback)
   }
 
-  override fun getCurrentLocation(): Promise<String> =
-    Promise.async { T3AndroidDeviceBridge.getCurrentLocation() }
+  override fun getCurrentLocation(mayAskPermission: Boolean): Promise<String> =
+    Promise.async { T3AndroidDeviceBridge.getCurrentLocation(mayAskPermission) }
 
-  override fun readHealthData(optionsJson: String): Promise<String> =
-    Promise.async { T3AndroidDeviceBridge.readHealthData(optionsJson) }
+  override fun readHealthData(optionsJson: String, mayAskPermission: Boolean): Promise<String> =
+    Promise.async { T3AndroidDeviceBridge.readHealthData(optionsJson, mayAskPermission) }
 
-  override fun writeHealthData(samplesJson: String): Promise<String> =
-    Promise.async { T3AndroidDeviceBridge.writeHealthData(samplesJson) }
+  override fun writeHealthData(samplesJson: String, mayAskPermission: Boolean): Promise<String> =
+    Promise.async { T3AndroidDeviceBridge.writeHealthData(samplesJson, mayAskPermission) }
 
   override fun getBiometricType(): String =
     T3AndroidDeviceBridge.getBiometricType(AndroidHost.context)
@@ -1075,6 +1097,8 @@ private object AndroidDeviceSignals {
   private var state = "active"
   private var backgroundedAtMs: Long? = null
   private var completedBackgroundDurationMs: Double? = null
+  private var phoneLockedWhileAway = false
+  private var completedPhoneLocked = false
   private var path = NetworkPath("unknown", "none")
   private var onAppState: Callback<(state: String) -> Unit>? = null
   private var onNetworkPath: Callback<(path: NetworkPath) -> Unit>? = null
@@ -1084,6 +1108,9 @@ private object AndroidDeviceSignals {
 
   val lastBackgroundDurationMs: Double?
     get() = synchronized(lock) { completedBackgroundDurationMs }
+
+  val wasPhoneLockedSinceLastActive: Boolean
+    get() = synchronized(lock) { completedPhoneLocked }
 
   val networkPath: NetworkPath
     get() = synchronized(lock) { path }
@@ -1129,6 +1156,24 @@ private object AndroidDeviceSignals {
       },
     )
 
+    runCatching {
+      val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+          if (intent.action == Intent.ACTION_SCREEN_OFF) {
+            synchronized(lock) {
+              phoneLockedWhileAway = true
+            }
+          }
+        }
+      }
+      ContextCompat.registerReceiver(
+        app,
+        screenOffReceiver,
+        IntentFilter(Intent.ACTION_SCREEN_OFF),
+        ContextCompat.RECEIVER_NOT_EXPORTED,
+      )
+    }
+
     try {
       val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
       updatePath(describeCapabilities(cm.getNetworkCapabilities(cm.activeNetwork)))
@@ -1156,10 +1201,13 @@ private object AndroidDeviceSignals {
       if (next == "background") {
         backgroundedAtMs = nowMs
         completedBackgroundDurationMs = null
+        completedPhoneLocked = false
       } else if (next == "active") {
         val started = backgroundedAtMs
         completedBackgroundDurationMs = if (started != null) (nowMs - started).coerceAtLeast(0L).toDouble() else null
         backgroundedAtMs = null
+        completedPhoneLocked = phoneLockedWhileAway
+        phoneLockedWhileAway = false
       }
       onAppState
     }

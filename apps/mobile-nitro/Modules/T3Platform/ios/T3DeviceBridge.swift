@@ -160,7 +160,7 @@ final class T3LocationBridge: NSObject, CLLocationManagerDelegate {
   private var continuation: CheckedContinuation<String, Never>?
   private var timeoutTask: Task<Void, Never>?
 
-  func captureCurrentLocation() async -> String {
+  func captureCurrentLocation(mayAskPermission: Bool) async -> String {
     if continuation != nil {
       return Self.jsonString(["ok": false, "error": "A location request is already in progress."])
     }
@@ -182,6 +182,13 @@ final class T3LocationBridge: NSObject, CLLocationManagerDelegate {
         "ok": false,
         "permissionDenied": true,
         "error": "Location permission was denied. Enable Location access in iOS Settings.",
+      ])
+    }
+    if status == .notDetermined && !mayAskPermission {
+      return Self.jsonString([
+        "ok": false,
+        "permissionDenied": true,
+        "error": "Location permission has not been granted yet.",
       ])
     }
 
@@ -436,7 +443,7 @@ private enum T3HealthCatalog {
 #endif
 
 enum T3HealthBridge {
-  static func read(optionsJson: String) async -> String {
+  static func read(optionsJson: String, mayAskPermission: Bool) async -> String {
     #if canImport(HealthKit)
     guard HKHealthStore.isHealthDataAvailable() else {
       return T3LocationBridge.jsonString([
@@ -491,9 +498,24 @@ enum T3HealthBridge {
     }
 
     do {
-      try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-        store.requestAuthorization(toShare: [], read: readSet) { _, error in
-          if let error { cont.resume(throwing: error) } else { cont.resume() }
+      let authStatus = try await withCheckedThrowingContinuation {
+        (cont: CheckedContinuation<HKAuthorizationRequestStatus, Error>) in
+        store.getRequestStatusForAuthorization(toShare: [], read: readSet) { status, error in
+          if let error { cont.resume(throwing: error) } else { cont.resume(returning: status) }
+        }
+      }
+      if authStatus == .shouldRequest {
+        if !mayAskPermission {
+          return T3LocationBridge.jsonString([
+            "ok": false,
+            "permissionDenied": true,
+            "error": "Apple Health authorization has not been granted yet.",
+          ])
+        }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+          store.requestAuthorization(toShare: [], read: readSet) { _, error in
+            if let error { cont.resume(throwing: error) } else { cont.resume() }
+          }
         }
       }
     } catch {
@@ -644,7 +666,7 @@ enum T3HealthBridge {
     #endif
   }
 
-  static func write(samplesJson: String) async -> String {
+  static func write(samplesJson: String, mayAskPermission: Bool) async -> String {
     #if canImport(HealthKit)
     guard HKHealthStore.isHealthDataAvailable() else {
       return T3LocationBridge.jsonString([
@@ -690,9 +712,24 @@ enum T3HealthBridge {
 
     let store = HKHealthStore()
     do {
-      try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-        store.requestAuthorization(toShare: shareSet, read: []) { _, error in
-          if let error { cont.resume(throwing: error) } else { cont.resume() }
+      let authStatus = try await withCheckedThrowingContinuation {
+        (cont: CheckedContinuation<HKAuthorizationRequestStatus, Error>) in
+        store.getRequestStatusForAuthorization(toShare: shareSet, read: []) { status, error in
+          if let error { cont.resume(throwing: error) } else { cont.resume(returning: status) }
+        }
+      }
+      if authStatus == .shouldRequest {
+        if !mayAskPermission {
+          return T3LocationBridge.jsonString([
+            "ok": false,
+            "permissionDenied": true,
+            "error": "Apple Health authorization has not been granted yet.",
+          ])
+        }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+          store.requestAuthorization(toShare: shareSet, read: []) { _, error in
+            if let error { cont.resume(throwing: error) } else { cont.resume() }
+          }
         }
       }
     } catch {

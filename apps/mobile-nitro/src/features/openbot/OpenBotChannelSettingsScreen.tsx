@@ -33,6 +33,7 @@ import { BotContextControls } from "./BotContextControls.tsx";
 import { ChannelFoldersSection } from "./OpenBotChannelFolders.tsx";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines.tsx";
 import { ChannelPictureSection } from "./OpenBotPictureEditors.tsx";
+import { OpenBotShareCardButton } from "./OpenBotShareCard.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
@@ -217,7 +218,30 @@ function ChannelSettingsForm({
   return (
     <SettingsPage>
       {existing ? (
-        <ChannelPictureSection environmentId={environmentId} channel={existing} bots={bots} />
+        <>
+          <ChannelPictureSection environmentId={environmentId} channel={existing} bots={bots} />
+          <View
+            layout={{
+              flexDirection: "row",
+              justifyContent: "flex-end",
+              paddingLeft: 18,
+              paddingRight: 18,
+            }}
+          >
+            <OpenBotShareCardButton
+              target={{
+                kind: "channel",
+                name: existing.name,
+                title: existing.title ?? "",
+                memberNames: existing.members.map(
+                  (member) =>
+                    bots.find((candidate) => candidate.id === member.agentId)?.name ??
+                    member.agentId,
+                ),
+              }}
+            />
+          </View>
+        </>
       ) : null}
       <GroupedSection title={m(msg("Details"))}>
         <View

@@ -2,6 +2,7 @@ import { BotContextControls } from "./BotContextControls.tsx";
 import { BotRoutineFeed } from "./BotRoutineFeed.tsx";
 import { BotSharedTables } from "./BotSharedTables.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
+import { OpenBotShareCardButton } from "./OpenBotShareCard.tsx";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines.tsx";
 import type { OpenBotGithubSkills } from "@t3tools/contracts";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
@@ -531,6 +532,26 @@ function BotEditorForm({
       {bot ? <BotRoutineFeed environmentId={environmentId} bots={bots} /> : null}
       {bot ? <BotSharedTables environmentId={environmentId} bots={bots} /> : null}
       {bot ? <BotPictureSection environmentId={environmentId} bot={bot} /> : null}
+      {bot ? (
+        <View
+          layout={{
+            flexDirection: "row",
+            justifyContent: "flex-end",
+            paddingLeft: 18,
+            paddingRight: 18,
+          }}
+        >
+          <OpenBotShareCardButton
+            target={{
+              kind: "bot",
+              name: bot.name,
+              title: bot.title ?? "",
+              avatarHue: bot.avatarHue ?? null,
+              modelLabel: selection?.model ?? null,
+            }}
+          />
+        </View>
+      ) : null}
       <GroupedSection title={m(msg("Profile"))}>
         <View
           layout={{ gap: 10, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}

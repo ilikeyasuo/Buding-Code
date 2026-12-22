@@ -30,6 +30,11 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`live activity`,
     msg({ context: "settings search keyword" })`agent activity`,
   ],
+  SettingsHomeWidgets: [
+    msg({ context: "settings search keyword" })`widgets`,
+    msg({ context: "settings search keyword" })`custom widgets`,
+    msg({ context: "settings search keyword" })`home screen`,
+  ],
   SettingsAppearance: [
     msg({ context: "settings search keyword" })`show usage consumed`,
     msg({ context: "settings search keyword" })`usage limits`,

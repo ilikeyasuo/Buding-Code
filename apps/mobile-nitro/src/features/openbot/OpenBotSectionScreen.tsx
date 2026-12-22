@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { ThreadId, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
+import { MessageId, ThreadId, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
 import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
 import { AsyncResult } from "effect/reactivity";
@@ -40,6 +40,7 @@ import { BotImport } from "./BotImport.tsx";
 import { BotIntegrations } from "./BotIntegrations.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
+import { requestBotPinJump } from "./BotMessageActions.tsx";
 import { BotRemoteDesktop } from "./BotRemoteDesktop.tsx";
 import { BotSchedule } from "./BotSchedule.tsx";
 import { BotTransfer } from "./BotTransfer.tsx";
@@ -315,13 +316,17 @@ function OpenBotContextSectionContent({
           openChannel={(channelId) =>
             navigation.push("OpenBotChannel", { environmentId, channelId })
           }
-          openDm={(hit) =>
+          openDm={(hit) => {
+            const threadId = ThreadId.make(hit.conversationId);
+            if (hit.messageId) {
+              requestBotPinJump(environmentId, threadId, MessageId.make(hit.messageId));
+            }
             openAppLink({
               kind: "thread",
               environmentId,
-              threadId: ThreadId.make(hit.conversationId),
-            })
-          }
+              threadId,
+            });
+          }}
           openTask={(taskId) => {
             navigation.push("OpenBotSection", {
               environmentId,

@@ -79,6 +79,67 @@ function SubscriptionUsagePublisher({
   return null;
 }
 
+function subscribeHomeWidgetsPublisher(
+  theme: ReturnType<typeof createWidgetTheme>,
+  resolve: MessageResolver,
+): () => void {
+  let cancelled = false;
+  let unsubscribe: (() => void) | undefined;
+  void Promise.all([import("../state/atom-registry"), import("./homeWidgetsRuntime")])
+    .then(([{ appAtomRegistry }, { homeWidgetSourcesAtom, publishHomeWidgets }]) => {
+      if (cancelled) return;
+      const sync = () => {
+        const sources = appAtomRegistry.get(homeWidgetSourcesAtom);
+        void publishHomeWidgets(sources, theme, resolve).catch((error: unknown) => {
+          console.warn("Could not update home widgets", error);
+        });
+      };
+      unsubscribe = appAtomRegistry.subscribe(homeWidgetSourcesAtom, sync, { immediate: true });
+    })
+    .catch((error: unknown) => {
+      console.warn("Could not initialize home widgets publisher", error);
+    });
+  return () => {
+    cancelled = true;
+    unsubscribe?.();
+  };
+}
+
+function HomeWidgetsPublisher({
+  locale,
+  resolve,
+}: {
+  readonly locale: string;
+  readonly resolve: MessageResolver;
+}) {
+  const {
+    themeMode,
+    themeAppearance,
+    themeVariablesByAppearance,
+    isReady: appearanceReady,
+  } = useAppearancePreferences();
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const androidAppearance = Platform.OS === "android" ? themeAppearance : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to agent and OpenBot Home Screen widgets and publishes updates to the native widget extension
+  useEffect(() => {
+    if (!catalog.isReady || !appearanceReady || !environmentPresentations.presentationsAtom) return;
+    return subscribeHomeWidgetsPublisher(
+      createWidgetTheme(themeMode, themeVariablesByAppearance),
+      resolve,
+    );
+  }, [
+    catalog.isReady,
+    appearanceReady,
+    themeMode,
+    themeVariablesByAppearance,
+    resolve,
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- locale & Android appearance changes must republish widget text and resolved colors.
+    locale,
+    androidAppearance,
+  ]);
+  return null;
+}
+
 export function SubscriptionUsageCoordinator() {
   const resolve = useMessages();
   const locale = useLocale();
@@ -96,6 +157,10 @@ export function SubscriptionUsageCoordinator() {
       locale,
     ],
   );
-  if (!widgetInstalled) return null;
-  return <SubscriptionUsagePublisher locale={locale} resolve={resolve} />;
+  return (
+    <>
+      <HomeWidgetsPublisher locale={locale} resolve={resolve} />
+      {widgetInstalled ? <SubscriptionUsagePublisher locale={locale} resolve={resolve} /> : null}
+    </>
+  );
 }

@@ -66,6 +66,123 @@ const SPECIAL_KEYS = [
   { key: "ArrowRight", label: "→" },
 ] as const;
 
+interface WebRtcConnectionStats {
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly codec: string | null;
+  readonly fps: number | null;
+  readonly bitrateKbps: number | null;
+  readonly decodeMs: number | null;
+  readonly bufferMs: number | null;
+  readonly hostMs: number | null;
+  readonly packetsLost: number | null;
+  readonly framesDropped: number | null;
+  readonly nacks: number | null;
+  readonly route: string | null;
+  readonly updatedAt: number;
+}
+
+interface WebRtcTotalsSnapshot {
+  readonly at: number;
+  readonly decode: number | null;
+  readonly buffer: number | null;
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function perFrameLatencyMs(
+  total: number | null,
+  before: number | null,
+  seconds: number,
+  fps: number | null,
+): number | null {
+  if (total === null || before === null || !fps || seconds <= 0 || total < before) return null;
+  return Math.round((((total - before) * 1000) / (fps * seconds)) * 10) / 10;
+}
+
+function parseWebRtcStatsMessage(
+  raw: string,
+  previous: WebRtcTotalsSnapshot | null,
+  now = Date.now(),
+): {
+  readonly stats: Partial<WebRtcConnectionStats>;
+  readonly nextTotals: WebRtcTotalsSnapshot;
+} | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const payload =
+      parsed.type === "webrtc-stats" && typeof parsed.stats === "object" && parsed.stats !== null
+        ? (parsed.stats as Record<string, unknown>)
+        : parsed;
+    const transport =
+      typeof payload.transport === "object" && payload.transport !== null
+        ? (payload.transport as Record<string, unknown>)
+        : null;
+    const width = asFiniteNumber(payload.videoWidth ?? payload.width);
+    const height = asFiniteNumber(payload.videoHeight ?? payload.height);
+    const fps = asFiniteNumber(transport?.webrtcFps ?? payload.fps ?? payload.videoFps);
+    const codec =
+      typeof payload.videoCodec === "string"
+        ? payload.videoCodec.slice(0, 32)
+        : typeof payload.codec === "string"
+          ? payload.codec.slice(0, 32)
+          : null;
+    const packetsLost = asFiniteNumber(transport?.webrtcPacketsLost ?? payload.packetsLost);
+    const framesDropped = asFiniteNumber(transport?.webrtcFramesDropped ?? payload.framesDropped);
+    const nacks = asFiniteNumber(transport?.webrtcNackCount ?? payload.nacks);
+    const hostMs = asFiniteNumber(payload.avgHostProcessingLatencyMs ?? payload.hostMs);
+    const totalDecode = asFiniteNumber(transport?.webrtcTotalDecodeTimeMs);
+    const totalBuffer = asFiniteNumber(transport?.webrtcJitterBufferDelayMs);
+    const seconds = previous ? (now - previous.at) / 1000 : 0;
+    const decodeMs =
+      asFiniteNumber(payload.decodeMs) ??
+      perFrameLatencyMs(totalDecode, previous?.decode ?? null, seconds, fps);
+    const bufferMs =
+      asFiniteNumber(payload.bufferMs) ??
+      perFrameLatencyMs(totalBuffer, previous?.buffer ?? null, seconds, fps);
+    const bitrateKbps = asFiniteNumber(payload.bitrateKbps);
+    const route =
+      typeof payload.route === "string"
+        ? payload.route
+        : typeof payload.transport === "string"
+          ? payload.transport
+          : null;
+    if (
+      width === null &&
+      height === null &&
+      fps === null &&
+      codec === null &&
+      packetsLost === null &&
+      route === null
+    ) {
+      return null;
+    }
+    return {
+      stats: {
+        width,
+        height,
+        codec,
+        fps,
+        bitrateKbps,
+        decodeMs,
+        bufferMs,
+        hostMs,
+        packetsLost,
+        framesDropped,
+        nacks,
+        route,
+        updatedAt: now,
+      },
+      nextTotals: { at: now, decode: totalDecode, buffer: totalBuffer },
+    };
+  } catch {
+    return null;
+  }
+}
+
 function buildInteractiveStageHtml(emptyLabel: string): string {
   const safeEmpty = emptyLabel.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>
@@ -178,6 +295,9 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
   } | null>(null);
   const [frameCount, setFrameCount] = useState(0);
   const [lastFrameMs, setLastFrameMs] = useState<number | null>(null);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [webrtcStats, setWebrtcStats] = useState<WebRtcConnectionStats | null>(null);
+  const prevTotalsRef = useRef<WebRtcTotalsSnapshot | null>(null);
   const [cursorPx, setCursorPx] = useState<{ x: number; y: number }>({ x: 640, y: 360 });
   const stagePostRef = useRef<PostToPage | null>(null);
 
@@ -530,6 +650,28 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     setActiveModifiers((prev) =>
       prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod],
     );
+  };
+
+  const handleStreamMessage = (raw: string) => {
+    const parsed = parseWebRtcStatsMessage(raw, prevTotalsRef.current);
+    if (!parsed) return;
+    prevTotalsRef.current = parsed.nextTotals;
+    const next = parsed.stats;
+    setWebrtcStats((prev) => ({
+      width: next.width ?? prev?.width ?? null,
+      height: next.height ?? prev?.height ?? null,
+      codec: next.codec ?? prev?.codec ?? null,
+      fps: next.fps ?? prev?.fps ?? null,
+      bitrateKbps: next.bitrateKbps ?? prev?.bitrateKbps ?? null,
+      decodeMs: next.decodeMs ?? prev?.decodeMs ?? null,
+      bufferMs: next.bufferMs ?? prev?.bufferMs ?? null,
+      hostMs: next.hostMs ?? prev?.hostMs ?? null,
+      packetsLost: next.packetsLost ?? prev?.packetsLost ?? null,
+      framesDropped: next.framesDropped ?? prev?.framesDropped ?? null,
+      nacks: next.nacks ?? prev?.nacks ?? null,
+      route: next.route ?? prev?.route ?? null,
+      updatedAt: next.updatedAt ?? prev?.updatedAt ?? 0,
+    }));
   };
 
   return (
@@ -1032,26 +1174,103 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                 <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
                   {m(msg("Interactive remote viewer"))}
                 </Text>
-                {activeViewerUrl && viewingSession ? (
-                  <View layout={{ flexDirection: "row", gap: 6 }}>
-                    <Button
-                      compact
-                      tone={viewMode === "stream" ? "primary" : "secondary"}
-                      label={m(msg("Live stream"))}
-                      onPress={() => {
-                        setStreamFallbackReason(null);
-                        setViewMode("stream");
-                      }}
-                    />
-                    <Button
-                      compact
-                      tone={viewMode === "frame" ? "primary" : "secondary"}
-                      label={m(msg("Frames"))}
-                      onPress={() => setViewMode("frame")}
-                    />
-                  </View>
-                ) : null}
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  <Button
+                    compact
+                    tone={statsOpen ? "primary" : "secondary"}
+                    label={m(msg("Stats"))}
+                    onPress={() => setStatsOpen((open) => !open)}
+                  />
+                  {activeViewerUrl && viewingSession ? (
+                    <>
+                      <Button
+                        compact
+                        tone={viewMode === "stream" ? "primary" : "secondary"}
+                        label={m(msg("Live stream"))}
+                        onPress={() => {
+                          setStreamFallbackReason(null);
+                          setViewMode("stream");
+                        }}
+                      />
+                      <Button
+                        compact
+                        tone={viewMode === "frame" ? "primary" : "secondary"}
+                        label={m(msg("Frames"))}
+                        onPress={() => setViewMode("frame")}
+                      />
+                    </>
+                  ) : null}
+                </View>
               </View>
+
+              {statsOpen ? (
+                <View
+                  layout={{ gap: 4, padding: 10, borderWidth: 1 }}
+                  style={{
+                    background: theme.card,
+                    borderColor: theme.border,
+                    cornerRadius: 8,
+                  }}
+                >
+                  <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
+                    {m(msg("Connection stats"))}
+                  </Text>
+                  <Text fontSize={11} color={theme.secondary} numberOfLines={0}>
+                    {m(
+                      msg`Route: ${{
+                        route:
+                          webrtcStats?.route ??
+                          activeStreamSession?.transport ??
+                          viewingSession?.transport ??
+                          (proxyHandle ? "loopback" : "direct"),
+                      }} · Mode: ${{
+                        mode: viewMode === "stream" ? "WebRTC" : (viewingSession?.mode ?? "frame"),
+                      }}`,
+                    )}
+                  </Text>
+                  <Text fontSize={11} color={theme.secondary} numberOfLines={0}>
+                    {m(
+                      msg`Resolution: ${{
+                        width: webrtcStats?.width ?? frame?.width ?? viewingSession?.width ?? "",
+                      }}×${{
+                        height:
+                          webrtcStats?.height ?? frame?.height ?? viewingSession?.height ?? "",
+                      }} · FPS: ${{
+                        fps: webrtcStats?.fps ?? viewingSession?.fps ?? sunshine?.fps ?? "",
+                      }}`,
+                    )}
+                  </Text>
+                  <Text fontSize={11} color={theme.secondary} numberOfLines={0}>
+                    {m(
+                      msg`Codec: ${{ codec: webrtcStats?.codec ?? "" }} · Bitrate: ${{
+                        bitrate: webrtcStats?.bitrateKbps ?? sunshine?.bitrateKbps ?? "",
+                      }} kbps`,
+                    )}
+                  </Text>
+                  {webrtcStats?.hostMs != null ||
+                  webrtcStats?.decodeMs != null ||
+                  webrtcStats?.bufferMs != null ? (
+                    <Text fontSize={11} color={theme.secondary} numberOfLines={0}>
+                      {m(
+                        msg`Latency: Host ${{ host: webrtcStats.hostMs ?? "" }}ms · Decode ${{
+                          decode: webrtcStats.decodeMs ?? "",
+                        }}ms · Buffer ${{ buffer: webrtcStats.bufferMs ?? "" }}ms`,
+                      )}
+                    </Text>
+                  ) : null}
+                  {webrtcStats?.packetsLost != null ||
+                  webrtcStats?.framesDropped != null ||
+                  webrtcStats?.nacks != null ? (
+                    <Text fontSize={11} color={theme.secondary} numberOfLines={0}>
+                      {m(
+                        msg`Packets lost: ${{ lost: webrtcStats.packetsLost ?? "" }} · Dropped: ${{
+                          dropped: webrtcStats.framesDropped ?? "",
+                        }} · NACKs: ${{ nacks: webrtcStats.nacks ?? "" }}`,
+                      )}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
 
               {(() => {
                 const viewerDisplays =
@@ -1120,13 +1339,32 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                   style={{ background: "#000000", cornerRadius: 10 }}
                 >
                   {(() => {
-                    const effectiveUrl = proxyHandle?.localUrl ?? activeViewerUrl;
+                    const effectiveUrl = activeProxyEnabled
+                      ? (proxyHandle?.localUrl ?? (proxyError ? activeViewerUrl : null))
+                      : activeViewerUrl;
+                    if (!effectiveUrl) {
+                      return (
+                        <View
+                          layout={{
+                            flex: 1,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            padding: 16,
+                          }}
+                        >
+                          <Text fontSize={12} color="#ffffffcc">
+                            {m(msg("Starting loopback viewer proxy…"))}
+                          </Text>
+                        </View>
+                      );
+                    }
                     return (
                       <WebView
                         key={effectiveUrl}
                         source={{ url: effectiveUrl }}
                         allowedURLs={[effectiveUrl, activeViewerUrl]}
                         mediaPlaybackRequiresUserAction={false}
+                        onMessage={handleStreamMessage}
                         onLoadError={() => {
                           setStreamFallbackReason(
                             m(msg("Stream unavailable; switched to frame mode.")),

@@ -72,6 +72,7 @@ export function BotSpreadsheetEditor({
     readonly value: string;
   } | null>(null);
   const [newRowText, setNewRowText] = useState("");
+  const [newColumnText, setNewColumnText] = useState("");
 
   const effectiveAgentId = agentId || bots[0]?.id || "";
   const buildFile = (): OpenBotSpreadsheetFile | null => {
@@ -182,6 +183,75 @@ export function BotSpreadsheetEditor({
       },
     });
   };
+
+  const handleAddColumn = async (atColumn?: number, fromForm = false) => {
+    const file = buildFile();
+    if (!file || !loaded) return;
+    const values =
+      fromForm && newColumnText.trim() ? newColumnText.split(",").map((cell) => cell.trim()) : [];
+    const res = await exec({
+      _tag: "addColumn",
+      file,
+      sheet: loaded.sheet,
+      values,
+      ...(atColumn !== undefined ? { atColumn } : {}),
+    });
+    if (res) {
+      if (fromForm) setNewColumnText("");
+      await loadSheet(loaded.sheet);
+    }
+  };
+
+  const handleDeleteColumn = (columnIndex: number) => {
+    const file = buildFile();
+    if (!file || !loaded) return;
+    const col = columnLabel(columnIndex);
+    Dialog.confirm({
+      title: m(msg`Delete column ${{ col }}?`),
+      message: m(msg("This permanently removes the column from the spreadsheet.")),
+      confirmText: m(msg("Delete")),
+      destructive: true,
+      onConfirm: () => {
+        void exec({
+          _tag: "deleteColumn",
+          file,
+          sheet: loaded.sheet,
+          column: columnIndex,
+        }).then((res) => {
+          if (res) void loadSheet(loaded.sheet);
+        });
+      },
+    });
+  };
+
+  const openColumnMenu = (columnIndex: number) => {
+    if (!loaded) return;
+    const col = columnLabel(columnIndex);
+    void Dialog.choose(m(msg`Column ${{ col }}`), [
+      {
+        text: m(msg`Insert column before ${{ col }}`),
+        onPress: () => void handleAddColumn(columnIndex),
+      },
+      {
+        text: m(msg`Insert column after ${{ col }}`),
+        onPress: () => void handleAddColumn(columnIndex + 1),
+      },
+      ...(loaded.columnCount > 1
+        ? [
+            {
+              text: m(msg`Delete column ${{ col }}`),
+              style: "destructive" as const,
+              onPress: () => handleDeleteColumn(columnIndex),
+            },
+          ]
+        : []),
+    ]);
+  };
+
+  const maxCols = loaded
+    ? Math.max(loaded.columnCount, ...loaded.rows.map((row) => row.length), 1)
+    : 0;
+  const colIndices = Array.from({ length: Math.min(maxCols, 26) }, (_, index) => index);
 
   const agentName = bots.find((bot) => bot.id === effectiveAgentId)?.name ?? effectiveAgentId;
 
@@ -296,14 +366,34 @@ export function BotSpreadsheetEditor({
 
             <ScrollView horizontal showsHorizontalScrollIndicator>
               <View className="gap-1">
+                <View className="flex-row items-center gap-1">
+                  <View className="w-8 items-center justify-center rounded border border-border bg-subtle py-1.5">
+                    <Text className="text-xs font-medium text-foreground-muted">#</Text>
+                  </View>
+                  {colIndices.map((colIndex) => {
+                    const col = columnLabel(colIndex);
+                    return (
+                      <Pressable
+                        key={`${loaded.sheet}:hdr:${col}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={m(msg`Column ${{ col }} actions`)}
+                        disabled={!canOperate || busy}
+                        onPress={() => openColumnMenu(colIndex)}
+                        className="min-w-24 max-w-44 items-center justify-center rounded border border-border bg-subtle px-2 py-1.5"
+                      >
+                        <Text className="text-xs font-medium text-foreground-muted">{col}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
                 {loaded.rows
                   .map((rowValues, r) => ({
                     rowIndex: r,
                     rowKey: `${loaded.sheet}:r${r + 1}`,
-                    cells: rowValues.map((cellValue, c) => ({
+                    cells: colIndices.map((c) => ({
                       colIndex: c,
                       cellKey: `${loaded.sheet}:${columnLabel(c)}${r + 1}`,
-                      cellValue,
+                      cellValue: rowValues[c] ?? "",
                     })),
                   }))
                   .map((sheetRow) => (
@@ -360,6 +450,19 @@ export function BotSpreadsheetEditor({
                 label={m(msg("Add row"))}
                 disabled={!canOperate || busy}
                 onPress={() => void handleAddRow()}
+              />
+              <TextInput
+                value={newColumnText}
+                onChangeText={setNewColumnText}
+                placeholder={m(msg("Add column values (comma-separated, optional)"))}
+                className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                label={m(msg("Add column"))}
+                disabled={!canOperate || busy}
+                onPress={() => void handleAddColumn(undefined, true)}
               />
             </View>
           </View>

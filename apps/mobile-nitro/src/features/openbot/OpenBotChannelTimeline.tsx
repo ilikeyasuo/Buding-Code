@@ -47,7 +47,9 @@ import {
   openAssistantCitationSheet,
   openQuoteAssistantMessageSheet,
 } from "../thread/AssistantCitationSheet.tsx";
+import { parseOpenBotMessageCards } from "@t3tools/shared/openbotChatCards";
 import { MessageMarkdown } from "../thread/MessageMarkdown.tsx";
+import { OpenBotChatCardList } from "./OpenBotChatCards.tsx";
 import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars.tsx";
 
 const MEDIA_WIDTH = 260;
@@ -554,7 +556,11 @@ function MessageRow(props: {
   const environmentId: EnvironmentId = props.threadRef.environmentId;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
-  const text = expandChatTagReferences(message.text);
+  const expandedRawText = expandChatTagReferences(message.text);
+  const parsedCards = !own
+    ? parseOpenBotMessageCards(expandedRawText)
+    : { text: expandedRawText, cards: [] };
+  const text = parsedCards.text;
   const citations = own ? collectAssistantCitations(text) : [];
   const displayText = citations.length > 0 ? assistantCitationsToPlainText(text) : text;
   const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
@@ -800,6 +806,9 @@ function MessageRow(props: {
                 }
               />
             </View>
+          ) : null}
+          {parsedCards.cards.length > 0 ? (
+            <OpenBotChatCardList environmentId={environmentId} cards={parsedCards.cards} />
           ) : null}
           {collapsible ? (
             <Pressable

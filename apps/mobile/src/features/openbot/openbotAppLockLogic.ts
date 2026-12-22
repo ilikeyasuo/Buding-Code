@@ -11,6 +11,7 @@ export interface OpenBotAppLockConfig {
   readonly protectRemoteDesktop: boolean;
   readonly protectHub: boolean;
   readonly lockAfterMs: number;
+  readonly lockWithPhone?: boolean;
 }
 
 export interface OpenBotPinAttempts {
@@ -33,13 +34,14 @@ export const DEFAULT_OPENBOT_LOCK_CONFIG: OpenBotAppLockConfig = {
   enabled: false,
   pinHash: null,
   pinLength: null,
-  biometricEnabled: true,
+  biometricEnabled: false,
   protectApp: false,
   privacyCurtain: true,
   protectVault: true,
   protectRemoteDesktop: true,
   protectHub: false,
   lockAfterMs: 5 * 60_000,
+  lockWithPhone: true,
 };
 
 const SHA256_K = new Uint32Array([
@@ -281,11 +283,15 @@ export function openbotPinBlockedUntil(
   return until > now ? until : null;
 }
 
+export function hasOpenBotUnlockMethod(config: OpenBotAppLockConfig): boolean {
+  return config.pinHash !== null || config.biometricEnabled;
+}
+
 export function isOpenBotScopeProtected(
   config: OpenBotAppLockConfig,
   scope: OpenBotLockScope,
 ): boolean {
-  if (!config.enabled || !config.pinHash) return false;
+  if (!config.enabled || !hasOpenBotUnlockMethod(config)) return false;
   switch (scope) {
     case "app":
       return config.protectApp;
@@ -301,10 +307,20 @@ export function isOpenBotScopeProtected(
 export function isOpenBotScopeLocked(
   state: OpenBotAppLockState,
   scope: OpenBotLockScope,
-  now = Date.now(),
+  _now = Date.now(),
 ): boolean {
   if (!isOpenBotScopeProtected(state.config, scope)) return false;
-  if (state.unlockedAt === null) return true;
-  if (state.config.lockAfterMs === 0) return false;
-  return now - state.unlockedAt >= state.config.lockAfterMs;
+  return state.unlockedAt === null;
+}
+
+export function shouldLockAfterAway(
+  state: OpenBotAppLockState,
+  awayMs: number | null | undefined,
+  phoneLocked = false,
+): boolean {
+  if (!state.config.enabled || !hasOpenBotUnlockMethod(state.config)) return false;
+  if (state.unlockedAt === null) return false;
+  if (phoneLocked && state.config.lockWithPhone !== false) return true;
+  if (awayMs === null || awayMs === undefined) return false;
+  return awayMs >= state.config.lockAfterMs;
 }

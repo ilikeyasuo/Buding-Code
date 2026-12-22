@@ -42,6 +42,7 @@ import { ChannelFoldersSection } from "./OpenBotChannelFolders";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines";
 import { OpenBotMemoryText } from "./OpenBotMemoryText";
 import { ChannelPictureSection } from "./OpenBotPictureEditors";
+import { OpenBotShareCardButton } from "./OpenBotShareCard";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 export interface OpenBotChannelSettingsParams {
@@ -309,7 +310,27 @@ function ChannelSettingsForm({
         {subPage === null ? (
           <>
             {existing ? (
-              <ChannelPictureSection environmentId={environmentId} channel={existing} bots={bots} />
+              <>
+                <ChannelPictureSection
+                  environmentId={environmentId}
+                  channel={existing}
+                  bots={bots}
+                />
+                <View className="flex-row justify-end">
+                  <OpenBotShareCardButton
+                    target={{
+                      kind: "channel",
+                      name: existing.name,
+                      title: existing.title ?? "",
+                      memberNames: existing.members.map(
+                        (member) =>
+                          bots.find((candidate) => candidate.id === member.agentId)?.name ??
+                          member.agentId,
+                      ),
+                    }}
+                  />
+                </View>
+              </>
             ) : null}
 
             <SettingsSection title={gt`Details`}>

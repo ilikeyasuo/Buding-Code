@@ -4,6 +4,8 @@ import type {
   OpenBotBot,
   OpenBotCustomWidget,
   OpenBotCustomWidgetAction,
+  OpenBotCustomWidgetBody,
+  OpenBotCustomWidgetPicture,
   OpenBotCustomWidgetRefreshMinutes,
   OpenBotDashboardAction,
   OpenBotDashboardCard,
@@ -20,10 +22,10 @@ import {
 } from "@t3tools/shared/openbotDashboard";
 import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
 import { AsyncResult } from "effect/reactivity";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { msg } from "gt-i18n";
-import { Text, TextInput, View } from "nitro-ui-renderer";
+import { Image, Text, TextInput, View } from "nitro-ui-renderer";
 import { type MessageResolver, useMessages, useLocale } from "../../i18n/messages.ts";
 import { openNewChatWithDraft } from "../../navigation/rootNavigation.ts";
 import { openUrl } from "../../platform/native.ts";
@@ -32,6 +34,7 @@ import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
+import { imageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, confirmAlert } from "../../ui/uikit.ts";
@@ -40,6 +43,7 @@ import { waitForComposerDraftsLoaded } from "../../state/composerDrafts.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
 import { queueComposerDraft } from "../thread/Composer.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+import { OpenBotShareCardButton } from "./OpenBotShareCard.tsx";
 
 type DashboardTab = "cards" | "pages" | "widgets";
 
@@ -142,90 +146,104 @@ function Cards({ environmentId, bots, menu }: Props) {
   const cards = snapshot.value.cards;
   if (!cards.length)
     return <Text>{m(msg("Ask a bot to add a number, note or chart to your dashboard."))}</Text>;
-  return dashboardRows(cards).map((row) => (
-    <View key={row[0]!.id} layout={{ flexDirection: "row", gap: 10 }}>
-      {row.map((card) => {
-        const bot = bots.find((candidate) => candidate.id == card.agentId);
-        const { body } = card;
-        const height = card.rows >= 3 ? 280 : 200;
-        const actions = () =>
-          menu(card.title, [
-            ...(bot
-              ? [{ title: m(msg("Ask bot to update")), run: () => void ask(bot, card) }]
-              : []),
-            ...dashboardActions(cards, card, m).map(({ label, input }) => ({
-              title: label,
-              run: () => void change(input, card),
-              destructive: input.type == "remove",
-            })),
-          ]);
-        return (
-          <View
-            key={card.id}
-            layout={{ flex: 1, gap: 6, padding: 10 }}
-            style={{ background: theme.screen, cornerRadius: 12 }}
-          >
-            <View layout={{ flexDirection: "row", alignItems: "center" }}>
-              <View layout={{ flex: 1 }}>
-                <Text fontWeight="medium" fontSize={14} color={theme.foreground}>
-                  {card.title}
-                </Text>
-              </View>
-              {allowed ? actions() : null}
-            </View>
-            {body.kind == "stat" ? (
-              <View layout={{ gap: 2 }}>
-                <Text fontSize={23} fontWeight="semibold" color={theme.foreground}>
-                  {body.value}
-                </Text>
-                {body.caption ? (
-                  <Text fontSize={13} color={theme.secondary}>
-                    {body.caption}
-                  </Text>
-                ) : null}
-              </View>
-            ) : body.kind == "numbers" ? (
-              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-                {body.items.map((item) => (
-                  <View key={`${item.label}:${item.value}`} layout={{ gap: 2 }}>
-                    <Text fontSize={20} fontWeight="semibold" color={theme.foreground}>
-                      {item.value}
-                    </Text>
-                    <Text fontSize={12} color={theme.secondary}>
-                      {item.label}
+  return (
+    <View layout={{ gap: 10 }}>
+      <View layout={{ flexDirection: "row", justifyContent: "flex-end" }}>
+        <OpenBotShareCardButton
+          target={{
+            kind: "dashboard",
+            label: m(msg("Dashboard")),
+            cardCount: cards.length,
+            highlights: cards.slice(0, 4).map((card) => card.title),
+          }}
+        />
+      </View>
+      {dashboardRows(cards).map((row) => (
+        <View key={row[0]!.id} layout={{ flexDirection: "row", gap: 10 }}>
+          {row.map((card) => {
+            const bot = bots.find((candidate) => candidate.id == card.agentId);
+            const { body } = card;
+            const height = card.rows >= 3 ? 280 : 200;
+            const actions = () =>
+              menu(card.title, [
+                ...(bot
+                  ? [{ title: m(msg("Ask bot to update")), run: () => void ask(bot, card) }]
+                  : []),
+                ...dashboardActions(cards, card, m).map(({ label, input }) => ({
+                  title: label,
+                  run: () => void change(input, card),
+                  destructive: input.type == "remove",
+                })),
+              ]);
+            return (
+              <View
+                key={card.id}
+                layout={{ flex: 1, gap: 6, padding: 10 }}
+                style={{ background: theme.screen, cornerRadius: 12 }}
+              >
+                <View layout={{ flexDirection: "row", alignItems: "center" }}>
+                  <View layout={{ flex: 1 }}>
+                    <Text fontWeight="medium" fontSize={14} color={theme.foreground}>
+                      {card.title}
                     </Text>
                   </View>
-                ))}
+                  {allowed ? actions() : null}
+                </View>
+                {body.kind == "stat" ? (
+                  <View layout={{ gap: 2 }}>
+                    <Text fontSize={23} fontWeight="semibold" color={theme.foreground}>
+                      {body.value}
+                    </Text>
+                    {body.caption ? (
+                      <Text fontSize={13} color={theme.secondary}>
+                        {body.caption}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : body.kind == "numbers" ? (
+                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                    {body.items.map((item) => (
+                      <View key={`${item.label}:${item.value}`} layout={{ gap: 2 }}>
+                        <Text fontSize={20} fontWeight="semibold" color={theme.foreground}>
+                          {item.value}
+                        </Text>
+                        <Text fontSize={12} color={theme.secondary}>
+                          {item.label}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : body.kind == "text" ? (
+                  <Text fontSize={15} color={theme.foreground}>
+                    {body.text}
+                  </Text>
+                ) : (
+                  <WebView
+                    source={{
+                      html: dashboardChart(
+                        body.source,
+                        card.title,
+                        height,
+                        locale,
+                        theme.appearance == "dark",
+                      ),
+                    }}
+                    layout={{ height }}
+                    ephemeral
+                    nested
+                    scrollEnabled={false}
+                  />
+                )}
+                <Text fontSize={12} color={card.refresh?.failure ? theme.danger : theme.secondary}>
+                  {[bot?.name, dashboardStatus(card, m, locale)].filter(Boolean).join(" · ")}
+                </Text>
               </View>
-            ) : body.kind == "text" ? (
-              <Text fontSize={15} color={theme.foreground}>
-                {body.text}
-              </Text>
-            ) : (
-              <WebView
-                source={{
-                  html: dashboardChart(
-                    body.source,
-                    card.title,
-                    height,
-                    locale,
-                    theme.appearance == "dark",
-                  ),
-                }}
-                layout={{ height }}
-                ephemeral
-                nested
-                scrollEnabled={false}
-              />
-            )}
-            <Text fontSize={12} color={card.refresh?.failure ? theme.danger : theme.secondary}>
-              {[bot?.name, dashboardStatus(card, m, locale)].filter(Boolean).join(" · ")}
-            </Text>
-          </View>
-        );
-      })}
+            );
+          })}
+        </View>
+      ))}
     </View>
-  ));
+  );
 }
 
 function Pages({
@@ -697,6 +715,127 @@ function Pages({
   );
 }
 
+function DesignWidgetPreview({
+  environmentId,
+  widgetId,
+  design,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly widgetId: string;
+  readonly design: Extract<OpenBotCustomWidgetBody, { readonly layout: "design" }>["design"];
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const pictures = design.pictures ?? [];
+  const defaultPicture = pictures.find((entry) => entry.key === "preview") ?? pictures[0] ?? null;
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const activePicture =
+    (selectedKey ? pictures.find((entry) => entry.key === selectedKey) : null) ?? defaultPicture;
+  const pictureKey = activePicture?.key ?? null;
+  const pictureHash = activePicture?.hash ?? "";
+  const cacheKey = pictureKey ? `${widgetId}:${pictureKey}:${pictureHash}` : null;
+
+  const [loaded, setLoaded] = useState<{
+    readonly cacheKey: string;
+    readonly picture: OpenBotCustomWidgetPicture | null;
+  } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pictureKey || !cacheKey) return;
+    let cancelled = false;
+    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotWidgetsAction, {
+      environmentId,
+      input: { _tag: "readPicture", widgetId, key: pictureKey },
+    }).then((res) => {
+      if (cancelled) return;
+      if (res._tag === "Success" && res.value._tag === "picture" && res.value.picture) {
+        setLoaded({ cacheKey, picture: res.value.picture });
+      } else {
+        setFailedKey(cacheKey);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey, environmentId, pictureKey, widgetId]);
+
+  const pictureSwitcher =
+    pictures.length > 1 ? (
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {pictures.map((entry) => (
+          <Button
+            key={entry.key}
+            compact
+            tone={pictureKey === entry.key ? "primary" : "secondary"}
+            label={entry.key}
+            onPress={() => setSelectedKey(entry.key)}
+          />
+        ))}
+      </View>
+    ) : null;
+
+  if (cacheKey && loaded?.cacheKey === cacheKey && loaded.picture) {
+    const src = `data:${loaded.picture.type};base64,${loaded.picture.data}`;
+    return (
+      <View layout={{ gap: 6 }}>
+        {pictureSwitcher}
+        <Image
+          image={imageLoaderFor(src)}
+          resizeMode="contain"
+          layout={{ width: "100%", height: 176 }}
+          style={{ cornerRadius: 8 }}
+        />
+      </View>
+    );
+  }
+
+  if (cacheKey && failedKey !== cacheKey) {
+    return (
+      <View layout={{ gap: 6 }}>
+        {pictureSwitcher}
+        <Text fontSize={12} color={theme.secondary}>
+          {m(msg("Loading widget preview…"))}
+        </Text>
+      </View>
+    );
+  }
+
+  const valueEntries = design.values ? Object.entries(design.values).slice(0, 4) : [];
+  if (valueEntries.length > 0) {
+    return (
+      <View layout={{ gap: 4, padding: 8 }} style={{ background: theme.subtle, cornerRadius: 8 }}>
+        {valueEntries.map(([key, val]) => (
+          <View
+            key={key}
+            layout={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
+            <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
+              {key}
+            </Text>
+            <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+              {typeof val === "string" || typeof val === "number" || typeof val === "boolean"
+                ? String(val)
+                : JSON.stringify(val)}
+            </Text>
+          </View>
+        ))}
+      </View>
+    );
+  }
+
+  return (
+    <Text fontSize={12} color={theme.secondary}>
+      {m(msg("Custom design widget"))}
+    </Text>
+  );
+}
+
 function Widgets({
   environmentId,
   bots,
@@ -854,9 +993,11 @@ function Widgets({
                 ))}
               </View>
             ) : (
-              <Text fontSize={12} color={theme.secondary}>
-                {m(msg("Custom design widget"))}
-              </Text>
+              <DesignWidgetPreview
+                environmentId={environmentId}
+                widgetId={widget.id}
+                design={widget.body.design}
+              />
             )}
 
             <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>

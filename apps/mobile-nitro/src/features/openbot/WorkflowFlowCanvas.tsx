@@ -33,11 +33,16 @@ export interface WorkflowFlowCanvasProps {
   readonly graph: WorkflowGraph;
   readonly bots: readonly OpenBotBot[];
   readonly latest?: readonly WorkflowStep[] | undefined;
+  readonly collaboratorSpots?: ReadonlyMap<string, number> | undefined;
   readonly editable?: boolean;
   readonly busy?: boolean;
   readonly actions?: (node: WorkflowNode) => ReactNode;
   readonly onAdd?: (place: GraphPlace) => void;
   readonly onOpenStep?: (node: WorkflowNode) => void;
+  readonly onSelectNode?: (
+    nodeId: string | null,
+    at?: { readonly x: number; readonly y: number },
+  ) => void;
   readonly onRunFrom?: (nodeId: string) => void;
   readonly onRunStep?: (nodeId: string) => void;
 }
@@ -230,11 +235,13 @@ export function WorkflowFlowCanvas({
   graph,
   bots,
   latest,
+  collaboratorSpots,
   editable = false,
   busy = false,
   actions,
   onAdd,
   onOpenStep,
+  onSelectNode,
   onRunFrom,
   onRunStep,
 }: WorkflowFlowCanvasProps) {
@@ -244,6 +251,11 @@ export function WorkflowFlowCanvas({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const zoom = ZOOM_LEVELS[zoomIndex] ?? 1;
   const cardWidth = Math.round(BASE_CARD_WIDTH * zoom);
+
+  const selectNode = (nextId: string | null, at?: { readonly x: number; readonly y: number }) => {
+    setSelectedId(nextId);
+    onSelectNode?.(nextId, nextId ? at : undefined);
+  };
 
   const tree = useMemo(() => workflowFlowTree(graph), [graph]);
   const byId = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph.nodes]);
@@ -289,6 +301,7 @@ export function WorkflowFlowCanvas({
   const renderCard = (node: WorkflowNode) => {
     const status = statuses.get(node.id);
     const isSelected = selectedId === node.id;
+    const peerCount = collaboratorSpots?.get(node.id) ?? 0;
     const borderColor = isSelected
       ? theme.primary
       : status?.status === "failed"
@@ -297,9 +310,12 @@ export function WorkflowFlowCanvas({
           ? theme.primary
           : status?.status === "approval"
             ? "#f59e0b"
-            : theme.border;
+            : peerCount > 0
+              ? theme.primary
+              : theme.border;
     const borderWidth =
       isSelected ||
+      peerCount > 0 ||
       status?.status === "failed" ||
       status?.status === "running" ||
       status?.status === "approval"
@@ -323,9 +339,11 @@ export function WorkflowFlowCanvas({
           <Pressable
             onPress={() => {
               if (onAdd && onOpenStep) {
+                onSelectNode?.(node.id, node.at);
                 onOpenStep(node);
               } else {
-                setSelectedId((current) => (current === node.id ? null : node.id));
+                const nextId = selectedId === node.id ? null : node.id;
+                selectNode(nextId, nextId ? node.at : undefined);
               }
             }}
             layout={{ flex: 1, flexDirection: "row", alignItems: "flex-start", gap: 10 }}
@@ -362,6 +380,28 @@ export function WorkflowFlowCanvas({
                 >
                   {workflowStepName(node, m)}
                 </Text>
+                {peerCount > 0 ? (
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingLeft: 6,
+                      paddingRight: 6,
+                      paddingTop: 2,
+                      paddingBottom: 2,
+                    }}
+                    style={{ background: theme.subtle, cornerRadius: 10 }}
+                  >
+                    <View
+                      layout={{ width: 6, height: 6 }}
+                      style={{ background: theme.primary, cornerRadius: 3 }}
+                    />
+                    <Text fontSize={11} fontWeight="medium" color={theme.primaryText}>
+                      {String(peerCount)}
+                    </Text>
+                  </View>
+                ) : null}
                 {status ? <StatusPill step={status} /> : null}
               </View>
               <Text fontSize={12} color={theme.secondary} numberOfLines={3}>
@@ -581,12 +621,7 @@ export function WorkflowFlowCanvas({
                 {m(workflowNodeLabels[selectedNode.kind])}
               </Text>
             </View>
-            <Button
-              compact
-              tone="text"
-              label={m(msg("Close"))}
-              onPress={() => setSelectedId(null)}
-            />
+            <Button compact tone="text" label={m(msg("Close"))} onPress={() => selectNode(null)} />
           </View>
           {selectedStatus ? (
             <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>

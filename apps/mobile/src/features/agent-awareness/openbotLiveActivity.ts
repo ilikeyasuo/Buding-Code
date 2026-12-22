@@ -11,6 +11,10 @@ import {
 import { openbotBotDeepLink, openbotChannelDeepLink } from "../../widgets/openbotWidgetBridge";
 import { shouldNotifyForOpenBotAgent } from "../openbot/openbotNotificationFilter";
 import { getAgentLiveActivities, startAgentLiveActivity } from "./agentLiveActivity";
+import {
+  endAndroidLocalAgentActivity,
+  publishAndroidLocalAgentActivity,
+} from "./androidNotifications";
 
 export interface OpenBotLiveActivityInput {
   readonly environmentId: EnvironmentId;
@@ -75,7 +79,7 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
     activeOpenBotEntries.set(key, buildOpenBotLiveActivityItem(input, nowIso));
   }
 
-  if (Platform.OS !== "ios") return;
+  if (Platform.OS !== "ios" && Platform.OS !== "android") return;
   const preferences = await loadPreferences().catch(() => null);
   if (preferences?.liveActivitiesEnabled === false) return;
 
@@ -98,6 +102,15 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
     activities: items.length > 0 ? items : [buildOpenBotLiveActivityItem(input, nowIso)],
   };
 
+  if (Platform.OS === "android") {
+    try {
+      publishAndroidLocalAgentActivity(JSON.stringify(payload), staleDate.getTime());
+    } catch {
+      // Non-fatal when Android notifications are unavailable or disabled by OS.
+    }
+    return;
+  }
+
   try {
     const existing = getAgentLiveActivities();
     if (existing.length > 0) {
@@ -116,4 +129,7 @@ export function clearOpenBotLiveActivityTarget(
   targetId: string,
 ): void {
   activeOpenBotEntries.delete(entryKey({ environmentId, kind, targetId }));
+  if (Platform.OS === "android" && activeOpenBotEntries.size === 0) {
+    endAndroidLocalAgentActivity();
+  }
 }

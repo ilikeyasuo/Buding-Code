@@ -6,7 +6,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_OPENBOT_LOCK_CONFIG,
+  DEFAULT_PBKDF2_ITERATIONS,
   hashLegacyFnv1aPin,
+  hashLegacySha256PinWithCrypto,
   hashOpenBotPinWithCrypto,
   isLegacyOpenBotPinHash,
   isOpenBotScopeLocked,
@@ -20,13 +22,17 @@ import {
 const nodeCrypto: PinCryptoAdapter = {
   randomBytes: (length) => new Uint8Array(NodeCrypto.randomBytes(length)),
   sha256: (bytes) => new Uint8Array(NodeCrypto.createHash("sha256").update(bytes).digest()),
+  pbkdf2Sha256: (password, saltHex, iterations) =>
+    new Uint8Array(
+      NodeCrypto.pbkdf2Sync(password, Buffer.from(saltHex, "hex"), iterations, 32, "sha256"),
+    ),
 };
 
 describe("openbotAppLock.logic", () => {
-  it("hashes PINs with salted SHA-256 and verifies them cleanly", () => {
+  it("hashes PINs with 30,000-round PBKDF2-HMAC-SHA256 and verifies cleanly", () => {
     const hash1 = hashOpenBotPinWithCrypto("1234", nodeCrypto);
     const hash2 = hashOpenBotPinWithCrypto("1234", nodeCrypto);
-    expect(hash1.startsWith("sha256:v2:")).toBe(true);
+    expect(hash1.startsWith(`pbkdf2:v3:${DEFAULT_PBKDF2_ITERATIONS}:`)).toBe(true);
     expect(hash1).not.toBe(hash2);
     expect(isLegacyOpenBotPinHash(hash1)).toBe(false);
 
@@ -38,22 +44,40 @@ describe("openbotAppLock.logic", () => {
       valid: false,
       needsMigration: false,
     });
-  });
 
-  it("verifies legacy FNV-1a hashes and flags them for migration", () => {
-    const legacy = hashLegacyFnv1aPin("2468");
-    expect(isLegacyOpenBotPinHash(legacy)).toBe(true);
-    expect(verifyOpenBotPinHashWithCrypto("2468", legacy, nodeCrypto)).toEqual({
+    // Pure-TS PBKDF2-HMAC-SHA256 fallback matches native Node PBKDF2 output.
+    const fallbackCrypto: PinCryptoAdapter = {
+      randomBytes: nodeCrypto.randomBytes,
+      sha256: nodeCrypto.sha256,
+    };
+    const smallHash = hashOpenBotPinWithCrypto("4321", nodeCrypto, 10);
+    expect(verifyOpenBotPinHashWithCrypto("4321", smallHash, fallbackCrypto)).toEqual({
       valid: true,
       needsMigration: true,
     });
-    expect(verifyOpenBotPinHashWithCrypto("1111", legacy, nodeCrypto)).toEqual({
+  });
+
+  it("verifies legacy SHA-256 v2 and FNV-1a hashes and flags both for transparent migration", () => {
+    const legacyV2 = hashLegacySha256PinWithCrypto("2468", nodeCrypto);
+    expect(isLegacyOpenBotPinHash(legacyV2)).toBe(true);
+    expect(verifyOpenBotPinHashWithCrypto("2468", legacyV2, nodeCrypto)).toEqual({
+      valid: true,
+      needsMigration: true,
+    });
+
+    const legacyV1 = hashLegacyFnv1aPin("2468");
+    expect(isLegacyOpenBotPinHash(legacyV1)).toBe(true);
+    expect(verifyOpenBotPinHashWithCrypto("2468", legacyV1, nodeCrypto)).toEqual({
+      valid: true,
+      needsMigration: true,
+    });
+    expect(verifyOpenBotPinHashWithCrypto("1111", legacyV1, nodeCrypto)).toEqual({
       valid: false,
       needsMigration: false,
     });
   });
 
-  it("protects full app and scoped surfaces with either PIN or biometrics and enforces away timeout", () => {
+  it("protects scopes without foreground timeout and enforces immediate/away/phone-lock rules", () => {
     const bioOnly = {
       ...DEFAULT_OPENBOT_LOCK_CONFIG,
       enabled: true,
@@ -75,9 +99,28 @@ describe("openbotAppLock.logic", () => {
       attempts: { failures: 0, lastFailureAt: 0 },
       unlockedAt: 1000,
     };
+    // Does not lock while actively using the app in foreground.
     expect(isOpenBotScopeLocked(unlocked, "app", 2000)).toBe(false);
-    expect(shouldLockAfterAway(unlocked, 30_000)).toBe(false);
-    expect(shouldLockAfterAway(unlocked, 60_000)).toBe(true);
+    expect(isOpenBotScopeLocked(unlocked, "app", 900_000)).toBe(false);
+
+    // Locks on background away duration or phone lock.
+    expect(shouldLockAfterAway(unlocked, 30_000, false)).toBe(false);
+    expect(shouldLockAfterAway(unlocked, 60_000, false)).toBe(true);
+    expect(shouldLockAfterAway(unlocked, 0, true)).toBe(true);
+    expect(
+      shouldLockAfterAway(
+        { ...unlocked, config: { ...bioOnly, lockWithPhone: false } },
+        1_000,
+        true,
+      ),
+    ).toBe(false);
+
+    // lockAfterMs === 0 locks immediately upon returning from background.
+    const immediate = { ...unlocked, config: { ...bioOnly, lockAfterMs: 0 } };
+    expect(shouldLockAfterAway(immediate, 0, false)).toBe(true);
+    expect(shouldLockAfterAway(immediate, 50, false)).toBe(true);
+    expect(shouldLockAfterAway(immediate, undefined, false)).toBe(false);
+
     expect(openbotPinBlockedUntil({ failures: 5, lastFailureAt: 1000 }, 2000)).toBe(31_000);
   });
 });

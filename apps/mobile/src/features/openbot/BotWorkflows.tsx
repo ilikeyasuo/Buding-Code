@@ -66,7 +66,7 @@ import {
   webhookMessages as wh,
 } from "@t3tools/shared/openbotRoutineSchedule";
 import { AsyncResult } from "effect/reactivity";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
@@ -560,16 +560,96 @@ function WorkflowDetail(
   const [pane, setPane] = useState<"flow" | "list" | "builder" | "runs" | "queue" | "versions">(
     props.mode == "runs" ? "runs" : "flow",
   );
+  const [spotClientId] = useState(() => uuid());
+  const [spot, setSpot] = useState<{
+    readonly nodeId: string | null;
+    readonly x?: number | undefined;
+    readonly y?: number | undefined;
+  }>({ nodeId: null });
+  const lastSyncedSpotKeyRef = useRef<string | null>(null);
+  const syncSpotCommand = useAtomCommand(serverEnvironment.openbotWorkflowAction, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const sendSpot = useEffectEvent(
+    (next: {
+      readonly nodeId: string | null;
+      readonly x?: number | undefined;
+      readonly y?: number | undefined;
+    }) => {
+      void syncSpotCommand({
+        environmentId,
+        input: {
+          _tag: "setSpot",
+          workflowId,
+          nodeId: next.nodeId,
+          clientId: spotClientId,
+          ...(next.x !== undefined ? { x: next.x } : {}),
+          ...(next.y !== undefined ? { y: next.y } : {}),
+        },
+      });
+    },
+  );
+  const effectiveNodeId = !editing && pane !== "flow" ? null : spot.nodeId;
+  const effectiveX = effectiveNodeId !== null ? spot.x : undefined;
+  const effectiveY = effectiveNodeId !== null ? spot.y : undefined;
+  const spotKey =
+    effectiveNodeId === null ? null : `${effectiveNodeId}:${effectiveX ?? ""}:${effectiveY ?? ""}`;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce and sync active workflow node spot to the server for live collaborator presence.
+  useEffect(() => {
+    if (!allowed) return;
+    if (spotKey === lastSyncedSpotKeyRef.current) return;
+    const timer = setTimeout(() => {
+      lastSyncedSpotKeyRef.current = spotKey;
+      sendSpot({
+        nodeId: effectiveNodeId,
+        ...(effectiveX !== undefined ? { x: effectiveX } : {}),
+        ...(effectiveY !== undefined ? { y: effectiveY } : {}),
+      });
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [allowed, effectiveNodeId, effectiveX, effectiveY, spotKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clear published collaborator presence spot when leaving workflow detail.
+  useEffect(
+    () => () => {
+      if (lastSyncedSpotKeyRef.current === null) return;
+      lastSyncedSpotKeyRef.current = null;
+      sendSpot({ nodeId: null });
+    },
+    [],
+  );
+
   const info = AsyncResult.getOrElse(detail, () => null);
   const live = AsyncResult.getOrElse(runs, () => null);
   const editable = allowed && !info?.needsNewerApp;
-  const closeEditor = () => edit(null);
+  const closeEditor = () => {
+    setSpot({ nodeId: null });
+    edit(null);
+  };
+  const infoGraph = info ? workflowGraph(info.graph) : null;
+  const collaboratorSpots = new Map<string, number>();
+  if (info?.spots && infoGraph) {
+    const nodeIds = new Set(infoGraph.nodes.map((node) => node.id));
+    for (const [clientId, nodeId] of Object.entries(info.spots)) {
+      if (clientId === spotClientId || !nodeIds.has(nodeId)) continue;
+      collaboratorSpots.set(nodeId, (collaboratorSpots.get(nodeId) ?? 0) + 1);
+    }
+  }
+  const updateSpot = (nodeId: string | null, at?: { readonly x: number; readonly y: number }) => {
+    setSpot({ nodeId, ...(at ? { x: at.x, y: at.y } : {}) });
+  };
   if (editing && editable && info)
     return (
       <Editor
         {...props}
         detail={info}
         initialNodeId={editing.initialNodeId}
+        collaboratorSpots={collaboratorSpots}
+        onSpotChange={updateSpot}
         back={closeEditor}
         saved={closeEditor}
       />
@@ -604,8 +684,10 @@ function WorkflowDetail(
   const queuedCount = live?.queuedTotal ?? live?.queued?.length ?? 0;
   const concurrencyMode: OpenBotWorkflowConcurrencyMode = summary.concurrency?.mode ?? "skip";
   const concurrencyLimit = summary.concurrency?.limit ?? 2;
-  const graph = workflowGraph(info.graph);
-  const collaboratorCount = info.spots ? Object.keys(info.spots).length : 0;
+  const graph = infoGraph ?? workflowGraph(info.graph);
+  const collaboratorCount = info.spots
+    ? Object.keys(info.spots).filter((clientId) => clientId !== spotClientId).length
+    : 0;
   return (
     <>
       <View className="flex-row flex-wrap items-center gap-2">
@@ -759,8 +841,10 @@ function WorkflowDetail(
               graph={graph}
               bots={props.bots}
               latest={latest?.steps}
+              collaboratorSpots={collaboratorSpots}
               editable={editable}
               busy={busy}
+              onSelectNode={allowed ? updateSpot : undefined}
               onOpenStep={editable ? (node) => edit({ initialNodeId: node.id }) : undefined}
               onRunFrom={editable ? (nodeId) => void start(nodeId) : undefined}
               onRunStep={editable ? (nodeId) => void step(nodeId) : undefined}
@@ -1534,11 +1618,24 @@ function Editor(
   props: Session & {
     detail: OpenBotWorkflowDetail | null;
     initialNodeId?: string | undefined;
+    collaboratorSpots?: ReadonlyMap<string, number> | undefined;
+    onSpotChange?: (nodeId: string | null, at?: { readonly x: number; readonly y: number }) => void;
     back: () => void;
     saved: (id: string) => void;
   },
 ) {
-  const { detail, initialNodeId, saved, back, busy, act, menu, bots } = props;
+  const {
+    detail,
+    initialNodeId,
+    collaboratorSpots,
+    onSpotChange,
+    saved,
+    back,
+    busy,
+    act,
+    menu,
+    bots,
+  } = props;
   const m = useMessages();
   const [draft, update] = useState(() =>
     workflowDraft(detail ?? { revision: 0, graph: startGraph }),
@@ -1590,14 +1687,19 @@ function Editor(
     savedName(detail.summary.title);
     resolve(null);
   };
+  const selectStep = (next: EditedNode | null) => {
+    select(next);
+    const activeNode = next ? next.graph.nodes.find((item) => item.id === next.id) : undefined;
+    onSpotChange?.(next?.id ?? null, activeNode?.at);
+  };
   const edit = (next: WorkflowGraph) => {
     update(editWorkflow(draft, next));
-    select(null);
+    selectStep(null);
     add(null);
   };
   const actions = (node: WorkflowNode) => {
     const items: Action[] = [
-      { title: m(msg("Edit step")), run: () => select({ id: node.id, graph }) },
+      { title: m(msg("Edit step")), run: () => selectStep({ id: node.id, graph }) },
     ];
     const insert = (branch?: WorkflowBranch) => add({ place: placeAfter(graph, node.id, branch) });
     if (node.kind == "condition")
@@ -1613,7 +1715,11 @@ function Editor(
         if (moved)
           items.push({
             title: m(direction < 0 ? msg("Move up") : msg("Move down")),
-            run: () => edit(moved),
+            run: () => {
+              const movedNode = moved.nodes.find((item) => item.id === node.id);
+              edit(moved);
+              onSpotChange?.(node.id, movedNode?.at);
+            },
           });
       }
       if (node.kind != "condition")
@@ -1645,7 +1751,7 @@ function Editor(
         key={selection.id}
         selection={selection}
         apply={edit}
-        close={() => select(null)}
+        close={() => selectStep(null)}
       />
     );
   if (adding)
@@ -1662,7 +1768,7 @@ function Editor(
                 const node = addWorkflowStep(graph, key, adding.place, uuid);
                 if (node) {
                   add(null);
-                  select(node);
+                  selectStep(node);
                 }
               }}
             />
@@ -1746,11 +1852,13 @@ function Editor(
         <WorkflowFlowCanvas
           graph={graph}
           bots={bots}
+          collaboratorSpots={collaboratorSpots}
           editable
           busy={busy}
           actions={actions}
           onAdd={(place) => add({ place })}
-          onOpenStep={(node) => select({ id: node.id, graph })}
+          onSelectNode={onSpotChange}
+          onOpenStep={(node) => selectStep({ id: node.id, graph })}
         />
       ) : (
         <Flow graph={graph} flow={false} actions={actions} add={(place) => add({ place })} />

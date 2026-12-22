@@ -13,6 +13,7 @@ import {
   type OpenBotAssistanceSettings,
   type OpenBotFollowUpItem,
   type OpenBotFollowUpItemAction,
+  type OpenBotFollowUpPreferences,
   type OpenBotFollowUpSettings,
   type OpenBotFollowUpState,
   type OpenBotFollowUpTopic,
@@ -109,13 +110,17 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
   const [offerDraft, setOfferDraft] = useState("");
   const [offerEvidence, setOfferEvidence] = useState("");
 
-  // Drafts for settings & assistance settings
+  // Drafts for settings, personal preferences & assistance settings
   const [settingsDraft, setSettingsDraft] = useState<OpenBotFollowUpSettings | null>(null);
   const [startHourText, setStartHourText] = useState<string | null>(null);
   const [endHourText, setEndHourText] = useState<string | null>(null);
+  const [prefsDraft, setPrefsDraft] = useState<OpenBotFollowUpPreferences | null>(null);
+  const [prefsStartHourText, setPrefsStartHourText] = useState<string | null>(null);
+  const [prefsEndHourText, setPrefsEndHourText] = useState<string | null>(null);
   const [assistanceDraft, setAssistanceDraft] = useState<OpenBotAssistanceSettings | null>(null);
   const [dailyLimitText, setDailyLimitText] = useState<string | null>(null);
   const [reservePercentText, setReservePercentText] = useState<string | null>(null);
+  const [accountLimitText, setAccountLimitText] = useState<string | null>(null);
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return (
@@ -202,6 +207,27 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
 
   const effectiveSettings = settingsDraft ?? snapshot.settings;
   const effectiveAssistance = assistanceDraft ?? snapshot.assistance.settings;
+  const defaultPrefs: OpenBotFollowUpPreferences = snapshot.preferences ?? {
+    revision: 0,
+    enabled: snapshot.settings.enabled,
+    topics: [...snapshot.settings.topics],
+    timezone: snapshot.settings.timezone,
+    startHour: snapshot.settings.startHour,
+    endHour: snapshot.settings.endHour,
+    alerts: snapshot.settings.alerts,
+  };
+  const effectivePrefs = prefsDraft ?? defaultPrefs;
+  const resolvedPrefsStartHour =
+    prefsStartHourText !== null
+      ? (parseIntClamped(prefsStartHourText, 0, 23) ?? effectivePrefs.startHour)
+      : effectivePrefs.startHour;
+  const resolvedPrefsEndHour =
+    prefsEndHourText !== null
+      ? (parseIntClamped(prefsEndHourText, 1, 24) ?? effectivePrefs.endHour)
+      : effectivePrefs.endHour;
+  const prefsHoursValid = resolvedPrefsStartHour < resolvedPrefsEndHour;
+  const prefsDirty =
+    prefsDraft !== null || prefsStartHourText !== null || prefsEndHourText !== null;
   const effectiveNewAgentId = snapshot.agents.some((agent) => agent.id === newItemAgentId)
     ? newItemAgentId
     : (snapshot.agents[0]?.id ?? "");
@@ -330,6 +356,58 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
       setSettingsDraft(null);
       setStartHourText(null);
       setEndHourText(null);
+    }
+  };
+
+  const handleSavePreferences = async (next: OpenBotFollowUpPreferences | null) => {
+    if (next !== null && !prefsHoursValid) return;
+    const payload: OpenBotFollowUpPreferences | null =
+      next === null
+        ? null
+        : {
+            ...next,
+            timezone: next.timezone.trim() || defaultPrefs.timezone,
+            startHour: resolvedPrefsStartHour,
+            endHour: resolvedPrefsEndHour,
+          };
+    const res = await dispatch({
+      _tag: "updatePreferences",
+      preferences: payload,
+    });
+    if (res) {
+      setPrefsDraft(null);
+      setPrefsStartHourText(null);
+      setPrefsEndHourText(null);
+      setFormRev((r) => r + 1);
+    }
+  };
+
+  const togglePrefsTopic = (topic: OpenBotFollowUpTopic) => {
+    const currentTopics = effectivePrefs.topics;
+    const next = currentTopics.includes(topic)
+      ? currentTopics.length > 1
+        ? currentTopics.filter((item) => item !== topic)
+        : currentTopics
+      : [...currentTopics, topic];
+    setPrefsDraft({ ...effectivePrefs, topics: next });
+  };
+
+  const handleSaveAccountLimit = async () => {
+    if (!snapshot.assistance.account) return;
+    const raw =
+      accountLimitText ??
+      (snapshot.assistance.account.dailyLimitCents === null
+        ? ""
+        : String(snapshot.assistance.account.dailyLimitCents));
+    const dailyLimitCents = raw.trim() === "" ? null : parseIntClamped(raw, 1, 1_000_000);
+    const res = await dispatch({
+      _tag: "updateAssistanceAccountLimit",
+      dailyLimitCents,
+      revision: snapshot.assistance.revision,
+      accountRevision: snapshot.assistance.account.revision,
+    });
+    if (res) {
+      setAccountLimitText(null);
     }
   };
 
@@ -1167,6 +1245,18 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
                     {m(msg("Model & bot choice"))}
                   </Text>
                   <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    <Button
+                      compact
+                      tone={effectiveAssistance.selection === null ? "primary" : "secondary"}
+                      label={m(msg("Off"))}
+                      onPress={() =>
+                        setAssistanceDraft({
+                          ...effectiveAssistance,
+                          agentId: null,
+                          selection: null,
+                        })
+                      }
+                    />
                     {snapshot.assistance.choices.map((choice) => {
                       const selected =
                         effectiveAssistance.agentId === choice.agentId &&
@@ -1279,6 +1369,33 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
                   onPress={() => void handleResetAssistance()}
                 />
               </View>
+              {snapshot.assistance.account ? (
+                <View layout={{ gap: 6, paddingTop: 4 }}>
+                  <Text color={theme.secondary} fontSize={11}>
+                    {m(msg("Shared account daily limit (cents)"))}
+                  </Text>
+                  <View layout={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                    <TextInput
+                      defaultValue={
+                        accountLimitText ??
+                        (snapshot.assistance.account.dailyLimitCents === null
+                          ? ""
+                          : String(snapshot.assistance.account.dailyLimitCents))
+                      }
+                      placeholder={m(msg("Unlimited"))}
+                      onTextChanged={(e) => setAccountLimitText(e.text)}
+                      layout={{ flex: 1, minHeight: 34 }}
+                    />
+                    <Button
+                      compact
+                      tone="secondary"
+                      disabled={busy || accountLimitText === null}
+                      label={m(msg("Save limit"))}
+                      onPress={() => void handleSaveAccountLimit()}
+                    />
+                  </View>
+                </View>
+              ) : null}
             </View>
           ) : null}
         </View>
@@ -1453,6 +1570,38 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
                     />
                   ))}
                 </View>
+                {snapshot.agents.length > 0 ? (
+                  <View layout={{ gap: 4, paddingTop: 4 }}>
+                    <Text color={theme.secondary} fontSize={12}>
+                      {m(msg("Bot handling mail follow-ups"))}
+                    </Text>
+                    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      <Button
+                        compact
+                        tone={effectiveSettings.mailAgentId === null ? "primary" : "secondary"}
+                        disabled={!canManage || busy}
+                        label={m(msg("Auto bot"))}
+                        onPress={() =>
+                          setSettingsDraft({ ...effectiveSettings, mailAgentId: null })
+                        }
+                      />
+                      {snapshot.agents.map((agent) => (
+                        <Button
+                          key={agent.id}
+                          compact
+                          tone={
+                            effectiveSettings.mailAgentId === agent.id ? "primary" : "secondary"
+                          }
+                          disabled={!canManage || busy}
+                          label={agent.name}
+                          onPress={() =>
+                            setSettingsDraft({ ...effectiveSettings, mailAgentId: agent.id })
+                          }
+                        />
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
               </View>
             ) : null}
 
@@ -1540,6 +1689,153 @@ function FollowUpsContent({ environmentId }: { readonly environmentId: Environme
                   label={m(msg("Forget all"))}
                   onPress={() => void handleForgetAll()}
                 />
+              </View>
+            ) : null}
+          </View>
+
+          <View
+            key={`fu-prefs-${formRev}`}
+            layout={{ gap: 8, padding: 10 }}
+            style={{ background: theme.subtle, cornerRadius: 10 }}
+          >
+            <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+              {m(msg("Personal preferences override"))}
+            </Text>
+            <Text color={theme.secondary} fontSize={11} numberOfLines={0}>
+              {m(msg("Customize your own active hours, topics, and alert preference."))}
+            </Text>
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text color={theme.foreground} fontSize={13}>
+                {m(msg("Enable personal follow-ups"))}
+              </Text>
+              <Button
+                compact
+                tone={effectivePrefs.enabled ? "primary" : "secondary"}
+                disabled={!canManage || busy}
+                label={effectivePrefs.enabled ? m(msg("On")) : m(msg("Off"))}
+                onPress={() =>
+                  setPrefsDraft({ ...effectivePrefs, enabled: !effectivePrefs.enabled })
+                }
+              />
+            </View>
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text color={theme.foreground} fontSize={13}>
+                {m(msg("Personal alerts"))}
+              </Text>
+              <Button
+                compact
+                tone={effectivePrefs.alerts ? "primary" : "secondary"}
+                disabled={!canManage || busy}
+                label={effectivePrefs.alerts ? m(msg("On")) : m(msg("Off"))}
+                onPress={() => setPrefsDraft({ ...effectivePrefs, alerts: !effectivePrefs.alerts })}
+              />
+            </View>
+            <View layout={{ gap: 4 }}>
+              <Text color={theme.secondary} fontSize={12}>
+                {m(msg("Personal topics"))}
+              </Text>
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {OPENBOT_FOLLOW_UP_TOPICS.map((topic) => (
+                  <Button
+                    key={topic}
+                    compact
+                    tone={effectivePrefs.topics.includes(topic) ? "primary" : "secondary"}
+                    disabled={!canManage || busy}
+                    label={topicLabel(topic)}
+                    onPress={() => togglePrefsTopic(topic)}
+                  />
+                ))}
+              </View>
+            </View>
+            <View layout={{ gap: 4 }}>
+              <Text color={theme.secondary} fontSize={12}>
+                {m(msg("Personal timezone"))}
+              </Text>
+              <TextInput
+                defaultValue={effectivePrefs.timezone}
+                placeholder="UTC"
+                onTextChanged={(e) =>
+                  setPrefsDraft({
+                    ...effectivePrefs,
+                    timezone: e.text.trim() || effectivePrefs.timezone,
+                  })
+                }
+                layout={{ minHeight: 34 }}
+              />
+            </View>
+            <View layout={{ flexDirection: "row", gap: 8 }}>
+              <View layout={{ flex: 1, gap: 4 }}>
+                <Text color={theme.secondary} fontSize={11}>
+                  {m(msg("Start hour (0-23)"))}
+                </Text>
+                <TextInput
+                  defaultValue={prefsStartHourText ?? String(effectivePrefs.startHour)}
+                  placeholder="8"
+                  onTextChanged={(e) => setPrefsStartHourText(e.text)}
+                  layout={{ minHeight: 34 }}
+                />
+              </View>
+              <View layout={{ flex: 1, gap: 4 }}>
+                <Text color={theme.secondary} fontSize={11}>
+                  {m(msg("End hour (1-24)"))}
+                </Text>
+                <TextInput
+                  defaultValue={prefsEndHourText ?? String(effectivePrefs.endHour)}
+                  placeholder="20"
+                  onTextChanged={(e) => setPrefsEndHourText(e.text)}
+                  layout={{ minHeight: 34 }}
+                />
+              </View>
+            </View>
+            {!prefsHoursValid ? (
+              <Text color={theme.danger} fontSize={11}>
+                {m(msg("Start hour must be earlier than end hour."))}
+              </Text>
+            ) : null}
+            {canManage ? (
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={busy || !prefsDirty || !prefsHoursValid}
+                  label={m(msg("Save preferences"))}
+                  onPress={() => void handleSavePreferences(effectivePrefs)}
+                />
+                {prefsDirty ? (
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={busy}
+                    label={m(msg("Cancel"))}
+                    onPress={() => {
+                      setPrefsDraft(null);
+                      setPrefsStartHourText(null);
+                      setPrefsEndHourText(null);
+                      setFormRev((r) => r + 1);
+                    }}
+                  />
+                ) : null}
+                {snapshot.preferences ? (
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={busy}
+                    label={m(msg("Clear override"))}
+                    onPress={() => void handleSavePreferences(null)}
+                  />
+                ) : null}
               </View>
             ) : null}
           </View>

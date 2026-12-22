@@ -2,12 +2,15 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_OPENBOT_LOCK_CONFIG,
+  hasOpenBotUnlockMethod,
   hashOpenBotPin,
   hashOpenBotPinWithSalt,
   isOpenBotScopeLocked,
+  isOpenBotScopeProtected,
   legacyFnv1aPinHash,
   openbotPinBlockedUntil,
   sha256Hex,
+  shouldLockAfterAway,
   verifyOpenBotPinHashSync,
 } from "./openbotAppLockLogic";
 
@@ -62,7 +65,7 @@ describe("openbotAppLockLogic", () => {
     expect(openbotPinBlockedUntil({ failures: 5, lastFailureAt: now }, now + 31_000)).toBeNull();
   });
 
-  it("locks enabled scopes including full-app lock and respects timeout window", () => {
+  it("locks enabled scopes without foreground timeout and respects away/phone-lock & biometric-only mode", () => {
     const config = {
       ...DEFAULT_OPENBOT_LOCK_CONFIG,
       enabled: true,
@@ -116,18 +119,40 @@ describe("openbotAppLockLogic", () => {
         10_000,
       ),
     ).toBe(true);
+    // Active foreground sessions stay unlocked even after lockAfterMs elapses.
+    const unlocked = { config, attempts: { failures: 0, lastFailureAt: 0 }, unlockedAt: 10_000 };
+    expect(isOpenBotScopeLocked(unlocked, "vault", 40_000)).toBe(false);
+    expect(isOpenBotScopeLocked(unlocked, "vault", 750_000)).toBe(false);
+
+    // Background awayMs and phone lock trigger locking.
+    expect(shouldLockAfterAway(unlocked, 30_000, false)).toBe(false);
+    expect(shouldLockAfterAway(unlocked, 60_000, false)).toBe(true);
+    expect(shouldLockAfterAway(unlocked, 0, true)).toBe(true);
     expect(
-      isOpenBotScopeLocked(
-        { config, attempts: { failures: 0, lastFailureAt: 0 }, unlockedAt: 10_000 },
-        "vault",
-        40_000,
+      shouldLockAfterAway(
+        { ...unlocked, config: { ...config, lockWithPhone: false } },
+        1_000,
+        true,
       ),
     ).toBe(false);
     expect(
+      shouldLockAfterAway({ ...unlocked, config: { ...config, lockAfterMs: 0 } }, 0, false),
+    ).toBe(true);
+
+    // Biometric-only config (no pinHash) protects enabled scopes.
+    const bioOnly = {
+      ...DEFAULT_OPENBOT_LOCK_CONFIG,
+      enabled: true,
+      pinHash: null,
+      biometricEnabled: true,
+      protectVault: true,
+    };
+    expect(hasOpenBotUnlockMethod(bioOnly)).toBe(true);
+    expect(isOpenBotScopeProtected(bioOnly, "vault")).toBe(true);
+    expect(
       isOpenBotScopeLocked(
-        { config, attempts: { failures: 0, lastFailureAt: 0 }, unlockedAt: 10_000 },
+        { config: bioOnly, attempts: { failures: 0, lastFailureAt: 0 }, unlockedAt: null },
         "vault",
-        75_000,
       ),
     ).toBe(true);
   });

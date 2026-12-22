@@ -13,6 +13,7 @@ import {
 import {
   AuthFilesystemReadScope,
   AuthSettingsWriteScope,
+  MessageId,
   OPENBOT_BACKUP_MODEL_LIMIT,
   OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL,
@@ -60,15 +61,24 @@ import { ListRow } from "../../components/ui/ListRow";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { uuidv4 } from "../../lib/uuid";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
-import { environmentThreadShells } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { syncOpenBotLiveActivity } from "../agent-awareness/openbotLiveActivity";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
+import { pendingOpenBotVoiceLaunchAtom } from "../shortcuts/openbotShortcutsRuntime";
+import { useVoiceConversation, VoiceConversationBar } from "../voice-input/VoiceConversation";
 import { BotContextControls } from "./BotContextControls";
+import { BotMarketplace } from "./BotMarketplace";
 import { BotRoutineFeed } from "./BotRoutineFeed";
 import { BotSharedTables } from "./BotSharedTables";
 import { MemberAvatar } from "./OpenBotAvatars";
@@ -82,6 +92,7 @@ import {
 } from "./OpenBotInspectionSheets";
 import { OpenBotMemoryText } from "./OpenBotMemoryText";
 import { BotPictureSection } from "./OpenBotPictureEditors";
+import { OpenBotShareCardButton } from "./OpenBotShareCard";
 import { formatEssentialBudget, reportOpenBotFailure } from "./openbotHelpers";
 
 export interface OpenBotBotRouteParams {
@@ -436,6 +447,70 @@ function BotEditorForm({
   );
   const activeBotThread = bot ? (directThreads(environmentId, bot)[0] ?? null) : null;
   const activeBotThreadStatus = activeBotThread ? resolveThreadListStatus(activeBotThread) : null;
+  const startVoiceTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const botVoice = useVoiceConversation(
+    environmentId,
+    `${environmentId}:openbot-bot:${bot?.id ?? "new"}:`,
+    async (text) => {
+      if (!bot || !activeBotThread) return null;
+      const messageId = MessageId.make(uuidv4());
+      const res = await startVoiceTurn({
+        environmentId,
+        input: {
+          threadId: activeBotThread.id,
+          message: {
+            messageId,
+            role: "user",
+            text,
+            attachments: [],
+          },
+          ...(bot.modelSelection ? { modelSelection: bot.modelSelection } : {}),
+          runtimeMode: bot.runtimeMode,
+          interactionMode: "default",
+          dispatchMode: "queue",
+        },
+      });
+      return res._tag === "Success"
+        ? {
+            messageId,
+            thread: environmentThreadDetails.threadAtom({
+              environmentId,
+              threadId: activeBotThread.id,
+            }),
+          }
+        : null;
+    },
+    activeBotThread?.id,
+  );
+  const pendingVoiceLaunch = useAtomValue(pendingOpenBotVoiceLaunchAtom);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fulfills pending Siri/Shortcut OpenBot voice launch for this bot
+  useEffect(() => {
+    if (
+      !bot ||
+      !pendingVoiceLaunch ||
+      pendingVoiceLaunch.environmentId !== environmentId ||
+      pendingVoiceLaunch.botId !== bot.id ||
+      Date.now() - pendingVoiceLaunch.requestedAt > 15_000
+    ) {
+      return;
+    }
+    appAtomRegistry.set(pendingOpenBotVoiceLaunchAtom, null);
+    if (activeBotThread && botVoice.available && !botVoice.open) {
+      botVoice.start();
+    } else if (!activeBotThread && bot.projectId) {
+      navigation.dispatch(
+        StackActions.push("Thread", {
+          draft: {
+            requestId: uuidv4(),
+            environmentId: String(environmentId),
+            projectId: String(bot.projectId),
+            title: bot.name,
+          },
+        }),
+      );
+    }
+  }, [pendingVoiceLaunch, environmentId, bot, activeBotThread, botVoice, navigation]);
+
   const [thinkingSheetOpen, setThinkingSheetOpen] = useState(false);
   const [memorySheetOpen, setMemorySheetOpen] = useState(false);
   const [contextSheetOpen, setContextSheetOpen] = useState(false);
@@ -562,7 +637,32 @@ function BotEditorForm({
       >
         {subPage === null ? (
           <>
-            {bot ? <BotPictureSection environmentId={environmentId} bot={bot} /> : null}
+            {bot && botVoice.open ? <VoiceConversationBar {...botVoice} /> : null}
+            <BotMarketplace
+              environmentId={environmentId}
+              botId={bot?.id ?? null}
+              modelSelection={runtime.selection}
+              onInstall={() => {
+                leavingRef.current = true;
+                navigation.goBack();
+              }}
+            />
+            {bot ? (
+              <>
+                <BotPictureSection environmentId={environmentId} bot={bot} />
+                <View className="flex-row justify-end">
+                  <OpenBotShareCardButton
+                    target={{
+                      kind: "bot",
+                      name: bot.name,
+                      title: bot.title ?? "",
+                      avatarHue: bot.avatarHue ?? null,
+                      modelLabel: runtime.selection?.model ?? null,
+                    }}
+                  />
+                </View>
+              </>
+            ) : null}
 
             <SettingsSection title={gt`Profile`}>
               <View className="gap-3 px-4 py-3">

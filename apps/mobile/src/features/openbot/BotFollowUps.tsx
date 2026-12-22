@@ -1,12 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   OPENBOT_ASSISTANCE_FREQUENCIES,
+  OPENBOT_ASSISTANCE_OFFER_KINDS,
   OPENBOT_FOLLOW_UP_TOPICS,
   type EnvironmentId,
   type OpenBotAssistanceFrequency,
+  type OpenBotAssistanceOfferKind,
+  type OpenBotAssistanceSettings,
   type OpenBotFollowUpItem,
   type OpenBotFollowUpItemAction,
+  type OpenBotFollowUpPreferences,
   type OpenBotFollowUpsAction,
+  type OpenBotFollowUpSettings,
   type OpenBotFollowUpState,
   type OpenBotFollowUpTopic,
 } from "@t3tools/contracts";
@@ -41,9 +46,14 @@ const FREQUENCY_LABELS: Readonly<Record<OpenBotAssistanceFrequency, string>> = {
   active: msg("Active"),
 };
 
-function addDaysIso(days: number): string {
-  const date = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-  return date.toISOString().slice(0, 10);
+const OFFER_KIND_LABELS: Readonly<Record<OpenBotAssistanceOfferKind, string>> = {
+  conflict: msg("Conflict"),
+  unblocked: msg("Unblocked"),
+  nextStep: msg("Next step"),
+};
+
+function snoozeIsoAfterHours(hours: number): string {
+  return new Date(Date.now() + hours * 3_600_000).toISOString();
 }
 
 function parseIntOrNull(raw: string, min: number, max: number): number | null {
@@ -52,6 +62,13 @@ function parseIntOrNull(raw: string, min: number, max: number): number | null {
   const parsed = Number.parseInt(trimmed, 10);
   if (!Number.isFinite(parsed)) return null;
   return Math.min(max, Math.max(min, parsed));
+}
+
+function formatShortTime(iso: string | null): string {
+  if (!iso) return "-";
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return new Date(parsed).toLocaleString();
 }
 
 export function BotFollowUps({ environmentId }: { readonly environmentId: EnvironmentId }) {
@@ -76,16 +93,44 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
   const [newTopic, setNewTopic] = useState<OpenBotFollowUpTopic>("commitment");
   const [newTitle, setNewTitle] = useState("");
   const [newReason, setNewReason] = useState("");
+  const [newDraft, setNewDraft] = useState("");
   const [newDueAt, setNewDueAt] = useState("");
+  const [newPinned, setNewPinned] = useState(false);
+
+  // Edit / snooze item state
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDueAt, setEditDueAt] = useState("");
+  const [snoozeTargetId, setSnoozeTargetId] = useState<string | null>(null);
+  const [snoozeCustomUntil, setSnoozeCustomUntil] = useState("");
 
   // Watch PR form
   const [watchRepo, setWatchRepo] = useState("");
   const [watchNumber, setWatchNumber] = useState("");
+  const [watchAgentId, setWatchAgentId] = useState("");
+
+  // Create assistance offer form
+  const [creatingOffer, setCreatingOffer] = useState(false);
+  const [offerKind, setOfferKind] = useState<OpenBotAssistanceOfferKind>("nextStep");
+  const [offerMessage, setOfferMessage] = useState("");
+  const [offerDraft, setOfferDraft] = useState("");
+  const [offerEvidence, setOfferEvidence] = useState("");
 
   // Settings drafts
-  const [focusDraft, setFocusDraft] = useState<string | null>(null);
+  const [settingsDraft, setSettingsDraft] = useState<OpenBotFollowUpSettings | null>(null);
+  const [startHourDraft, setStartHourDraft] = useState<string | null>(null);
+  const [endHourDraft, setEndHourDraft] = useState<string | null>(null);
+
+  // Personal preferences drafts
+  const [prefsDraft, setPrefsDraft] = useState<OpenBotFollowUpPreferences | null>(null);
+  const [prefsStartHourDraft, setPrefsStartHourDraft] = useState<string | null>(null);
+  const [prefsEndHourDraft, setPrefsEndHourDraft] = useState<string | null>(null);
+
+  // Assistance settings drafts
+  const [assistanceDraft, setAssistanceDraft] = useState<OpenBotAssistanceSettings | null>(null);
   const [dailyLimitDraft, setDailyLimitDraft] = useState<string | null>(null);
   const [reserveDraft, setReserveDraft] = useState<string | null>(null);
+  const [accountLimitDraft, setAccountLimitDraft] = useState<string | null>(null);
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return (
@@ -111,7 +156,45 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
   const snapshot = snapshotResult.value;
   const { settings, assistance } = snapshot;
   const agentNameById = new Map(snapshot.agents.map((agent) => [agent.id, agent.name]));
-  const effectiveAgentId = newAgentId || snapshot.agents[0]?.id || "";
+  const effectiveAgentId = snapshot.agents.some((agent) => agent.id === newAgentId)
+    ? newAgentId
+    : (snapshot.agents[0]?.id ?? "");
+  const effectiveWatchAgentId = snapshot.agents.some((agent) => agent.id === watchAgentId)
+    ? watchAgentId
+    : "";
+
+  const effectiveSettings = settingsDraft ?? settings;
+  const effectiveAssistance = assistanceDraft ?? assistance.settings;
+  const defaultPrefs: OpenBotFollowUpPreferences = snapshot.preferences ?? {
+    revision: 0,
+    enabled: settings.enabled,
+    topics: [...settings.topics],
+    timezone: settings.timezone,
+    startHour: settings.startHour,
+    endHour: settings.endHour,
+    alerts: settings.alerts,
+  };
+  const effectivePrefs = prefsDraft ?? defaultPrefs;
+
+  const resolvedSettingsStartHour =
+    startHourDraft !== null
+      ? (parseIntOrNull(startHourDraft, 0, 23) ?? effectiveSettings.startHour)
+      : effectiveSettings.startHour;
+  const resolvedSettingsEndHour =
+    endHourDraft !== null
+      ? (parseIntOrNull(endHourDraft, 1, 24) ?? effectiveSettings.endHour)
+      : effectiveSettings.endHour;
+  const settingsHoursValid = resolvedSettingsStartHour < resolvedSettingsEndHour;
+
+  const resolvedPrefsStartHour =
+    prefsStartHourDraft !== null
+      ? (parseIntOrNull(prefsStartHourDraft, 0, 23) ?? effectivePrefs.startHour)
+      : effectivePrefs.startHour;
+  const resolvedPrefsEndHour =
+    prefsEndHourDraft !== null
+      ? (parseIntOrNull(prefsEndHourDraft, 1, 24) ?? effectivePrefs.endHour)
+      : effectivePrefs.endHour;
+  const prefsHoursValid = resolvedPrefsStartHour < resolvedPrefsEndHour;
 
   const exec = async (input: OpenBotFollowUpsAction) => {
     setBusy(true);
@@ -127,40 +210,21 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
     await exec({ _tag: "itemAction", id: item.id, action });
   };
 
-  const handleSnooze = (item: OpenBotFollowUpItem) => {
-    void Dialog.choose(m(msg("Snooze follow-up")), [
-      {
-        text: m(msg("Tomorrow")),
-        onPress: () => void exec({ _tag: "snoozeItem", id: item.id, until: addDaysIso(1) }),
-      },
-      {
-        text: m(msg("In 3 days")),
-        onPress: () => void exec({ _tag: "snoozeItem", id: item.id, until: addDaysIso(3) }),
-      },
-      {
-        text: m(msg("Next week")),
-        onPress: () => void exec({ _tag: "snoozeItem", id: item.id, until: addDaysIso(7) }),
-      },
-    ]);
-  };
-
-  const handleEditItem = (item: OpenBotFollowUpItem) => {
-    Dialog.prompt({
-      title: m(msg("Edit follow-up")),
-      initialValue: item.title,
-      confirmText: m(msg("Save")),
-      onConfirm: (value) => {
-        const title = value.trim();
-        if (!title) return;
-        void exec({
-          _tag: "editItem",
-          id: item.id,
-          title,
-          dueAt: item.dueAt,
-          updatedAt: item.updatedAt,
-        });
-      },
+  const handleSaveEdit = async (item: OpenBotFollowUpItem) => {
+    const title = editTitle.trim();
+    if (!title) return;
+    const res = await exec({
+      _tag: "editItem",
+      id: item.id,
+      title,
+      dueAt: editDueAt.trim() ? editDueAt.trim() : null,
+      updatedAt: item.updatedAt,
     });
+    if (res) {
+      setEditingItemId(null);
+      setEditTitle("");
+      setEditDueAt("");
+    }
   };
 
   const handleCreateItem = async () => {
@@ -171,12 +235,16 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
       topic: newTopic,
       title: newTitle.trim(),
       reason: newReason.trim(),
+      ...(newDraft.trim() ? { draft: newDraft.trim() } : {}),
       ...(newDueAt.trim() ? { dueAt: newDueAt.trim() } : {}),
+      pinned: newPinned,
     });
     if (res) {
       setNewTitle("");
       setNewReason("");
+      setNewDraft("");
       setNewDueAt("");
+      setNewPinned(false);
       setShowCreate(false);
     }
   };
@@ -189,7 +257,7 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
       _tag: "watchPull",
       repo,
       number: num,
-      ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
+      ...(effectiveWatchAgentId ? { agentId: effectiveWatchAgentId } : {}),
     });
     if (res) {
       setWatchRepo("");
@@ -197,15 +265,142 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
     }
   };
 
-  const toggleTopic = (topic: OpenBotFollowUpTopic) => {
-    const next = settings.topics.includes(topic)
-      ? settings.topics.filter((t) => t !== topic)
-      : [...settings.topics, topic];
-    void exec({
+  const handleCreateOffer = async () => {
+    const message = offerMessage.trim();
+    const draft = offerDraft.trim();
+    if (!message || !draft) return;
+    const res = await exec({
+      _tag: "createAssistanceOffer",
+      kind: offerKind,
+      message,
+      draft,
+      ...(offerEvidence.trim() ? { evidence: offerEvidence.trim() } : {}),
+    });
+    if (res) {
+      setOfferMessage("");
+      setOfferDraft("");
+      setOfferEvidence("");
+      setCreatingOffer(false);
+    }
+  };
+
+  const toggleSettingsTopic = (topic: OpenBotFollowUpTopic) => {
+    const current = effectiveSettings.topics;
+    const next = current.includes(topic)
+      ? current.length > 1
+        ? current.filter((t) => t !== topic)
+        : current
+      : [...current, topic];
+    setSettingsDraft({ ...effectiveSettings, topics: next });
+  };
+
+  const toggleSettingsAgent = (agentId: string) => {
+    const current = effectiveSettings.agentIds ?? snapshot.agents.map((a) => a.id);
+    const next = current.includes(agentId)
+      ? current.filter((id) => id !== agentId)
+      : [...current, agentId];
+    setSettingsDraft({
+      ...effectiveSettings,
+      agentIds: next.length === snapshot.agents.length ? null : next,
+    });
+  };
+
+  const togglePrefsTopic = (topic: OpenBotFollowUpTopic) => {
+    const current = effectivePrefs.topics;
+    const next = current.includes(topic)
+      ? current.length > 1
+        ? current.filter((t) => t !== topic)
+        : current
+      : [...current, topic];
+    setPrefsDraft({ ...effectivePrefs, topics: next });
+  };
+
+  const handleSaveSettings = async () => {
+    if (!settingsHoursValid) return;
+    const res = await exec({
       _tag: "updateSettings",
-      settings: { ...settings, topics: next },
+      settings: {
+        ...effectiveSettings,
+        focus: effectiveSettings.focus.trim(),
+        timezone: effectiveSettings.timezone.trim() || settings.timezone,
+        startHour: resolvedSettingsStartHour,
+        endHour: resolvedSettingsEndHour,
+      },
       revision: snapshot.revision,
     });
+    if (res) {
+      setSettingsDraft(null);
+      setStartHourDraft(null);
+      setEndHourDraft(null);
+    }
+  };
+
+  const handleSavePreferences = async (next: OpenBotFollowUpPreferences | null) => {
+    if (next !== null && !prefsHoursValid) return;
+    const payload: OpenBotFollowUpPreferences | null =
+      next === null
+        ? null
+        : {
+            ...next,
+            timezone: next.timezone.trim() || defaultPrefs.timezone,
+            startHour: resolvedPrefsStartHour,
+            endHour: resolvedPrefsEndHour,
+          };
+    const res = await exec({
+      _tag: "updatePreferences",
+      preferences: payload,
+    });
+    if (res) {
+      setPrefsDraft(null);
+      setPrefsStartHourDraft(null);
+      setPrefsEndHourDraft(null);
+    }
+  };
+
+  const handleSaveAssistanceSettings = async () => {
+    const dailyLimitCents =
+      dailyLimitDraft !== null
+        ? dailyLimitDraft.trim() === ""
+          ? null
+          : parseIntOrNull(dailyLimitDraft, 1, 1_000_000)
+        : effectiveAssistance.dailyLimitCents;
+    const reservePercent =
+      reserveDraft !== null
+        ? (parseIntOrNull(reserveDraft, 0, 100) ?? effectiveAssistance.reservePercent)
+        : effectiveAssistance.reservePercent;
+    const res = await exec({
+      _tag: "updateAssistanceSettings",
+      settings: {
+        ...effectiveAssistance,
+        dailyLimitCents,
+        reservePercent,
+      },
+      revision: assistance.revision,
+    });
+    if (res) {
+      setAssistanceDraft(null);
+      setDailyLimitDraft(null);
+      setReserveDraft(null);
+    }
+  };
+
+  const handleSaveAccountLimit = async () => {
+    if (!assistance.account) return;
+    const raw =
+      accountLimitDraft ??
+      (assistance.account.dailyLimitCents === null
+        ? ""
+        : String(assistance.account.dailyLimitCents));
+    const dailyLimitCents = raw.trim() === "" ? null : parseIntOrNull(raw, 1, 1_000_000);
+    const res = await exec({
+      _tag: "updateAssistanceAccountLimit",
+      dailyLimitCents,
+      revision: assistance.revision,
+      accountRevision: assistance.account.revision,
+    });
+    if (res) {
+      setAccountLimitDraft(null);
+    }
   };
 
   const visibleItems = snapshot.items.filter((item) =>
@@ -213,6 +408,9 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
   );
   const openCount = snapshot.items.filter((item) => item.state === "open").length;
   const offers = assistance.offers;
+  const settingsDirty = settingsDraft !== null || startHourDraft !== null || endHourDraft !== null;
+  const prefsDirty =
+    prefsDraft !== null || prefsStartHourDraft !== null || prefsEndHourDraft !== null;
 
   return (
     <View className="gap-4">
@@ -327,12 +525,28 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                     className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
                   />
                   <TextInput
+                    value={newDraft}
+                    onChangeText={setNewDraft}
+                    placeholder={m(msg("Suggested draft reply (optional)"))}
+                    multiline
+                    className="min-h-16 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                  />
+                  <TextInput
                     value={newDueAt}
                     onChangeText={setNewDueAt}
-                    placeholder={m(msg("Due date (YYYY-MM-DD, optional)"))}
+                    placeholder={m(msg("Due date ISO (optional, e.g. 2026-05-01T09:00:00Z)"))}
                     autoCapitalize="none"
                     className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
                   />
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Text className="text-xs text-foreground">{m(msg("Pin item"))}</Text>
+                    <Button
+                      size="compact"
+                      tone={newPinned ? "primary" : "secondary"}
+                      label={newPinned ? m(msg("Pinned")) : m(msg("Unpinned"))}
+                      onPress={() => setNewPinned((prev) => !prev)}
+                    />
+                  </View>
                   <Button
                     size="compact"
                     tone="primary"
@@ -350,6 +564,8 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
               ) : (
                 visibleItems.map((item) => {
                   const agentLabel = agentNameById.get(item.agentId) ?? item.agentId;
+                  const isEditing = editingItemId === item.id;
+                  const isSnoozing = snoozeTargetId === item.id;
                   return (
                     <View
                       key={item.id}
@@ -364,7 +580,7 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                         </Text>
                       </View>
                       <Text className="text-xs text-foreground-muted">
-                        {`${agentLabel} · ${item.source}${item.dueAt ? ` · ${item.dueAt}` : ""}${item.snoozedUntil ? ` · ${m(msg`Snoozed until ${{ date: item.snoozedUntil }}`)}` : ""}`}
+                        {`${agentLabel} · ${item.source}${item.dueAt ? ` · ${m(msg("Due"))}: ${formatShortTime(item.dueAt)}` : ""}${item.snoozedUntil ? ` · ${m(msg`Snoozed until ${{ date: formatShortTime(item.snoozedUntil) }}`)}` : ""}`}
                       </Text>
                       {item.reason ? (
                         <Text className="text-xs text-foreground">{item.reason}</Text>
@@ -372,9 +588,151 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                       {item.evidence ? (
                         <Text className="text-xs text-foreground-muted">{item.evidence}</Text>
                       ) : null}
+                      {item.draft ? (
+                        <View className="rounded-lg border border-border-subtle bg-subtle p-2">
+                          <Text className="text-xs text-foreground">{item.draft}</Text>
+                        </View>
+                      ) : null}
+
+                      {isEditing ? (
+                        <View className="gap-2 pt-1">
+                          <TextInput
+                            value={editTitle}
+                            onChangeText={setEditTitle}
+                            placeholder={m(msg("Title"))}
+                            className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                          />
+                          <TextInput
+                            value={editDueAt}
+                            onChangeText={setEditDueAt}
+                            placeholder={m(msg("Due ISO (blank to clear)"))}
+                            autoCapitalize="none"
+                            className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                          />
+                          <View className="flex-row flex-wrap gap-1.5">
+                            <Button
+                              size="compact"
+                              tone="primary"
+                              label={m(msg("Save"))}
+                              disabled={!canOperate || busy || !editTitle.trim()}
+                              onPress={() => void handleSaveEdit(item)}
+                            />
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              label={m(msg("Cancel"))}
+                              onPress={() => setEditingItemId(null)}
+                            />
+                          </View>
+                        </View>
+                      ) : null}
+
+                      {isSnoozing ? (
+                        <View className="gap-2 pt-1">
+                          <View className="flex-row flex-wrap gap-1.5">
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              label={m(msg("+2 hours"))}
+                              disabled={!canOperate || busy}
+                              onPress={() =>
+                                void exec({
+                                  _tag: "snoozeItem",
+                                  id: item.id,
+                                  until: snoozeIsoAfterHours(2),
+                                }).then((res) => {
+                                  if (res) setSnoozeTargetId(null);
+                                })
+                              }
+                            />
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              label={m(msg("Tomorrow"))}
+                              disabled={!canOperate || busy}
+                              onPress={() =>
+                                void exec({
+                                  _tag: "snoozeItem",
+                                  id: item.id,
+                                  until: snoozeIsoAfterHours(24),
+                                }).then((res) => {
+                                  if (res) setSnoozeTargetId(null);
+                                })
+                              }
+                            />
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              label={m(msg("In 3 days"))}
+                              disabled={!canOperate || busy}
+                              onPress={() =>
+                                void exec({
+                                  _tag: "snoozeItem",
+                                  id: item.id,
+                                  until: snoozeIsoAfterHours(24 * 3),
+                                }).then((res) => {
+                                  if (res) setSnoozeTargetId(null);
+                                })
+                              }
+                            />
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              label={m(msg("Next week"))}
+                              disabled={!canOperate || busy}
+                              onPress={() =>
+                                void exec({
+                                  _tag: "snoozeItem",
+                                  id: item.id,
+                                  until: snoozeIsoAfterHours(24 * 7),
+                                }).then((res) => {
+                                  if (res) setSnoozeTargetId(null);
+                                })
+                              }
+                            />
+                          </View>
+                          <View className="flex-row items-center gap-2">
+                            <TextInput
+                              value={snoozeCustomUntil}
+                              onChangeText={setSnoozeCustomUntil}
+                              placeholder={m(msg("ISO timestamp"))}
+                              autoCapitalize="none"
+                              className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                            />
+                            <Button
+                              size="compact"
+                              tone="primary"
+                              label={m(msg("Snooze"))}
+                              disabled={!canOperate || busy || !snoozeCustomUntil.trim()}
+                              onPress={() =>
+                                void exec({
+                                  _tag: "snoozeItem",
+                                  id: item.id,
+                                  until: snoozeCustomUntil.trim(),
+                                }).then((res) => {
+                                  if (res) {
+                                    setSnoozeTargetId(null);
+                                    setSnoozeCustomUntil("");
+                                  }
+                                })
+                              }
+                            />
+                          </View>
+                        </View>
+                      ) : null}
+
                       <View className="flex-row flex-wrap gap-1.5 pt-1">
                         {item.state === "open" ? (
                           <>
+                            {item.draft ? (
+                              <Button
+                                size="compact"
+                                tone="primary"
+                                label={m(msg("Accept draft"))}
+                                disabled={!canOperate || busy}
+                                onPress={() => void handleItemAction(item, "accept")}
+                              />
+                            ) : null}
                             <Button
                               size="compact"
                               tone="primary"
@@ -410,18 +768,13 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                               <Button
                                 size="compact"
                                 tone="secondary"
-                                label={m(msg("Snooze"))}
+                                label={isSnoozing ? m(msg("Close snooze")) : m(msg("Snooze"))}
                                 disabled={!canOperate || busy}
-                                onPress={() => handleSnooze(item)}
+                                onPress={() =>
+                                  setSnoozeTargetId((prev) => (prev === item.id ? null : item.id))
+                                }
                               />
                             )}
-                            <Button
-                              size="compact"
-                              tone="secondary"
-                              label={m(msg("Edit"))}
-                              disabled={!canOperate || busy}
-                              onPress={() => handleEditItem(item)}
-                            />
                           </>
                         ) : (
                           <Button
@@ -432,6 +785,21 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                             onPress={() => void handleItemAction(item, "reopen")}
                           />
                         )}
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          label={m(msg("Edit"))}
+                          disabled={!canOperate || busy}
+                          onPress={() => {
+                            if (isEditing) {
+                              setEditingItemId(null);
+                            } else {
+                              setEditingItemId(item.id);
+                              setEditTitle(item.title);
+                              setEditDueAt(item.dueAt ?? "");
+                            }
+                          }}
+                        />
                         {item.previous ? (
                           <Button
                             size="compact"
@@ -452,7 +820,15 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                           tone="danger"
                           label={m(msg("Delete"))}
                           disabled={!canOperate || busy}
-                          onPress={() => void exec({ _tag: "deleteItem", id: item.id })}
+                          onPress={() => {
+                            Dialog.confirm({
+                              title: m(msg("Delete follow-up?")),
+                              message: item.title,
+                              confirmText: m(msg("Delete")),
+                              destructive: true,
+                              onConfirm: () => void exec({ _tag: "deleteItem", id: item.id }),
+                            });
+                          }}
                         />
                       </View>
                     </View>
@@ -479,7 +855,7 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                         {`${watch.repo}#${watch.number}`}
                       </Text>
                       <Text className="text-xs text-foreground-muted">
-                        {m(msg`Next check: ${{ at: watch.nextCheck }}`)}
+                        {m(msg`Next check: ${{ at: formatShortTime(watch.nextCheck) }}`)}
                       </Text>
                     </View>
                     <Button
@@ -498,6 +874,37 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                   </View>
                 ))
               )}
+              {snapshot.unwatched.length > 0 ? (
+                <View className="gap-1.5">
+                  <Text className="text-xs font-medium text-foreground-muted">
+                    {m(msg("Recently unwatched"))}
+                  </Text>
+                  {snapshot.unwatched.map((pull) => (
+                    <View
+                      key={`unwatched-${pull.repo}#${pull.number}`}
+                      className="flex-row items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2"
+                    >
+                      <Text className="text-xs text-foreground-muted">
+                        {`${pull.repo}#${pull.number}`}
+                      </Text>
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        label={m(msg("Watch again"))}
+                        disabled={!canOperate || busy}
+                        onPress={() =>
+                          void exec({
+                            _tag: "watchPull",
+                            repo: pull.repo,
+                            number: pull.number,
+                            ...(effectiveWatchAgentId ? { agentId: effectiveWatchAgentId } : {}),
+                          })
+                        }
+                      />
+                    </View>
+                  ))}
+                </View>
+              ) : null}
               <View className="flex-row gap-2">
                 <TextInput
                   value={watchRepo}
@@ -514,6 +921,28 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                   className="w-20 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
                 />
               </View>
+              {snapshot.agents.length > 0 ? (
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={
+                    effectiveWatchAgentId
+                      ? m(
+                          msg`Watch bot: ${{ name: agentNameById.get(effectiveWatchAgentId) ?? effectiveWatchAgentId }}`,
+                        )
+                      : m(msg("Watch bot: Auto bot"))
+                  }
+                  onPress={() => {
+                    void Dialog.choose(m(msg("Select watch bot")), [
+                      { text: m(msg("Auto bot")), onPress: () => setWatchAgentId("") },
+                      ...snapshot.agents.map((agent) => ({
+                        text: agent.name,
+                        onPress: () => setWatchAgentId(agent.id),
+                      })),
+                    ]);
+                  }}
+                />
+              ) : null}
               <Button
                 size="compact"
                 tone="secondary"
@@ -527,123 +956,412 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
       ) : null}
 
       {tab === "settings" ? (
-        <SettingsSection title={m(msg("Proactivity settings"))}>
-          <SettingsSwitchRow
-            label={m(msg("Enable follow-up reviews"))}
-            subtitle={m(msg("Automatically review conversations and surface commitments."))}
-            value={settings.enabled}
-            disabled={!canOperate || busy}
-            onValueChange={(enabled) =>
-              void exec({
-                _tag: "updateSettings",
-                settings: { ...settings, enabled },
-                revision: snapshot.revision,
-              })
-            }
-          />
-          <SettingsSwitchRow
-            label={m(msg("Include my workspace"))}
-            subtitle={m(msg("Include your chats in proactive follow-up extraction."))}
-            value={snapshot.included}
-            disabled={!canOperate || busy}
-            onValueChange={(included) =>
-              void exec({ _tag: "setIncluded", included, revision: snapshot.revision })
-            }
-          />
-          <SettingsSwitchRow
-            label={m(msg("Follow-up alerts"))}
-            value={settings.alerts}
-            disabled={!canOperate || busy}
-            onValueChange={(alerts) =>
-              void exec({
-                _tag: "updateSettings",
-                settings: { ...settings, alerts },
-                revision: snapshot.revision,
-              })
-            }
-          />
-          <SettingsSwitchRow
-            label={m(msg("Track GitHub pull requests"))}
-            value={settings.github}
-            disabled={!canOperate || busy || !snapshot.githubAvailable}
-            onValueChange={(github) =>
-              void exec({
-                _tag: "updateSettings",
-                settings: { ...settings, github },
-                revision: snapshot.revision,
-              })
-            }
-          />
-          <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
-            <Text className="text-xs font-medium text-foreground">{m(msg("Topics to track"))}</Text>
-            <View className="flex-row flex-wrap gap-1.5">
-              {OPENBOT_FOLLOW_UP_TOPICS.map((topic) => (
-                <Button
-                  key={topic}
-                  size="compact"
-                  tone={settings.topics.includes(topic) ? "primary" : "secondary"}
-                  label={m(TOPIC_LABELS[topic])}
-                  disabled={!canOperate || busy}
-                  onPress={() => toggleTopic(topic)}
-                />
-              ))}
-            </View>
-            <Text className="text-xs font-medium text-foreground">
-              {m(msg("Focus instructions"))}
-            </Text>
-            <TextInput
-              value={focusDraft ?? settings.focus}
-              onChangeText={setFocusDraft}
-              placeholder={m(msg("What should follow-up reviews prioritize?"))}
-              multiline
-              className="min-h-16 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+        <>
+          <SettingsSection title={m(msg("Proactivity settings"))}>
+            <SettingsSwitchRow
+              label={m(msg("Include my workspace"))}
+              subtitle={m(msg("Include your chats in proactive follow-up extraction."))}
+              value={snapshot.included}
+              disabled={!canOperate || busy}
+              onValueChange={(included) =>
+                void exec({ _tag: "setIncluded", included, revision: snapshot.revision })
+              }
             />
-            <View className="flex-row flex-wrap gap-2">
-              <Button
-                size="compact"
-                tone="primary"
-                label={m(msg("Save focus"))}
-                disabled={!canOperate || busy || focusDraft === null}
-                onPress={() => {
-                  const focus = (focusDraft ?? settings.focus).trim();
-                  void exec({
-                    _tag: "updateSettings",
-                    settings: { ...settings, focus },
-                    revision: snapshot.revision,
-                  }).then((res) => {
-                    if (res) setFocusDraft(null);
-                  });
-                }}
+            <SettingsSwitchRow
+              label={m(msg("Enable follow-up reviews"))}
+              subtitle={m(msg("Automatically review conversations and surface commitments."))}
+              value={effectiveSettings.enabled}
+              disabled={!canOperate || busy}
+              onValueChange={(enabled) => setSettingsDraft({ ...effectiveSettings, enabled })}
+            />
+            <SettingsSwitchRow
+              label={m(msg("Follow-up alerts"))}
+              value={effectiveSettings.alerts}
+              disabled={!canOperate || busy}
+              onValueChange={(alerts) => setSettingsDraft({ ...effectiveSettings, alerts })}
+            />
+            <SettingsSwitchRow
+              label={m(msg("Track GitHub pull requests"))}
+              value={effectiveSettings.github}
+              disabled={!canOperate || busy || !snapshot.githubAvailable}
+              onValueChange={(github) => setSettingsDraft({ ...effectiveSettings, github })}
+            />
+            <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
+              <Text className="text-xs font-medium text-foreground">
+                {m(msg("Topics to track"))}
+              </Text>
+              <View className="flex-row flex-wrap gap-1.5">
+                {OPENBOT_FOLLOW_UP_TOPICS.map((topic) => (
+                  <Button
+                    key={topic}
+                    size="compact"
+                    tone={effectiveSettings.topics.includes(topic) ? "primary" : "secondary"}
+                    label={m(TOPIC_LABELS[topic])}
+                    disabled={!canOperate || busy}
+                    onPress={() => toggleSettingsTopic(topic)}
+                  />
+                ))}
+              </View>
+
+              {snapshot.agents.length > 0 ? (
+                <View className="gap-1.5">
+                  <Text className="text-xs font-medium text-foreground">
+                    {m(msg("Monitored bots"))}
+                  </Text>
+                  <View className="flex-row flex-wrap gap-1.5">
+                    <Button
+                      size="compact"
+                      tone={effectiveSettings.agentIds === null ? "primary" : "secondary"}
+                      label={m(msg("All bots"))}
+                      disabled={!canOperate || busy}
+                      onPress={() => setSettingsDraft({ ...effectiveSettings, agentIds: null })}
+                    />
+                    {snapshot.agents.map((agent) => {
+                      const included =
+                        effectiveSettings.agentIds === null ||
+                        effectiveSettings.agentIds.includes(agent.id);
+                      return (
+                        <Button
+                          key={agent.id}
+                          size="compact"
+                          tone={included ? "primary" : "secondary"}
+                          label={agent.name}
+                          disabled={!canOperate || busy}
+                          onPress={() => toggleSettingsAgent(agent.id)}
+                        />
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              {snapshot.mailboxes.length > 0 ? (
+                <View className="gap-1.5">
+                  <Text className="text-xs font-medium text-foreground">
+                    {m(msg("Mailbox to review"))}
+                  </Text>
+                  <View className="flex-row flex-wrap gap-1.5">
+                    <Button
+                      size="compact"
+                      tone={effectiveSettings.mailboxId === null ? "primary" : "secondary"}
+                      label={m(msg("None"))}
+                      disabled={!canOperate || busy}
+                      onPress={() => setSettingsDraft({ ...effectiveSettings, mailboxId: null })}
+                    />
+                    {snapshot.mailboxes.map((mailbox) => (
+                      <Button
+                        key={mailbox.id}
+                        size="compact"
+                        tone={effectiveSettings.mailboxId === mailbox.id ? "primary" : "secondary"}
+                        label={mailbox.address}
+                        disabled={!canOperate || busy}
+                        onPress={() =>
+                          setSettingsDraft({ ...effectiveSettings, mailboxId: mailbox.id })
+                        }
+                      />
+                    ))}
+                  </View>
+                  {snapshot.agents.length > 0 ? (
+                    <>
+                      <Text className="text-xs font-medium text-foreground">
+                        {m(msg("Bot handling mail follow-ups"))}
+                      </Text>
+                      <View className="flex-row flex-wrap gap-1.5">
+                        <Button
+                          size="compact"
+                          tone={effectiveSettings.mailAgentId === null ? "primary" : "secondary"}
+                          label={m(msg("Auto bot"))}
+                          disabled={!canOperate || busy}
+                          onPress={() =>
+                            setSettingsDraft({ ...effectiveSettings, mailAgentId: null })
+                          }
+                        />
+                        {snapshot.agents.map((agent) => (
+                          <Button
+                            key={agent.id}
+                            size="compact"
+                            tone={
+                              effectiveSettings.mailAgentId === agent.id ? "primary" : "secondary"
+                            }
+                            label={agent.name}
+                            disabled={!canOperate || busy}
+                            onPress={() =>
+                              setSettingsDraft({ ...effectiveSettings, mailAgentId: agent.id })
+                            }
+                          />
+                        ))}
+                      </View>
+                    </>
+                  ) : null}
+                </View>
+              ) : null}
+
+              <Text className="text-xs font-medium text-foreground">
+                {m(msg("Focus instructions"))}
+              </Text>
+              <TextInput
+                value={effectiveSettings.focus}
+                onChangeText={(focus) => setSettingsDraft({ ...effectiveSettings, focus })}
+                placeholder={m(msg("What should follow-up reviews prioritize?"))}
+                multiline
+                className="min-h-16 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
               />
-              <Button
-                size="compact"
-                tone="danger"
-                label={m(msg("Forget all follow-ups"))}
-                disabled={!canOperate || busy}
-                onPress={() => {
-                  Dialog.confirm({
-                    title: m(msg("Forget all follow-ups?")),
-                    message: m(msg("This removes all saved follow-up items and review history.")),
-                    confirmText: m(msg("Forget all")),
-                    destructive: true,
-                    onConfirm: () => void exec({ _tag: "forgetAll", revision: snapshot.revision }),
-                  });
-                }}
+
+              <Text className="text-xs font-medium text-foreground">{m(msg("Timezone"))}</Text>
+              <TextInput
+                value={effectiveSettings.timezone}
+                onChangeText={(timezone) => setSettingsDraft({ ...effectiveSettings, timezone })}
+                placeholder="UTC"
+                autoCapitalize="none"
+                className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
               />
+
+              <Text className="text-xs font-medium text-foreground">
+                {m(msg("Active alert hours (quiet hours outside range)"))}
+              </Text>
+              <View className="flex-row gap-2">
+                <View className="flex-1 gap-1">
+                  <Text className="text-xs text-foreground-muted">
+                    {m(msg("Start hour (0-23)"))}
+                  </Text>
+                  <TextInput
+                    value={startHourDraft ?? String(effectiveSettings.startHour)}
+                    onChangeText={setStartHourDraft}
+                    keyboardType="number-pad"
+                    placeholder="8"
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                </View>
+                <View className="flex-1 gap-1">
+                  <Text className="text-xs text-foreground-muted">{m(msg("End hour (1-24)"))}</Text>
+                  <TextInput
+                    value={endHourDraft ?? String(effectiveSettings.endHour)}
+                    onChangeText={setEndHourDraft}
+                    keyboardType="number-pad"
+                    placeholder="20"
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                </View>
+              </View>
+              {!settingsHoursValid ? (
+                <Text className="text-xs text-danger">
+                  {m(msg("Start hour must be earlier than end hour."))}
+                </Text>
+              ) : null}
+
+              <View className="flex-row flex-wrap gap-2">
+                <Button
+                  size="compact"
+                  tone="primary"
+                  label={m(msg("Save settings"))}
+                  disabled={!canOperate || busy || !settingsDirty || !settingsHoursValid}
+                  onPress={() => void handleSaveSettings()}
+                />
+                {settingsDirty ? (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={m(msg("Cancel"))}
+                    disabled={busy}
+                    onPress={() => {
+                      setSettingsDraft(null);
+                      setStartHourDraft(null);
+                      setEndHourDraft(null);
+                    }}
+                  />
+                ) : null}
+                <Button
+                  size="compact"
+                  tone="danger"
+                  label={m(msg("Forget all follow-ups"))}
+                  disabled={!canOperate || busy}
+                  onPress={() => {
+                    Dialog.confirm({
+                      title: m(msg("Forget all follow-ups?")),
+                      message: m(msg("This removes all saved follow-up items and review history.")),
+                      confirmText: m(msg("Forget all")),
+                      destructive: true,
+                      onConfirm: () =>
+                        void exec({ _tag: "forgetAll", revision: snapshot.revision }),
+                    });
+                  }}
+                />
+              </View>
             </View>
-          </View>
-        </SettingsSection>
+          </SettingsSection>
+
+          <SettingsSection title={m(msg("Personal preferences override"))}>
+            <SettingsSwitchRow
+              label={m(msg("Enable personal follow-ups"))}
+              subtitle={m(msg("Override host defaults for your topics, alerts, and active hours."))}
+              value={effectivePrefs.enabled}
+              disabled={!canOperate || busy}
+              onValueChange={(enabled) => setPrefsDraft({ ...effectivePrefs, enabled })}
+            />
+            <SettingsSwitchRow
+              label={m(msg("Personal alerts"))}
+              value={effectivePrefs.alerts}
+              disabled={!canOperate || busy}
+              onValueChange={(alerts) => setPrefsDraft({ ...effectivePrefs, alerts })}
+            />
+            <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
+              <Text className="text-xs font-medium text-foreground">
+                {m(msg("Personal topics"))}
+              </Text>
+              <View className="flex-row flex-wrap gap-1.5">
+                {OPENBOT_FOLLOW_UP_TOPICS.map((topic) => (
+                  <Button
+                    key={topic}
+                    size="compact"
+                    tone={effectivePrefs.topics.includes(topic) ? "primary" : "secondary"}
+                    label={m(TOPIC_LABELS[topic])}
+                    disabled={!canOperate || busy}
+                    onPress={() => togglePrefsTopic(topic)}
+                  />
+                ))}
+              </View>
+              <Text className="text-xs font-medium text-foreground">
+                {m(msg("Personal timezone"))}
+              </Text>
+              <TextInput
+                value={effectivePrefs.timezone}
+                onChangeText={(timezone) => setPrefsDraft({ ...effectivePrefs, timezone })}
+                placeholder="UTC"
+                autoCapitalize="none"
+                className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+              />
+              <View className="flex-row gap-2">
+                <View className="flex-1 gap-1">
+                  <Text className="text-xs text-foreground-muted">
+                    {m(msg("Start hour (0-23)"))}
+                  </Text>
+                  <TextInput
+                    value={prefsStartHourDraft ?? String(effectivePrefs.startHour)}
+                    onChangeText={setPrefsStartHourDraft}
+                    keyboardType="number-pad"
+                    placeholder="8"
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                </View>
+                <View className="flex-1 gap-1">
+                  <Text className="text-xs text-foreground-muted">{m(msg("End hour (1-24)"))}</Text>
+                  <TextInput
+                    value={prefsEndHourDraft ?? String(effectivePrefs.endHour)}
+                    onChangeText={setPrefsEndHourDraft}
+                    keyboardType="number-pad"
+                    placeholder="20"
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                </View>
+              </View>
+              {!prefsHoursValid ? (
+                <Text className="text-xs text-danger">
+                  {m(msg("Start hour must be earlier than end hour."))}
+                </Text>
+              ) : null}
+              <View className="flex-row flex-wrap gap-2">
+                <Button
+                  size="compact"
+                  tone="primary"
+                  label={m(msg("Save preferences"))}
+                  disabled={!canOperate || busy || !prefsDirty || !prefsHoursValid}
+                  onPress={() => void handleSavePreferences(effectivePrefs)}
+                />
+                {prefsDirty ? (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={m(msg("Cancel"))}
+                    disabled={busy}
+                    onPress={() => {
+                      setPrefsDraft(null);
+                      setPrefsStartHourDraft(null);
+                      setPrefsEndHourDraft(null);
+                    }}
+                  />
+                ) : null}
+                {snapshot.preferences ? (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={m(msg("Clear override"))}
+                    disabled={!canOperate || busy}
+                    onPress={() => void handleSavePreferences(null)}
+                  />
+                ) : null}
+              </View>
+            </View>
+          </SettingsSection>
+        </>
       ) : null}
 
       {tab === "assistance" ? (
         <>
           <SettingsSection title={m(msg("Proactive offers"))}>
             <View className="gap-2.5 px-4 py-3">
+              <Text className="text-xs text-foreground-muted">
+                {m(
+                  msg`${{ reviews: assistance.usage.reviews }} reviews · ${{ investigations: assistance.usage.investigations }} investigations · ${{ tokens: assistance.usage.tokens }} tokens`,
+                )}
+              </Text>
               {assistance.issue ? (
                 <Text className="text-xs text-danger">
                   {m(msg`Assistance paused: ${{ issue: assistance.issue }}`)}
                 </Text>
               ) : null}
+              <View className="flex-row flex-wrap gap-2">
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={creatingOffer ? m(msg("Cancel")) : m(msg("Create assistance offer"))}
+                  disabled={!canOperate || busy}
+                  onPress={() => setCreatingOffer((prev) => !prev)}
+                />
+              </View>
+
+              {creatingOffer ? (
+                <View className="gap-2 rounded-xl border border-border bg-subtle p-3">
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {OPENBOT_ASSISTANCE_OFFER_KINDS.map((kind) => (
+                      <Button
+                        key={kind}
+                        size="compact"
+                        tone={offerKind === kind ? "primary" : "secondary"}
+                        label={m(OFFER_KIND_LABELS[kind])}
+                        onPress={() => setOfferKind(kind)}
+                      />
+                    ))}
+                  </View>
+                  <TextInput
+                    value={offerMessage}
+                    onChangeText={setOfferMessage}
+                    placeholder={m(msg("Offer message"))}
+                    multiline
+                    className="min-h-14 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                  <TextInput
+                    value={offerDraft}
+                    onChangeText={setOfferDraft}
+                    placeholder={m(msg("Draft prompt or action"))}
+                    multiline
+                    className="min-h-14 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                  <TextInput
+                    value={offerEvidence}
+                    onChangeText={setOfferEvidence}
+                    placeholder={m(msg("Evidence (optional)"))}
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                  <Button
+                    size="compact"
+                    tone="primary"
+                    label={m(msg("Create offer"))}
+                    disabled={!canOperate || busy || !offerMessage.trim() || !offerDraft.trim()}
+                    onPress={() => void handleCreateOffer()}
+                  />
+                </View>
+              ) : null}
+
               {offers.length === 0 ? (
                 <Text className="text-xs text-foreground-muted">
                   {m(msg("No active proactive assistance offers."))}
@@ -655,7 +1373,7 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                     className="gap-1.5 rounded-xl border border-border bg-card p-3"
                   >
                     <Text className="text-xs font-medium uppercase text-foreground-muted">
-                      {offer.kind}
+                      {m(OFFER_KIND_LABELS[offer.kind])}
                     </Text>
                     <Text className="text-sm text-foreground">{offer.message}</Text>
                     {offer.draft ? (
@@ -727,16 +1445,54 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
 
           <SettingsSection title={m(msg("Assistance settings"))}>
             <View className="gap-3 px-4 py-3">
+              {assistance.choices.length > 0 ? (
+                <View className="gap-1.5">
+                  <Text className="text-xs font-medium text-foreground">
+                    {m(msg("Primary model & bot"))}
+                  </Text>
+                  <View className="flex-row flex-wrap gap-1.5">
+                    <Button
+                      size="compact"
+                      tone={effectiveAssistance.selection === null ? "primary" : "secondary"}
+                      label={m(msg("Off"))}
+                      disabled={!canOperate || busy}
+                      onPress={() =>
+                        setAssistanceDraft({
+                          ...effectiveAssistance,
+                          agentId: null,
+                          selection: null,
+                        })
+                      }
+                    />
+                    {assistance.choices.map((choice) => {
+                      const selected =
+                        effectiveAssistance.agentId === choice.agentId &&
+                        effectiveAssistance.selection === choice.selection;
+                      return (
+                        <Button
+                          key={`${choice.agentId}:${choice.selection}`}
+                          size="compact"
+                          tone={selected ? "primary" : "secondary"}
+                          label={`${agentNameById.get(choice.agentId) ?? choice.agentId} · ${choice.model}`}
+                          disabled={!canOperate || busy}
+                          onPress={() =>
+                            setAssistanceDraft({
+                              ...effectiveAssistance,
+                              agentId: choice.agentId,
+                              selection: choice.selection,
+                            })
+                          }
+                        />
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
               <Text className="text-xs font-medium text-foreground">{m(msg("Frequency"))}</Text>
               <SegmentedControl<OpenBotAssistanceFrequency>
-                selected={assistance.settings.frequency}
-                onSelect={(frequency) =>
-                  void exec({
-                    _tag: "updateAssistanceSettings",
-                    settings: { ...assistance.settings, frequency },
-                    revision: assistance.revision,
-                  })
-                }
+                selected={effectiveAssistance.frequency}
+                onSelect={(frequency) => setAssistanceDraft({ ...effectiveAssistance, frequency })}
                 options={OPENBOT_ASSISTANCE_FREQUENCIES.map((freq) => ({
                   value: freq,
                   label: m(FREQUENCY_LABELS[freq]),
@@ -745,38 +1501,28 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
             </View>
             <SettingsSwitchRow
               label={m(msg("Allow proactive contact"))}
-              value={assistance.settings.contact}
+              value={effectiveAssistance.contact}
               disabled={!canOperate || busy}
-              onValueChange={(contact) =>
-                void exec({
-                  _tag: "updateAssistanceSettings",
-                  settings: { ...assistance.settings, contact },
-                  revision: assistance.revision,
-                })
-              }
+              onValueChange={(contact) => setAssistanceDraft({ ...effectiveAssistance, contact })}
             />
             <SettingsSwitchRow
               label={m(msg("Allow unpriced models"))}
-              value={assistance.settings.allowUnpriced}
+              value={effectiveAssistance.allowUnpriced}
               disabled={!canOperate || busy}
               onValueChange={(allowUnpriced) =>
-                void exec({
-                  _tag: "updateAssistanceSettings",
-                  settings: { ...assistance.settings, allowUnpriced },
-                  revision: assistance.revision,
-                })
+                setAssistanceDraft({ ...effectiveAssistance, allowUnpriced })
               }
             />
             <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
               <Text className="text-xs text-foreground-muted">
-                {m(msg`Daily budget limit (cents)`)}
+                {m(msg("Daily budget limit (cents)"))}
               </Text>
               <TextInput
                 value={
                   dailyLimitDraft ??
-                  (assistance.settings.dailyLimitCents === null
+                  (effectiveAssistance.dailyLimitCents === null
                     ? ""
-                    : String(assistance.settings.dailyLimitCents))
+                    : String(effectiveAssistance.dailyLimitCents))
                 }
                 onChangeText={setDailyLimitDraft}
                 keyboardType="number-pad"
@@ -785,7 +1531,7 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
               />
               <Text className="text-xs text-foreground-muted">{m(msg("Reserve percent"))}</Text>
               <TextInput
-                value={reserveDraft ?? String(assistance.settings.reservePercent)}
+                value={reserveDraft ?? String(effectiveAssistance.reservePercent)}
                 onChangeText={setReserveDraft}
                 keyboardType="number-pad"
                 className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
@@ -794,49 +1540,67 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
                 <Button
                   size="compact"
                   tone="primary"
-                  label={m(msg("Save budget"))}
+                  label={m(msg("Save assistance settings"))}
+                  disabled={!canOperate || busy}
+                  onPress={() => void handleSaveAssistanceSettings()}
+                />
+                {assistanceDraft !== null || dailyLimitDraft !== null || reserveDraft !== null ? (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={m(msg("Cancel"))}
+                    disabled={busy}
+                    onPress={() => {
+                      setAssistanceDraft(null);
+                      setDailyLimitDraft(null);
+                      setReserveDraft(null);
+                    }}
+                  />
+                ) : null}
+                <Button
+                  size="compact"
+                  tone="danger"
+                  label={m(msg("Reset assistance"))}
                   disabled={!canOperate || busy}
                   onPress={() => {
-                    const dailyLimitCents = parseIntOrNull(
-                      dailyLimitDraft ??
-                        (assistance.settings.dailyLimitCents === null
-                          ? ""
-                          : String(assistance.settings.dailyLimitCents)),
-                      1,
-                      1_000_000,
-                    );
-                    const reservePercent =
-                      parseIntOrNull(
-                        reserveDraft ?? String(assistance.settings.reservePercent),
-                        0,
-                        100,
-                      ) ?? assistance.settings.reservePercent;
-                    void exec({
-                      _tag: "updateAssistanceSettings",
-                      settings: {
-                        ...assistance.settings,
-                        dailyLimitCents,
-                        reservePercent,
-                      },
-                      revision: assistance.revision,
-                    }).then((res) => {
-                      if (res) {
-                        setDailyLimitDraft(null);
-                        setReserveDraft(null);
-                      }
+                    Dialog.confirm({
+                      title: m(msg("Reset proactive assistance?")),
+                      message: m(msg("Clears stopped offer kinds, ratings, and quiet windows.")),
+                      confirmText: m(msg("Reset")),
+                      destructive: true,
+                      onConfirm: () =>
+                        void exec({ _tag: "resetAssistance", revision: assistance.revision }),
                     });
                   }}
                 />
-                <Button
-                  size="compact"
-                  tone="secondary"
-                  label={m(msg("Reset assistance"))}
-                  disabled={!canOperate || busy}
-                  onPress={() =>
-                    void exec({ _tag: "resetAssistance", revision: assistance.revision })
-                  }
-                />
               </View>
+
+              {assistance.account ? (
+                <View className="gap-2 border-t border-border-subtle pt-3">
+                  <Text className="text-xs font-medium text-foreground">
+                    {m(msg("Shared account daily limit (cents)"))}
+                  </Text>
+                  <TextInput
+                    value={
+                      accountLimitDraft ??
+                      (assistance.account.dailyLimitCents === null
+                        ? ""
+                        : String(assistance.account.dailyLimitCents))
+                    }
+                    onChangeText={setAccountLimitDraft}
+                    keyboardType="number-pad"
+                    placeholder={m(msg("Unlimited"))}
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  />
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={m(msg("Save account limit"))}
+                    disabled={!canOperate || busy || accountLimitDraft === null}
+                    onPress={() => void handleSaveAccountLimit()}
+                  />
+                </View>
+              ) : null}
             </View>
           </SettingsSection>
         </>

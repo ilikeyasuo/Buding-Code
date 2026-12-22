@@ -39,6 +39,8 @@ import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitation
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { useStableCallback } from "../../lib/useStableCallback";
+import { parseOpenBotMessageCards } from "@t3tools/shared/openbotChatCards";
+import { OpenBotChatCardList } from "./OpenBotChatCards";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
@@ -686,7 +688,11 @@ function MessageRow(props: {
   const { entry, continued, ctx } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
-  const text = expandChatTagReferences(message.text);
+  const expandedRawText = expandChatTagReferences(message.text);
+  const parsedCards = !own
+    ? parseOpenBotMessageCards(expandedRawText)
+    : { text: expandedRawText, cards: [] };
+  const text = parsedCards.text;
   const bot = ctx.bots.find((candidate) => candidate.id === entry.author.id);
   const hue = lookOf(ctx.bots, entry.author.id).hue;
   const streaming = message.status === "streaming";
@@ -938,6 +944,13 @@ function MessageRow(props: {
           <View style={collapsed ? { maxHeight: 260, overflow: "hidden" } : undefined}>
             {markdown}
           </View>
+        ) : null}
+        {parsedCards.cards.length > 0 ? (
+          <OpenBotChatCardList
+            environmentId={ctx.environmentId}
+            cards={parsedCards.cards}
+            onOpenLink={ctx.onOpenLink}
+          />
         ) : null}
         {collapsible ? (
           <Pressable
