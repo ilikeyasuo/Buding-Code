@@ -124,14 +124,18 @@ function isSpokenVoice(
   );
 }
 
-const agentSummaryOf = (bot: BotProfile, runtime: LocalRuntime): AgentSummary => ({
+const agentSummaryOf = (
+  bot: BotProfile,
+  runtime: LocalRuntime,
+  computerUse = false,
+): AgentSummary => ({
   id: bot.id,
   name: bot.name,
   title: bot.title,
   description: bot.title,
   ...(bot.marketplaceSource ? { marketplaceSource: bot.marketplaceSource } : {}),
   notifications: false,
-  computerUse: false,
+  computerUse,
   ...(bot.hiddenAt ? { hiddenAt: bot.hiddenAt } : {}),
   ...runtime,
   threadId: null,
@@ -217,18 +221,29 @@ export class BotRegistry {
   readonly #settings: () => ServerSettings;
   readonly #providers: () => ReadonlyArray<ServerProvider>;
   readonly #defaultTaskLimit: () => number;
+  #computerUseAllowed: (botId: string) => boolean;
 
   constructor(
     connection: NodeSqlite.DatabaseSync,
     settings: () => ServerSettings,
     providers: () => ReadonlyArray<ServerProvider>,
     defaultTaskLimit: () => number = () => OPENBOT_DEFAULT_TASK_LIMIT,
+    computerUseAllowed: (botId: string) => boolean = () => false,
   ) {
     connection.exec(SCHEMA);
     this.#connection = connection;
     this.#settings = settings;
     this.#providers = providers;
     this.#defaultTaskLimit = defaultTaskLimit;
+    this.#computerUseAllowed = computerUseAllowed;
+  }
+
+  setComputerUseResolver(resolver: (botId: string) => boolean): void {
+    this.#computerUseAllowed = resolver;
+  }
+
+  computerUseAvailable(id: string): boolean {
+    return this.#computerUseAllowed(id);
   }
 
   /** The bots channels can address; removed bots wait apart until restored or forgotten. */
@@ -488,7 +503,9 @@ export class BotRegistry {
   }
 
   list(): AgentSummary[] {
-    return this.profiles().map((bot) => agentSummaryOf(bot, this.#runtime(bot)));
+    return this.profiles().map((bot) =>
+      agentSummaryOf(bot, this.#runtime(bot), this.#computerUseAllowed(bot.id)),
+    );
   }
 
   upsert(bot: Bot): void {

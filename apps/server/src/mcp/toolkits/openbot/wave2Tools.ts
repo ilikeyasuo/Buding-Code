@@ -1,12 +1,17 @@
 import {
-  type OpenBotClientBrowserCommand,
+  HEALTH_LIMITS,
+  OPENBOT_LOCAL_MEMBER_ID,
   OpenBotClientBrowserScriptStep,
   OpenBotClientBrowserTarget,
   OpenBotHealthGroupBy,
+  OpenBotHealthInterval,
   OpenBotHealthMetricType,
+  OpenBotHealthWriteEntry,
   OpenBotHealthWriteSample,
   OrchestratorMcpFailure,
   TrimmedNonEmptyString,
+  parseHostedServerName,
+  type OpenBotClientBrowserCommand,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -14,10 +19,12 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ChannelViewer } from "../../../openbot/AgentAccessStore.ts";
 import { GOOGLE_APPS_SEARCH_CALLS } from "../../../openbot/BotGoogleApps.ts";
 import {
-  validateHealthReadSpec,
-  validateHealthWriteSpec,
+  SERVER_INSTALL_NEXT,
+  prepareHealthReadRequest,
+  prepareHealthWriteRequest,
 } from "../../../openbot/BotMobileDeviceBridge.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 
@@ -53,6 +60,12 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
     threadScope.openbotChannel === true ||
     (link !== undefined && channels.service.store.channelForThread(link.openbotThreadId) !== null);
   const inExternalChat = channels.externalImBridge.findActiveRun(callerId, threadId) !== null;
+  const activeTurn = channels.activeTurnMeta(threadId);
+  const viewerId = activeTurn?.requesterId ?? null;
+  const requesterIds = activeTurn?.requesterIds ?? [];
+  const turnId = activeTurn?.turnId ?? null;
+  const fromRoutineOrWorkflow =
+    activeTurn !== null && (activeTurn.source === "routine" || activeTurn.source === "workflow");
   return {
     channels,
     threadId,
@@ -60,6 +73,10 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
     callerName,
     inChannel,
     inExternalChat,
+    viewerId,
+    requesterIds,
+    turnId,
+    fromRoutineOrWorkflow,
   };
 });
 
@@ -584,23 +601,9 @@ const ClientBrowserCloseTabTool = Tool.make("client_browser_close_tab", {
   .annotate(Tool.Title, "Close shared Chrome tab")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-const ClientBrowserEvaluateTool = Tool.make("client_browser_evaluate", {
-  description: "Evaluate a JavaScript expression in a shared Chrome tab.",
-  parameters: Schema.Struct({
-    tabId: TrimmedNonEmptyString,
-    expression: TrimmedNonEmptyString.check(Schema.isMaxLength(20_000)),
-  }),
-  success: Schema.Unknown,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies: wave2Dependencies,
-})
-  .annotate(Tool.Title, "Evaluate JS in shared Chrome tab")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
 const ClientBrowserRunScriptTool = Tool.make("client_browser_run_script", {
   description:
-    "Run a sequence of 1 to 200 browser steps (navigate, click, type, press, scroll, wait_for, snapshot, evaluate) on a shared Chrome tab in a single roundtrip, optionally returning a final snapshot.",
+    "Run a sequence of 1 to 200 browser steps (navigate, click, type, press, scroll, wait_for, snapshot) on a shared Chrome tab in a single roundtrip, optionally returning a final snapshot.",
   parameters: Schema.Struct({
     tabId: TrimmedNonEmptyString,
     steps: Schema.Array(OpenBotClientBrowserScriptStep).check(
@@ -622,14 +625,13 @@ const ClientBrowserRunScriptTool = Tool.make("client_browser_run_script", {
 
 const CreateServerInstallCommandTool = Tool.make("create_server_install_command", {
   description:
-    "Make a one-time command that installs OpenBot as a server on a Linux computer or VPS, signed in to the user's account. Works once for 15 minutes: never save, log, or share it.",
+    "Make a one-time command that installs OpenBot as a server on a Linux computer or VPS, signed in to the user's account. Requires explicit owner approval and a server name (6 to 32 characters). Works once for 15 minutes: never save, log, or share it.",
   parameters: Schema.Struct({
+    name: TrimmedNonEmptyString.check(Schema.isMinLength(6), Schema.isMaxLength(32)),
     label: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
-    hostName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
     expiresInMinutes: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 30 })),
     ),
-    installBaseUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -641,7 +643,7 @@ const CreateServerInstallCommandTool = Tool.make("create_server_install_command"
 
 const RequestLocationTool = Tool.make("request_location", {
   description:
-    'Ask the user for their current location on their device when the request needs where they are. Result: "shared" with latitude/longitude/accuracyMeters/capturedAt or a typed place; "declined"; or "expired". Not in a channel or external chat.',
+    'Ask the user for their current location when the request needs where they are, such as places near them or local weather. This computer\'s location is not theirs. Result: "shared" with latitude, longitude, accuracyMeters and capturedAt, or with a typed place; "declined"; or "expired". Not in a channel or an external chat.',
   parameters: Schema.Struct({
     reason: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
   }),
@@ -654,13 +656,20 @@ const RequestLocationTool = Tool.make("request_location", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ReadHealthTool = Tool.make("read_health", {
-  description:
-    'Read the user\'s Apple Health data on their mobile device when requested. Result: "shared" with data and noData; "declined"; or "expired". Not in a channel or external chat.',
+  description: [
+    "Read the user's Apple Health data on their iPhone when the request needs it. The user allows it on the phone.",
+    "Units: steps count; distance m; activeEnergy, dietaryEnergy kcal; heartRate, restingHeartRate bpm; heartRateVariability ms; sleep, mindfulMinutes min; weight kg; bodyFat %; water mL; caffeine mg; protein, carbohydrates, fat g.",
+    `You get a sum, or average, min and max, for each period; sleep minutes by stage; up to ${HEALTH_LIMITS.workouts} workouts. At most ${HEALTH_LIMITS.values} values (types other than workouts × periods) and ${HEALTH_LIMITS.rangeDays} days.`,
+    'Result: "shared" with data and noData; "declined"; or "expired". Not in a channel or an external chat.',
+  ].join(" "),
   parameters: Schema.Struct({
     reason: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
-    types: Schema.Array(OpenBotHealthMetricType),
-    startDate: TrimmedNonEmptyString,
-    endDate: TrimmedNonEmptyString,
+    types: Schema.Array(OpenBotHealthMetricType).check(Schema.isMinLength(1)),
+    start: Schema.optional(TrimmedNonEmptyString),
+    end: Schema.optional(TrimmedNonEmptyString),
+    interval: Schema.optional(OpenBotHealthInterval),
+    startDate: Schema.optional(TrimmedNonEmptyString),
+    endDate: Schema.optional(TrimmedNonEmptyString),
     groupBy: Schema.optional(OpenBotHealthGroupBy),
   }),
   success: Schema.Unknown,
@@ -673,11 +682,25 @@ const ReadHealthTool = Tool.make("read_health", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const WriteHealthTool = Tool.make("write_health", {
-  description:
-    'Save Apple Health samples on the user\'s mobile device after user approval. Result: "saved" with savedCount; "declined"; or "expired". Not in a channel or external chat.',
+  description: [
+    "Save entries in the user's Apple Health on their iPhone when the user asks you to log something. The user allows it on the phone.",
+    "value in the units of read_health; start defaults to now. sleep, mindfulMinutes and workouts need start and end, at most 24 hours apart; workouts need activity. No future times.",
+    'Result: "saved" with a status for each entry (saved, denied, failed); "declined"; or "expired". Not in a channel or an external chat.',
+  ].join(" "),
   parameters: Schema.Struct({
     reason: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
-    samples: Schema.Array(OpenBotHealthWriteSample),
+    entries: Schema.optional(
+      Schema.Array(OpenBotHealthWriteEntry).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(HEALTH_LIMITS.writeEntries),
+      ),
+    ),
+    samples: Schema.optional(
+      Schema.Array(OpenBotHealthWriteSample).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(HEALTH_LIMITS.writeEntries),
+      ),
+    ),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -720,7 +743,6 @@ export const OPENBOT_WAVE2_TOOLS = [
   ClientBrowserScrollTool,
   ClientBrowserWaitForTool,
   ClientBrowserCloseTabTool,
-  ClientBrowserEvaluateTool,
   ClientBrowserRunScriptTool,
   CreateServerInstallCommandTool,
   RequestLocationTool,
@@ -730,14 +752,46 @@ export const OPENBOT_WAVE2_TOOLS = [
 
 const OpenBotWave2Toolkit = Toolkit.make(...OPENBOT_WAVE2_TOOLS);
 
+const resolveSingleClientBrowserRequester = Effect.fn(
+  "OpenBotWave2Tools.resolveSingleClientBrowserRequester",
+)(function* () {
+  const ctx = yield* resolveCallerContext();
+  if (ctx.inChannel) {
+    return yield* refused("Shared Chrome tabs are not available in multi-member channels.");
+  }
+  if (ctx.inExternalChat) {
+    return yield* refused("Shared Chrome tabs are not available in external chats.");
+  }
+  if (ctx.requesterIds.length > 1) {
+    return yield* refused(
+      "Shared Chrome tabs are not available when multiple people are in the same turn.",
+    );
+  }
+  const memberId = ctx.viewerId ?? OPENBOT_LOCAL_MEMBER_ID;
+  return { ...ctx, memberId };
+});
+
 const runBrowserTabCommand = Effect.fn("OpenBotWave2Tools.runBrowserTabCommand")(function* (
   tabId: string,
   buildCommand: (rawTabId: string) => OpenBotClientBrowserCommand,
+  options?: { readonly autoSnapshot?: boolean },
 ) {
-  const { channels, callerId, callerName } = yield* resolveCallerContext();
-  const resolved = channels.clientBrowser.resolveTabTarget(tabId);
+  const { channels, callerId, callerName, memberId } = yield* resolveSingleClientBrowserRequester();
+  const resolved = channels.clientBrowser.resolveTabTarget(tabId, memberId);
   if (!resolved) {
     return yield* invalid("The Chrome tab is not shared now. Call client_browser_list_tabs.");
+  }
+  if (options?.autoSnapshot) {
+    return yield* channels.clientBrowser
+      .executeWithAutoSnapshot({
+        sessionId: resolved.session.sessionId,
+        memberId: resolved.session.memberId,
+        agentId: callerId,
+        agentName: callerName,
+        command: buildCommand(resolved.rawTabId),
+        snapshot: true,
+      })
+      .pipe(Effect.mapError((error) => failed(error.message)));
   }
   return yield* channels.clientBrowser
     .requestCommand({
@@ -1228,19 +1282,24 @@ export const openBotWave2Handlers = {
   // Client-Browser Hub handlers
   client_browser_list_tabs: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId, callerName } = yield* resolveCallerContext();
+      const ctx = yield* resolveCallerContext();
+      if (ctx.inChannel || ctx.inExternalChat || ctx.requesterIds.length > 1) {
+        return { tabs: [] };
+      }
+      const memberId = ctx.viewerId ?? OPENBOT_LOCAL_MEMBER_ID;
       if (input.live === true) {
-        const live = yield* channels.clientBrowser
+        const live = yield* ctx.channels.clientBrowser
           .requestCommand({
+            memberId,
             ...(input.chromeKey ? { chromeKey: input.chromeKey } : {}),
-            agentId: callerId,
-            agentName: callerName,
+            agentId: ctx.callerId,
+            agentName: ctx.callerName,
             command: { kind: "list_tabs" },
           })
           .pipe(Effect.mapError((error) => failed(error.message)));
-        return { tabs: channels.clientBrowser.sharedTabs(), live };
+        return { tabs: ctx.channels.clientBrowser.sharedTabs(memberId), live };
       }
-      return { tabs: channels.clientBrowser.sharedTabs() };
+      return { tabs: ctx.channels.clientBrowser.sharedTabs(memberId) };
     }),
   ),
   client_browser_open: McpToolAccess.actsAsCaller((input) =>
@@ -1249,13 +1308,16 @@ export const openBotWave2Handlers = {
       if (urlError !== null) {
         return yield* invalid(urlError);
       }
-      const { channels, callerId, callerName } = yield* resolveCallerContext();
+      const { channels, callerId, callerName, memberId } =
+        yield* resolveSingleClientBrowserRequester();
       return yield* channels.clientBrowser
-        .requestCommand({
+        .executeWithAutoSnapshot({
+          memberId,
           ...(input.chromeKey ? { chromeKey: input.chromeKey } : {}),
           agentId: callerId,
           agentName: callerName,
           command: { kind: "open", url: input.url },
+          snapshot: true,
         })
         .pipe(Effect.mapError((error) => failed(error.message)));
     }),
@@ -1276,12 +1338,16 @@ export const openBotWave2Handlers = {
         return Effect.fail(invalid(urlError));
       }
     }
-    return runBrowserTabCommand(input.tabId, (rawTabId) => ({
-      kind: "navigate",
-      tabId: rawTabId,
-      ...(input.url ? { url: input.url } : {}),
-      ...(input.direction ? { direction: input.direction } : {}),
-    }));
+    return runBrowserTabCommand(
+      input.tabId,
+      (rawTabId) => ({
+        kind: "navigate",
+        tabId: rawTabId,
+        ...(input.url ? { url: input.url } : {}),
+        ...(input.direction ? { direction: input.direction } : {}),
+      }),
+      { autoSnapshot: true },
+    );
   }),
   client_browser_click: McpToolAccess.actsAsCaller((input) =>
     runBrowserTabCommand(input.tabId, (rawTabId) => ({
@@ -1318,70 +1384,167 @@ export const openBotWave2Handlers = {
     if (input.text === undefined && input.ms === undefined) {
       return Effect.fail(invalid("client_browser_wait_for needs text or ms."));
     }
-    return runBrowserTabCommand(input.tabId, (rawTabId) => ({
-      kind: "wait_for",
-      tabId: rawTabId,
-      ...(input.text !== undefined ? { text: input.text } : {}),
-      ...(input.ms !== undefined ? { ms: input.ms } : {}),
-    }));
+    return runBrowserTabCommand(
+      input.tabId,
+      (rawTabId) => ({
+        kind: "wait_for",
+        tabId: rawTabId,
+        ...(input.text !== undefined ? { text: input.text } : {}),
+        ...(input.ms !== undefined ? { ms: input.ms } : {}),
+      }),
+      { autoSnapshot: input.text !== undefined },
+    );
   }),
   client_browser_close_tab: McpToolAccess.actsAsCaller((input) =>
     runBrowserTabCommand(input.tabId, (rawTabId) => ({ kind: "close_tab", tabId: rawTabId })),
   ),
-  client_browser_evaluate: McpToolAccess.actsAsCaller((input) =>
-    runBrowserTabCommand(input.tabId, (rawTabId) => ({
-      kind: "evaluate",
-      tabId: rawTabId,
-      expression: input.expression,
-    })),
-  ),
-  client_browser_run_script: McpToolAccess.actsAsCaller((input) => {
-    for (const [index, step] of input.steps.entries()) {
-      if (step.action === "navigate" && step.url !== undefined) {
-        const urlError = validateClientBrowserUrl(step.url);
-        if (urlError !== null) {
-          return Effect.fail(invalid(`steps[${index}]: ${urlError}`));
+  client_browser_run_script: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      for (const [index, step] of input.steps.entries()) {
+        if (step.action === "navigate" && step.url !== undefined) {
+          const urlError = validateClientBrowserUrl(step.url);
+          if (urlError !== null) {
+            return yield* invalid(`steps[${index}]: ${urlError}`);
+          }
         }
       }
-    }
-    return runBrowserTabCommand(input.tabId, (rawTabId) => ({
-      kind: "run_script",
-      tabId: rawTabId,
-      steps: [...input.steps],
-      ...(input.stopOnError !== undefined ? { stopOnError: input.stopOnError } : {}),
-      ...(input.finalSnapshot !== undefined ? { finalSnapshot: input.finalSnapshot } : {}),
-    }));
-  }),
+      const { channels, callerId, callerName, memberId } =
+        yield* resolveSingleClientBrowserRequester();
+      const resolved = channels.clientBrowser.resolveTabTarget(input.tabId, memberId);
+      if (!resolved) {
+        return yield* invalid("The Chrome tab is not shared now. Call client_browser_list_tabs.");
+      }
+      return yield* channels.clientBrowser
+        .runScript({
+          sessionId: resolved.session.sessionId,
+          memberId: resolved.session.memberId,
+          agentId: callerId,
+          agentName: callerName,
+          tabId: resolved.rawTabId,
+          steps: [...input.steps],
+          ...(input.stopOnError !== undefined ? { stopOnError: input.stopOnError } : {}),
+          ...(input.finalSnapshot !== undefined ? { finalSnapshot: input.finalSnapshot } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+    }),
+  ),
 
   // Server Install Command & Mobile Device Bridge handlers
   create_server_install_command: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, inChannel, inExternalChat } = yield* resolveCallerContext();
+      const {
+        channels,
+        callerId,
+        callerName,
+        threadId,
+        viewerId,
+        requesterIds,
+        inChannel,
+        inExternalChat,
+        fromRoutineOrWorkflow,
+      } = yield* resolveCallerContext();
+      const name = parseHostedServerName(input.name);
+      if (!name) {
+        return yield* invalid("Use a server name of 6 to 32 characters, with letters or digits.");
+      }
       if (inExternalChat) {
-        return yield* refused("create_server_install_command is not allowed in external chats.");
+        return yield* refused(
+          "Only a person's message, in your OpenBot chat or a thread they opened, can ask for an install command.",
+        );
       }
       if (inChannel) {
         return yield* refused("create_server_install_command is not allowed in channels.");
       }
+      if (fromRoutineOrWorkflow) {
+        return yield* refused(
+          "Only a person's message, in your OpenBot chat or a thread they opened, can ask for an install command.",
+        );
+      }
+      if (requesterIds.length > 1) {
+        return yield* refused("Only the server owner can request a server install command.");
+      }
+      const channelViewer = yield* ChannelViewer;
+      if (!channelViewer.admin) {
+        return yield* refused(
+          "Only the server owner or an administrator can create a server install command.",
+        );
+      }
+      if (viewerId !== null && viewerId !== OPENBOT_LOCAL_MEMBER_ID) {
+        const isOwnerOrAdmin = channels.extensions
+          .snapshot()
+          .orgs.some((org) =>
+            org.members.some(
+              (member) =>
+                member.id === viewerId && (member.role === "owner" || member.role === "admin"),
+            ),
+          );
+        if (!isOwnerOrAdmin) {
+          return yield* refused(
+            "Only the server owner or an administrator can create a server install command.",
+          );
+        }
+      }
       if (!channels.safeMode.isOperationAllowed("manage")) {
         return yield* refused("Server is in safe mode; cannot mint install commands.");
       }
-      return yield* channels.mobileBridge
+      const previewOrigin = yield* channels.mobileBridge
+        .resolveInstallBaseUrl()
+        .pipe(Effect.orElseSucceed(() => channels.mobileBridge.installBaseUrl()));
+      const decision = yield* channels.askUi
+        .requestInput({
+          kind: "ask_ui",
+          agentId: callerId,
+          agentName: callerName,
+          threadId,
+          title: `Create server install command for ${name}?`,
+          message: `Allow ${callerName} to generate a one-time server install command for "${name}"? Only the server owner can approve this action.`,
+          danger: true,
+          preview: `curl -fsSL '${previewOrigin}/api/openbot/mobile-bridge/install' | sh -s -- --token <one-time code> --name '${name.replaceAll("'", "'\\''")}'`,
+          actions: [
+            { id: "approve_server_install", label: "Allow", style: "danger" },
+            { id: "decline_server_install", label: "Not now", style: "secondary" },
+          ],
+        })
+        .pipe(Effect.mapError((error) => refused(error.message)));
+      if (decision.status === "expired" || decision.status === "skipped") {
+        return {
+          status: "cancelled",
+          next: "Nobody answered the card, so OpenBot made no command. Do not install OpenBot another way.",
+        };
+      }
+      if (decision.actionId !== "approve_server_install") {
+        return {
+          status: "declined",
+          next: "The user selected Not now. Do not install OpenBot another way, and do not ask again for this server.",
+        };
+      }
+      const issued = yield* channels.mobileBridge
         .createServerInstallCommand({
+          name,
           ...(input.label ? { label: input.label } : {}),
-          ...(input.hostName ? { hostName: input.hostName } : {}),
           ...(input.expiresInMinutes !== undefined
             ? { expiresInMinutes: input.expiresInMinutes }
             : {}),
-          ...(input.installBaseUrl ? { installBaseUrl: input.installBaseUrl } : {}),
         })
         .pipe(Effect.mapError((error) => refused(error.message)));
+      return {
+        ...issued,
+        next: SERVER_INSTALL_NEXT,
+      };
     }),
   ),
   request_location: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId, callerName, threadId, inChannel, inExternalChat } =
-        yield* resolveCallerContext();
+      const {
+        channels,
+        callerId,
+        callerName,
+        threadId,
+        viewerId,
+        turnId,
+        inChannel,
+        inExternalChat,
+      } = yield* resolveCallerContext();
       if (inExternalChat) {
         return yield* invalid(
           "request_location does not work in an external chat. Ask the person for a place in your answer.",
@@ -1398,6 +1561,8 @@ export const openBotWave2Handlers = {
           agentId: callerId,
           agentName: callerName,
           threadId,
+          viewerId,
+          turnId,
           reason: input.reason,
         })
         .pipe(Effect.mapError((error) => failed(error.message)));
@@ -1405,8 +1570,16 @@ export const openBotWave2Handlers = {
   ),
   read_health: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId, callerName, threadId, inChannel, inExternalChat } =
-        yield* resolveCallerContext();
+      const {
+        channels,
+        callerId,
+        callerName,
+        threadId,
+        viewerId,
+        turnId,
+        inChannel,
+        inExternalChat,
+      } = yield* resolveCallerContext();
       if (inExternalChat) {
         return yield* invalid(
           "read_health does not work in an external chat. Ask the person for the values in your answer.",
@@ -1417,47 +1590,73 @@ export const openBotWave2Handlers = {
           "read_health does not work in a channel, because all members read it. Ask the person for the values in your answer.",
         );
       }
-      const spec = {
+      const prepared = prepareHealthReadRequest({
         types: [...input.types],
-        startDate: input.startDate,
-        endDate: input.endDate,
-        ...(input.groupBy ? { groupBy: input.groupBy } : {}),
-      };
-      const error = validateHealthReadSpec(spec);
-      if (error) return yield* invalid(error);
+        ...(input.start !== undefined ? { start: input.start } : {}),
+        ...(input.end !== undefined ? { end: input.end } : {}),
+        ...(input.interval !== undefined ? { interval: input.interval } : {}),
+        ...(input.startDate !== undefined ? { startDate: input.startDate } : {}),
+        ...(input.endDate !== undefined ? { endDate: input.endDate } : {}),
+        ...(input.groupBy !== undefined ? { groupBy: input.groupBy } : {}),
+      });
+      if (!prepared.ok) {
+        return yield* invalid(`${prepared.error}\nCorrect the arguments and retry.`);
+      }
       return yield* channels.mobileBridge
         .enqueueRequest({
           kind: "health_read",
           agentId: callerId,
           agentName: callerName,
           threadId,
+          viewerId,
+          turnId,
           reason: input.reason,
-          healthRead: spec,
+          healthRead: prepared.spec,
+          healthReadRequest: prepared.request,
         })
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),
   ),
   write_health: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId, callerName, threadId, inChannel, inExternalChat } =
-        yield* resolveCallerContext();
+      const {
+        channels,
+        callerId,
+        callerName,
+        threadId,
+        viewerId,
+        turnId,
+        inChannel,
+        inExternalChat,
+      } = yield* resolveCallerContext();
       if (inExternalChat) {
-        return yield* invalid("write_health does not work in an external chat.");
+        return yield* invalid(
+          "write_health does not work in an external chat. Ask the person for the values in your answer.",
+        );
       }
       if (inChannel) {
-        return yield* invalid("write_health does not work in a channel.");
+        return yield* invalid(
+          "write_health does not work in a channel, because all members read it. Ask the person for the values in your answer.",
+        );
       }
-      const spec = { samples: [...input.samples] };
-      const error = validateHealthWriteSpec(spec);
-      if (error) return yield* invalid(error);
+      const prepared = prepareHealthWriteRequest({
+        ...(input.entries !== undefined ? { entries: input.entries } : {}),
+        ...(input.samples !== undefined ? { samples: input.samples } : {}),
+      });
+      if (!prepared.ok) {
+        return yield* invalid(`${prepared.error}\nCorrect the arguments and retry.`);
+      }
       return yield* channels.mobileBridge
         .enqueueRequest({
           kind: "health_write",
           agentId: callerId,
           agentName: callerName,
           threadId,
+          viewerId,
+          turnId,
           reason: input.reason,
-          healthWrite: spec,
+          healthWrite: prepared.spec,
+          healthWriteRequest: prepared.request,
         })
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),

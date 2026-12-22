@@ -4322,7 +4322,10 @@ const layerWsRpc = (
               ? openbotChannels.value.computerUse
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotComputerUseAction]: (input) =>
-            withChannelsMutation((api) => api.computerUseAction(input), "manage"),
+            withChannelsMutation(
+              (api) => api.computerUseAction(input),
+              input._tag === "recordClientActivity" ? "chat" : "manage",
+            ),
           [WS_METHODS.openbotExtensions]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.extensions
@@ -4386,10 +4389,10 @@ const layerWsRpc = (
               : withChannelsMutation((api) => api.mcpAccessAction(input), "manage"),
           [WS_METHODS.openbotClientComputer]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.clientComputer
+              ? openbotChannels.value.clientComputer.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotClientComputerAction]: (input) =>
-            withChannelsMutation((api) => api.clientComputerAction(input), "manage"),
+            withChannelsMutation((api) => api.clientComputerAction(input), "chat"),
           [WS_METHODS.openbotRoutineResults]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.routineResults
@@ -4417,10 +4420,13 @@ const layerWsRpc = (
               : withChannelsMutation((api) => api.adminPoliciesAction(input), "manage"),
           [WS_METHODS.openbotBrowserProfiles]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.browserProfiles
+              ? openbotChannels.value.browserProfiles.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotBrowserProfilesAction]: (input) =>
-            withChannelsMutation((api) => api.browserProfilesAction(input), "manage"),
+            withChannelsMutation(
+              (api) => api.browserProfilesAction(input),
+              input._tag === "ensureComputerProxy" ? "chat" : "manage",
+            ),
           [WS_METHODS.openbotGoogleApps]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.googleApps
@@ -4461,10 +4467,10 @@ const layerWsRpc = (
           [WS_METHODS.openbotClientBrowserAction]: (input) =>
             input._tag === "list" || input._tag === "listTokens"
               ? withChannels((api) => api.clientBrowserAction(input))
-              : withChannelsMutation((api) => api.clientBrowserAction(input), "manage"),
+              : withChannelsMutation((api) => api.clientBrowserAction(input), "chat"),
           [WS_METHODS.openbotMobileBridge]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.mobileBridge
+              ? openbotChannels.value.mobileBridge.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotMobileBridgeAction]: (input) =>
             withChannelsMutation(
@@ -4476,7 +4482,16 @@ const layerWsRpc = (
               ? openbotChannels.value.followUps.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotFollowUpsAction]: (input) =>
-            withChannelsMutation((api) => api.followUpsAction(input), "manage"),
+            withChannelsMutation(
+              (api) => api.followUpsAction(input),
+              input._tag === "updateSettings" ||
+                input._tag === "forgetAll" ||
+                input._tag === "account" ||
+                input._tag === "updateAssistanceAccountLimit" ||
+                input._tag === "updateAssistanceSettings"
+                ? "manage"
+                : "chat",
+            ),
           [WS_METHODS.openbotOutlook]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.outlook

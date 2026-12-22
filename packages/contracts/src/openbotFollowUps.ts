@@ -173,6 +173,13 @@ export const OpenBotAssistanceChoice = Schema.Struct({
 });
 export type OpenBotAssistanceChoice = typeof OpenBotAssistanceChoice.Type;
 
+export function reserveBlocksReview(
+  remainingPercent: number | null,
+  reservePercent: number,
+): boolean {
+  return remainingPercent === null ? reservePercent > 0 : remainingPercent <= reservePercent;
+}
+
 export const OpenBotAssistanceUsage = Schema.Struct({
   reviews: Schema.Int,
   investigations: Schema.Int,
@@ -196,7 +203,7 @@ export type OpenBotAssistanceAccountUsage = typeof OpenBotAssistanceAccountUsage
 export const OpenBotAssistanceRoutine = Schema.Struct({
   id: Id,
   name: Schema.String.check(Schema.isMaxLength(200)),
-  expression: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200))),
+  expression: Schema.NullOr(Schema.String.check(Schema.isMaxLength(256))),
   nextRunAt: Schema.String,
   timezone: Schema.String.check(Schema.isMaxLength(120)),
 });
@@ -316,6 +323,13 @@ export const OpenBotFollowUpsAction = Schema.Union([
     revision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   }),
   Schema.TaggedStruct("updateAssistanceAccountLimit", {
+    dailyLimitCents: Schema.NullOr(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 })),
+    ),
+    revision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    accountRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  }),
+  Schema.TaggedStruct("account", {
     dailyLimitCents: Schema.NullOr(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 })),
     ),

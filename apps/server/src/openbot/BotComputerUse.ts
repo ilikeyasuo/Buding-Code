@@ -1,14 +1,19 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Host desktop capture, CUA driver daemon sockets, and OS-native desktop automation require node:child_process, node:fs, node:net, and node:os.
+// oxlint-disable effecttsgo/node-builtin-import -- Host desktop capture, CUA driver daemon sockets, and OS-native desktop automation require node:child_process, node:fs, node:module, and node:os.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
-import * as NodeNet from "node:net";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import {
+  OPENBOT_LOCAL_MEMBER_ID,
   OpenBotChannelError,
+  type OpenBotClientActivityRecord,
   type OpenBotComputerUseAction,
+  type OpenBotComputerUsePermission,
   type OpenBotComputerUseResult,
   type OpenBotComputerUseSnapshot,
+  type OpenBotComputerUseStatus,
   type OpenBotMacAutomationApp,
   OpenBotMacAutomationItem,
   type OpenBotMacAutomationOperation,
@@ -16,18 +21,29 @@ import {
   type OpenBotMacAutomationPermissionTarget,
   type OpenBotMacAutomationRule,
   type OpenBotMouseButton,
+  type OpenBotScreenCaptureRegion,
+  type OpenBotScreenCaptureTarget,
 } from "@t3tools/contracts";
+import type {
+  ComputerUseImage,
+  RemoteComputerUseDriver,
+} from "@t3tools/openbot-vendor/client-computer";
 import {
   caffeinateDisplayHold,
   ComputerUseDisplayAwake,
   createComputerIdle,
+  CuaDriverActionTap,
+  cuaDriverCommandAlias,
   CuaDriverDaemonClient,
+  cuaDriverDrivesWayland,
   CuaDriverRuntime,
   isSupportedCuaDriverTarget,
   parseAnswerLine,
   resolveCuaDriver,
   resolveCuaDriverEndpoint,
   rewriteCallAnswer,
+  type CompactScreenshot,
+  type CuaDriverRuntimeOptions,
 } from "@t3tools/openbot-vendor/cua";
 import {
   MAC_AUTOMATION_TARGETS,
@@ -43,6 +59,10 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type { AppendAuditInput } from "./BotAdminPolicies.ts";
+import type { OpenBotComputerUseContext } from "./DeveloperInstructions.ts";
+
+const requireOptional = NodeModule.createRequire(import.meta.url);
+const loadSharp = () => requireOptional("sharp") as typeof import("sharp").default;
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -142,9 +162,45 @@ export interface ReadStructuredTreeInput {
   readonly maxElements?: number;
 }
 
+export interface CaptureScreenInput {
+  readonly target?: OpenBotScreenCaptureTarget;
+  readonly displayId?: string;
+  readonly windowId?: string;
+  readonly region?: OpenBotScreenCaptureRegion;
+}
+
+export interface RecordClientActivityInput {
+  readonly memberId?: string;
+  readonly sessionId?: string;
+  readonly idleSeconds: number;
+}
+
+export interface CuaCallOptions {
+  readonly agentId?: string;
+  readonly timeoutMs?: number;
+}
+
 export interface BotComputerUseOptions {
   readonly platform?: NodeJS.Platform;
   readonly cuaDriverPath?: string | null;
+  readonly hostBundleId?: string;
+  readonly drawsCursor?: boolean;
+  readonly foregroundInput?: boolean;
+  readonly commandAlias?: string | null;
+  readonly compactScreenshot?: CompactScreenshot | null;
+  readonly actionTap?: CuaDriverActionTap;
+  readonly onDiagnostic?: (message: string) => void;
+  readonly spawnProcess?: CuaDriverRuntimeOptions["spawnProcess"];
+  readonly readPermissions?: CuaDriverRuntimeOptions["readPermissions"];
+  readonly waitForSocket?: CuaDriverRuntimeOptions["waitForSocket"];
+  readonly cuaCallTimeoutMs?: number;
+  readonly maxCaptureFiles?: number;
+  readonly captureMaxAgeMs?: number;
+  readonly onClientActivity?: (input: {
+    readonly sessionId: string;
+    readonly memberId: string;
+    readonly idleSeconds: number;
+  }) => boolean;
   readonly requestMacAutomation?: (
     platform: NodeJS.Platform,
     targets: readonly MacAutomationTarget[],
@@ -167,12 +223,312 @@ export interface BotComputerUseOptions {
   ) => { readonly stop: () => void };
 }
 
-const CUA_CALL_TIMEOUT_MS = 10_000;
-const CUA_CALL_MAX_BYTES = 4 * 1024 * 1024;
+const CUA_CALL_TIMEOUT_MS = 90_000;
+const CUA_BROWSER_PREPARE_TIMEOUT_MS = 150_000;
+const CUA_CALL_MAX_BYTES = 48 * 1024 * 1024;
 const CUA_SESSION_ID = "t3-computer-use";
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_IMAGE_PIXELS = 120_000_000;
+const SCREENSHOT_JPEG_QUALITY = 85;
+const DEFAULT_MAX_CAPTURE_FILES = 50;
+const DEFAULT_CAPTURE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_CLIENT_ACTIVITY_SESSIONS = 200;
+const REMOTE_IMAGE_LIMIT_BASE64 = 700_000;
+const REMOTE_IMAGE_QUALITIES = [80, 65, 50, 40] as const;
+const REMOTE_IMAGE_RESIZE_STEPS = [
+  { side: 1600, quality: 80 },
+  { side: 1600, quality: 60 },
+  { side: 1280, quality: 60 },
+  { side: 1024, quality: 50 },
+  { side: 800, quality: 45 },
+] as const;
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isAccessibilityRefusalText = (text: string): boolean =>
+  text.includes("kAXErrorAPIDisabled") || text.includes("AXError -25211");
+
+const isCuaUnavailableCause = (cause: unknown): boolean => {
+  const code =
+    cause instanceof Error && "code" in cause && typeof cause.code === "string"
+      ? cause.code
+      : undefined;
+  if (code === "ENOENT" || code === "ECONNREFUSED" || code === "ENOTSOCK") return true;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return (
+    message.includes("is not running") ||
+    message.includes("ENOENT") ||
+    message.includes("ECONNREFUSED")
+  );
+};
+
+interface ElectronNativeImageLike {
+  isEmpty(): boolean;
+  getSize(): { readonly width: number; readonly height: number };
+  toBitmap(): Buffer;
+  toJPEG(quality: number): Buffer;
+  resize(options: {
+    readonly width: number;
+    readonly height: number;
+    readonly quality: "good";
+  }): ElectronNativeImageLike;
+}
+
+const loadElectronNativeImage = (): {
+  readonly createFromBuffer: (buffer: Buffer) => ElectronNativeImageLike;
+} | null => {
+  if (!process.versions.electron) return null;
+  try {
+    const electron = requireOptional("electron") as {
+      readonly nativeImage?: {
+        readonly createFromBuffer?: (buffer: Buffer) => ElectronNativeImageLike;
+      };
+    };
+    return typeof electron.nativeImage?.createFromBuffer === "function"
+      ? { createFromBuffer: electron.nativeImage.createFromBuffer.bind(electron.nativeImage) }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const hasNoVisiblePixel = (bitmap: Buffer): boolean => {
+  for (let index = 3; index < bitmap.length; index += 4) {
+    if (bitmap[index] !== 0) return false;
+  }
+  return true;
+};
+
+export const readImageDimensions = (
+  data: Uint8Array,
+): { readonly width: number; readonly height: number } => {
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (
+    buf.length >= 24 &&
+    buf.subarray(0, 8).equals(PNG_SIGNATURE) &&
+    buf.subarray(12, 16).toString("ascii") === "IHDR"
+  ) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buf.length) {
+      if (buf[offset] !== 0xff) break;
+      const marker = buf[offset + 1] ?? 0;
+      if (marker === 0xd9 || marker === 0xda) break;
+      const segLength = buf.readUInt16BE(offset + 2);
+      if (segLength < 2) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        return {
+          height: buf.readUInt16BE(offset + 5),
+          width: buf.readUInt16BE(offset + 7),
+        };
+      }
+      offset += 2 + segLength;
+    }
+  }
+  return { width: 0, height: 0 };
+};
+
+const sipsConvertToJpegSync = (input: Buffer, quality: number, maxSide?: number): Buffer | null => {
+  let tempDir: string | null = null;
+  try {
+    tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cua-img-"));
+    const inPath = NodePath.join(tempDir, "in.png");
+    const outPath = NodePath.join(tempDir, "out.jpg");
+    NodeFS.writeFileSync(inPath, input);
+    const args = [
+      "-s",
+      "format",
+      "jpeg",
+      "-s",
+      "formatOptions",
+      String(quality),
+      ...(maxSide !== undefined ? ["-Z", String(maxSide)] : []),
+      inPath,
+      "--out",
+      outPath,
+    ];
+    NodeChildProcess.execFileSync("/usr/bin/sips", args, {
+      stdio: "ignore",
+      timeout: 5_000,
+    });
+    return NodeFS.readFileSync(outPath);
+  } catch {
+    return null;
+  } finally {
+    if (tempDir) {
+      try {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
+};
+
+export const createCompactScreenshot =
+  (platform: NodeJS.Platform): CompactScreenshot =>
+  (png: Buffer): Buffer | null => {
+    if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
+    const width = png.readUInt32BE(16);
+    const height = png.readUInt32BE(20);
+    if (width === 0 || height === 0 || width * height > MAX_IMAGE_PIXELS) return null;
+    const electronImage = loadElectronNativeImage();
+    if (electronImage) {
+      const image = electronImage.createFromBuffer(png);
+      if (image.isEmpty() || hasNoVisiblePixel(image.toBitmap())) return null;
+      const jpeg = image.toJPEG(SCREENSHOT_JPEG_QUALITY);
+      return jpeg.length > 0 && jpeg.length < png.length ? jpeg : null;
+    }
+    if (platform === "darwin") {
+      const jpeg = sipsConvertToJpegSync(png, SCREENSHOT_JPEG_QUALITY);
+      return jpeg && jpeg.length > 0 && jpeg.length < png.length ? jpeg : null;
+    }
+    return null;
+  };
+
+export const createRemoteComputerUseImageEncoder =
+  (platform: NodeJS.Platform) =>
+  (data: Buffer): ComputerUseImage | null => {
+    const electronImage = loadElectronNativeImage();
+    if (electronImage) {
+      const image = electronImage.createFromBuffer(data);
+      if (image.isEmpty()) return null;
+      const source = image.getSize();
+      for (const quality of REMOTE_IMAGE_QUALITIES) {
+        const base64 = image.toJPEG(quality).toString("base64");
+        if (base64.length <= REMOTE_IMAGE_LIMIT_BASE64) {
+          return {
+            base64,
+            width: source.width,
+            height: source.height,
+            sourceWidth: source.width,
+            sourceHeight: source.height,
+          };
+        }
+      }
+      for (const step of REMOTE_IMAGE_RESIZE_STEPS) {
+        const scale = Math.min(1, step.side / Math.max(source.width, source.height));
+        const width = Math.max(1, Math.round(source.width * scale));
+        const height = Math.max(1, Math.round(source.height * scale));
+        const sized = scale < 1 ? image.resize({ width, height, quality: "good" }) : image;
+        const base64 = sized.toJPEG(step.quality).toString("base64");
+        if (base64.length <= REMOTE_IMAGE_LIMIT_BASE64) {
+          return {
+            base64,
+            width,
+            height,
+            sourceWidth: source.width,
+            sourceHeight: source.height,
+          };
+        }
+      }
+      return null;
+    }
+
+    const source = readImageDimensions(data);
+    if (platform === "darwin" && data.length >= 24 && data.subarray(0, 8).equals(PNG_SIGNATURE)) {
+      for (const quality of REMOTE_IMAGE_QUALITIES) {
+        const jpeg = sipsConvertToJpegSync(data, quality);
+        if (!jpeg) break;
+        const base64 = jpeg.toString("base64");
+        if (base64.length <= REMOTE_IMAGE_LIMIT_BASE64) {
+          const dims = readImageDimensions(jpeg);
+          return {
+            base64,
+            width: dims.width || source.width,
+            height: dims.height || source.height,
+            sourceWidth: source.width,
+            sourceHeight: source.height,
+          };
+        }
+      }
+      for (const step of REMOTE_IMAGE_RESIZE_STEPS) {
+        const jpeg = sipsConvertToJpegSync(data, step.quality, step.side);
+        if (!jpeg) break;
+        const base64 = jpeg.toString("base64");
+        if (base64.length <= REMOTE_IMAGE_LIMIT_BASE64) {
+          const dims = readImageDimensions(jpeg);
+          return {
+            base64,
+            width: dims.width || source.width,
+            height: dims.height || source.height,
+            sourceWidth: source.width,
+            sourceHeight: source.height,
+          };
+        }
+      }
+    }
+
+    const base64 = data.toString("base64");
+    if (base64.length > REMOTE_IMAGE_LIMIT_BASE64) return null;
+    return {
+      base64,
+      width: source.width,
+      height: source.height,
+      sourceWidth: source.width,
+      sourceHeight: source.height,
+    };
+  };
+
+const compressCaptureImage = async (
+  bytes: Uint8Array,
+): Promise<{
+  readonly bytes: Uint8Array;
+  readonly mimeType: "image/jpeg" | "image/png";
+  readonly ext: ".jpg" | ".png";
+  readonly width: number;
+  readonly height: number;
+}> => {
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const fallbackDims = readImageDimensions(buf);
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return {
+      bytes: buf,
+      mimeType: "image/png",
+      ext: ".png",
+      width: fallbackDims.width,
+      height: fallbackDims.height,
+    };
+  }
+  const headerWidth = buf.readUInt32BE(16);
+  const headerHeight = buf.readUInt32BE(20);
+  if (headerWidth === 0 || headerHeight === 0 || headerWidth * headerHeight > MAX_IMAGE_PIXELS) {
+    return {
+      bytes: buf,
+      mimeType: "image/png",
+      ext: ".png",
+      width: headerWidth,
+      height: headerHeight,
+    };
+  }
+  try {
+    const sharp = loadSharp();
+    const meta = await sharp(buf).metadata();
+    const width = meta.width ?? headerWidth;
+    const height = meta.height ?? headerHeight;
+    const jpeg = await sharp(buf).jpeg({ quality: SCREENSHOT_JPEG_QUALITY }).toBuffer();
+    if (jpeg.length > 0 && jpeg.length < buf.length) {
+      return { bytes: jpeg, mimeType: "image/jpeg", ext: ".jpg", width, height };
+    }
+    return { bytes: buf, mimeType: "image/png", ext: ".png", width, height };
+  } catch {
+    return {
+      bytes: buf,
+      mimeType: "image/png",
+      ext: ".png",
+      width: headerWidth,
+      height: headerHeight,
+    };
+  }
+};
 
 const extractCuaResultText = (result: unknown): string => {
   if (!isPlainRecord(result)) return "";
@@ -214,98 +570,6 @@ const extractCuaWindows = (
   }
   return { apps, frontmost };
 };
-
-const cuaDaemonCall = (
-  socketPath: string,
-  name: string,
-  args: Record<string, unknown>,
-): Effect.Effect<{ readonly result: unknown; readonly text: string }, OpenBotChannelError> =>
-  Effect.callback<{ readonly result: unknown; readonly text: string }, OpenBotChannelError>(
-    (resume) => {
-      const socket = NodeNet.connect(socketPath);
-      let buffer = "";
-      let settled = false;
-      const finish = (
-        outcome: Effect.Effect<
-          { readonly result: unknown; readonly text: string },
-          OpenBotChannelError
-        >,
-      ) => {
-        if (settled) return;
-        settled = true;
-        socket.removeAllListeners();
-        socket.destroy();
-        resume(outcome);
-      };
-      socket.setEncoding("utf8");
-      socket.once("connect", () => {
-        const line = `${JSON.stringify({
-          method: "call",
-          name,
-          args,
-          session_id: CUA_SESSION_ID,
-          client_kind: "cli",
-        })}\n`;
-        socket.write(line);
-      });
-      socket.on("data", (chunk: string) => {
-        buffer += chunk;
-        const newline = buffer.indexOf("\n");
-        if (newline >= 0) {
-          const rawLine = buffer.slice(0, newline);
-          const parsed = parseAnswerLine(rawLine);
-          if (!parsed) {
-            finish(Effect.fail(refused("CUA driver returned invalid JSON.")));
-            return;
-          }
-          const rewritten = rewriteCallAnswer(parsed);
-          const normalized = rewritten ? (parseAnswerLine(rewritten) ?? parsed) : parsed;
-          if (normalized.ok !== true) {
-            const errorText =
-              typeof normalized.error === "string"
-                ? normalized.error
-                : `CUA driver call ${name} failed.`;
-            finish(Effect.fail(refused(errorText)));
-            return;
-          }
-          const result = normalized.result;
-          const text = extractCuaResultText(result);
-          if (isPlainRecord(result) && result.isError === true) {
-            const structured = isPlainRecord(result.structuredContent)
-              ? result.structuredContent
-              : null;
-            const message =
-              (structured && typeof structured.message === "string" ? structured.message : "") ||
-              text ||
-              `CUA driver call ${name} was refused.`;
-            finish(Effect.fail(refused(message)));
-            return;
-          }
-          finish(Effect.succeed({ result, text }));
-          return;
-        }
-        if (buffer.length > CUA_CALL_MAX_BYTES) {
-          finish(Effect.fail(refused("CUA driver response exceeded maximum size.")));
-        }
-      });
-      socket.once("error", (error) => {
-        finish(Effect.fail(refused(error.message || "CUA driver connection error.")));
-      });
-      socket.once("close", () => {
-        finish(Effect.fail(refused("CUA driver closed the connection before answering.")));
-      });
-      return Effect.sync(() => {
-        settled = true;
-        socket.removeAllListeners();
-        socket.destroy();
-      });
-    },
-  ).pipe(
-    Effect.timeoutOrElse({
-      duration: CUA_CALL_TIMEOUT_MS,
-      orElse: () => Effect.fail(refused(`CUA driver call ${name} timed out.`)),
-    }),
-  );
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 
@@ -490,8 +754,25 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $outPath = $env:OPENBOT_CUA_OUT
 $targetApp = $env:OPENBOT_CUA_TARGET
+$displayId = $env:OPENBOT_CUA_DISPLAY_ID
+$regionRaw = $env:OPENBOT_CUA_REGION
 $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-if ($targetApp) {
+if ($regionRaw) {
+  $parts = $regionRaw.Split(",")
+  if ($parts.Length -eq 4) {
+    $bounds = New-Object System.Drawing.Rectangle([int]$parts[0], [int]$parts[1], [int]$parts[2], [int]$parts[3])
+  }
+} elseif ($displayId) {
+  $screens = [System.Windows.Forms.Screen]::AllScreens
+  $match = $screens | Where-Object { $_.DeviceName -ieq $displayId } | Select-Object -First 1
+  if (-not $match) {
+    $idx = 0
+    if ([int]::TryParse($displayId, [ref]$idx) -and $idx -ge 1 -and $idx -le $screens.Length) {
+      $match = $screens[$idx - 1]
+    }
+  }
+  if ($match) { $bounds = $match.Bounds }
+} elseif ($targetApp) {
   Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -1242,21 +1523,60 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     runtimeDirectory: env.XDG_RUNTIME_DIR,
   }).pipe(Effect.orElseSucceed(() => null));
 
+  const onWayland = cuaDriverDrivesWayland(platform);
+  const foregroundInput = options?.foregroundInput ?? (platform === "linux" && !onWayland);
+  const drawsCursor = options?.drawsCursor ?? (platform !== "linux" || onWayland);
+  const compactScreenshotFn =
+    options?.compactScreenshot !== undefined
+      ? options.compactScreenshot
+      : createCompactScreenshot(platform);
+  const actionTap =
+    options?.actionTap ??
+    new CuaDriverActionTap(Date.now, undefined, compactScreenshotFn, foregroundInput);
+  const commandAlias =
+    options?.commandAlias !== undefined
+      ? options.commandAlias
+      : cuaDriverCommandAlias({
+          platform,
+          isPackaged: Boolean(packagedResourcesPath),
+          appImagePath: env.APPIMAGE ?? null,
+          userDataPath: stateDir,
+        });
+
   const cuaRuntime =
     cuaEndpoint !== null
       ? new CuaDriverRuntime({
+          actionTap,
           executable: cuaDriverPath,
+          resolveExecutable: () => discoverCuaDriver,
+          commandAlias,
           endpoint: cuaEndpoint,
           stateDirectory: path.join(stateDir, "cua-driver"),
           supported: cuaSupported,
-          hostBundleId: "com.t3code.desktop",
+          hostBundleId: options?.hostBundleId ?? "com.t3code.desktop",
           platform,
+          drawsCursor,
+          ...(options?.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
+          ...(options?.spawnProcess ? { spawnProcess: options.spawnProcess } : {}),
+          ...(options?.readPermissions ? { readPermissions: options.readPermissions } : {}),
+          ...(options?.waitForSocket ? { waitForSocket: options.waitForSocket } : {}),
         })
       : null;
 
-  const cuaDaemon = new CuaDriverDaemonClient(() =>
-    cuaRuntime?.running() ? cuaRuntime.socketPath() : null,
+  const defaultCallTimeoutMs = options?.cuaCallTimeoutMs ?? CUA_CALL_TIMEOUT_MS;
+
+  const cuaDaemon = new CuaDriverDaemonClient(
+    () => (cuaRuntime?.running() ? cuaRuntime.tapAddress() : null),
+    CUA_SESSION_ID,
+    { timeoutMs: defaultCallTimeoutMs, maxResponseBytes: CUA_CALL_MAX_BYTES },
   );
+
+  const agentDaemonClients = new Map<string, CuaDriverDaemonClient>();
+  const runningAgentTurns = new Map<string, Set<string>>();
+  const stoppedAgents = new Set<string>();
+  const clientActivityBySession = new Map<string, OpenBotClientActivityRecord>();
+  let latestClientActivity: OpenBotClientActivityRecord | null = null;
+  let accessibilityRestartRequired = false;
 
   const computerIdle = process.versions.electron
     ? createComputerIdle(() => false)
@@ -1275,17 +1595,55 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   let keepAwake = false;
   let emergencyStopped = false;
   let idleSeconds = 0;
-  let crossPlatformAwakeHold: { readonly stop: () => void } | null = null;
+  let explicitAwakeHold: { readonly stop: () => void } | null = null;
 
   const displayAwake = new ComputerUseDisplayAwake({
-    turnRunning: () => keepAwake,
-    hold: caffeinateDisplayHold(() => {
-      if (keepAwake) {
-        keepAwake = false;
-        changed();
-      }
-    }),
+    turnRunning: () => runningAgentTurns.size > 0 || keepAwake,
+    hold: caffeinateDisplayHold(() => undefined),
   });
+
+  const unsubState = cuaRuntime?.onStateChanged(() => changed()) ?? null;
+  const unsubSessions = cuaRuntime?.onComputerUseSessionsChanged(() => changed()) ?? null;
+  const unsubToolCall =
+    cuaRuntime?.onToolCall(() => {
+      if (platform === "darwin") {
+        displayAwake.noteToolCall();
+      }
+    }) ?? null;
+
+  const getDaemonClientFor = (agentId?: string): CuaDriverDaemonClient => {
+    const key = agentId ?? "__default__";
+    const existing = agentDaemonClients.get(key);
+    if (existing) return existing;
+    const sessionId = agentId ? `${CUA_SESSION_ID}-${agentId.slice(0, 24)}` : CUA_SESSION_ID;
+    const client = new CuaDriverDaemonClient(
+      () => {
+        if (!cuaRuntime?.running()) return null;
+        if (agentId) {
+          return (
+            cuaRuntime.computerUseAddress(agentId) ??
+            actionTap.addressFor(agentId) ??
+            cuaRuntime.tapAddress()
+          );
+        }
+        return cuaRuntime.tapAddress();
+      },
+      sessionId,
+      { timeoutMs: defaultCallTimeoutMs, maxResponseBytes: CUA_CALL_MAX_BYTES },
+    );
+    agentDaemonClients.set(key, client);
+    return client;
+  };
+
+  const markAccessibilityRestartRequired = () => {
+    if (!accessibilityRestartRequired) {
+      accessibilityRestartRequired = true;
+      options?.onDiagnostic?.(
+        "OpenBot: macOS refused Accessibility to Computer Use (AXError -25211).\n",
+      );
+      changed();
+    }
+  };
 
   const runPowerShell = (
     script: string,
@@ -1368,19 +1726,31 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     keepAwake = false;
     yield* Effect.sync(() => {
       displayAwake.release();
-      if (crossPlatformAwakeHold) {
-        crossPlatformAwakeHold.stop();
-        crossPlatformAwakeHold = null;
+      if (explicitAwakeHold) {
+        explicitAwakeHold.stop();
+        explicitAwakeHold = null;
       }
     });
   });
 
   const startKeepAwake = Effect.fn("OpenBot.computerUseStartKeepAwake")(function* () {
+    if (explicitAwakeHold) {
+      explicitAwakeHold.stop();
+      explicitAwakeHold = null;
+    }
     if (platform === "darwin") {
       keepAwake = true;
-      yield* Effect.sync(() => {
-        displayAwake.noteToolCall();
-      });
+      explicitAwakeHold = spawnHold(
+        "/usr/bin/caffeinate",
+        ["-d", "-w", String(process.pid)],
+        () => {
+          explicitAwakeHold = null;
+          if (keepAwake) {
+            keepAwake = false;
+            changed();
+          }
+        },
+      );
       return;
     }
     if (platform === "linux") {
@@ -1390,12 +1760,8 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
           "Display keep-awake on Linux requires systemd-inhibit, which was not found in PATH.",
         );
       }
-      if (crossPlatformAwakeHold) {
-        crossPlatformAwakeHold.stop();
-        crossPlatformAwakeHold = null;
-      }
       keepAwake = true;
-      crossPlatformAwakeHold = spawnHold(
+      explicitAwakeHold = spawnHold(
         inhibit,
         [
           "--what=idle:sleep",
@@ -1406,7 +1772,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
           "infinity",
         ],
         () => {
-          crossPlatformAwakeHold = null;
+          explicitAwakeHold = null;
           if (keepAwake) {
             keepAwake = false;
             changed();
@@ -1416,16 +1782,12 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
       return;
     }
     if (platform === "win32") {
-      if (crossPlatformAwakeHold) {
-        crossPlatformAwakeHold.stop();
-        crossPlatformAwakeHold = null;
-      }
       keepAwake = true;
-      crossPlatformAwakeHold = spawnHold(
+      explicitAwakeHold = spawnHold(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-Command", PS_KEEP_AWAKE_SCRIPT],
         () => {
-          crossPlatformAwakeHold = null;
+          explicitAwakeHold = null;
           if (keepAwake) {
             keepAwake = false;
             changed();
@@ -1446,45 +1808,265 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     );
   });
 
+  type CuaTryOutcome =
+    | { readonly kind: "ok"; readonly value: { readonly result: unknown; readonly text: string } }
+    | { readonly kind: "unavailable" };
+
+  const tryCuaCall = Effect.fn("OpenBot.computerUseTryCuaCall")(function* (
+    name: string,
+    args: Record<string, unknown>,
+    callOptions?: CuaCallOptions,
+  ): Effect.fn.Return<CuaTryOutcome, OpenBotChannelError> {
+    if (callOptions?.agentId) {
+      yield* assertAgentAllowed(callOptions.agentId);
+      if (stoppedAgents.has(callOptions.agentId)) {
+        return yield* refused("Computer Use was stopped for this agent.");
+      }
+    }
+    const running = yield* ensureCuaDriverRunning();
+    if (!running || !cuaRuntime) {
+      return { kind: "unavailable" as const };
+    }
+    const timeoutMs =
+      callOptions?.timeoutMs ??
+      (name === "browser_prepare" ? CUA_BROWSER_PREPARE_TIMEOUT_MS : defaultCallTimeoutMs);
+    const client = getDaemonClientFor(callOptions?.agentId);
+    const outcome = yield* client.call(name, args, timeoutMs).pipe(
+      Effect.map((answer) => ({ ok: true as const, answer })),
+      Effect.catch((failure) => Effect.succeed({ ok: false as const, failure })),
+    );
+    if (!outcome.ok) {
+      const cause = outcome.failure.cause;
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (isAccessibilityRefusalText(message)) {
+        markAccessibilityRestartRequired();
+      }
+      if (isCuaUnavailableCause(cause)) {
+        return { kind: "unavailable" as const };
+      }
+      return yield* refused(message || `CUA driver call ${name} failed.`);
+    }
+    const answer = outcome.answer;
+    if (!answer.ok) {
+      if (isAccessibilityRefusalText(answer.error)) {
+        markAccessibilityRestartRequired();
+      }
+      return yield* refused(answer.error || `CUA driver call ${name} failed.`);
+    }
+    const rewritten = rewriteCallAnswer({ ok: true, result: answer.result });
+    const parsedRewritten = rewritten ? parseAnswerLine(rewritten) : null;
+    const normalizedResult =
+      parsedRewritten && parsedRewritten.ok === true ? parsedRewritten.result : answer.result;
+    const text = extractCuaResultText(normalizedResult);
+    if (isPlainRecord(normalizedResult) && normalizedResult.isError === true) {
+      const structured = isPlainRecord(normalizedResult.structuredContent)
+        ? normalizedResult.structuredContent
+        : null;
+      const message =
+        (structured && typeof structured.message === "string" ? structured.message : "") ||
+        text ||
+        `CUA driver call ${name} was refused.`;
+      if (isAccessibilityRefusalText(message)) {
+        markAccessibilityRestartRequired();
+      }
+      return yield* refused(message);
+    }
+    return {
+      kind: "ok" as const,
+      value: { result: normalizedResult, text },
+    };
+  });
+
   const cuaCall = Effect.fn("OpenBot.computerUseCuaCall")(function* (
     name: string,
     args: Record<string, unknown>,
+    callOptions?: CuaCallOptions,
   ) {
-    const running = yield* ensureCuaDriverRunning();
-    if (!running || !cuaRuntime) {
+    const outcome = yield* tryCuaCall(name, args, callOptions);
+    if (outcome.kind === "unavailable") {
       return yield* refused("CUA driver is not available.");
     }
-    if (keepAwake) {
-      displayAwake.noteToolCall();
-    }
-    return yield* cuaDaemonCall(cuaRuntime.socketPath(), name, args);
+    return outcome.value;
   });
+
+  const agentTurnStarted = (agentId: string, threadId = "default"): void => {
+    const active = runningAgentTurns.get(agentId) ?? new Set<string>();
+    active.add(threadId);
+    runningAgentTurns.set(agentId, active);
+    cuaRuntime?.agentTurnStarted(agentId, threadId);
+  };
+
+  const agentTurnEnded = (agentId: string, threadId = "default"): void => {
+    const active = runningAgentTurns.get(agentId);
+    active?.delete(threadId);
+    if (active?.size === 0) {
+      runningAgentTurns.delete(agentId);
+      stoppedAgents.delete(agentId);
+    }
+    cuaRuntime?.agentTurnEnded(agentId, threadId);
+    displayAwake.turnEnded();
+  };
+
+  const stopAgentComputerUse = Effect.fn("OpenBot.computerUseStopAgent")(function* (
+    agentId: string,
+  ) {
+    if (runningAgentTurns.has(agentId)) {
+      stoppedAgents.add(agentId);
+    }
+    const client = agentDaemonClients.get(agentId);
+    if (client) {
+      agentDaemonClients.delete(agentId);
+      yield* client.close().pipe(Effect.ignore);
+    }
+    if (cuaRuntime) {
+      yield* cuaRuntime.stopAgentComputerUse(agentId).pipe(Effect.ignore);
+    }
+    changed();
+  });
+
+  const isAgentEnabled = (agentId: string): boolean =>
+    settings.enabled && !emergencyStopped && options?.canAgentUseComputer?.(agentId) !== false;
+
+  const mcpServerForProviders = (agentId?: string) => {
+    if (!settings.enabled || emergencyStopped) return null;
+    if (agentId !== undefined && options?.canAgentUseComputer?.(agentId) === false) return null;
+    return cuaRuntime?.mcpServerForProviders(agentId) ?? null;
+  };
+
+  const computerUseAddress = (agentId: string): string | null => {
+    if (!isAgentEnabled(agentId) || !cuaRuntime) return null;
+    return cuaRuntime.computerUseAddress(agentId);
+  };
+
+  const tapAddress = (): string | null => cuaRuntime?.tapAddress() ?? null;
+
+  const effectiveDriverState = (): {
+    readonly status: OpenBotComputerUseStatus;
+    readonly message: string | null;
+    readonly permissions: readonly OpenBotComputerUsePermission[];
+    readonly restartRequired: boolean;
+  } => {
+    if (!cuaRuntime) {
+      const permissions: OpenBotComputerUsePermission[] =
+        platform === "darwin"
+          ? [
+              { id: "screen-recording", granted: false },
+              { id: "accessibility", granted: false },
+            ]
+          : [];
+      return {
+        status: !cuaSupported
+          ? "unsupported"
+          : cuaDriverAvailable
+            ? "permissions-required"
+            : "driver-missing",
+        message: null,
+        permissions,
+        restartRequired: accessibilityRestartRequired,
+      };
+    }
+    const runtimeState = cuaRuntime.lastState;
+    const restartRequired =
+      accessibilityRestartRequired || runtimeState.status === "restart-required";
+    const status: OpenBotComputerUseStatus = restartRequired
+      ? "restart-required"
+      : runtimeState.status;
+    return {
+      status,
+      message: runtimeState.message,
+      permissions: runtimeState.permissions.map((permission) => ({
+        id: permission.id,
+        granted: permission.granted,
+      })),
+      restartRequired,
+    };
+  };
+
+  const contextForAgent = (
+    agentId: string,
+    contextOptions?: { readonly serverHost?: boolean },
+  ): OpenBotComputerUseContext => {
+    const enabled = isAgentEnabled(agentId);
+    const driver = effectiveDriverState();
+    const ready =
+      enabled &&
+      supported &&
+      driver.status === "ready" &&
+      (cuaRuntime?.running() === true || cuaDriverAvailable);
+    const inputRefused =
+      cuaRuntime?.waylandInputRefused() === true || (enabled && !settings.allowInputControl);
+    return {
+      enabled,
+      ready,
+      serverHost: contextOptions?.serverHost ?? false,
+      onWayland,
+      inputRefused,
+      foregroundInput,
+      agentCursorDrawn: drawsCursor,
+    };
+  };
+
+  const createRemoteDriver = (
+    encodeImage?: (data: Buffer) => ComputerUseImage | null,
+  ): RemoteComputerUseDriver => {
+    const encoder = encodeImage ?? createRemoteComputerUseImageEncoder(platform);
+    return {
+      listAddress: () => (mcpServerForProviders() && cuaRuntime ? cuaRuntime.tapAddress() : null),
+      addressFor: (tapId) =>
+        mcpServerForProviders() && cuaRuntime ? cuaRuntime.computerUseAddress(tapId) : null,
+      turnStarted: (tapId, threadId) => agentTurnStarted(tapId, threadId),
+      turnEnded: (tapId, threadId) => agentTurnEnded(tapId, threadId),
+      stopAgent: (tapId) => stopAgentComputerUse(tapId),
+      encodeImage: encoder,
+    };
+  };
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
+      unsubState?.();
+      unsubSessions?.();
+      unsubToolCall?.();
       yield* stopKeepAwake();
       yield* cuaDaemon.close().pipe(Effect.ignore);
+      for (const client of agentDaemonClients.values()) {
+        yield* client.close().pipe(Effect.ignore);
+      }
+      agentDaemonClients.clear();
       if (cuaRuntime) {
         yield* cuaRuntime.stop().pipe(Effect.ignore);
       }
     }),
   );
 
-  const snapshot = (): OpenBotComputerUseSnapshot => ({
-    enabled: settings.enabled,
-    platform,
-    supported,
-    cuaDriverAvailable,
-    cuaDriverPath,
-    allowScreenCapture: settings.allowScreenCapture,
-    allowInputControl: settings.allowInputControl,
-    browserProfileAccess: settings.browserProfileAccess,
-    keepAwake,
-    emergencyStopped,
-    targetApp: settings.targetApp,
-    idleSeconds,
-    macAutomationRules: MAC_AUTOMATION_APPS.map((app) => macRules[app]),
-  });
+  const snapshot = (): OpenBotComputerUseSnapshot => {
+    const driver = effectiveDriverState();
+    const activeAgentSessions = (cuaRuntime?.computerUseSessions() ?? []).map((session) => ({
+      agentId: session.agentId,
+      lastCallAt: session.lastCallAt,
+    }));
+    return {
+      enabled: settings.enabled,
+      platform,
+      supported,
+      status: driver.status,
+      statusMessage: driver.message,
+      permissions: [...driver.permissions],
+      restartRequired: driver.restartRequired,
+      waylandInputRefused: cuaRuntime?.waylandInputRefused() ?? false,
+      cuaDriverAvailable,
+      cuaDriverPath,
+      allowScreenCapture: settings.allowScreenCapture,
+      allowInputControl: settings.allowInputControl,
+      browserProfileAccess: settings.browserProfileAccess,
+      keepAwake,
+      emergencyStopped,
+      targetApp: settings.targetApp,
+      idleSeconds,
+      activeAgentSessions,
+      lastClientActivity: latestClientActivity,
+      macAutomationRules: MAC_AUTOMATION_APPS.map((app) => macRules[app]),
+    };
+  };
 
   const requireNotStopped = () =>
     emergencyStopped
@@ -1535,7 +2117,52 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     }
   });
 
-  const captureScreen = Effect.fn("OpenBot.computerUseCapture")(function* () {
+  const pruneCaptures = Effect.fn("OpenBot.computerUsePruneCaptures")(function* () {
+    const maxFiles = Math.max(1, options?.maxCaptureFiles ?? DEFAULT_MAX_CAPTURE_FILES);
+    const maxAgeMs = Math.max(0, options?.captureMaxAgeMs ?? DEFAULT_CAPTURE_MAX_AGE_MS);
+    const entries = yield* Effect.tryPromise({
+      try: () => NodeFSP.readdir(capturesDir),
+      catch: () => [] as string[],
+    }).pipe(Effect.orElseSucceed(() => [] as string[]));
+    const captureFiles = entries.filter((name) => name.startsWith("capture-"));
+    if (captureFiles.length === 0) return;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const stats = yield* Effect.forEach(
+      captureFiles,
+      (name) => {
+        const fullPath = path.join(capturesDir, name);
+        return Effect.tryPromise({
+          try: async () => {
+            const info = await NodeFSP.stat(fullPath);
+            return { fullPath, mtimeMs: info.mtimeMs };
+          },
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+      },
+      { concurrency: 16 },
+    );
+    const valid = stats
+      .filter(
+        (item): item is { readonly fullPath: string; readonly mtimeMs: number } => item !== null,
+      )
+      .toSorted((a, b) => b.mtimeMs - a.mtimeMs);
+    const toDelete = valid.filter(
+      (item, index) => index >= maxFiles || (maxAgeMs > 0 && nowMs - item.mtimeMs > maxAgeMs),
+    );
+    yield* Effect.forEach(
+      toDelete,
+      (item) =>
+        Effect.tryPromise({
+          try: () => NodeFSP.rm(item.fullPath, { force: true }),
+          catch: () => undefined,
+        }).pipe(Effect.ignore),
+      { concurrency: 8, discard: true },
+    );
+  });
+
+  const captureScreen = Effect.fn("OpenBot.computerUseCapture")(function* (
+    input: CaptureScreenInput = {},
+  ) {
     yield* requireNotStopped();
     if (!settings.enabled || !settings.allowScreenCapture) {
       return yield* refused(
@@ -1545,14 +2172,68 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     if (!supported) {
       return yield* refused(`Screen capture is not supported on ${platform}.`);
     }
+    const target = input.target ?? "screen";
+    const displayId = input.displayId?.trim() || undefined;
+    const windowId = input.windowId?.trim() || undefined;
+    const region = input.region;
+    if (target === "window" && !windowId) {
+      return yield* refused("window capture needs windowId.");
+    }
+    if (target === "region") {
+      if (!region) {
+        return yield* refused("region capture needs region.");
+      }
+      yield* assertFiniteNumber(region.x, "region.x");
+      yield* assertFiniteNumber(region.y, "region.y");
+      yield* assertFiniteNumber(region.width, "region.width");
+      yield* assertFiniteNumber(region.height, "region.height");
+      if (region.width <= 0 || region.height <= 0) {
+        return yield* refused("region width and height must be positive numbers.");
+      }
+    }
+
     yield* fs
       .makeDirectory(capturesDir, { recursive: true })
       .pipe(Effect.mapError(() => refused("Could not create screenshot directory.")));
-    const fileName = `capture-${(yield* random.uuidV4()).slice(0, 12)}.png`;
-    const outPath = path.join(capturesDir, fileName);
+    const captureId = (yield* random.uuidV4()).slice(0, 12);
+    const rawOutPath = path.join(capturesDir, `capture-${captureId}.png`);
     if (platform === "darwin") {
-      let regionArg: string | null = null;
-      if (settings.targetApp) {
+      const captureArgs: string[] = ["-x"];
+      if (target === "region" && region) {
+        captureArgs.push(
+          "-R",
+          `${Math.round(region.x)},${Math.round(region.y)},${Math.round(region.width)},${Math.round(region.height)}`,
+        );
+      } else if (target === "window" && windowId) {
+        if (/^\d+$/u.test(windowId)) {
+          captureArgs.push("-l", windowId);
+        } else {
+          const boundsRaw = yield* execCmd("/usr/bin/osascript", [
+            "-l",
+            "JavaScript",
+            "-e",
+            JXA_WINDOW_BOUNDS_SCRIPT,
+            "--",
+            windowId,
+          ]).pipe(Effect.orElseSucceed(() => ""));
+          const trimmed = boundsRaw.trim();
+          const parsed = trimmed
+            ? yield* Effect.try({
+                try: () => decodeWindowBounds(trimmed),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null))
+            : null;
+          if (!parsed || parsed.width <= 0 || parsed.height <= 0) {
+            return yield* refused(`Window "${windowId}" was not found for capture.`);
+          }
+          captureArgs.push(
+            "-R",
+            `${Math.round(parsed.x)},${Math.round(parsed.y)},${Math.round(parsed.width)},${Math.round(parsed.height)}`,
+          );
+        }
+      } else if (displayId && /^\d+$/u.test(displayId)) {
+        captureArgs.push("-D", displayId);
+      } else if (settings.targetApp) {
         const boundsRaw = yield* execCmd("/usr/bin/osascript", [
           "-l",
           "JavaScript",
@@ -1568,51 +2249,97 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
             catch: () => null,
           }).pipe(Effect.orElseSucceed(() => null));
           if (parsed && parsed.width > 0 && parsed.height > 0) {
-            regionArg = `${Math.round(parsed.x)},${Math.round(parsed.y)},${Math.round(parsed.width)},${Math.round(parsed.height)}`;
+            captureArgs.push(
+              "-R",
+              `${Math.round(parsed.x)},${Math.round(parsed.y)},${Math.round(parsed.width)},${Math.round(parsed.height)}`,
+            );
           }
         }
       }
-      const captureArgs = regionArg ? ["-x", "-R", regionArg, outPath] : ["-x", outPath];
+      captureArgs.push(rawOutPath);
       yield* execCmd("/usr/sbin/screencapture", captureArgs);
     } else if (platform === "win32") {
+      const targetWindow = target === "window" ? windowId : (settings.targetApp ?? undefined);
       yield* runPowerShell(PS_CAPTURE_SCRIPT, {
-        OPENBOT_CUA_OUT: outPath,
-        ...(settings.targetApp ? { OPENBOT_CUA_TARGET: settings.targetApp } : {}),
+        OPENBOT_CUA_OUT: rawOutPath,
+        ...(targetWindow ? { OPENBOT_CUA_TARGET: targetWindow } : {}),
+        ...(target === "screen" && displayId ? { OPENBOT_CUA_DISPLAY_ID: displayId } : {}),
+        ...(target === "region" && region
+          ? {
+              OPENBOT_CUA_REGION: `${Math.round(region.x)},${Math.round(region.y)},${Math.round(region.width)},${Math.round(region.height)}`,
+            }
+          : {}),
       });
     } else if (platform === "linux") {
       const grim = yield* findBin(["grim"]);
-      if (grim) {
-        yield* execCmd(grim, [outPath]);
+      const magickImport = yield* findBin(["import"]);
+      if (target === "window" && windowId && magickImport) {
+        yield* execCmd(magickImport, ["-window", windowId, rawOutPath]);
+      } else if (grim) {
+        const grimArgs: string[] = [];
+        if (target === "region" && region) {
+          grimArgs.push(
+            "-g",
+            `${Math.round(region.x)},${Math.round(region.y)} ${Math.round(region.width)}x${Math.round(region.height)}`,
+          );
+        } else if (target === "screen" && displayId) {
+          grimArgs.push("-o", displayId);
+        }
+        grimArgs.push(rawOutPath);
+        yield* execCmd(grim, grimArgs);
+      } else if (magickImport) {
+        const importArgs =
+          target === "region" && region
+            ? [
+                "-window",
+                "root",
+                "-crop",
+                `${Math.round(region.width)}x${Math.round(region.height)}+${Math.round(region.x)}+${Math.round(region.y)}`,
+                rawOutPath,
+              ]
+            : ["-window", "root", rawOutPath];
+        yield* execCmd(magickImport, importArgs);
       } else {
         const scrot = yield* findBin(["scrot"]);
         if (scrot) {
-          yield* execCmd(scrot, [outPath]);
+          yield* execCmd(scrot, [rawOutPath]);
         } else {
-          const magickImport = yield* findBin(["import"]);
-          if (magickImport) {
-            yield* execCmd(magickImport, ["-window", "root", outPath]);
+          const gnome = yield* findBin(["gnome-screenshot"]);
+          if (gnome) {
+            yield* execCmd(gnome, ["-f", rawOutPath]);
           } else {
-            const gnome = yield* findBin(["gnome-screenshot"]);
-            if (gnome) {
-              yield* execCmd(gnome, ["-f", outPath]);
-            } else {
-              return yield* refused(
-                "No Linux screenshot utility found (checked grim, scrot, import, gnome-screenshot).",
-              );
-            }
+            return yield* refused(
+              "No Linux screenshot utility found (checked grim, scrot, import, gnome-screenshot).",
+            );
           }
         }
       }
     } else {
       return yield* refused(`Screen capture is not supported on ${platform}.`);
     }
-    const bytes = yield* fs
-      .readFile(outPath)
+    const rawBytes = yield* fs
+      .readFile(rawOutPath)
       .pipe(Effect.mapError(() => refused("Could not read captured screenshot.")));
+    const encoded = yield* Effect.promise(() => compressCaptureImage(rawBytes));
+    let finalPath = rawOutPath;
+    if (encoded.ext === ".jpg") {
+      finalPath = path.join(capturesDir, `capture-${captureId}.jpg`);
+      yield* fs
+        .writeFile(finalPath, encoded.bytes)
+        .pipe(Effect.mapError(() => refused("Could not write compressed screenshot.")));
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.rm(rawOutPath, { force: true }),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
+    }
+    yield* pruneCaptures();
     return {
-      mimeType: "image/png",
-      dataBase64: Buffer.from(bytes).toString("base64"),
-      path: outPath,
+      mimeType: encoded.mimeType,
+      dataBase64: Buffer.from(encoded.bytes).toString("base64"),
+      path: finalPath,
+      ...(encoded.width > 0 && encoded.height > 0
+        ? { width: encoded.width, height: encoded.height }
+        : {}),
     };
   });
 
@@ -1622,10 +2349,21 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
       return yield* refused("Computer Use is disabled. Enable it in Settings → Bots.");
     }
     if (cuaDriverAvailable && (yield* ensureCuaDriverRunning())) {
-      const payload = yield* cuaDaemon.listWindows().pipe(Effect.orElseSucceed(() => null));
-      const extracted = extractCuaWindows(payload);
-      if (extracted.apps.length > 0) {
+      const driverList = yield* cuaDaemon.listWindows().pipe(
+        Effect.map((payload) => ({ ok: true as const, payload })),
+        Effect.catch((failure) => Effect.succeed({ ok: false as const, failure })),
+      );
+      if (driverList.ok) {
+        const extracted = extractCuaWindows(driverList.payload);
         return extracted;
+      }
+      const cause = driverList.failure.cause;
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (isAccessibilityRefusalText(message)) {
+        markAccessibilityRestartRequired();
+      }
+      if (!isCuaUnavailableCause(cause)) {
+        return yield* refused(message || "CUA driver list_windows failed.");
       }
     }
     if (platform === "darwin") {
@@ -1712,6 +2450,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
 
   const readStructuredTree = Effect.fn("OpenBot.computerUseReadStructuredTree")(function* (
     input: ReadStructuredTreeInput = {},
+    callOptions?: CuaCallOptions,
   ) {
     yield* requireNotStopped();
     if (!settings.enabled) {
@@ -1726,11 +2465,9 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
           ? { max_elements: Math.max(1, Math.floor(input.maxElements)) }
           : {}),
       };
-      const driverResult = yield* cuaCall("get_window_state", args).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (driverResult && driverResult.text.length > 0) {
-        return { text: driverResult.text, source: "cua-driver" as const };
+      const outcome = yield* tryCuaCall("get_window_state", args, callOptions);
+      if (outcome.kind === "ok") {
+        return { text: outcome.value.text, source: "cua-driver" as const };
       }
     }
     const listed = yield* listWindows();
@@ -1742,7 +2479,10 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return { text: fallbackSummary, source: "fallback" as const };
   });
 
-  const activateApp = Effect.fn("OpenBot.computerUseActivateApp")(function* (app: string) {
+  const activateApp = Effect.fn("OpenBot.computerUseActivateApp")(function* (
+    app: string,
+    callOptions?: CuaCallOptions,
+  ) {
     yield* requireInputControl();
     const appName = app.trim();
     if (!appName) return yield* refused("Application name is required.");
@@ -1752,11 +2492,8 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
       );
     }
     if (cuaDriverAvailable) {
-      const handled = yield* cuaCall("focus_window", { app: appName }).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
-      if (handled) return { ok: true as const };
+      const outcome = yield* tryCuaCall("focus_window", { app: appName }, callOptions);
+      if (outcome.kind === "ok") return { ok: true as const };
     }
     if (platform === "darwin") {
       yield* execCmd("/usr/bin/open", ["-a", appName]);
@@ -1782,18 +2519,22 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return yield* refused(`Activating applications is not supported on ${platform}.`);
   });
 
-  const typeText = Effect.fn("OpenBot.computerUseTypeText")(function* (text: string) {
+  const typeText = Effect.fn("OpenBot.computerUseTypeText")(function* (
+    text: string,
+    callOptions?: CuaCallOptions,
+  ) {
     yield* requireInputControl();
     const bounded = text.slice(0, 1000);
     if (cuaDriverAvailable) {
-      const handled = yield* cuaCall("type_text", {
-        text: bounded,
-        ...(settings.targetApp ? { app: settings.targetApp } : {}),
-      }).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+      const outcome = yield* tryCuaCall(
+        "type_text",
+        {
+          text: bounded,
+          ...(settings.targetApp ? { app: settings.targetApp } : {}),
+        },
+        callOptions,
       );
-      if (handled) return { ok: true as const };
+      if (outcome.kind === "ok") return { ok: true as const };
     }
     yield* ensureTargetAppFocused();
     if (platform === "darwin") {
@@ -1832,20 +2573,22 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   const keyPress = Effect.fn("OpenBot.computerUseKeyPress")(function* (
     key: string,
     modifiers?: readonly string[],
+    callOptions?: CuaCallOptions,
   ) {
     yield* requireInputControl();
     const trimmed = key.slice(0, 32);
     if (!trimmed) return yield* refused("Key is required.");
     if (cuaDriverAvailable) {
-      const handled = yield* cuaCall("press_key", {
-        key: trimmed,
-        ...(modifiers && modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
-        ...(settings.targetApp ? { app: settings.targetApp } : {}),
-      }).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+      const outcome = yield* tryCuaCall(
+        "press_key",
+        {
+          key: trimmed,
+          ...(modifiers && modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
+          ...(settings.targetApp ? { app: settings.targetApp } : {}),
+        },
+        callOptions,
       );
-      if (handled) return { ok: true as const };
+      if (outcome.kind === "ok") return { ok: true as const };
     }
     yield* ensureTargetAppFocused();
     if (platform === "darwin") {
@@ -1886,7 +2629,10 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return yield* refused(`Key input is not supported on ${platform}.`);
   });
 
-  const mouseClick = Effect.fn("OpenBot.computerUseMouseClick")(function* (input: MouseClickInput) {
+  const mouseClick = Effect.fn("OpenBot.computerUseMouseClick")(function* (
+    input: MouseClickInput,
+    callOptions?: CuaCallOptions,
+  ) {
     yield* requireInputControl();
     yield* assertFiniteNumber(input.x, "x");
     yield* assertFiniteNumber(input.y, "y");
@@ -1895,17 +2641,18 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     const clampedClicks = Math.max(1, Math.min(3, Math.floor(clicks)));
     const button = input.button ?? "left";
     if (cuaDriverAvailable) {
-      const handled = yield* cuaCall("click", {
-        x: input.x,
-        y: input.y,
-        button,
-        clicks: clampedClicks,
-        ...(settings.targetApp ? { app: settings.targetApp } : {}),
-      }).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+      const outcome = yield* tryCuaCall(
+        "click",
+        {
+          x: input.x,
+          y: input.y,
+          button,
+          clicks: clampedClicks,
+          ...(settings.targetApp ? { app: settings.targetApp } : {}),
+        },
+        callOptions,
       );
-      if (handled) return { ok: true as const };
+      if (outcome.kind === "ok") return { ok: true as const };
     }
     yield* ensureTargetAppFocused();
     if (platform === "darwin") {
@@ -1968,20 +2715,24 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return yield* refused(`Mouse click is not supported on ${platform}.`);
   });
 
-  const mouseMove = Effect.fn("OpenBot.computerUseMouseMove")(function* (input: MouseMoveInput) {
+  const mouseMove = Effect.fn("OpenBot.computerUseMouseMove")(function* (
+    input: MouseMoveInput,
+    callOptions?: CuaCallOptions,
+  ) {
     yield* requireInputControl();
     yield* assertFiniteNumber(input.x, "x");
     yield* assertFiniteNumber(input.y, "y");
     if (cuaDriverAvailable) {
-      const handled = yield* cuaCall("move_cursor", {
-        x: input.x,
-        y: input.y,
-        ...(settings.targetApp ? { app: settings.targetApp } : {}),
-      }).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+      const outcome = yield* tryCuaCall(
+        "move_cursor",
+        {
+          x: input.x,
+          y: input.y,
+          ...(settings.targetApp ? { app: settings.targetApp } : {}),
+        },
+        callOptions,
       );
-      if (handled) return { ok: true as const };
+      if (outcome.kind === "ok") return { ok: true as const };
     }
     yield* ensureTargetAppFocused();
     if (platform === "darwin") {
@@ -2031,24 +2782,28 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return yield* refused(`Mouse move is not supported on ${platform}.`);
   });
 
-  const mouseDrag = Effect.fn("OpenBot.computerUseMouseDrag")(function* (input: MouseDragInput) {
+  const mouseDrag = Effect.fn("OpenBot.computerUseMouseDrag")(function* (
+    input: MouseDragInput,
+    callOptions?: CuaCallOptions,
+  ) {
     yield* requireInputControl();
     yield* assertFiniteNumber(input.fromX, "fromX");
     yield* assertFiniteNumber(input.fromY, "fromY");
     yield* assertFiniteNumber(input.toX, "toX");
     yield* assertFiniteNumber(input.toY, "toY");
     if (cuaDriverAvailable) {
-      const handled = yield* cuaCall("drag", {
-        from_x: input.fromX,
-        from_y: input.fromY,
-        to_x: input.toX,
-        to_y: input.toY,
-        ...(settings.targetApp ? { app: settings.targetApp } : {}),
-      }).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+      const outcome = yield* tryCuaCall(
+        "drag",
+        {
+          from_x: input.fromX,
+          from_y: input.fromY,
+          to_x: input.toX,
+          to_y: input.toY,
+          ...(settings.targetApp ? { app: settings.targetApp } : {}),
+        },
+        callOptions,
       );
-      if (handled) return { ok: true as const };
+      if (outcome.kind === "ok") return { ok: true as const };
     }
     yield* ensureTargetAppFocused();
     if (platform === "darwin") {
@@ -2122,6 +2877,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
 
   const mouseScroll = Effect.fn("OpenBot.computerUseMouseScroll")(function* (
     input: MouseScrollInput,
+    callOptions?: CuaCallOptions,
   ) {
     yield* requireInputControl();
     yield* assertFiniteNumber(input.x, "x");
@@ -2129,17 +2885,18 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* assertFiniteNumber(input.deltaX, "deltaX");
     yield* assertFiniteNumber(input.deltaY, "deltaY");
     if (cuaDriverAvailable) {
-      const handled = yield* cuaCall("scroll", {
-        x: input.x,
-        y: input.y,
-        delta_x: input.deltaX,
-        delta_y: input.deltaY,
-        ...(settings.targetApp ? { app: settings.targetApp } : {}),
-      }).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+      const outcome = yield* tryCuaCall(
+        "scroll",
+        {
+          x: input.x,
+          y: input.y,
+          delta_x: input.deltaX,
+          delta_y: input.deltaY,
+          ...(settings.targetApp ? { app: settings.targetApp } : {}),
+        },
+        callOptions,
       );
-      if (handled) return { ok: true as const };
+      if (outcome.kind === "ok") return { ok: true as const };
     }
     yield* ensureTargetAppFocused();
     if (platform === "darwin") {
@@ -2191,14 +2948,17 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return yield* refused(`Mouse scroll is not supported on ${platform}.`);
   });
 
-  const control = Effect.fn("OpenBot.computerUseControl")(function* (cmd: DesktopControlCommand) {
+  const control = Effect.fn("OpenBot.computerUseControl")(function* (
+    cmd: DesktopControlCommand,
+    callOptions?: CuaCallOptions,
+  ) {
     switch (cmd.kind) {
       case "activateApp":
-        return yield* activateApp(cmd.app);
+        return yield* activateApp(cmd.app, callOptions);
       case "typeText":
-        return yield* typeText(cmd.text);
+        return yield* typeText(cmd.text, callOptions);
       case "keystroke":
-        return yield* keyPress(cmd.key, cmd.modifiers);
+        return yield* keyPress(cmd.key, cmd.modifiers, callOptions);
     }
   });
 
@@ -2347,12 +3107,85 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   const requestMacAutomationPermissionsInternal = Effect.fn(
     "OpenBot.computerUseRequestMacAutomationPermissions",
   )(function* (targets?: readonly OpenBotMacAutomationPermissionTarget[]) {
-    yield* requireNotStopped();
     const resolvedTargets: readonly MacAutomationTarget[] =
       targets && targets.length > 0 ? targets : MAC_AUTOMATION_TARGETS;
     const results = yield* runRequestMacAutomation(platform, resolvedTargets);
     return { results: [...results] };
   });
+
+  const refreshStateInternal = Effect.fn("OpenBot.computerUseRefreshState")(function* () {
+    if (cuaRuntime) {
+      yield* cuaRuntime.state().pipe(Effect.ignore);
+    }
+    changed();
+    return snapshot();
+  });
+
+  const warmUpInternal = Effect.fn("OpenBot.computerUseWarmUp")(function* () {
+    if (cuaRuntime) {
+      yield* cuaRuntime.warmUp().pipe(Effect.ignore);
+    }
+    return snapshot();
+  });
+
+  const setBrowserProfileAccessInternal = Effect.fn("OpenBot.computerUseSetBrowserProfileAccess")(
+    function* (enabled: boolean) {
+      const next: StoredComputerUseSettings = {
+        ...settings,
+        browserProfileAccess: enabled,
+      };
+      yield* persistSettings(next).pipe(
+        Effect.mapError(() => refused("Could not save Computer Use settings.")),
+      );
+      if (cuaRuntime) {
+        yield* cuaRuntime.setBrowserProfileAccess(next.browserProfileAccess).pipe(Effect.ignore);
+      }
+      yield* audit({
+        actor: "owner",
+        action: "computer-use.browser-profile-access",
+        target: "host",
+        summary: `${enabled ? "Enabled" : "Disabled"} Computer Use browser profile access`,
+        outcome: "succeeded",
+      });
+      changed();
+      return snapshot();
+    },
+  );
+
+  const recordClientActivityInternal = Effect.fn("OpenBot.computerUseRecordClientActivity")(
+    function* (input: RecordClientActivityInput) {
+      yield* assertFiniteNumber(input.idleSeconds, "idleSeconds");
+      if (input.idleSeconds < 0) {
+        return yield* refused("idleSeconds must be a non-negative number.");
+      }
+      const normalized = Math.floor(input.idleSeconds);
+      const memberId = input.memberId?.trim() || OPENBOT_LOCAL_MEMBER_ID;
+      const sessionId = input.sessionId?.trim() || memberId;
+      const recordedAt = DateTime.formatIso(yield* DateTime.now);
+      const record: OpenBotClientActivityRecord = {
+        memberId,
+        sessionId,
+        idleSeconds: normalized,
+        recordedAt,
+      };
+      clientActivityBySession.delete(sessionId);
+      clientActivityBySession.set(sessionId, record);
+      if (clientActivityBySession.size > MAX_CLIENT_ACTIVITY_SESSIONS) {
+        const oldest = clientActivityBySession.keys().next().value;
+        if (oldest !== undefined) clientActivityBySession.delete(oldest);
+      }
+      latestClientActivity = record;
+      const phones =
+        options?.onClientActivity?.({ sessionId, memberId, idleSeconds: normalized }) ?? false;
+      changed();
+      return { phones, idleSeconds: normalized, recordedAt };
+    },
+  );
+
+  const lastClientActivity = (sessionId?: string): OpenBotClientActivityRecord | null =>
+    sessionId !== undefined
+      ? (clientActivityBySession.get(sessionId) ?? null)
+      : latestClientActivity;
 
   const runMacAutomationInternal = Effect.fn("OpenBot.computerUseRunMacAutomation")(function* (
     input: RunMacAutomationInput,
@@ -2411,6 +3244,12 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   const setKeepAwake = (enabled: boolean) => lock.withPermit(setKeepAwakeInternal(enabled));
   const emergencyStop = (stopped: boolean) => lock.withPermit(emergencyStopInternal(stopped));
   const getIdleTime = () => getIdleTimeInternal();
+  const refreshState = () => lock.withPermit(refreshStateInternal());
+  const warmUp = () => lock.withPermit(warmUpInternal());
+  const setBrowserProfileAccess = (enabled: boolean) =>
+    lock.withPermit(setBrowserProfileAccessInternal(enabled));
+  const recordClientActivity = (input: RecordClientActivityInput) =>
+    recordClientActivityInternal(input);
   const setMacAutomationRule = (app: OpenBotMacAutomationApp, allowed: boolean) =>
     lock.withPermit(setMacAutomationRuleInternal(app, allowed));
   const requestMacAutomationPermissions = (
@@ -2456,30 +3295,38 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }
           case "setBrowserProfileAccess": {
-            const next: StoredComputerUseSettings = {
-              ...settings,
-              browserProfileAccess: input.enabled,
-            };
-            yield* persistSettings(next).pipe(
-              Effect.mapError(() => refused("Could not save Computer Use settings.")),
-            );
-            if (cuaRuntime) {
-              yield* cuaRuntime
-                .setBrowserProfileAccess(next.browserProfileAccess)
-                .pipe(Effect.ignore);
-            }
-            yield* audit({
-              actor: "owner",
-              action: "computer-use.browser-profile-access",
-              target: "host",
-              summary: `${input.enabled ? "Enabled" : "Disabled"} Computer Use browser profile access`,
-              outcome: "succeeded",
-            });
-            changed();
+            const nextSnap = yield* setBrowserProfileAccessInternal(input.enabled);
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "refreshState": {
+            const nextSnap = yield* refreshStateInternal();
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "warmUp": {
+            const nextSnap = yield* warmUpInternal();
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "stopAgent": {
+            const agentId = input.agentId.trim();
+            if (!agentId) return yield* refused("agentId is required.");
+            yield* stopAgentComputerUse(agentId);
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }
+          case "recordClientActivity": {
+            const recorded = yield* recordClientActivityInternal({
+              ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+              ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+              idleSeconds: input.idleSeconds,
+            });
+            return { _tag: "clientActivity" as const, ...recorded };
+          }
           case "captureScreen": {
-            const captured = yield* captureScreen();
+            const captured = yield* captureScreen({
+              ...(input.target !== undefined ? { target: input.target } : {}),
+              ...(input.displayId !== undefined ? { displayId: input.displayId } : {}),
+              ...(input.windowId !== undefined ? { windowId: input.windowId } : {}),
+              ...(input.region !== undefined ? { region: input.region } : {}),
+            });
             return { _tag: "screenshot" as const, ...captured };
           }
           case "listWindows": {
@@ -2493,6 +3340,18 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
               ...(input.maxElements !== undefined ? { maxElements: input.maxElements } : {}),
             });
             return { _tag: "structuredTree" as const, ...tree };
+          }
+          case "activateApp": {
+            const res = yield* activateApp(input.app);
+            return { _tag: "actionOk" as const, ok: res.ok };
+          }
+          case "typeText": {
+            const res = yield* typeText(input.text);
+            return { _tag: "actionOk" as const, ok: res.ok };
+          }
+          case "keyPress": {
+            const res = yield* keyPress(input.key, input.modifiers);
+            return { _tag: "actionOk" as const, ok: res.ok };
           }
           case "mouseClick": {
             const res = yield* mouseClick({
@@ -2569,6 +3428,20 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     snapshot,
     action,
     assertAgentAllowed,
+    isAgentEnabled,
+    contextForAgent,
+    refreshState,
+    warmUp,
+    setBrowserProfileAccess,
+    mcpServerForProviders,
+    computerUseAddress,
+    tapAddress,
+    createRemoteDriver,
+    agentTurnStarted,
+    agentTurnEnded,
+    stopAgentComputerUse,
+    recordClientActivity,
+    lastClientActivity,
     captureScreen,
     listWindows,
     readStructuredTree,

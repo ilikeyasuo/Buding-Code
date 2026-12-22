@@ -328,7 +328,7 @@ describe("OpenBot Host Computer Use", () => {
   );
 
   it.effect(
-    "delegates requestMacAutomationPermissions to vendored mac-automation and blocks while emergency stopped",
+    "delegates requestMacAutomationPermissions to vendored mac-automation even while emergency stopped",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -380,12 +380,18 @@ describe("OpenBot Host Computer Use", () => {
             ]);
           }
 
-          // Emergency stop blocks permission probing until resumed
+          // Emergency stop must NOT block macOS TCC permission probing
           yield* macComputerUse.action({ _tag: "emergencyStop", stopped: true });
-          const blocked = yield* macComputerUse
-            .action({ _tag: "requestMacAutomationPermissions" })
-            .pipe(Effect.exit);
-          expect(blocked._tag).toBe("Failure");
+          const allowedWhileStopped = yield* macComputerUse.action({
+            _tag: "requestMacAutomationPermissions",
+            targets: ["calendar"],
+          });
+          expect(allowedWhileStopped._tag).toBe("macAutomationPermissions");
+          if (allowedWhileStopped._tag === "macAutomationPermissions") {
+            expect(allowedWhileStopped.results).toEqual([
+              { target: "calendar", status: "granted" },
+            ]);
+          }
         }),
       ).pipe(Effect.provide(testLayer)),
   );
@@ -577,5 +583,380 @@ describe("OpenBot Host Computer Use", () => {
           ).toBe(true);
         }),
       ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.live(
+    "routes CUA calls through CuaDriverRuntime/tap without falling back to OS scripts on refusal or timeout, detects AXError -25211, and isolates per-agent stop",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const nodeNet = yield* Effect.promise(() => import("node:net"));
+          const nodeEvents = yield* Effect.promise(() => import("node:events"));
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-cua-mock-" });
+
+          const fallbackCalls: string[] = [];
+          let mockMode: "ok" | "refused" | "timeout" | "ax-disabled" = "ok";
+          let server: import("node:net").Server | null = null;
+          const openSockets = new Set<import("node:net").Socket>();
+
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              for (const sock of openSockets) sock.destroy();
+              server?.close();
+            }),
+          );
+
+          const startMockDaemon = (socketPath: string) =>
+            new Promise<void>((resolve, reject) => {
+              const s = nodeNet.createServer((socket) => {
+                openSockets.add(socket);
+                socket.on("close", () => openSockets.delete(socket));
+                socket.setEncoding("utf8");
+                let buf = "";
+                socket.on("data", (chunk: string) => {
+                  buf += chunk;
+                  let nl = buf.indexOf("\n");
+                  while (nl >= 0) {
+                    const line = buf.slice(0, nl);
+                    buf = buf.slice(nl + 1);
+                    const req = JSON.parse(line) as { method?: string; name?: string };
+                    if (req.method === "session_end" || req.method === "shutdown") {
+                      socket.write(`${JSON.stringify({ ok: true, result: {} })}\n`);
+                    } else if (mockMode === "timeout") {
+                      // Intentionally do not answer to trigger timeout
+                    } else if (mockMode === "refused") {
+                      socket.write(
+                        `${JSON.stringify({
+                          ok: true,
+                          result: {
+                            isError: true,
+                            content: [{ type: "text", text: "Target refused foreground delivery" }],
+                          },
+                        })}\n`,
+                      );
+                    } else if (mockMode === "ax-disabled") {
+                      socket.write(
+                        `${JSON.stringify({
+                          ok: false,
+                          error: "kAXErrorAPIDisabled (AXError -25211)",
+                        })}\n`,
+                      );
+                    } else {
+                      socket.write(
+                        `${JSON.stringify({
+                          ok: true,
+                          result: {
+                            content: [{ type: "text", text: `ok:${req.name ?? "unknown"}` }],
+                          },
+                        })}\n`,
+                      );
+                    }
+                    nl = buf.indexOf("\n");
+                  }
+                });
+              });
+              server = s;
+              s.once("error", reject);
+              s.listen(socketPath, () => resolve());
+            });
+
+          let socketReady: Promise<void> = Promise.resolve();
+          const computerUse = yield* makeBotComputerUse(baseDir, () => {}, {
+            platform: "darwin",
+            cuaDriverPath: "/usr/local/bin/mock-cua-driver",
+            cuaCallTimeoutMs: 120,
+            spawnProcess: (_cmd, args) => {
+              const idx = args.indexOf("--socket");
+              const sockPath = idx >= 0 ? args[idx + 1]! : "";
+              const fakeChild =
+                new nodeEvents.EventEmitter() as unknown as import("node:child_process").ChildProcess;
+              Object.assign(fakeChild, {
+                exitCode: null,
+                signalCode: null,
+                stdout: null,
+                stderr: null,
+                stdin: null,
+                kill: () => {
+                  Object.assign(fakeChild, { exitCode: 0 });
+                  fakeChild.emit("exit", 0, null);
+                  return true;
+                },
+              });
+              socketReady = startMockDaemon(sockPath);
+              return fakeChild;
+            },
+            waitForSocket: async () => {
+              await socketReady;
+            },
+            readPermissions: async () => [
+              { id: "screen-recording", granted: true },
+              { id: "accessibility", granted: true },
+            ],
+            execCommand: (file) => {
+              fallbackCalls.push(file);
+              return Effect.succeed("fallback-ran");
+            },
+          });
+
+          yield* computerUse.action({
+            _tag: "setSettings",
+            enabled: true,
+            allowScreenCapture: true,
+            allowInputControl: true,
+          });
+          const refreshed = yield* computerUse.action({ _tag: "refreshState" });
+          expect(refreshed._tag).toBe("snapshot");
+          if (refreshed._tag === "snapshot") {
+            expect(refreshed.snapshot.status).toBe("ready");
+            expect(refreshed.snapshot.permissions).toEqual([
+              { id: "screen-recording", granted: true },
+              { id: "accessibility", granted: true },
+            ]);
+          }
+          expect(computerUse.mcpServerForProviders("bot-1")).not.toBeNull();
+          expect(computerUse.contextForAgent("bot-1")).toMatchObject({
+            enabled: true,
+            ready: true,
+            agentCursorDrawn: true,
+            onWayland: false,
+            inputRefused: false,
+            serverHost: false,
+          });
+
+          // [BE-45] activateApp / typeText / keyPress actions go through CUA driver without OS fallback
+          const actRes = yield* computerUse.action({ _tag: "activateApp", app: "Safari" });
+          expect(actRes).toEqual({ _tag: "actionOk", ok: true });
+          const typeRes = yield* computerUse.action({ _tag: "typeText", text: "hello" });
+          expect(typeRes).toEqual({ _tag: "actionOk", ok: true });
+          const keyRes = yield* computerUse.action({
+            _tag: "keyPress",
+            key: "enter",
+            modifiers: ["cmd"],
+          });
+          expect(keyRes).toEqual({ _tag: "actionOk", ok: true });
+          expect(fallbackCalls).toHaveLength(0);
+
+          // [BE-43] Explicit cua-driver refusal MUST fail and NEVER fall back to osascript
+          mockMode = "refused";
+          const refusedClick = yield* computerUse.mouseClick({ x: 10, y: 20 }).pipe(Effect.exit);
+          expect(refusedClick._tag).toBe("Failure");
+          expect(fallbackCalls).toHaveLength(0);
+
+          // [BE-43] cua-driver timeout MUST fail and NEVER fall back to osascript
+          mockMode = "timeout";
+          const timedOutType = yield* computerUse.typeText("slow").pipe(Effect.exit);
+          expect(timedOutType._tag).toBe("Failure");
+          expect(fallbackCalls).toHaveLength(0);
+
+          // Per-agent stop isolates bot-1 without triggering global host emergencyStop or stopping bot-2
+          mockMode = "ok";
+          computerUse.agentTurnStarted("bot-1", "turn-1");
+          computerUse.agentTurnStarted("bot-2", "turn-2");
+          yield* computerUse.action({ _tag: "stopAgent", agentId: "bot-1" });
+          expect(computerUse.snapshot().emergencyStopped).toBe(false);
+          const blockedBot1 = yield* computerUse
+            .typeText("blocked", { agentId: "bot-1" })
+            .pipe(Effect.exit);
+          expect(blockedBot1._tag).toBe("Failure");
+          const allowedBot2 = yield* computerUse.typeText("ok", { agentId: "bot-2" });
+          expect(allowedBot2.ok).toBe(true);
+          computerUse.agentTurnEnded("bot-1", "turn-1");
+          computerUse.agentTurnEnded("bot-2", "turn-2");
+          const resumedBot1 = yield* computerUse.typeText("resumed", { agentId: "bot-1" });
+          expect(resumedBot1.ok).toBe(true);
+
+          // Detecting kAXErrorAPIDisabled / AXError -25211 transitions status to restart-required
+          mockMode = "ax-disabled";
+          const axFailed = yield* computerUse.mouseClick({ x: 5, y: 5 }).pipe(Effect.exit);
+          expect(axFailed._tag).toBe("Failure");
+          expect(computerUse.snapshot().status).toBe("restart-required");
+          expect(computerUse.snapshot().restartRequired).toBe(true);
+          expect(fallbackCalls).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "honors captureScreen target/displayId/windowId/region, compresses PNG->JPEG with dimensions, prunes old captures, and records client activity + persistent keepAwake",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const nodeModule = yield* Effect.promise(() => import("node:module"));
+          const sharp = nodeModule.createRequire(import.meta.url)(
+            "sharp",
+          ) as typeof import("sharp").default;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-cua-cap-" });
+
+          // Generate a noisy 160x100 PNG via deterministic PRNG so JPEG compression is smaller than PNG
+          const rawPixels = Buffer.alloc(160 * 100 * 3);
+          let seed = 0x12345678;
+          for (let i = 0; i < rawPixels.length; i += 1) {
+            seed ^= seed << 13;
+            seed ^= seed >>> 17;
+            seed ^= seed << 5;
+            rawPixels[i] = seed & 0xff;
+          }
+          const realPng = yield* Effect.promise(() =>
+            sharp(rawPixels, { raw: { width: 160, height: 100, channels: 3 } })
+              .png()
+              .toBuffer(),
+          );
+
+          const captureInvocations: Array<readonly string[]> = [];
+          let keepAwakeCommand = "";
+          let keepAwakeStopped = false;
+          const activityReports: Array<{
+            sessionId: string;
+            memberId: string;
+            idleSeconds: number;
+          }> = [];
+
+          const computerUse = yield* makeBotComputerUse(baseDir, () => {}, {
+            platform: "darwin",
+            cuaDriverPath: null,
+            maxCaptureFiles: 2,
+            execCommand: (file, args) =>
+              Effect.gen(function* () {
+                if (file === "/usr/sbin/screencapture") {
+                  captureInvocations.push(args);
+                  const outPath = args.at(-1)!;
+                  yield* fs.writeFile(outPath, realPng).pipe(Effect.orDie);
+                  return "";
+                }
+                return "";
+              }),
+            spawnKeepAwake: (cmd, args) => {
+              keepAwakeCommand = `${cmd} ${args.join(" ")}`;
+              return {
+                stop: () => {
+                  keepAwakeStopped = true;
+                },
+              };
+            },
+            onClientActivity: (entry) => {
+              activityReports.push(entry);
+              return true;
+            },
+          });
+
+          yield* computerUse.action({
+            _tag: "setSettings",
+            enabled: true,
+            allowScreenCapture: true,
+            allowInputControl: true,
+          });
+
+          // Window capture without windowId is rejected
+          const missingWin = yield* computerUse
+            .captureScreen({ target: "window" })
+            .pipe(Effect.exit);
+          expect(missingWin._tag).toBe("Failure");
+
+          // Region capture passes -R, compresses PNG->JPEG, and returns width/height
+          const regionShot = yield* computerUse.captureScreen({
+            target: "region",
+            region: { x: 10, y: 20, width: 160, height: 100 },
+          });
+          expect(regionShot.mimeType).toBe("image/jpeg");
+          expect(regionShot.path.endsWith(".jpg")).toBe(true);
+          expect(regionShot.width).toBe(160);
+          expect(regionShot.height).toBe(100);
+          expect(captureInvocations[0]).toContain("-R");
+          expect(captureInvocations[0]).toContain("10,20,160,100");
+
+          // Window capture with numeric windowId passes -l
+          yield* computerUse.captureScreen({ target: "window", windowId: "42" });
+          expect(captureInvocations[1]).toContain("-l");
+          expect(captureInvocations[1]).toContain("42");
+
+          // Screen capture with displayId passes -D and prunes captures to maxCaptureFiles (2)
+          yield* computerUse.captureScreen({ target: "screen", displayId: "2" });
+          expect(captureInvocations[2]).toContain("-D");
+          expect(captureInvocations[2]).toContain("2");
+          const remainingFiles = yield* fs.readDirectory(path.join(baseDir, "openbot-captures"));
+          expect(remainingFiles.filter((name) => name.startsWith("capture-"))).toHaveLength(2);
+
+          // Persistent explicit keepAwake on darwin survives agentTurnEnded until explicitly disabled
+          yield* computerUse.action({ _tag: "setKeepAwake", enabled: true });
+          expect(keepAwakeCommand).toContain("/usr/bin/caffeinate -d -w");
+          expect(computerUse.snapshot().keepAwake).toBe(true);
+          computerUse.agentTurnStarted("bot-1", "t1");
+          computerUse.agentTurnEnded("bot-1", "t1");
+          expect(computerUse.snapshot().keepAwake).toBe(true);
+          expect(keepAwakeStopped).toBe(false);
+          yield* computerUse.action({ _tag: "setKeepAwake", enabled: false });
+          expect(keepAwakeStopped).toBe(true);
+
+          // recordClientActivity / lastClientActivity for POST /v1/client/activity
+          const activityRes = yield* computerUse.action({
+            _tag: "recordClientActivity",
+            memberId: "member-1",
+            sessionId: "sess-1",
+            idleSeconds: 18,
+          });
+          expect(activityRes._tag).toBe("clientActivity");
+          if (activityRes._tag === "clientActivity") {
+            expect(activityRes.phones).toBe(true);
+            expect(activityRes.idleSeconds).toBe(18);
+          }
+          expect(activityReports).toEqual([
+            { sessionId: "sess-1", memberId: "member-1", idleSeconds: 18 },
+          ]);
+          expect(computerUse.lastClientActivity("sess-1")?.idleSeconds).toBe(18);
+          expect(computerUse.snapshot().lastClientActivity?.memberId).toBe("member-1");
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("BotRegistry wires real computerUse availability via policy resolver", () =>
+    Effect.gen(function* () {
+      const nodeSqlite = yield* Effect.promise(() => import("node:sqlite"));
+      const { BotRegistry } = yield* Effect.promise(() => import("./BotRegistry.ts"));
+      const { DEFAULT_SERVER_SETTINGS } = yield* Effect.promise(() => import("@t3tools/contracts"));
+      const db = new nodeSqlite.DatabaseSync(":memory:");
+      let enabledForAlpha = true;
+      const registry = new BotRegistry(
+        db,
+        () => DEFAULT_SERVER_SETTINGS,
+        () => [],
+        () => 10,
+        (botId) => (botId === "alpha" ? enabledForAlpha : false),
+      );
+      registry.upsert({
+        id: "alpha",
+        name: "Alpha",
+        title: "Ops",
+        avatarUrl: null,
+        avatarHue: null,
+        projectId: "proj-1",
+        workspacePath: "/tmp/alpha",
+      });
+      registry.upsert({
+        id: "beta",
+        name: "Beta",
+        title: "Docs",
+        avatarUrl: null,
+        avatarHue: null,
+        projectId: "proj-2",
+        workspacePath: "/tmp/beta",
+      });
+
+      const first = registry.list();
+      expect(first.find((b) => b.id === "alpha")?.computerUse).toBe(true);
+      expect(first.find((b) => b.id === "beta")?.computerUse).toBe(false);
+      expect(registry.computerUseAvailable("alpha")).toBe(true);
+
+      enabledForAlpha = false;
+      expect(registry.list().find((b) => b.id === "alpha")?.computerUse).toBe(false);
+
+      registry.setComputerUseResolver((botId) => botId === "beta");
+      const afterSwap = registry.list();
+      expect(afterSwap.find((b) => b.id === "alpha")?.computerUse).toBe(false);
+      expect(afterSwap.find((b) => b.id === "beta")?.computerUse).toBe(true);
+      db.close();
+    }),
   );
 });

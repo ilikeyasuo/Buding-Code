@@ -24,7 +24,17 @@ import { makeBotClientBrowser } from "./BotClientBrowser.ts";
 import { GOOGLE_APPS_FREE_CALLS, makeBotGoogleApps } from "./BotGoogleApps.ts";
 import { makeBotOutlook } from "./BotOutlook.ts";
 import {
+  encodeHealthReadAnswer,
+  encodeHealthWriteAnswer,
+  parseHostedServerName,
+} from "@t3tools/contracts";
+import { OPENBOT_WAVE2_TOOLS } from "../mcp/toolkits/openbot/wave2Tools.ts";
+import {
+  HEALTH_READ_USE,
+  LOCATION_USE,
   makeBotMobileDeviceBridge,
+  prepareHealthReadRequest,
+  prepareHealthWriteRequest,
   validateHealthReadSpec,
   validateHealthWriteSpec,
 } from "./BotMobileDeviceBridge.ts";
@@ -836,44 +846,241 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
     Effect.gen(function* () {
       const bridge = yield* makeBotMobileDeviceBridge(() => {});
 
-      // Validate health read/write guards
+      // Validate health read/write guards (1:1 with OpenBot contracts/health.ts: 400d, 120 values, read-only blocking, ranges, intervals, workouts)
+      const fixedNow = Date.parse("2026-06-01T12:00:00Z");
       expect(
-        validateHealthReadSpec({
-          types: ["steps"],
-          startDate: "2026-01-01",
-          endDate: "2026-06-01",
-        }),
-      ).toContain("90 days");
+        validateHealthReadSpec(
+          {
+            types: ["steps"],
+            startDate: "2024-01-01T00:00:00Z",
+            endDate: "2026-06-01T00:00:00Z",
+          },
+          fixedNow,
+        ),
+      ).toContain("400 days");
       expect(
-        validateHealthWriteSpec({
-          samples: [{ type: "steps", value: -5, startDate: "2026-05-01T10:00:00Z" }],
-        }),
-      ).toContain("Invalid numeric value");
+        validateHealthReadSpec(
+          {
+            types: ["steps", "steps"],
+            startDate: "2026-05-01T00:00:00Z",
+            endDate: "2026-05-10T00:00:00Z",
+          },
+          fixedNow,
+        ),
+      ).toContain("must not repeat");
+      expect(
+        prepareHealthReadRequest(
+          {
+            types: ["steps", "workouts"],
+            start: "2025-07-01T00:00:00Z",
+            end: "2026-06-01T00:00:00Z",
+            interval: "month",
+          },
+          fixedNow,
+        ).ok,
+      ).toBe(true);
+      expect(
+        validateHealthWriteSpec(
+          {
+            samples: [{ type: "steps", value: -5, startDate: "2026-05-01T10:00:00Z" }],
+          },
+          fixedNow,
+        ),
+      ).toContain("1 to 100000");
+      expect(
+        prepareHealthWriteRequest(
+          {
+            entries: [
+              // Read-only metric must be blocked
+              { type: "restingHeartRate" as never, value: 60, start: "2026-05-01T10:00:00Z" },
+            ],
+          },
+          fixedNow,
+        ).ok,
+      ).toBe(false);
+      // Sleep/mindfulMinutes intervals and workouts succeed without numeric value
+      const preparedWrite = prepareHealthWriteRequest(
+        {
+          entries: [
+            { type: "sleep", start: "2026-05-31T23:00:00Z", end: "2026-06-01T07:00:00Z" },
+            {
+              type: "workouts",
+              activity: "running",
+              start: "2026-06-01T08:00:00Z",
+              end: "2026-06-01T08:45:00Z",
+              energyKcal: 420,
+              distanceMeters: 7500,
+            },
+          ],
+        },
+        fixedNow,
+      );
+      expect(preparedWrite.ok).toBe(true);
+      // Future timestamps (>5m) rejected
+      expect(
+        prepareHealthWriteRequest(
+          {
+            entries: [{ type: "steps", value: 100, start: "2026-06-01T13:00:00Z" }],
+          },
+          fixedNow,
+        ).ok,
+      ).toBe(false);
+      expect(parseHostedServerName("abc")).toBeNull();
+      expect(parseHostedServerName("prod-server-1")).toBe("prod-server-1");
 
-      // Enqueue location request and answer via mobile action
+      // Enqueue location request with viewer scoping & payload validation
       const locFiber = yield* Effect.forkChild(
         bridge.enqueueRequest({
           kind: "location",
           agentId: "bot-1",
           agentName: "Scout",
+          viewerId: "member-alice",
+          turnId: "turn-loc-1",
           reason: "Find nearby coffee shops",
           timeoutMs: 5_000,
         }),
       );
       yield* Effect.yieldNow;
-      const pending = bridge.snapshot().pendingRequests;
+      expect(bridge.snapshot({ id: "member-bob" }).pendingRequests).toHaveLength(0);
+      const pending = bridge.snapshot({ id: "member-alice" }).pendingRequests;
       expect(pending).toHaveLength(1);
-      yield* bridge.action({
-        _tag: "respond",
-        requestId: pending[0]!.requestId,
-        status: "shared",
-        location: { latitude: 37.7749, longitude: -122.4194, accuracyMeters: 15 },
-      });
+      // Other viewer cannot answer Alice's request
+      const wrongViewer = yield* Effect.exit(
+        bridge.action(
+          {
+            _tag: "respond",
+            requestId: pending[0]!.requestId,
+            status: "shared",
+            location: { latitude: 37.7749, longitude: -122.4194, accuracyMeters: 15 },
+          },
+          { id: "member-bob" },
+        ),
+      );
+      expect(wrongViewer._tag).toBe("Failure");
+      // Out-of-bounds coordinates rejected
+      const badCoords = yield* Effect.exit(
+        bridge.action(
+          {
+            _tag: "respond",
+            requestId: pending[0]!.requestId,
+            status: "shared",
+            location: { latitude: 95, longitude: 0 },
+          },
+          { id: "member-alice" },
+        ),
+      );
+      expect(badCoords._tag).toBe("Failure");
+      yield* bridge.action(
+        {
+          _tag: "respond",
+          requestId: pending[0]!.requestId,
+          status: "shared",
+          location: { latitude: 37.7749, longitude: -122.4194, accuracyMeters: 15 },
+        },
+        { id: "member-alice" },
+      );
       const locOutcome = yield* Fiber.join(locFiber);
       expect(locOutcome).toMatchObject({
         status: "shared",
+        latitude: 37.7749,
+        longitude: -122.4194,
+        next: LOCATION_USE,
         location: { latitude: 37.7749, longitude: -122.4194 },
       });
+
+      // Health read decodes HealthReadAnswer and includes HEALTH_READ_USE guidance
+      const preparedRead = prepareHealthReadRequest(
+        {
+          types: ["steps", "workouts"],
+          start: "2026-05-30T00:00:00Z",
+          end: "2026-06-01T00:00:00Z",
+          interval: "day",
+        },
+        fixedNow,
+      );
+      expect(preparedRead.ok).toBe(true);
+      if (preparedRead.ok) {
+        const readFiber = yield* Effect.forkChild(
+          bridge.enqueueRequest({
+            kind: "health_read",
+            agentId: "bot-1",
+            agentName: "Scout",
+            turnId: "turn-health-read",
+            reason: "Check daily steps",
+            healthRead: preparedRead.spec,
+            healthReadRequest: preparedRead.request,
+          }),
+        );
+        yield* Effect.yieldNow;
+        const readReq = bridge.snapshot().pendingRequests[0]!;
+        yield* bridge.action({
+          _tag: "respond",
+          requestId: readReq.requestId,
+          status: "shared",
+          healthData: encodeHealthReadAnswer({
+            timeZone: "America/Los_Angeles",
+            buckets: ["2026-05-31"],
+            totals: { steps: [8420] },
+            ranges: {},
+            latest: {},
+            workouts: [],
+          }),
+        });
+        const readOutcome = yield* Fiber.join(readFiber);
+        expect(readOutcome).toMatchObject({
+          status: "shared",
+          timeZone: "America/Los_Angeles",
+          noData: ["workouts"],
+          next: HEALTH_READ_USE,
+        });
+      }
+
+      // Health write returns per-entry statuses + turn-bound cancellation works
+      if (preparedWrite.ok) {
+        const writeFiber = yield* Effect.forkChild(
+          bridge.enqueueRequest({
+            kind: "health_write",
+            agentId: "bot-1",
+            agentName: "Scout",
+            turnId: "turn-health-write",
+            reason: "Log sleep and run",
+            healthWrite: preparedWrite.spec,
+            healthWriteRequest: preparedWrite.request,
+          }),
+        );
+        yield* Effect.yieldNow;
+        const writeReq = bridge.snapshot().pendingRequests[0]!;
+        yield* bridge.action({
+          _tag: "respond",
+          requestId: writeReq.requestId,
+          status: "saved",
+          text: encodeHealthWriteAnswer({ results: ["saved", "denied"] }),
+        });
+        const writeOutcome = yield* Fiber.join(writeFiber);
+        expect(writeOutcome).toMatchObject({
+          status: "saved",
+          savedCount: 1,
+          entries: [
+            { type: "sleep", status: "saved" },
+            { type: "workouts", status: "denied" },
+          ],
+        });
+
+        // Turn-bound lifetime cancels immediately on cancelForTurn
+        const cancelFiber = yield* Effect.forkChild(
+          bridge.enqueueRequest({
+            kind: "location",
+            agentId: "bot-1",
+            agentName: "Scout",
+            turnId: "turn-cancel-me",
+            reason: "Need location",
+          }),
+        );
+        yield* Effect.yieldNow;
+        expect(bridge.snapshot().pendingRequests).toHaveLength(1);
+        yield* bridge.cancelForTurn("turn-cancel-me");
+        expect(yield* Fiber.join(cancelFiber)).toEqual({ status: "expired" });
+      }
 
       // One-time server install command token can only be consumed once & uses POSIX single quotes
       const install = yield* bridge.createServerInstallCommand({
@@ -991,6 +1198,18 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
             expect((yield* bridge3.consumeInstallToken(rawToken)).valid).toBe(false);
             yield* bridge3.close();
           }).pipe(Effect.provide(envLayer));
+
+          // MCP create_server_install_command tool never exposes agent-controlled installBaseUrl
+          const installTool = OPENBOT_WAVE2_TOOLS.find(
+            (tool) => tool.name === "create_server_install_command",
+          );
+          expect(installTool).toBeDefined();
+          const paramFields =
+            installTool && "fields" in installTool.parametersSchema
+              ? Object.keys(installTool.parametersSchema.fields as Record<string, unknown>)
+              : [];
+          expect(paramFields).toContain("name");
+          expect(paramFields).not.toContain("installBaseUrl");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -2138,7 +2138,7 @@ describe("DeliveryRunner", () => {
                   status: 200,
                 });
               }
-              if (url.includes("/sendMessage")) {
+              if (url.includes("/sendMessage") || url.includes("/editMessageText")) {
                 const body = JSON.parse(String(init?.body ?? "{}")) as {
                   chat_id?: string;
                   text?: string;
@@ -3194,6 +3194,145 @@ describe("DeliveryRunner", () => {
               }),
             ),
           );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drains external IM queue entries across >2 sequential messages, propagates merged queued text, and triggers BotFollowUps.onTurnCompleted on user DM completion",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-m8-queue-fu-" });
+          const threads = fakeThreads();
+          const originalFetch = globalThis.fetch;
+          globalThis.fetch = (async (input) => {
+            const url = String(input);
+            if (url.includes("/getMe")) {
+              return new Response(JSON.stringify({ ok: true, result: { username: "tg_m8" } }), {
+                status: 200,
+              });
+            }
+            if (url.includes("/sendMessage") || url.includes("/editMessageText")) {
+              return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), {
+                status: 200,
+              });
+            }
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }) as typeof fetch;
+
+          try {
+            yield* Effect.gen(function* () {
+              const channels = yield* OpenBotChannels;
+              channels.bots.upsert({ ...designBot, taskLimit: 1 });
+              yield* makeDeliveryRunner(channels, threads.service);
+
+              // Connect Telegram through OpenBotChannels so onInboundMessage uses real ExternalImBridge queue admission
+              yield* channels.messaging.action({
+                _tag: "connect",
+                platform: "telegram",
+                name: "M8 Telegram",
+                token: "123:m8test",
+                signingSecret: "m8-secret",
+                botId: designBot.id,
+              });
+              const connId = channels.messaging.snapshot().connections[0]!.id;
+              const sendTg = (messageId: number, text: string) =>
+                channels.messaging.receiveTelegramWebhook(
+                  connId,
+                  new TextEncoder().encode(
+                    JSON.stringify({
+                      message: {
+                        message_id: messageId,
+                        chat: { id: 7777 },
+                        from: { id: 88, username: "alice" },
+                        text,
+                      },
+                    }),
+                  ),
+                  "m8-secret",
+                );
+
+              // 1. >2 sequential external DMs from the same author must all succeed without hitting stale AUTHOR_QUEUE_LIMIT
+              for (const idx of [1, 2, 3]) {
+                expect((yield* sendTg(idx, `sequential ping ${idx}`)).status).toBe(200);
+                const turn = yield* Queue.take(threads.startedTurns);
+                expect(turn.prompt).toContain(`sequential ping ${idx}`);
+                threads.finish(turn.turnId, `reply ${idx}`);
+                yield* TestClock.adjust("50 millis");
+              }
+
+              // 2. Genuine queued merge: 1 running + 1 queued + 3rd message merges into the queued mailbox delivery
+              expect((yield* sendTg(10, "batch item one")).status).toBe(200);
+              const runningTurn = yield* Queue.take(threads.startedTurns);
+              expect(runningTurn.prompt).toContain("batch item one");
+
+              expect((yield* sendTg(11, "batch item two")).status).toBe(200);
+              expect((yield* sendTg(12, "batch item three merged")).status).toBe(200);
+              yield* Effect.yieldNow;
+
+              threads.finish(runningTurn.turnId, "done batch one");
+              const mergedTurn = yield* Queue.take(threads.startedTurns);
+              expect(mergedTurn.prompt).toContain("batch item two");
+              expect(mergedTurn.prompt).toContain("batch item three merged");
+              threads.finish(mergedTurn.turnId, "done merged");
+              yield* TestClock.adjust("50 millis");
+
+              // 3. Completing a local user DM turn enqueues a pending follow-up signal via BotFollowUps.onTurnCompleted
+              const baseFollowUpSettings = channels.followUps.snapshot().settings;
+              yield* channels.followUps.action({
+                _tag: "updateSettings",
+                settings: {
+                  ...baseFollowUpSettings,
+                  enabled: true,
+                  agentIds: [designBot.id],
+                },
+              });
+              yield* channels.mailbox.enqueue({
+                sender: { kind: "user" },
+                recipientAgentIds: [designBot.id],
+                text: "I will send the Q4 budget report to Alice by Friday.",
+              });
+              channels.service.hooks.schedule(designBot.id);
+              const fuTurn = yield* Queue.take(threads.startedTurns);
+              threads.finish(fuTurn.turnId, "Noted.");
+              yield* TestClock.adjust("50 millis");
+
+              const row = channels.database.connection
+                .prepare("SELECT state_json FROM proactive_follow_ups WHERE member_id = ?")
+                .get("local") as { state_json?: string } | undefined;
+              expect(row?.state_json).toBeTruthy();
+              const persisted = JSON.parse(row!.state_json!) as {
+                pendingSignals?: Array<{ agentId: string; text: string }>;
+              };
+              expect(
+                persisted.pendingSignals?.some(
+                  (sig) =>
+                    sig.agentId === designBot.id &&
+                    sig.text.includes("I will send the Q4 budget report to Alice by Friday."),
+                ),
+              ).toBe(true);
+            }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                Layer.mergeAll(
+                  channelsAt(baseDir),
+                  ServerSecretStore.layer.pipe(
+                    Layer.provideMerge(
+                      ServerConfig.layerTest(baseDir, baseDir).pipe(
+                        Layer.provideMerge(
+                          Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          } finally {
+            globalThis.fetch = originalFetch;
+          }
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

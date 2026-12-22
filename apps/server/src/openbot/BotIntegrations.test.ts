@@ -1251,6 +1251,11 @@ describe("OpenBot GitHub and External Messaging", () => {
             expect(linkedConn.whatsappPhoneNumber).toBe("15551234567");
             expect(linkedConn.accountLabel).toContain("4567");
 
+            // Pairing sends a welcome message to the owner's self-chat (upstream whatsapp-connect.ts parity)
+            const welcomeEntry = yield* Queue.take(sentQueue);
+            expect(welcomeEntry.jid).toBe("15551234567@s.whatsapp.net");
+            expect((welcomeEntry.content as { text?: string }).text).toContain("linked");
+
             const groupJid = "120363012345678901@g.us";
             // Explicitly allowlist group & contact (default-deny matches upstream OpenBot)
             yield* messaging.addWhatsAppSender(initial.id, {
@@ -1327,12 +1332,21 @@ describe("OpenBot GitHub and External Messaging", () => {
                 ? (receiptEntry.content as { react: { text: string } }).react.text
                 : null,
             ).toBe("👀");
-            // Working status message posts once when workingMessage=true
+            // Working status message is suppressed in WhatsApp groups by postsStatus() (self-chat only)
             const workingPost = yield* messaging.postStatusMessage("bot:bot-wa", {
               text: "Working on it…",
               kind: "working",
             });
-            expect(workingPost.ok).toBe(true);
+            expect(workingPost.ok).toBe(false);
+            // Working status message DOES post in the owner's self-chat when workingMessage=true
+            const selfWorkingPost = yield* messaging.postStatusMessage(
+              { connectionId: initial.id, chatId: "15551234567@s.whatsapp.net" },
+              {
+                text: "Working on it…",
+                kind: "working",
+              },
+            );
+            expect(selfWorkingPost.ok).toBe(true);
             const workingEntry = yield* Queue.take(sentQueue);
             expect(
               typeof workingEntry.content === "object" &&
@@ -1531,7 +1545,10 @@ describe("OpenBot GitHub and External Messaging", () => {
                 user_id: "UBOT",
               });
             }
-            if (url.startsWith("https://slack.com/api/conversations.list")) {
+            if (
+              url.startsWith("https://slack.com/api/conversations.list") ||
+              url.startsWith("https://slack.com/api/users.conversations")
+            ) {
               return makeJsonResponse({
                 ok: true,
                 channels: [
@@ -1727,7 +1744,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               files: [sampleFile],
             };
             // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BotMessaging.postMessage, not Window.postMessage.
-            expect(yield* messaging.postMessage(postPayload)).toEqual({ posted: true });
+            expect(yield* messaging.postMessage(postPayload)).toMatchObject({ posted: true });
 
             // Workspace helper 4: listHistory (incoming + outgoing, filtered by query)
             const slackHistory = yield* messaging.listHistory({
@@ -1928,6 +1945,9 @@ describe("OpenBot GitHub and External Messaging", () => {
             while (!messaging.snapshot().connections[0]?.accountLabel) {
               yield* Queue.take(changeQueue);
             }
+            const welcomeMsg = yield* Queue.take(sentQueue);
+            expect(welcomeMsg.jid).toBe("15551112222@s.whatsapp.net");
+            expect((welcomeMsg.content as { text?: string }).text).toContain("linked");
 
             const tsSec = Math.floor(fakeNow / 1_000) + 10;
 
@@ -2005,9 +2025,14 @@ describe("OpenBot GitHub and External Messaging", () => {
               ],
             });
 
-            // 4. List live groups & enable per-group everyMessage
+            // 4. List live groups & enable per-group everyMessage (requires group to be added first)
             const groupsRes = yield* messaging.listWhatsAppGroups(connId);
             expect(groupsRes.groups).toEqual([{ id: "120363099988877766@g.us", name: "Ops Team" }]);
+            yield* messaging.addWhatsAppSender(connId, {
+              id: "120363099988877766@g.us",
+              kind: "group",
+              name: "Ops Team",
+            });
             yield* messaging.setWhatsAppGroupEveryMessage(connId, "120363099988877766@g.us", true);
             sock.emitEv("messages.upsert", {
               type: "notify",
