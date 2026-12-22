@@ -105,6 +105,7 @@ export * from "./openbotSpreadsheet.ts";
 export * from "./openbotMeet.ts";
 export * from "./openbotClientBrowser.ts";
 export * from "./openbotMobileBridge.ts";
+export * from "./openbotSettingLinks.ts";
 export * from "./openbotRuntime.ts";
 export * from "./remoteDesktop.ts";
 export * from "./deviceManagement.ts";

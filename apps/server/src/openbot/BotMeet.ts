@@ -8,6 +8,7 @@ import {
   type OpenBotMeetCallStatus,
   type OpenBotMeetModelSettings,
   type OpenBotMeetResult,
+  type OpenBotMeetSnapshot,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1413,7 +1414,17 @@ export const makeBotMeet = Effect.fn("OpenBot.meet")(function* (
     );
   });
 
-  return { action, bindTranscribe, bindExecutablePath };
+  const snapshot = (): OpenBotMeetSnapshot => ({
+    calls: [...state.calls],
+    modelSettings: {
+      modelId: state.defaultModelId,
+      defaultModelId: state.defaultModelId,
+      available: availableModels(),
+      serverModelName: options?.serverModelName?.() ?? state.serverModelName,
+    },
+  });
+
+  return { snapshot, action, bindTranscribe, bindExecutablePath };
 });
 
 export type BotMeet = Effect.Success<ReturnType<typeof makeBotMeet>>;

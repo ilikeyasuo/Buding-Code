@@ -85,7 +85,7 @@ import {
   browserApiCorsAllowedMethods,
   browserApiCorsExposedHeaders,
   DESKTOP_RENDERER_ORIGINS,
-  MCP_HTTP_PATH,
+  isMcpCorsExemptPath,
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
@@ -655,7 +655,7 @@ export const layerBrowserApiCors = Layer.unwrap(
         const withDevCors = devCors ? devCors(httpEffect) : undefined;
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           const path = request.url.split("?", 1)[0];
-          if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
+          if (isMcpCorsExemptPath(path)) return httpEffect;
           if (!withDevCors) return withWildcardCors;
           if (request.headers.origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {

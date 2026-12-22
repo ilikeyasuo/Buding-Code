@@ -98,12 +98,31 @@ export const OpenBotMobileBridgeAction = Schema.Union([
     requestId: TrimmedNonEmptyString,
     reason: Schema.optionalKey(Schema.String),
   }),
+  Schema.TaggedStruct("createInstallCommand", {
+    label: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+    hostName: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+    expiresInMinutes: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 30 })),
+    ),
+    installBaseUrl: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
+  }),
 ]);
 export type OpenBotMobileBridgeAction = typeof OpenBotMobileBridgeAction.Type;
 
 export const OpenBotMobileBridgeResult = Schema.Union([
   Schema.TaggedStruct("snapshot", {
     snapshot: OpenBotMobileBridgeSnapshot,
+  }),
+  Schema.TaggedStruct("installCommand", {
+    id: Schema.String,
+    command: Schema.String,
+    installBaseUrl: Schema.String,
+    loopbackOnly: Schema.Boolean,
+    warning: Schema.optionalKey(Schema.String),
+    expiresAt: Schema.String,
+    ttlMinutes: Schema.Int,
+    oneTime: Schema.Literal(true),
+    safetyNotice: Schema.String,
   }),
 ]);
 export type OpenBotMobileBridgeResult = typeof OpenBotMobileBridgeResult.Type;

@@ -41,12 +41,41 @@ export const OpenBotClientBrowserTarget = Schema.Union([
 ]);
 export type OpenBotClientBrowserTarget = typeof OpenBotClientBrowserTarget.Type;
 
+export const OpenBotClientBrowserScriptStep = Schema.Struct({
+  action: Schema.Literals([
+    "navigate",
+    "click",
+    "type",
+    "press",
+    "press_key",
+    "scroll",
+    "wait_for",
+    "snapshot",
+    "evaluate",
+  ]),
+  url: Schema.optionalKey(Schema.String),
+  direction: Schema.optionalKey(Schema.Literals(["back", "forward", "reload"])),
+  target: Schema.optionalKey(OpenBotClientBrowserTarget),
+  text: Schema.optionalKey(Schema.String),
+  submit: Schema.optionalKey(Schema.Boolean),
+  key: Schema.optionalKey(Schema.String),
+  deltaX: Schema.optionalKey(Schema.Number),
+  deltaY: Schema.optionalKey(Schema.Number),
+  ms: Schema.optionalKey(Schema.Int),
+  expression: Schema.optionalKey(Schema.String),
+});
+export type OpenBotClientBrowserScriptStep = typeof OpenBotClientBrowserScriptStep.Type;
+
 export const OpenBotClientBrowserCommand = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("list_tabs"),
   }),
   Schema.Struct({
     kind: Schema.Literal("open"),
+    url: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("open_tab"),
     url: Schema.String,
   }),
   Schema.Struct({
@@ -81,6 +110,11 @@ export const OpenBotClientBrowserCommand = Schema.Union([
     key: Schema.String,
   }),
   Schema.Struct({
+    kind: Schema.Literal("press_key"),
+    tabId: Schema.String,
+    key: Schema.String,
+  }),
+  Schema.Struct({
     kind: Schema.Literal("scroll"),
     tabId: Schema.String,
     deltaX: Schema.Number,
@@ -101,13 +135,23 @@ export const OpenBotClientBrowserCommand = Schema.Union([
     tabId: Schema.String,
     expression: Schema.String,
   }),
+  Schema.Struct({
+    kind: Schema.Literal("run_script"),
+    tabId: Schema.String,
+    steps: Schema.Array(OpenBotClientBrowserScriptStep).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(200),
+    ),
+    stopOnError: Schema.optionalKey(Schema.Boolean),
+    finalSnapshot: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type OpenBotClientBrowserCommand = typeof OpenBotClientBrowserCommand.Type;
 
 export const OpenBotClientBrowserResultData = Schema.Struct({
-  tab: Schema.optionalKey(OpenBotClientBrowserTab),
-  text: Schema.optionalKey(Schema.String),
-  image: Schema.optionalKey(Schema.String),
+  tab: Schema.optionalKey(Schema.NullOr(OpenBotClientBrowserTab)),
+  text: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  image: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type OpenBotClientBrowserResultData = typeof OpenBotClientBrowserResultData.Type;
 

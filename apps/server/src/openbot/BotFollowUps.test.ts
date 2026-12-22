@@ -458,6 +458,38 @@ describe("BotFollowUps real review, PR watch polling, assistance accounts, and c
             const afterReset = followUps.snapshot();
             expect(afterReset.assistance.settings.agentId).toBeNull();
             expect(afterReset.assistance.settings.selection).toBeNull();
+            expect(Array.isArray(afterReset.assistance.routines)).toBe(true);
+
+            // Re-select a model and update account daily limit with revision checks (CT-7)
+            yield* followUps.action({
+              _tag: "updateAssistanceSettings",
+              revision: afterReset.assistance.revision,
+              settings: {
+                ...afterReset.assistance.settings,
+                agentId: "bot-alpha",
+                selection: "gpt-5",
+                dailyLimitCents: 500,
+              },
+            });
+            const withModel = followUps.snapshot();
+            expect(withModel.assistance.account?.dailyLimitCents).toBe(500);
+            const accountRev = withModel.assistance.account!.revision;
+            const limitUpdated = yield* followUps.action({
+              _tag: "updateAssistanceAccountLimit",
+              dailyLimitCents: 1200,
+              revision: withModel.assistance.revision,
+              accountRevision: accountRev,
+            });
+            expect(limitUpdated.snapshot.assistance.account?.dailyLimitCents).toBe(1200);
+            expect(limitUpdated.snapshot.assistance.settings.dailyLimitCents).toBe(1200);
+            const staleAccount = yield* followUps
+              .action({
+                _tag: "updateAssistanceAccountLimit",
+                dailyLimitCents: 1500,
+                accountRevision: accountRev,
+              })
+              .pipe(Effect.result);
+            expect(staleAccount._tag).toBe("Failure");
           } finally {
             db.close();
           }

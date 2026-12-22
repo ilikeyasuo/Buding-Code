@@ -50,7 +50,7 @@ interface SettledRecord {
   readonly request: OpenBotAskUiRequest;
   readonly status: ExtendedAskUiStatus;
   readonly actionLabel: string | null;
-  readonly values: Readonly<Record<string, string>>;
+  readonly values: Readonly<Record<string, string | readonly string[]>>;
   readonly note: string;
 }
 
@@ -996,12 +996,16 @@ export function BotAskUiCard({
                   (status === "answered" && isSecretField(field)) || Boolean(values[field.id]),
               )
               .map((field) => {
-                const rawVal = values[field.id] ?? "";
+                const rawVal = values[field.id];
                 const displayVal = isSecretField(field)
                   ? SECRET_MASK
-                  : isMultiChoiceField(field)
-                    ? parseMultiValue(rawVal).join(", ")
-                    : rawVal;
+                  : rawVal === undefined
+                    ? ""
+                    : typeof rawVal === "string"
+                      ? isMultiChoiceField(field)
+                        ? parseMultiValue(rawVal).join(", ")
+                        : rawVal
+                      : rawVal.join(", ");
                 return (
                   <Text key={field.id} className="text-xs text-foreground-muted" numberOfLines={2}>
                     {`${field.label}: ${displayVal}`}

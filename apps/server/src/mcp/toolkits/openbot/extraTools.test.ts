@@ -3,6 +3,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  OPENBOT_SETTING_LINK_IDS,
+  OPENBOT_SETTING_LINK_ROUTES,
+  OpenBotAgentMemorySettings,
+  OpenBotBrowserProfilesAction,
+  OpenBotWhatsAppFailureNotices,
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   PreviewTabId,
   ProviderInstanceId,
@@ -14,6 +19,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { flow } from "effect/Function";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, Tool } from "effect/ai";
 
@@ -38,6 +44,10 @@ import {
   type ExtraFetch,
   type OpenBotExtraDeps,
 } from "./extraTools.ts";
+
+const decodeBrowserProfilesAction = Schema.decodeUnknownEffect(OpenBotBrowserProfilesAction);
+const decodeWaFailureNotices = Schema.decodeUnknownEffect(OpenBotWhatsAppFailureNotices);
+const decodeAgentMemorySettings = Schema.decodeUnknownEffect(OpenBotAgentMemorySettings);
 
 const makeThreadScope = (overrides?: Partial<McpInvocationContext.McpInvocationScope>) =>
   ({
@@ -99,7 +109,7 @@ const invokeTool = <Name extends keyof typeof OpenBotExtraToolkit.tools>(
 
 describe("OpenBot P2 Extra Tools", () => {
   it("annotates every extra tool with an OpenBot visibility gate and exports object schemas", () => {
-    expect(OPENBOT_EXTRA_TOOLS).toHaveLength(24);
+    expect(OPENBOT_EXTRA_TOOLS).toHaveLength(25);
     const allowedPredicates: ReadonlySet<unknown> = new Set([
       McpInvocationContext.hiddenFromOutsideClients,
       McpInvocationContext.hiddenUnlessOpenBotBot,
@@ -458,7 +468,161 @@ describe("OpenBot P2 Extra Tools", () => {
         );
 
         expect(searchSettingsCatalog("all", 3)).toHaveLength(3);
+
+        // Canonical SettingLinkId inline card protocol (CT-13 — matches all 59 upstream OpenBot SETTING_LINK_SCOPES keys)
+        expect(OPENBOT_SETTING_LINK_IDS).toHaveLength(59);
+        const backdrop = yield* invokeTool(toolkit, "openbot_show_setting", {
+          settingId: "appearance.chat-backdrop",
+        });
+        expect(backdrop.isFailure).toBe(false);
+        expect(backdrop.result).toMatchObject({
+          settingId: "appearance.chat-backdrop",
+          card: {
+            itemType: "setting-link:appearance.chat-backdrop",
+            settingId: "appearance.chat-backdrop",
+            scope: "app",
+            route: "/settings/appearance",
+          },
+        });
+        const proactivity = yield* invokeTool(toolkit, "openbot_show_setting", {
+          settingId: "proactivity.enabled",
+        });
+        expect(proactivity.isFailure).toBe(false);
+        expect(proactivity.result).toMatchObject({
+          card: {
+            itemType: "setting-link:proactivity.enabled",
+            scope: "app",
+          },
+        });
+        const builtinMem = yield* invokeTool(toolkit, "openbot_show_setting", {
+          settingId: "agent.builtin-memory",
+        });
+        expect(builtinMem.isFailure).toBe(false);
+        expect(builtinMem.result).toMatchObject({
+          card: {
+            itemType: "setting-link:agent.builtin-memory",
+            scope: "agent",
+          },
+        });
       }).pipe(withCodeThread()),
+    );
+  });
+
+  describe("request_link_payment & Module 3 contract schemas (CT-9, CT-15, CT-16, CT-17)", () => {
+    it.effect("enforces Link connection, https merchantUrl, and AskUI approval", () =>
+      Effect.gen(function* () {
+        let linkConnected = false;
+        const fakeAskUi = {
+          requestInput: () =>
+            Effect.succeed({
+              status: "answered" as const,
+              requestId: "link-req-1",
+              actionId: "approve",
+              values: {},
+            }),
+        };
+        const fakeChannels = {
+          bindBotDmOrchestrator: () => {},
+          vault: {
+            snapshot: () => ({
+              linkAccount: {
+                state: linkConnected ? "connected" : "disconnected",
+                email: linkConnected ? "buyer@example.com" : null,
+                error: null,
+              },
+            }),
+          },
+          bots: { get: () => undefined },
+          askUi: fakeAskUi,
+        };
+        const layer = McpToolAccess.HandlersLayer.layer(
+          makeOpenBotExtraLayer({ askUi: fakeAskUi as never }),
+        ).pipe(
+          Layer.provideMerge(liveThreadsLayer),
+          Layer.provideMerge(Layer.succeed(OpenBotChannels, fakeChannels as never)),
+        );
+        const contextText =
+          "Purchasing 1 annual Pro developer subscription for the engineering team workspace on Acme Cloud as requested by the user.";
+        yield* Effect.gen(function* () {
+          const toolkit = yield* OpenBotExtraToolkit;
+          // 1. Disconnected Link refuses
+          const disconnectedRes = yield* invokeTool(toolkit, "request_link_payment", {
+            amount: 4900,
+            currency: "usd",
+            merchantName: "Acme Cloud",
+            merchantUrl: "https://acme.example.com/checkout",
+            context: contextText,
+          });
+          expect(disconnectedRes.isFailure).toBe(true);
+
+          // 2. Non-HTTPS URL refuses
+          linkConnected = true;
+          const httpRes = yield* invokeTool(toolkit, "request_link_payment", {
+            amount: 4900,
+            merchantName: "Acme Cloud",
+            merchantUrl: "http://acme.example.com/checkout",
+            context: contextText,
+          });
+          expect(httpRes.isFailure).toBe(true);
+
+          // 3. Connected + approved returns one-time cardId
+          const approvedRes = yield* invokeTool(toolkit, "request_link_payment", {
+            amount: 4900,
+            currency: "usd",
+            merchantName: "Acme Cloud",
+            merchantUrl: "https://acme.example.com/checkout",
+            context: contextText,
+          });
+          expect(approvedRes.isFailure).toBe(false);
+          expect(approvedRes.result).toMatchObject({
+            approved: true,
+            amount: 4900,
+            currency: "USD",
+            merchantName: "Acme Cloud",
+            cardId: expect.stringMatching(/^link_card_/u),
+          });
+        }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, makeThreadScope()),
+          Effect.provide(layer),
+        );
+
+        // CT-15: proxy address up to 2048 chars allowed
+        const longAddr = `http://proxy.example.test:8080/${"a".repeat(2000)}`;
+        expect(longAddr.length).toBeLessThanOrEqual(2048);
+        expect(
+          yield* decodeBrowserProfilesAction({
+            _tag: "saveProxy",
+            address: longAddr,
+          }),
+        ).toMatchObject({ _tag: "saveProxy", address: longAddr });
+
+        // CT-16: WhatsApp failure notices language restricted to 18 OpenBot locales
+        expect(
+          yield* decodeWaFailureNotices({
+            privateGroups: true,
+            language: "zh-Hant",
+          }),
+        ).toEqual({ privateGroups: true, language: "zh-Hant" });
+        const invalidLocale = yield* decodeWaFailureNotices({
+          privateGroups: true,
+          language: "xx-invalid",
+        }).pipe(Effect.result);
+        expect(invalidLocale._tag).toBe("Failure");
+
+        // CT-17: OpenBotAgentMemorySettings accepts signedIn, selfHosted, accountName
+        expect(
+          yield* decodeAgentMemorySettings({
+            mode: "hindsight",
+            mcpServerId: null,
+            localHindsightUrl: "http://localhost:8888/mcp",
+            bankId: "team-bank",
+            hasApiKey: true,
+            signedIn: true,
+            selfHosted: true,
+            accountName: "http://localhost:8888/mcp",
+          }),
+        ).toMatchObject({ signedIn: true, selfHosted: true });
+      }),
     );
   });
 
@@ -644,15 +808,18 @@ describe("OpenBot P2 Extra Tools", () => {
           });
           expect(refusedPrompt.isFailure).toBe(true);
 
+          let capturedAskUiInput: unknown = null;
           const answeredLayer = makeOpenBotExtraLayer({
             askUi: {
-              requestInput: () =>
-                Effect.succeed({
+              requestInput: (req) => {
+                capturedAskUiInput = req;
+                return Effect.succeed({
                   status: "answered",
                   requestId: "req-ui-1",
                   actionId: "confirm",
                   values: { region: "us-east-1", reason: "v2.0" },
-                }),
+                });
+              },
             },
           });
           const prompt = yield* Effect.gen(function* () {
@@ -661,6 +828,13 @@ describe("OpenBot P2 Extra Tools", () => {
               title: "Deploy to production?",
               message: "Choose target region and confirm deployment.",
               danger: true,
+              preview: "diff --git a/deploy.yml b/deploy.yml",
+              confirmHold: 1200,
+              allowText: false,
+              actions: [
+                { id: "confirm", label: "Deploy", style: "danger", confirm: true },
+                { id: "cancel", label: "Later", style: "ghost" },
+              ],
               fields: [
                 {
                   id: "region",
@@ -672,6 +846,15 @@ describe("OpenBot P2 Extra Tools", () => {
               ],
             });
           }).pipe(Effect.provide(McpToolAccess.HandlersLayer.layer(answeredLayer)));
+          expect(capturedAskUiInput).toMatchObject({
+            preview: "diff --git a/deploy.yml b/deploy.yml",
+            confirmHold: 1200,
+            allowText: false,
+            actions: [
+              { id: "confirm", label: "Deploy", style: "danger", confirm: true },
+              { id: "cancel", label: "Later", style: "ghost" },
+            ],
+          });
           expect(prompt.isFailure).toBe(false);
           expect(prompt.result).toEqual({
             kind: "ask_ui",
@@ -710,6 +893,23 @@ describe("OpenBot P2 Extra Tools", () => {
           expect(dup.isFailure).toBe(true);
         }).pipe(withCodeThread()),
     );
+  });
+
+  it("aligns every canonical setting link hash anchor to real settingsSearch routes", () => {
+    expect(OPENBOT_SETTING_LINK_ROUTES["notifications.desktop"]).toBe(
+      "/settings/general#thread-notifications",
+    );
+    expect(OPENBOT_SETTING_LINK_ROUTES["updates.track"]).toBe("/settings/about#update-track");
+    expect(OPENBOT_SETTING_LINK_ROUTES["voice.dictation-language"]).toBe(
+      "/settings/voice#speech-language",
+    );
+    expect(OPENBOT_SETTING_LINK_ROUTES["app.keep-awake"]).toBe(
+      "/settings/maintenance#keep-awake-while-agents-work",
+    );
+    expect(OPENBOT_SETTING_LINK_ROUTES["appearance.chat-backdrop"]).toBe("/settings/appearance");
+    for (const id of OPENBOT_SETTING_LINK_IDS) {
+      expect(OPENBOT_SETTING_LINK_ROUTES[id]).toMatch(/^\/settings\/[a-z0-9-]+(#[a-z0-9-]+)?$/u);
+    }
   });
 });
 

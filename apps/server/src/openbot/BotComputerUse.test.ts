@@ -229,9 +229,50 @@ describe("OpenBot Host Computer Use", () => {
             expect(idleRes.idleSeconds).toBeGreaterThanOrEqual(0);
           }
 
-          // Reload from disk and verify target lock + macOS automation rules persisted
+          // Reload from disk and verify target lock + browserProfileAccess + macOS automation rules persisted
+          const path = yield* Path.Path;
+          const cuaProfilePrefPath = path.join(
+            baseDir,
+            "cua-driver",
+            "openbot-browser-profile-access.json",
+          );
+          expect(computerUse.snapshot().browserProfileAccess).toBe(true);
+          const bpDisabled = yield* computerUse.action({
+            _tag: "setBrowserProfileAccess",
+            enabled: false,
+          });
+          expect(bpDisabled._tag).toBe("snapshot");
+          if (bpDisabled._tag === "snapshot") {
+            expect(bpDisabled.snapshot.browserProfileAccess).toBe(false);
+          }
+          expect(JSON.parse(yield* fs.readFileString(cuaProfilePrefPath))).toEqual({
+            version: 1,
+            enabled: false,
+          });
+
+          // Simulate preference file drift before reload; makeBotComputerUse re-syncs cuaRuntime on load.
+          yield* fs.writeFileString(
+            cuaProfilePrefPath,
+            JSON.stringify({ version: 1, enabled: true }),
+          );
           const reloaded = yield* makeBotComputerUse(baseDir, () => {});
           const snap = reloaded.snapshot();
+          expect(snap.browserProfileAccess).toBe(false);
+          expect(JSON.parse(yield* fs.readFileString(cuaProfilePrefPath))).toEqual({
+            version: 1,
+            enabled: false,
+          });
+
+          // setSettings also syncs browserProfileAccess into cuaRuntime.
+          yield* reloaded.action({
+            _tag: "setSettings",
+            enabled: true,
+            browserProfileAccess: true,
+          });
+          expect(JSON.parse(yield* fs.readFileString(cuaProfilePrefPath))).toEqual({
+            version: 1,
+            enabled: true,
+          });
           expect(snap.targetApp).toBe("TextEdit");
           expect(snap.macAutomationRules.find((r) => r.app === "calendar")?.allowed).toBe(true);
           expect(snap.macAutomationRules.find((r) => r.app === "reminders")?.allowed).toBe(false);

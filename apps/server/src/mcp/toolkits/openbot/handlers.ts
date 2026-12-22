@@ -4122,20 +4122,22 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   list_mcp_servers: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
-      yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
       const settings = yield* serverSettings;
       const current = yield* settings.getSettings.pipe(
         Effect.mapError((error) => invalid(stated(error))),
       );
-      const servers = Object.entries(current.mcpServers).map(([id, config]) => ({
-        id,
-        name: id,
-        enabled: config.enabled,
-        transport: config.transport.type,
-        ...(config.transport.type === "stdio"
-          ? { command: config.transport.command, args: config.transport.args }
-          : { url: config.transport.url }),
-      }));
+      const servers = Object.entries(current.mcpServers)
+        .filter(([id]) => caller.channels.mcpAccess.canAgentUseServer(id, caller.callerId))
+        .map(([id, config]) => ({
+          id,
+          name: id,
+          enabled: config.enabled,
+          transport: config.transport.type,
+          ...(config.transport.type === "stdio"
+            ? { command: config.transport.command, args: config.transport.args }
+            : { url: config.transport.url }),
+        }));
       return { servers };
     }),
   ),
@@ -4154,6 +4156,12 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         Effect.mapError((error) => invalid(stated(error))),
       );
       const existing = current.mcpServers[serverName];
+      if (existing && !caller.channels.mcpAccess.canAgentUseServer(serverName, caller.callerId)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Agent "${caller.callerId}" does not have permission to manage MCP server "${serverName}".`,
+        });
+      }
       let transport: McpServerConfig["transport"];
       if (input.transport === "stdio") {
         if (!input.command) return yield* invalid("`command` is required for stdio MCP servers.");
@@ -4218,6 +4226,12 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       );
       const existing = current.mcpServers[serverName];
       if (!existing) return yield* invalid(`No MCP server named "${serverName}".`);
+      if (!caller.channels.mcpAccess.canAgentUseServer(serverName, caller.callerId)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Agent "${caller.callerId}" does not have permission to manage MCP server "${serverName}".`,
+        });
+      }
       yield* requireOwnerApproval(caller.channels, caller, {
         actionDescription: `${input.enabled ? "enable" : "disable"} MCP server "${serverName}"`,
         title: `${input.enabled ? "Enable" : "Disable"} MCP server "${serverName}"`,
@@ -4243,6 +4257,12 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       );
       const existed = Object.hasOwn(current.mcpServers, serverName);
       if (existed) {
+        if (!caller.channels.mcpAccess.canAgentUseServer(serverName, caller.callerId)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: `Agent "${caller.callerId}" does not have permission to remove MCP server "${serverName}".`,
+          });
+        }
         yield* requireOwnerApproval(caller.channels, caller, {
           actionDescription: `remove MCP server "${serverName}"`,
           title: `Remove MCP server "${serverName}"`,

@@ -12,6 +12,7 @@ import {
   type OpenBotMobileLocationPayload,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -89,7 +90,29 @@ interface StoredInstallToken {
 export interface BotMobileDeviceBridgeOptions {
   readonly stateDir?: string;
   readonly installBaseUrl?: string;
+  readonly resolveInstallBaseUrl?: () => Effect.Effect<string> | string;
 }
+
+const isLoopbackUrl = (rawUrl: string): boolean => {
+  const parsed = URL.parse(rawUrl);
+  if (!parsed) return false;
+  const host = parsed.hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[(.*)\]$/u, "$1");
+  return host === "localhost" || host === "::1" || host === "127.0.0.1" || host.startsWith("127.");
+};
+
+const normalizeExplicitInstallBaseUrl = (
+  raw: string,
+): Effect.Effect<string, OpenBotChannelError> => {
+  const trimmed = raw.trim().replace(/\/+$/u, "");
+  const parsed = URL.parse(trimmed);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    return Effect.fail(refused("installBaseUrl must be an http:// or https:// URL."));
+  }
+  return Effect.succeed(trimmed);
+};
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
@@ -281,7 +304,7 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
     );
   });
 
-  const resolveInstallBaseUrl = (override?: string): string => {
+  const resolveInstallBaseUrlSync = (override?: string): string => {
     const configured =
       override?.trim() ||
       options.installBaseUrl?.trim() ||
@@ -293,6 +316,35 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
     }
     return `http://127.0.0.1:${ServerConfig.DEFAULT_PORT}`;
   };
+
+  const resolveInstallBaseUrlEffect = Effect.fn("BotMobileDeviceBridge.resolveInstallBaseUrl")(
+    function* (override?: string): Effect.fn.Return<string, OpenBotChannelError> {
+      if (override !== undefined && override.trim().length > 0) {
+        return yield* normalizeExplicitInstallBaseUrl(override);
+      }
+      const envInstallBase = yield* Config.option(Config.String("OPENBOT_INSTALL_BASE_URL")).pipe(
+        Effect.orElseSucceed(() => Option.none<string>()),
+      );
+      const envT3PublicUrl = yield* Config.option(Config.String("T3_PUBLIC_URL")).pipe(
+        Effect.orElseSucceed(() => Option.none<string>()),
+      );
+      const staticConfigured =
+        options.installBaseUrl?.trim() ||
+        Option.getOrElse(envInstallBase, () => "").trim() ||
+        Option.getOrElse(envT3PublicUrl, () => "").trim();
+      if (staticConfigured) return staticConfigured.replace(/\/+$/u, "");
+      if (options.resolveInstallBaseUrl) {
+        const candidate = options.resolveInstallBaseUrl();
+        const resolved = Effect.isEffect(candidate) ? yield* candidate : candidate;
+        const trimmed = resolved.trim().replace(/\/+$/u, "");
+        if (trimmed.length > 0) return trimmed;
+      }
+      if (Option.isSome(configOpt)) {
+        return formatOriginFromServerConfig(configOpt.value);
+      }
+      return `http://127.0.0.1:${ServerConfig.DEFAULT_PORT}`;
+    },
+  );
 
   const snapshot = (): OpenBotMobileBridgeSnapshot => ({
     pendingRequests: [...pending.values()].map((entry) => entry.request),
@@ -349,6 +401,17 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
   const action = Effect.fn("BotMobileDeviceBridge.action")(function* (
     input: OpenBotMobileBridgeAction,
   ): Effect.fn.Return<OpenBotMobileBridgeResult, OpenBotChannelError> {
+    if (input._tag === "createInstallCommand") {
+      const issued = yield* createServerInstallCommand({
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(input.hostName !== undefined ? { hostName: input.hostName } : {}),
+        ...(input.expiresInMinutes !== undefined
+          ? { expiresInMinutes: input.expiresInMinutes }
+          : {}),
+        ...(input.installBaseUrl !== undefined ? { installBaseUrl: input.installBaseUrl } : {}),
+      });
+      return { _tag: "installCommand" as const, ...issued };
+    }
     const entry = pending.get(input.requestId);
     if (!entry) {
       return yield* notFound(`No pending mobile device request ${input.requestId}.`);
@@ -382,9 +445,30 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
       readonly hostName?: string;
       readonly expiresInMinutes?: number;
       readonly installBaseUrl?: string;
-    }) {
+      readonly requireRemote?: boolean;
+    }): Effect.fn.Return<
+      {
+        readonly id: string;
+        readonly command: string;
+        readonly installBaseUrl: string;
+        readonly loopbackOnly: boolean;
+        readonly warning?: string;
+        readonly expiresAt: string;
+        readonly ttlMinutes: number;
+        readonly oneTime: true;
+        readonly safetyNotice: string;
+      },
+      OpenBotChannelError
+    > {
       return yield* tokenLock.withPermit(
         Effect.gen(function* () {
+          const baseUrl = yield* resolveInstallBaseUrlEffect(input.installBaseUrl);
+          const loopbackOnly = isLoopbackUrl(baseUrl);
+          if (input.requireRemote === true && loopbackOnly) {
+            return yield* refused(
+              `Cannot generate a remote server install command because only a loopback origin (${baseUrl}) is available. Configure a public, Tailscale, or relay origin, or pass installBaseUrl.`,
+            );
+          }
           const nowMs = yield* Clock.currentTimeMillis;
           const ttlMinutes = Math.max(
             5,
@@ -406,15 +490,20 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
             used: false,
           });
           yield* persistInstallTokens(nowMs);
-          const baseUrl = resolveInstallBaseUrl(input.installBaseUrl);
           const hostFlag = hostName ? ` --name ${shellQuoteSingle(hostName)}` : "";
           const installScriptUrl = shellQuoteSingle(
             `${baseUrl}${OPENBOT_MOBILE_BRIDGE_INSTALL_PATH}`,
           );
           const command = `curl -fsSL ${installScriptUrl} | sh -s -- --token ${rawToken}${hostFlag}`;
+          const warning = loopbackOnly
+            ? `Resolved install URL points to loopback (${baseUrl}); a remote Linux server or VPS cannot reach this host. Configure a public/Tailscale origin or pass installBaseUrl.`
+            : undefined;
           return {
             id,
             command,
+            installBaseUrl: baseUrl,
+            loopbackOnly,
+            ...(warning !== undefined ? { warning } : {}),
             expiresAt,
             ttlMinutes,
             oneTime: true as const,
@@ -475,9 +564,10 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
     action,
     createServerInstallCommand,
     consumeInstallToken,
-    installBaseUrl: () => resolveInstallBaseUrl(),
+    installBaseUrl: () => resolveInstallBaseUrlSync(),
+    resolveInstallBaseUrl: (override?: string) => resolveInstallBaseUrlEffect(override),
     renderInstallScript: (origin?: string) =>
-      renderMobileBridgeInstallScript(origin?.trim() || resolveInstallBaseUrl()),
+      renderMobileBridgeInstallScript(origin?.trim() || resolveInstallBaseUrlSync()),
     close,
   };
 });

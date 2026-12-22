@@ -214,6 +214,91 @@ describe("BotAskUi", () => {
         });
       }
 
+      // Multi-select array values, ghost/confirm buttons, and extended request metadata (CT-6)
+      const richFiber = yield* Effect.forkChild(
+        askUi.requestInput({
+          kind: "ask_ui",
+          agentId: "bot-alpha",
+          agentName: "Alpha",
+          title: "Deploy with preview",
+          message: "Review changes before deploying.",
+          preview: "diff --git a/app.ts b/app.ts",
+          confirmHold: 1200,
+          allowText: true,
+          autoAnswer: { at: "2026-12-22T10:00:00.000Z", actionId: "confirm", allowed: true },
+          outcome: "Deploy preview",
+          respondedBy: { id: "user-1", name: "Alice" },
+          fields: [
+            {
+              id: "targets",
+              label: "Targets",
+              kind: "choice",
+              options: ["web", "mobile", "desktop"],
+              multiple: true,
+              required: true,
+            },
+          ],
+          actions: [
+            { id: "confirm", label: "Deploy", style: "primary", confirm: true },
+            { id: "cancel", label: "Later", style: "ghost" },
+          ],
+        }),
+      );
+      yield* Effect.yieldNow;
+      const richReq = askUi.snapshot().pendingRequests[0]!;
+      expect(richReq.preview).toBe("diff --git a/app.ts b/app.ts");
+      expect(richReq.confirmHold).toBe(1200);
+      expect(richReq.allowText).toBe(true);
+      expect(richReq.actions[0]?.confirm).toBe(true);
+      expect(richReq.actions[1]?.style).toBe("ghost");
+
+      const richRespond = yield* askUi.action({
+        _tag: "respond",
+        requestId: richReq.requestId,
+        actionId: "confirm",
+        values: { targets: ["web", "desktop"] },
+      });
+      const richDecision = yield* Fiber.join(richFiber);
+      expect(richDecision).toEqual({
+        status: "answered",
+        requestId: richReq.requestId,
+        actionId: "confirm",
+        values: { targets: ["web", "desktop"] },
+      });
+      expect(richRespond.snapshot.settledRequests?.at(-1)?.values).toEqual({
+        targets: ["web", "desktop"],
+      });
+      const settledRich = richRespond.snapshot.settledRequests?.at(-1);
+      expect(settledRich?.autoAnswer).toEqual({
+        at: "2026-12-22T10:00:00.000Z",
+        actionId: "confirm",
+        allowed: true,
+      });
+      expect(settledRich?.outcome).toBe("Deploy preview");
+      expect(settledRich?.respondedBy).toEqual({ id: "user-1", name: "Alice" });
+
+      // Action-level respondedBy overrides into settled snapshot
+      const responderFiber = yield* Effect.forkChild(
+        askUi.requestInput({
+          kind: "ask_ui",
+          agentId: "bot-alpha",
+          agentName: "Alpha",
+          title: "Approve release",
+          message: "Confirm release.",
+        }),
+      );
+      yield* Effect.yieldNow;
+      const responderReq = askUi.snapshot().pendingRequests[0]!;
+      const responderRes = yield* askUi.action(
+        { _tag: "respond", requestId: responderReq.requestId, actionId: "confirm" },
+        { id: "member-42", name: "Bob" },
+      );
+      yield* Fiber.join(responderFiber);
+      expect(responderRes.snapshot.settledRequests?.at(-1)?.respondedBy).toEqual({
+        id: "member-42",
+        name: "Bob",
+      });
+
       yield* askUi.close();
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
   );

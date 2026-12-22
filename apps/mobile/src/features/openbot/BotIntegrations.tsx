@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   OPENBOT_MAX_GITHUB_ACCOUNTS,
   OPENBOT_MESSAGING_STATUS_KEYS,
+  normalizeOpenBotWhatsAppFailureNoticeLanguage,
   type EnvironmentId,
   type OpenBotDiscordRole,
   type OpenBotMessagingConnection,
@@ -1825,7 +1826,9 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                     input: {
                       _tag: "setWhatsAppFailureNotices",
                       connectionId: conn.id,
-                      failureNotices: { language },
+                      failureNotices: {
+                        language: normalizeOpenBotWhatsAppFailureNoticeLanguage(language),
+                      },
                     },
                   }).then((res) => {
                     setBusy(false);

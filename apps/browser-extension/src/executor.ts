@@ -954,6 +954,130 @@ export async function runCommand(
       case "evaluate":
         await context.allow("site", url, command.expression.slice(0, 120));
         return await evaluateExpression(id, command.expression);
+      case "run_script": {
+        const stopOnError = command.stopOnError !== false;
+        const stepResults: Array<{ index: number; action: string; ok: boolean; error?: string }> =
+          [];
+        let latestTab: chrome.tabs.Tab | null = tab;
+        let lastSnapshotText: string | null = null;
+        for (const [index, step] of command.steps.entries()) {
+          const stepTab = await chrome.tabs.get(id).catch(() => null);
+          if (!stepTab) {
+            stepResults.push({
+              index,
+              action: step.action,
+              ok: false,
+              error: "The tab is closed.",
+            });
+            break;
+          }
+          latestTab = stepTab;
+          const stepUrl = stepTab.url ?? url;
+          try {
+            switch (step.action) {
+              case "navigate": {
+                const navCmd: Extract<ClientBrowserCommand, { kind: "navigate" }> =
+                  step.url !== undefined
+                    ? { kind: "navigate", tabId: command.tabId, url: step.url }
+                    : {
+                        kind: "navigate",
+                        tabId: command.tabId,
+                        direction: step.direction ?? "reload",
+                      };
+                await navigate(id, stepUrl, navCmd, context);
+                lastSnapshotText = null;
+                break;
+              }
+              case "click":
+                if (!step.target) throw new BrowserCommandError("failed", "click requires target.");
+                await click(id, stepUrl, step.target, context);
+                lastSnapshotText = null;
+                break;
+              case "type":
+                if (!step.target) throw new BrowserCommandError("failed", "type requires target.");
+                await typeText(
+                  id,
+                  stepUrl,
+                  {
+                    kind: "type",
+                    tabId: command.tabId,
+                    target: step.target,
+                    text: step.text ?? "",
+                    submit: step.submit === true,
+                  },
+                  context,
+                );
+                lastSnapshotText = null;
+                break;
+              case "press":
+              case "press_key": {
+                const key = step.key ?? "";
+                await context.allow("site", stepUrl, key);
+                if (looksLikeGrant(stepUrl)) await context.allow("sign-in", stepUrl, key);
+                await attachForInput(id);
+                agentControls(id);
+                await afterAction(id, () => pressKey(id, key));
+                lastSnapshotText = null;
+                break;
+              }
+              case "scroll":
+                await context.allow("site", stepUrl, "");
+                await scroll(id, step.deltaX ?? 0, step.deltaY ?? 0);
+                lastSnapshotText = null;
+                break;
+              case "wait_for":
+                if (step.text !== undefined) {
+                  await context.allow("site", stepUrl, "");
+                  await waitForText(id, step.text);
+                } else {
+                  await sleep(step.ms ?? 0);
+                }
+                lastSnapshotText = null;
+                break;
+              case "snapshot": {
+                await context.allow("site", stepUrl, "");
+                const snap = await snapshot(id);
+                mustLookAgain.delete(id);
+                lastSnapshotText = snap.text ?? null;
+                break;
+              }
+              case "evaluate": {
+                const expr = step.expression ?? "";
+                await context.allow("site", stepUrl, expr.slice(0, 120));
+                await evaluateExpression(id, expr);
+                lastSnapshotText = null;
+                break;
+              }
+            }
+            stepResults.push({ index, action: step.action, ok: true });
+          } catch (stepErr) {
+            const msg = stepErr instanceof Error ? stepErr.message : String(stepErr);
+            stepResults.push({ index, action: step.action, ok: false, error: msg });
+            if (stopOnError) break;
+          }
+        }
+        const finalTab = await chrome.tabs.get(id).catch(() => latestTab);
+        let finalText = lastSnapshotText;
+        if (command.finalSnapshot !== false && finalText === null && finalTab) {
+          try {
+            await context.allow("site", finalTab.url ?? url, "");
+            const snap = await snapshot(id);
+            mustLookAgain.delete(id);
+            finalText = snap.text ?? null;
+          } catch {
+            // Keep summary without final snapshot if snapshot failed.
+          }
+        }
+        const completedSteps = stepResults.filter((r) => r.ok).length;
+        const summary = JSON.stringify({
+          ok: completedSteps === command.steps.length && stepResults.every((r) => r.ok),
+          completedSteps,
+          totalSteps: command.steps.length,
+          results: stepResults,
+          ...(finalText ? { snapshot: finalText } : {}),
+        });
+        return makeResult(summary, finalTab);
+      }
       case "close_tab":
         await context.allow("site", url, "");
         agentControls(id);

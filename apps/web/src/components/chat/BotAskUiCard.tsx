@@ -47,7 +47,7 @@ interface SettledAskUiEntry {
   readonly request: OpenBotAskUiRequest;
   readonly status: OpenBotAskUiRequest["status"] | (string & {});
   readonly actionLabel?: string | undefined;
-  readonly values: Readonly<Record<string, string>>;
+  readonly values: Readonly<Record<string, string | readonly string[]>>;
   readonly text?: string | undefined;
 }
 
@@ -170,18 +170,26 @@ function isCancelAction(action: OpenBotAskUiButton): boolean {
 }
 
 function needsHoldConfirmation(request: OpenBotAskUiRequest, action: OpenBotAskUiButton): boolean {
+  if (action.confirm === true) return true;
+  if (action.confirm === false) return false;
   if (request.fields.length > 0) return false;
   if (action.style === "danger") return true;
-  return request.danger && !isCancelAction(action) && action.style !== "secondary";
+  return (
+    request.danger &&
+    !isCancelAction(action) &&
+    action.style !== "secondary" &&
+    action.style !== "ghost"
+  );
 }
 
 function buttonVariantFor(
   action: OpenBotAskUiButton,
   index: number,
-): "destructive" | "default" | "outline" {
+): "destructive" | "default" | "outline" | "ghost" {
   if (action.style === "danger") return "destructive";
   if (action.style === "primary") return "default";
   if (action.style === "secondary") return "outline";
+  if (action.style === "ghost") return "ghost";
   return index === 0 ? "default" : "outline";
 }
 
@@ -199,7 +207,7 @@ function UiHoldButton({
   onComplete,
 }: {
   readonly children: React.ReactNode;
-  readonly variant?: "destructive" | "default" | "outline";
+  readonly variant?: "destructive" | "default" | "outline" | "ghost";
   readonly describedBy?: string;
   readonly disabled?: boolean;
   readonly holdMs?: number;
@@ -297,9 +305,14 @@ function SettledAskUiSummary({
       return [{ id: field.id, label: field.label || field.id, secret: true, value: "" }];
     }
     const raw = entry.values[field.id];
-    if (!raw || raw.trim().length === 0) return [];
+    if (raw === undefined) return [];
     const displayValue =
-      field.kind === "choice" && field.multiple ? parseMultiChoiceValue(raw).join(", ") : raw;
+      typeof raw === "string"
+        ? field.kind === "choice" && field.multiple
+          ? parseMultiChoiceValue(raw).join(", ")
+          : raw
+        : raw.join(", ");
+    if (displayValue.trim().length === 0) return [];
     return [{ id: field.id, label: field.label || field.id, secret: false, value: displayValue }];
   });
 
@@ -890,6 +903,12 @@ export function BotAskUiCard({
                 </Button>
               </div>
 
+              {req.preview ? (
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-2 font-mono text-2xs text-foreground wrap-anywhere">
+                  {req.preview}
+                </pre>
+              ) : null}
+
               {req.steps.length > 0 ? (
                 <ol className="list-decimal space-y-1 pl-5 text-xs text-foreground">
                   {keyedSteps(req.requestId, req.steps).map(({ key, step }) => (
@@ -1058,7 +1077,7 @@ export function BotAskUiCard({
                 </div>
               ) : null}
 
-              {req.kind === "ask_ui" ? (
+              {req.kind === "ask_ui" && req.allowText !== false ? (
                 <Input
                   size="sm"
                   value={draft.text}
@@ -1144,7 +1163,7 @@ export function BotAskUiCard({
                           variant={variant}
                           describedBy={reqHoldHintId}
                           disabled={!canRespond || busy}
-                          holdMs={DEFAULT_CONFIRM_HOLD_MS}
+                          holdMs={req.confirmHold ?? DEFAULT_CONFIRM_HOLD_MS}
                           onClickWithoutHold={() =>
                             setConfirmingAction({ requestId: req.requestId, action })
                           }

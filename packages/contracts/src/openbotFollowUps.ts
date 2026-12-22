@@ -193,10 +193,20 @@ export const OpenBotAssistanceAccountUsage = Schema.Struct({
 });
 export type OpenBotAssistanceAccountUsage = typeof OpenBotAssistanceAccountUsage.Type;
 
+export const OpenBotAssistanceRoutine = Schema.Struct({
+  id: Id,
+  name: Schema.String.check(Schema.isMaxLength(200)),
+  expression: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200))),
+  nextRunAt: Schema.String,
+  timezone: Schema.String.check(Schema.isMaxLength(120)),
+});
+export type OpenBotAssistanceRoutine = typeof OpenBotAssistanceRoutine.Type;
+
 export const OpenBotAssistanceSnapshot = Schema.Struct({
   revision: Schema.Int,
   settings: OpenBotAssistanceSettings,
   choices: Schema.Array(OpenBotAssistanceChoice),
+  routines: Schema.Array(OpenBotAssistanceRoutine),
   offers: Schema.Array(OpenBotAssistanceOffer),
   stopped: Schema.Array(OpenBotAssistanceOfferKind),
   ratings: Schema.Array(
@@ -304,6 +314,13 @@ export const OpenBotFollowUpsAction = Schema.Union([
   Schema.TaggedStruct("updateAssistanceSettings", {
     settings: OpenBotAssistanceSettings,
     revision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  }),
+  Schema.TaggedStruct("updateAssistanceAccountLimit", {
+    dailyLimitCents: Schema.NullOr(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 })),
+    ),
+    revision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    accountRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   }),
   Schema.TaggedStruct("assistanceOfferAction", {
     id: Id,

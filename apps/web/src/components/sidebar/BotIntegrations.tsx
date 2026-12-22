@@ -3,6 +3,7 @@ import {
   OPENBOT_MAX_GITHUB_ACCOUNTS,
   OPENBOT_MESSAGING_STATUS_KEYS,
   OPENBOT_MESSAGING_STATUS_LIMIT,
+  normalizeOpenBotWhatsAppFailureNoticeLanguage,
   type EnvironmentId,
   type ModelSelection,
   type OpenBotDiscordRole,
@@ -888,7 +889,7 @@ export function BotIntegrationsPanel({
           ? {
               whatsappFailureNotices: {
                 privateGroups: editWaNoticePrivateGroups,
-                language: editWaNoticeLanguage.trim(),
+                language: normalizeOpenBotWhatsAppFailureNoticeLanguage(editWaNoticeLanguage),
               },
             }
           : {}),

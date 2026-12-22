@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
@@ -68,6 +69,7 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     const events = yield* broker.connect({
       clientId: "client-1",
       environmentId: scope.environmentId,
+      supportedOperations: PREVIEW_AUTOMATION_SERVER_OPERATIONS,
     });
     yield* Stream.runForEach(events, (event) => {
       if (event.type === "connected") return Deferred.succeed(connected, undefined);
@@ -100,6 +102,131 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     expect(requests[1]?.tabId).toBe(tabId);
     expect(requests[1]?.tabIdExplicit).toBe(true);
   }).pipe(withPreviewScope),
+);
+
+it.effect(
+  "preview_act supports set_checked and preview_set_environment configures viewport, colorScheme, and reducedMotion",
+  () =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      const connected = yield* Deferred.make<void>();
+      const tabId = PreviewTabId.make("env-tab");
+      const requests: PreviewAutomationRequest[] = [];
+      const events = yield* broker.connect({
+        clientId: "client-1",
+        environmentId: scope.environmentId,
+        supportedOperations: PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+      });
+      yield* Stream.runForEach(events, (event) => {
+        if (event.type === "connected") return Deferred.succeed(connected, undefined);
+        requests.push(event.request);
+        if (event.request.operation === "resize") {
+          return broker.respond({
+            clientId: "client-1",
+            connectionId: event.connectionId,
+            requestId: event.request.requestId,
+            ok: true,
+            result: {
+              tabId,
+              setting: { _tag: "freeform", width: 390, height: 844 },
+              viewport: { width: 390, height: 844 },
+            },
+          });
+        }
+        if (event.request.operation === "setColorScheme") {
+          return broker.respond({
+            clientId: "client-1",
+            connectionId: event.connectionId,
+            requestId: event.request.requestId,
+            ok: true,
+            result: { tabId, colorScheme: "dark", reducedMotion: true },
+          });
+        }
+        return broker.respond({
+          clientId: "client-1",
+          connectionId: event.connectionId,
+          requestId: event.request.requestId,
+          ok: true,
+          result:
+            event.request.operation === "status"
+              ? {
+                  available: true,
+                  visible: false,
+                  tabId,
+                  url: "https://example.test",
+                  title: "Ex",
+                  loading: false,
+                }
+              : {},
+        });
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(connected);
+      const toolkit = yield* PreviewStandardToolkit.pipe(
+        Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+      );
+
+      const checkedOut = yield* toolkit
+        .handle("preview_act", {
+          tabId,
+          action: "set_checked",
+          selector: "#agree",
+          checked: true,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(checkedOut.at(-1)?.isFailure).toBe(false);
+      expect(requests.some((r) => r.operation === "setChecked")).toBe(true);
+
+      const envOut = yield* toolkit
+        .handle("preview_set_environment", {
+          tabId,
+          preset: "mobile",
+          colorScheme: "dark",
+          reducedMotion: true,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(envOut.at(-1)?.isFailure).toBe(false);
+      expect(envOut.at(-1)?.result).toMatchObject({
+        tabId,
+        preset: "mobile",
+        colorScheme: "dark",
+        reducedMotion: true,
+      });
+      expect(
+        requests.some(
+          (r) =>
+            r.operation === "resize" &&
+            (r.input as { width?: number; height?: number }).width === 390 &&
+            (r.input as { width?: number; height?: number }).height === 844,
+        ),
+      ).toBe(true);
+      expect(
+        requests.some(
+          (r) =>
+            r.operation === "setColorScheme" &&
+            (r.input as { reducedMotion?: boolean }).reducedMotion === true,
+        ),
+      ).toBe(true);
+
+      // Calling preview_set_environment with only reducedMotion must NOT send colorScheme: "system".
+      requests.length = 0;
+      const motionOnlyOut = yield* toolkit
+        .handle("preview_set_environment", {
+          tabId,
+          reducedMotion: true,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(motionOnlyOut.at(-1)?.isFailure).toBe(false);
+      const motionReq = requests.find((r) => r.operation === "setColorScheme");
+      expect(motionReq).toBeDefined();
+      const motionInput = motionReq?.input as
+        | { colorScheme?: string; reducedMotion?: boolean }
+        | undefined;
+      expect(motionInput?.colorScheme).toBeUndefined();
+      expect(motionInput?.reducedMotion).toBe(true);
+      const motionResult = motionOnlyOut.at(-1)?.result as { colorScheme?: string } | undefined;
+      expect(motionResult?.colorScheme).toBeUndefined();
+    }).pipe(withPreviewScope),
 );
 
 describe("claimPreviewRecording", () => {

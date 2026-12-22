@@ -120,6 +120,7 @@ export interface OpenBotDashboardPageCardData {
 export interface OpenBotSettingLinkCardData {
   readonly kind: "setting-link";
   readonly settingId: string;
+  readonly route?: string;
   readonly title?: string;
   readonly path?: ReadonlyArray<string>;
   readonly note?: string;
@@ -1103,6 +1104,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
   if (kind === "setting-link" || kind === "setting_link") {
     const settingId = asNonEmptyString(record.settingId ?? record.id);
     if (!settingId) return null;
+    const route = asNonEmptyString(record.route);
     const title = asNonEmptyString(record.title);
     const path = asStringArray(record.path);
     const note = asNonEmptyString(record.note);
@@ -1111,6 +1113,7 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
     return {
       kind: "setting-link",
       settingId,
+      ...(route !== undefined ? { route } : {}),
       ...(title !== undefined ? { title } : {}),
       ...(path !== undefined ? { path } : {}),
       ...(note !== undefined ? { note } : {}),

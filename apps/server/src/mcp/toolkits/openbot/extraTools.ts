@@ -1,9 +1,19 @@
 import {
+  isOpenBotSettingLinkId,
   isOpenBotWorkThreadId,
+  OPENBOT_SETTING_LINK_ROUTES,
+  OPENBOT_SETTING_LINK_SCOPES,
+  openbotSettingLinkItemType,
+  OpenBotAskUiValue,
+  OpenBotSettingLinkChatCard,
+  OpenBotSettingLinkIdSchema,
   OrchestratorMcpFailure,
   ProjectId,
   TrimmedNonEmptyString,
+  type OpenBotSettingLinkId,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Random from "effect/Random";
 import * as PubSub from "effect/PubSub";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -1045,6 +1055,482 @@ const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
   },
 ];
 
+interface CanonicalSettingLinkEntry {
+  readonly id: OpenBotSettingLinkId;
+  readonly title: string;
+  readonly route: string;
+  readonly description: string;
+  readonly keywords: readonly string[];
+}
+
+const CANONICAL_SETTING_LINKS: Readonly<Record<OpenBotSettingLinkId, CanonicalSettingLinkEntry>> = {
+  "general.send-shortcut": {
+    id: "general.send-shortcut",
+    title: "Send shortcut",
+    route: OPENBOT_SETTING_LINK_ROUTES["general.send-shortcut"],
+    description: "Choose whether Enter or Cmd/Ctrl+Enter sends messages.",
+    keywords: ["send", "shortcut", "enter", "return", "composer"],
+  },
+  "general.sort-chats": {
+    id: "general.sort-chats",
+    title: "Sort chats",
+    route: OPENBOT_SETTING_LINK_ROUTES["general.sort-chats"],
+    description: "Control how conversations and threads are sorted in the sidebar.",
+    keywords: ["sort", "chats", "order", "sidebar"],
+  },
+  "general.agent-steps": {
+    id: "general.agent-steps",
+    title: "Agent steps visibility",
+    route: OPENBOT_SETTING_LINK_ROUTES["general.agent-steps"],
+    description: "Show or hide intermediate tool steps and thinking details in chat.",
+    keywords: ["agent", "steps", "tools", "thinking"],
+  },
+  "general.compact-message-actions": {
+    id: "general.compact-message-actions",
+    title: "Compact message actions",
+    route: OPENBOT_SETTING_LINK_ROUTES["general.compact-message-actions"],
+    description: "Toggle compact action controls on chat messages.",
+    keywords: ["compact", "message", "actions"],
+  },
+  "general.external-links": {
+    id: "general.external-links",
+    title: "External links",
+    route: OPENBOT_SETTING_LINK_ROUTES["general.external-links"],
+    description: "Configure how external links open from chats.",
+    keywords: ["external", "links", "browser", "open"],
+  },
+  "appearance.theme": {
+    id: "appearance.theme",
+    title: "Theme",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.theme"],
+    description: "Switch between Light, Dark, and System theme.",
+    keywords: ["theme", "dark", "light", "system"],
+  },
+  "appearance.language": {
+    id: "appearance.language",
+    title: "Language",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.language"],
+    description: "Choose the display language and locale.",
+    keywords: ["language", "locale", "translation", "i18n"],
+  },
+  "appearance.interface-size": {
+    id: "appearance.interface-size",
+    title: "Interface size",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.interface-size"],
+    description: "Adjust interface density and text scale.",
+    keywords: ["interface", "size", "scale", "zoom"],
+  },
+  "appearance.interface-font": {
+    id: "appearance.interface-font",
+    title: "Interface font",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.interface-font"],
+    description: "Customize the primary UI typeface.",
+    keywords: ["interface", "font", "typeface"],
+  },
+  "appearance.code-font": {
+    id: "appearance.code-font",
+    title: "Code font",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.code-font"],
+    description: "Customize the monospace code font.",
+    keywords: ["code", "font", "monospace"],
+  },
+  "appearance.chat-color": {
+    id: "appearance.chat-color",
+    title: "Chat accent color",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.chat-color"],
+    description: "Customize chat accent color.",
+    keywords: ["chat", "color", "accent"],
+  },
+  "appearance.bubble-style": {
+    id: "appearance.bubble-style",
+    title: "Bubble style",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.bubble-style"],
+    description: "Adjust message bubble styling.",
+    keywords: ["bubble", "style", "messages"],
+  },
+  "appearance.chat-background": {
+    id: "appearance.chat-background",
+    title: "Chat background",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.chat-background"],
+    description: "Configure the chat background surface.",
+    keywords: ["chat", "background", "wallpaper"],
+  },
+  "appearance.chat-backdrop": {
+    id: "appearance.chat-backdrop",
+    title: "Chat backdrop",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.chat-backdrop"],
+    description: "Configure the ambient chat backdrop theme.",
+    keywords: ["chat", "backdrop", "ambient", "background"],
+  },
+  "appearance.logo-color": {
+    id: "appearance.logo-color",
+    title: "Logo color",
+    route: OPENBOT_SETTING_LINK_ROUTES["appearance.logo-color"],
+    description: "Customize the app logo tint.",
+    keywords: ["logo", "color", "icon"],
+  },
+  "proactivity.enabled": {
+    id: "proactivity.enabled",
+    title: "Proactive follow-ups & assistance",
+    route: OPENBOT_SETTING_LINK_ROUTES["proactivity.enabled"],
+    description: "Enable or disable proactive follow-ups and assistance checks.",
+    keywords: ["proactivity", "proactive", "follow-ups", "assistance"],
+  },
+  "notifications.desktop": {
+    id: "notifications.desktop",
+    title: "Desktop notifications",
+    route: OPENBOT_SETTING_LINK_ROUTES["notifications.desktop"],
+    description: "Enable or disable OS desktop notifications.",
+    keywords: ["notifications", "desktop", "alerts"],
+  },
+  "notifications.preview": {
+    id: "notifications.preview",
+    title: "Notification previews",
+    route: OPENBOT_SETTING_LINK_ROUTES["notifications.preview"],
+    description: "Show or hide message previews inside notifications.",
+    keywords: ["notifications", "preview"],
+  },
+  "notifications.task-sound": {
+    id: "notifications.task-sound",
+    title: "Task completion sound",
+    route: OPENBOT_SETTING_LINK_ROUTES["notifications.task-sound"],
+    description: "Configure sound alerts when tasks complete.",
+    keywords: ["notifications", "task", "sound"],
+  },
+  "notifications.action-sounds": {
+    id: "notifications.action-sounds",
+    title: "Action sounds",
+    route: OPENBOT_SETTING_LINK_ROUTES["notifications.action-sounds"],
+    description: "Configure interface sound effects for actions.",
+    keywords: ["notifications", "action", "sounds"],
+  },
+  "voice.dictation": {
+    id: "voice.dictation",
+    title: "Voice dictation",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.dictation"],
+    description: "Enable or configure speech-to-text dictation.",
+    keywords: ["voice", "dictation", "stt", "microphone"],
+  },
+  "voice.dictation-language": {
+    id: "voice.dictation-language",
+    title: "Dictation language",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.dictation-language"],
+    description: "Choose the transcription language for voice dictation.",
+    keywords: ["voice", "dictation", "language"],
+  },
+  "voice.read-replies": {
+    id: "voice.read-replies",
+    title: "Read replies aloud",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.read-replies"],
+    description: "Automatically read agent replies aloud with TTS.",
+    keywords: ["voice", "read", "replies", "tts", "aloud"],
+  },
+  "voice.speech-voice": {
+    id: "voice.speech-voice",
+    title: "Speech voice",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.speech-voice"],
+    description: "Select the text-to-speech voice.",
+    keywords: ["voice", "speech", "tts"],
+  },
+  "voice.speech-speed": {
+    id: "voice.speech-speed",
+    title: "Speech speed",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.speech-speed"],
+    description: "Adjust text-to-speech playback speed.",
+    keywords: ["voice", "speech", "speed", "rate"],
+  },
+  "voice.talk-key": {
+    id: "voice.talk-key",
+    title: "Push-to-talk key",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.talk-key"],
+    description: "Bind the push-to-talk shortcut key.",
+    keywords: ["voice", "talk", "key", "push to talk"],
+  },
+  "voice.codex-live": {
+    id: "voice.codex-live",
+    title: "Live voice mode",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.codex-live"],
+    description: "Configure realtime bidirectional voice sessions.",
+    keywords: ["voice", "codex", "live", "realtime"],
+  },
+  "voice.server": {
+    id: "voice.server",
+    title: "Voice server",
+    route: OPENBOT_SETTING_LINK_ROUTES["voice.server"],
+    description: "Configure the speech transcription/TTS backend.",
+    keywords: ["voice", "server", "whisper"],
+  },
+  "phones.devices": {
+    id: "phones.devices",
+    title: "Phones & paired devices",
+    route: OPENBOT_SETTING_LINK_ROUTES["phones.devices"],
+    description: "Pair and manage mobile phones and connected devices.",
+    keywords: ["phones", "devices", "mobile", "ios", "android"],
+  },
+  "app.launch-at-login": {
+    id: "app.launch-at-login",
+    title: "Launch at login",
+    route: OPENBOT_SETTING_LINK_ROUTES["app.launch-at-login"],
+    description: "Automatically start the desktop app at login.",
+    keywords: ["app", "launch", "login", "startup"],
+  },
+  "app.restore-workspace": {
+    id: "app.restore-workspace",
+    title: "Restore workspace",
+    route: OPENBOT_SETTING_LINK_ROUTES["app.restore-workspace"],
+    description: "Restore previously open tabs and workspace on startup.",
+    keywords: ["app", "restore", "workspace"],
+  },
+  "app.fast-server-connection": {
+    id: "app.fast-server-connection",
+    title: "Fast server connection",
+    route: OPENBOT_SETTING_LINK_ROUTES["app.fast-server-connection"],
+    description: "Configure direct/fast server connection preferences.",
+    keywords: ["app", "fast", "server", "connection"],
+  },
+  "app.keep-awake": {
+    id: "app.keep-awake",
+    title: "Keep awake",
+    route: OPENBOT_SETTING_LINK_ROUTES["app.keep-awake"],
+    description: "Prevent the host computer from sleeping while agents run.",
+    keywords: ["app", "keep", "awake", "sleep"],
+  },
+  "app.keep-awake-on-battery": {
+    id: "app.keep-awake-on-battery",
+    title: "Keep awake on battery",
+    route: OPENBOT_SETTING_LINK_ROUTES["app.keep-awake-on-battery"],
+    description: "Allow keep-awake while running on battery power.",
+    keywords: ["app", "keep", "awake", "battery"],
+  },
+  "island.show": {
+    id: "island.show",
+    title: "Floating island",
+    route: OPENBOT_SETTING_LINK_ROUTES["island.show"],
+    description: "Show or hide the floating status island.",
+    keywords: ["island", "floating", "overlay"],
+  },
+  "dock.show": {
+    id: "dock.show",
+    title: "Agent dock",
+    route: OPENBOT_SETTING_LINK_ROUTES["dock.show"],
+    description: "Show or hide the desktop agent dock.",
+    keywords: ["dock", "show"],
+  },
+  "dock.agents": {
+    id: "dock.agents",
+    title: "Docked agents",
+    route: OPENBOT_SETTING_LINK_ROUTES["dock.agents"],
+    description: "Choose which agents appear in the desktop dock.",
+    keywords: ["dock", "agents"],
+  },
+  "computer-use.permissions": {
+    id: "computer-use.permissions",
+    title: "Computer Use permissions",
+    route: OPENBOT_SETTING_LINK_ROUTES["computer-use.permissions"],
+    description: "Configure OS screen capture, accessibility, and Computer Use permissions.",
+    keywords: ["computer-use", "permissions", "accessibility", "screen"],
+  },
+  "updates.track": {
+    id: "updates.track",
+    title: "Update release channel",
+    route: OPENBOT_SETTING_LINK_ROUTES["updates.track"],
+    description: "Choose stable or nightly update track.",
+    keywords: ["updates", "track", "channel", "nightly"],
+  },
+  "updates.auto-install": {
+    id: "updates.auto-install",
+    title: "Auto-install updates",
+    route: OPENBOT_SETTING_LINK_ROUTES["updates.auto-install"],
+    description: "Automatically download and install application updates.",
+    keywords: ["updates", "auto", "install"],
+  },
+  "credits.explainer": {
+    id: "credits.explainer",
+    title: "Credits & usage",
+    route: OPENBOT_SETTING_LINK_ROUTES["credits.explainer"],
+    description: "Review provider usage limits and credit details.",
+    keywords: ["credits", "usage", "billing", "quota"],
+  },
+  "agent.model": {
+    id: "agent.model",
+    title: "Agent model",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.model"],
+    description: "Configure the primary AI model for an agent.",
+    keywords: ["agent", "model", "provider"],
+  },
+  "agent.backup-models": {
+    id: "agent.backup-models",
+    title: "Agent backup models",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.backup-models"],
+    description: "Configure fallback models when the primary model is rate-limited.",
+    keywords: ["agent", "backup", "models", "fallback"],
+  },
+  "agent.chat-color": {
+    id: "agent.chat-color",
+    title: "Agent chat color",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.chat-color"],
+    description: "Set an agent's avatar and chat color.",
+    keywords: ["agent", "chat", "color"],
+  },
+  "agent.instructions": {
+    id: "agent.instructions",
+    title: "Agent instructions",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.instructions"],
+    description: "Edit the agent's custom persona and instructions.",
+    keywords: ["agent", "instructions", "prompt", "persona"],
+  },
+  "agent.memories": {
+    id: "agent.memories",
+    title: "Agent memories",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.memories"],
+    description: "Inspect and manage saved agent memories.",
+    keywords: ["agent", "memories", "memory"],
+  },
+  "agent.skills": {
+    id: "agent.skills",
+    title: "Agent skills",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.skills"],
+    description: "Manage skills installed for an agent.",
+    keywords: ["agent", "skills"],
+  },
+  "agent.routines": {
+    id: "agent.routines",
+    title: "Agent routines",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.routines"],
+    description: "Manage scheduled routines and triggers for an agent.",
+    keywords: ["agent", "routines", "schedule", "cron"],
+  },
+  "agent.notification-level": {
+    id: "agent.notification-level",
+    title: "Agent notification level",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.notification-level"],
+    description: "Configure notification verbosity for an agent.",
+    keywords: ["agent", "notification", "level"],
+  },
+  "agent.access": {
+    id: "agent.access",
+    title: "Agent access & RBAC",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.access"],
+    description: "Configure member and role access to an agent.",
+    keywords: ["agent", "access", "rbac", "permissions"],
+  },
+  "agent.computer-use": {
+    id: "agent.computer-use",
+    title: "Agent Computer Use",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.computer-use"],
+    description: "Allow or block Computer Use for a specific agent.",
+    keywords: ["agent", "computer-use", "desktop"],
+  },
+  "agent.local-scripts": {
+    id: "agent.local-scripts",
+    title: "Agent local scripts",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.local-scripts"],
+    description: "Configure local script execution permissions for an agent.",
+    keywords: ["agent", "local", "scripts", "shell"],
+  },
+  "agent.folders": {
+    id: "agent.folders",
+    title: "Agent workspace folders",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.folders"],
+    description: "Manage workspace folders accessible to an agent.",
+    keywords: ["agent", "folders", "workspace"],
+  },
+  "agent.busy-message": {
+    id: "agent.busy-message",
+    title: "Agent busy message",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.busy-message"],
+    description: "Customize the status message shown when the agent is busy.",
+    keywords: ["agent", "busy", "message", "status"],
+  },
+  "agent.browser-profile": {
+    id: "agent.browser-profile",
+    title: "Agent browser profile",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.browser-profile"],
+    description: "Assign a persistent browser profile to an agent.",
+    keywords: ["agent", "browser", "profile"],
+  },
+  "agent.new-chat": {
+    id: "agent.new-chat",
+    title: "Agent new chat",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.new-chat"],
+    description: "Configure new-chat behavior for an agent.",
+    keywords: ["agent", "new", "chat"],
+  },
+  "agent.starts-new-chats": {
+    id: "agent.starts-new-chats",
+    title: "Agent starts new chats",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.starts-new-chats"],
+    description: "Control whether an agent can initiate new chats automatically.",
+    keywords: ["agent", "starts", "new", "chats"],
+  },
+  "agent.plan-card": {
+    id: "agent.plan-card",
+    title: "Agent plan card",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.plan-card"],
+    description: "Show or hide interactive plan cards for an agent.",
+    keywords: ["agent", "plan", "card"],
+  },
+  "agent.builtin-memory": {
+    id: "agent.builtin-memory",
+    title: "Agent built-in memory",
+    route: OPENBOT_SETTING_LINK_ROUTES["agent.builtin-memory"],
+    description: "Toggle built-in memory vs Hindsight/Mem0 or off for an agent.",
+    keywords: ["agent", "builtin", "memory", "hindsight", "mem0"],
+  },
+};
+
+export function resolveSettingLinkCard(
+  settingId: OpenBotSettingLinkId,
+): OpenBotSettingLinkChatCard {
+  const entry = CANONICAL_SETTING_LINKS[settingId];
+  return {
+    itemType: openbotSettingLinkItemType(settingId),
+    settingId,
+    scope: OPENBOT_SETTING_LINK_SCOPES[settingId],
+    title: entry.title,
+    route: entry.route,
+    description: entry.description,
+  };
+}
+
+function findBestCanonicalSettingLink(query: string): OpenBotSettingLinkId | null {
+  const trimmed = query.trim();
+  if (isOpenBotSettingLinkId(trimmed)) return trimmed;
+  const normalized = trimmed.toLowerCase();
+  if (isOpenBotSettingLinkId(normalized)) return normalized;
+  const tokens = normalized
+    .split(/[\s._/-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0);
+  if (tokens.length === 0) return null;
+  let bestId: OpenBotSettingLinkId | null = null;
+  let bestScore = 0;
+  for (const entry of Object.values(CANONICAL_SETTING_LINKS)) {
+    let score = 0;
+    const idLower = entry.id.toLowerCase();
+    const titleLower = entry.title.toLowerCase();
+    if (titleLower === normalized) score += 100;
+    else if (titleLower.includes(normalized) || idLower.includes(normalized)) score += 45;
+    let matched = 0;
+    for (const token of tokens) {
+      if (
+        idLower.includes(token) ||
+        titleLower.includes(token) ||
+        entry.keywords.some((kw) => kw.includes(token))
+      ) {
+        matched += 1;
+        score += 20;
+      }
+    }
+    if (matched === tokens.length && tokens.length >= 2) score += 30;
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = entry.id;
+    }
+  }
+  return bestScore >= 40 ? bestId : null;
+}
+
 export function searchSettingsCatalog(
   query: string,
   limit = 8,
@@ -1251,9 +1737,13 @@ const WebSearchTool = Tool.make("openbot_web_search", {
 
 const ShowSettingTool = Tool.make("openbot_show_setting", {
   description:
-    "Search Buding-Code / Bud Code settings routes and return matching deep links (`id`, `title`, `route`, `description`) so you can point the user directly to the right settings page.",
+    "Show a canonical OpenBot setting card (`settingId`, one of the 60 SettingLinkIds emitting a `setting-link:<id>` card) or search Buding-Code / Bud Code settings routes by `query` and return matching deep links (`id`, `title`, `route`, `description`).",
   parameters: Schema.Struct({
-    query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
+    settingId: Schema.optional(OpenBotSettingLinkIdSchema).annotate({
+      description:
+        "Canonical OpenBot SettingLinkId (e.g. 'appearance.chat-backdrop', 'proactivity.enabled', 'agent.builtin-memory').",
+    }),
+    query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))).annotate({
       description: "Setting name, topic, or keyword (e.g. 'theme', 'voice', 'mcp', 'slack').",
     }),
     limit: Schema.optional(
@@ -1264,12 +1754,16 @@ const ShowSettingTool = Tool.make("openbot_show_setting", {
   }),
   success: Schema.Struct({
     query: Schema.String,
+    settingId: Schema.optional(OpenBotSettingLinkIdSchema),
+    card: Schema.optional(OpenBotSettingLinkChatCard),
     matches: Schema.Array(
       Schema.Struct({
         id: Schema.String,
         title: Schema.String,
         route: Schema.String,
         description: Schema.String,
+        settingId: Schema.optional(OpenBotSettingLinkIdSchema),
+        itemType: Schema.optional(Schema.String),
       }),
     ),
   }),
@@ -1389,7 +1883,8 @@ const AskUiFieldInput = Schema.Struct({
 const AskUiActionInput = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   label: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
-  style: Schema.optional(Schema.Literals(["primary", "secondary", "danger"])),
+  style: Schema.optional(Schema.Literals(["primary", "secondary", "ghost", "danger"])),
+  confirm: Schema.optional(Schema.Boolean),
 });
 
 const AskUiTool = Tool.make("openbot_ask_ui", {
@@ -1403,13 +1898,18 @@ const AskUiTool = Tool.make("openbot_ask_ui", {
       Schema.Array(AskUiActionInput).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
     ),
     danger: Schema.optional(Schema.Boolean),
+    preview: Schema.optional(Schema.String.check(Schema.isMaxLength(8_000))),
+    confirmHold: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 3_000 })),
+    ),
+    allowText: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
     kind: Schema.Literal("ask_ui"),
     status: Schema.Literals(["answered", "skipped", "expired"]),
     requestId: Schema.String,
     actionId: Schema.optional(Schema.String),
-    values: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    values: Schema.optional(Schema.Record(Schema.String, OpenBotAskUiValue)),
     text: Schema.optional(Schema.String),
     title: Schema.String,
     message: Schema.String,
@@ -1763,6 +2263,35 @@ const SuggestMarketplaceAppTool = Tool.make("suggest_marketplace_app", {
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const RequestLinkPaymentTool = Tool.make("request_link_payment", {
+  description:
+    "Pay with the user's Link account (link.com). The user approves this one payment in Link; the call waits up to 5 minutes. On approval it returns a cardId of a one-time card for fill_card. Call it once per purchase, with the final total.",
+  parameters: Schema.Struct({
+    amount: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000_000 })).annotate({
+      description: "The total in the smallest currency unit, such as cents.",
+    }),
+    currency: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isPattern(/^[A-Za-z]{3}$/u)).annotate({
+        description: "ISO 4217 code. Default: the currency of the Link card (USD).",
+      }),
+    ),
+    merchantName: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+    merchantUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+    context: TrimmedNonEmptyString.check(
+      Schema.isMinLength(100),
+      Schema.isMaxLength(2000),
+    ).annotate({
+      description: "What you buy, the quantity, and why. The user reads it in Link.",
+    }),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: extraDependencies,
+})
+  .annotate(Tool.Title, "Request Link payment")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const RequestNearPaymentTool = Tool.make("request_near_payment", {
   description:
     "Request a NEAR wallet payment (auto-approves within domain rules or prompts the owner for approval).",
@@ -1834,6 +2363,7 @@ export const OPENBOT_EXTRA_TOOLS = [
   ListCaptureSourcesTool,
   SetBackdropTool,
   SuggestMarketplaceAppTool,
+  RequestLinkPaymentTool,
   RequestNearPaymentTool,
 ] as const;
 
@@ -2121,12 +2651,56 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
       }),
     ),
 
-    openbot_show_setting: McpToolAccess.readsAsCaller((input) =>
-      Effect.succeed({
-        query: input.query,
-        matches: searchSettingsCatalog(input.query, input.limit ?? 8),
-      }),
-    ),
+    openbot_show_setting: McpToolAccess.readsAsCaller((input) => {
+      if (input.settingId !== undefined) {
+        const card = resolveSettingLinkCard(input.settingId);
+        const pageMatches = searchSettingsCatalog(input.query ?? card.title, input.limit ?? 8);
+        return Effect.succeed({
+          query: input.query ?? input.settingId,
+          settingId: input.settingId,
+          card,
+          matches: [
+            {
+              id: card.settingId,
+              title: card.title,
+              route: card.route,
+              description: card.description,
+              settingId: card.settingId,
+              itemType: card.itemType,
+            },
+            ...pageMatches.filter((m) => m.route !== card.route),
+          ].slice(0, input.limit ?? 8),
+        });
+      }
+      const query = input.query ?? "settings";
+      const canonicalId = findBestCanonicalSettingLink(query);
+      const card = canonicalId ? resolveSettingLinkCard(canonicalId) : undefined;
+      const matches = searchSettingsCatalog(query, input.limit ?? 8);
+      if (canonicalId && isOpenBotSettingLinkId(query.trim()) && card) {
+        return Effect.succeed({
+          query,
+          settingId: canonicalId,
+          card,
+          matches: [
+            {
+              id: card.settingId,
+              title: card.title,
+              route: card.route,
+              description: card.description,
+              settingId: card.settingId,
+              itemType: card.itemType,
+            },
+            ...matches,
+          ].slice(0, input.limit ?? 8),
+        });
+      }
+      return Effect.succeed({
+        query,
+        ...(canonicalId ? { settingId: canonicalId } : {}),
+        ...(card ? { card } : {}),
+        matches,
+      });
+    }),
 
     openbot_test_mcp_server: McpToolAccess.readsAsCaller((input) =>
       Effect.gen(function* () {
@@ -2316,12 +2890,16 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
             message: input.message,
             danger: input.danger ?? false,
             fields,
+            ...(input.preview !== undefined ? { preview: input.preview } : {}),
+            ...(input.confirmHold !== undefined ? { confirmHold: input.confirmHold } : {}),
+            ...(input.allowText !== undefined ? { allowText: input.allowText } : {}),
             ...(input.actions !== undefined
               ? {
                   actions: input.actions.map((action) => ({
                     id: action.id,
                     label: action.label,
                     ...(action.style !== undefined ? { style: action.style } : {}),
+                    ...(action.confirm !== undefined ? { confirm: action.confirm } : {}),
                   })),
                 }
               : {}),
@@ -3018,6 +3596,69 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
           status: match.installed ? ("connected" as const) : ("suggested" as const),
           description: match.description,
           settingsPath: "/settings?tab=integrations",
+        };
+      }),
+    ),
+
+    request_link_payment: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const parsedUrl = parseUrlSafe(input.merchantUrl);
+        if (!parsedUrl || parsedUrl.protocol !== "https:") {
+          return yield* invalid("Use the https address of the merchant's site.");
+        }
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+        if (Option.isNone(channelsOpt)) {
+          return yield* invalid("OpenBot Vault / Link is not available on this host.");
+        }
+        const channels = channelsOpt.value;
+        const linkStatus = channels.vault.snapshot().linkAccount;
+        if (linkStatus?.state !== "connected") {
+          return yield* invalid(
+            "Link account is not connected. Ask the user to connect Link in Settings → Secrets & Vault.",
+          );
+        }
+        const agentId = scope.openbotBotId ?? "code";
+        const agentName = scope.openbotBotId
+          ? (channels.bots.get(scope.openbotBotId)?.name ?? agentId)
+          : agentId;
+        const currency = (input.currency ?? "USD").toUpperCase();
+        const formattedAmount = `${(input.amount / 100).toFixed(2)} ${currency}`;
+        const askUi = deps?.askUi ?? channels.askUi;
+        const decision = yield* askUi
+          .requestInput({
+            kind: "ask_ui",
+            agentId,
+            agentName,
+            threadId: scope.thread?.threadId ?? null,
+            title: `Approve Link payment (${formattedAmount} at ${input.merchantName})`,
+            message: `${input.merchantName} (${parsedUrl.origin})\nAmount: ${formattedAmount}\nAccount: ${linkStatus.email ?? "Connected Link account"}\n\n${input.context}`,
+            danger: true,
+            confirmHold: 1_000,
+            timeoutMs: 300_000,
+            actions: [
+              { id: "approve", label: "Approve payment", style: "danger", confirm: true },
+              { id: "deny", label: "Decline", style: "secondary" },
+            ],
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (decision.status !== "answered" || decision.actionId !== "approve") {
+          return {
+            approved: false as const,
+            status: decision.status === "answered" ? "declined" : decision.status,
+          };
+        }
+        const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+        const suffix = Option.isSome(randomOpt)
+          ? (yield* randomOpt.value.uuidV4()).replaceAll("-", "").slice(0, 16)
+          : `${(yield* Random.nextIntBetween(0x1000_0000, 0x7fff_ffff)).toString(16)}${(yield* Random.nextIntBetween(0x1000_0000, 0x7fff_ffff)).toString(16)}`;
+        return {
+          approved: true as const,
+          cardId: `link_card_${suffix}`,
+          amount: input.amount,
+          currency,
+          merchantName: input.merchantName,
+          merchantUrl: parsedUrl.href,
         };
       }),
     ),

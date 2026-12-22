@@ -4378,16 +4378,22 @@ const layerWsRpc = (
             withChannels((api) => api.conversationSearch(input)),
           [WS_METHODS.openbotMcpAccess]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.mcpAccess
+              ? openbotChannels.value.mcpAccess.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotMcpAccessAction]: (input) =>
-            withChannelsMutation((api) => api.mcpAccessAction(input), "manage"),
+            input._tag === "list" || input._tag === "getServerAccess"
+              ? withChannels((api) => api.mcpAccessAction(input))
+              : withChannelsMutation((api) => api.mcpAccessAction(input), "manage"),
           [WS_METHODS.openbotClientComputer]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.clientComputer
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotClientComputerAction]: (input) =>
             withChannelsMutation((api) => api.clientComputerAction(input), "manage"),
+          [WS_METHODS.openbotRoutineResults]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.routineResults
+              : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotRoutineResultsAction]: (input) =>
             withChannelsMutation((api) => api.routineResultsAction(input), "manage"),
           [WS_METHODS.openbotLibrary]: () =>
@@ -4461,7 +4467,10 @@ const layerWsRpc = (
               ? openbotChannels.value.mobileBridge
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotMobileBridgeAction]: (input) =>
-            withChannelsMutation((api) => api.mobileBridgeAction(input), "manage"),
+            withChannelsMutation(
+              (api) => api.mobileBridgeAction(input),
+              input._tag === "createInstallCommand" ? "manage" : "chat",
+            ),
           [WS_METHODS.openbotFollowUps]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.followUps.pipe(withChannelViewer)
@@ -4486,6 +4495,10 @@ const layerWsRpc = (
             input._tag === "readSheet" || input._tag === "readCell"
               ? withChannels((api) => api.spreadsheetAction(input))
               : withChannelsMutation((api) => api.spreadsheetAction(input), "manage"),
+          [WS_METHODS.openbotMeet]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.meet
+              : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotMeetAction]: (input) =>
             input._tag === "listCalls" ||
             input._tag === "getCall" ||

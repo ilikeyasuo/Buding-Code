@@ -24,7 +24,7 @@ export const CLIENT_BROWSER_ROUTES = {
   disconnect: "/api/openbot/client-browser/disconnect",
 } as const;
 
-export const CLIENT_BROWSER_COMMAND_TIMEOUT_MS = 45_000;
+export const CLIENT_BROWSER_COMMAND_TIMEOUT_MS = 120_000;
 
 export const CLIENT_BROWSER_FAILURE_CODES = [
   "denied",
@@ -48,6 +48,29 @@ export type ClientBrowserTarget =
   | { readonly css: string }
   | { readonly text: string }
   | { readonly x: number; readonly y: number };
+
+export interface ClientBrowserScriptStep {
+  readonly action:
+    | "navigate"
+    | "click"
+    | "type"
+    | "press"
+    | "press_key"
+    | "scroll"
+    | "wait_for"
+    | "snapshot"
+    | "evaluate";
+  readonly url?: string;
+  readonly direction?: "back" | "forward" | "reload";
+  readonly target?: ClientBrowserTarget;
+  readonly text?: string;
+  readonly submit?: boolean;
+  readonly key?: string;
+  readonly deltaX?: number;
+  readonly deltaY?: number;
+  readonly ms?: number;
+  readonly expression?: string;
+}
 
 export type ClientBrowserCommand =
   | { readonly kind: "list_tabs" }
@@ -80,7 +103,14 @@ export type ClientBrowserCommand =
   | { readonly kind: "wait_for"; readonly tabId: string; readonly text: string }
   | { readonly kind: "wait_for"; readonly tabId: string; readonly ms: number }
   | { readonly kind: "close_tab"; readonly tabId: string }
-  | { readonly kind: "evaluate"; readonly tabId: string; readonly expression: string };
+  | { readonly kind: "evaluate"; readonly tabId: string; readonly expression: string }
+  | {
+      readonly kind: "run_script";
+      readonly tabId: string;
+      readonly steps: readonly ClientBrowserScriptStep[];
+      readonly stopOnError?: boolean;
+      readonly finalSnapshot?: boolean;
+    };
 
 export interface PendingBrowserCommand {
   readonly requestId: string;
@@ -94,9 +124,9 @@ export interface PendingBrowserCommand {
 }
 
 export interface ClientBrowserResultData {
-  readonly text?: string;
-  readonly image?: string;
-  readonly tab?: ClientTab;
+  readonly text?: string | null;
+  readonly image?: string | null;
+  readonly tab?: ClientTab | null;
 }
 
 export type ClientBrowserResultPayload =
@@ -283,6 +313,82 @@ export function decodeCommand(value: unknown): ClientBrowserCommand {
         kind: "evaluate",
         tabId: validTabId(value.tabId),
         expression: boundedText(expr, CLIENT_BROWSER_LIMITS.typeText, 1),
+      };
+    }
+    case "run_script": {
+      const tabId = validTabId(value.tabId);
+      if (!Array.isArray(value.steps) || value.steps.length === 0 || value.steps.length > 200) {
+        invalid("run_script requires 1 to 200 steps.");
+      }
+      const steps: ClientBrowserScriptStep[] = value.steps.map((raw) => {
+        if (!isDynamicRecord(raw) || !isString(raw.action)) {
+          invalid("Invalid run_script step.");
+        }
+        switch (raw.action) {
+          case "navigate": {
+            if (raw.url !== undefined) return { action: "navigate", url: validWebUrl(raw.url) };
+            if (
+              raw.direction === "back" ||
+              raw.direction === "forward" ||
+              raw.direction === "reload"
+            ) {
+              return { action: "navigate", direction: raw.direction };
+            }
+            invalid("run_script navigate step requires url or direction.");
+          }
+          case "click":
+            return { action: "click", target: decodeTarget(raw.target) };
+          case "type":
+            return {
+              action: "type",
+              target: decodeTarget(raw.target),
+              text: boundedText(raw.text, CLIENT_BROWSER_LIMITS.typeText),
+              submit: raw.submit === true,
+            };
+          case "press":
+          case "press_key":
+            return {
+              action: raw.action,
+              key: boundedText(raw.key, CLIENT_BROWSER_LIMITS.key, 1),
+            };
+          case "scroll":
+            return {
+              action: "scroll",
+              deltaX: boundedNumber(raw.deltaX ?? 0, CLIENT_BROWSER_LIMITS.scroll),
+              deltaY: boundedNumber(raw.deltaY ?? 0, CLIENT_BROWSER_LIMITS.scroll),
+            };
+          case "wait_for":
+            if (raw.text !== undefined) {
+              return {
+                action: "wait_for",
+                text: boundedText(raw.text, CLIENT_BROWSER_LIMITS.targetText, 1),
+              };
+            }
+            return {
+              action: "wait_for",
+              ms: boundedNumber(raw.ms, CLIENT_BROWSER_LIMITS.waitMs, 0),
+            };
+          case "snapshot":
+            return { action: "snapshot" };
+          case "evaluate":
+            return {
+              action: "evaluate",
+              expression: boundedText(
+                raw.expression ?? raw.script,
+                CLIENT_BROWSER_LIMITS.typeText,
+                1,
+              ),
+            };
+          default:
+            invalid(`Unsupported run_script step action: ${raw.action}`);
+        }
+      });
+      return {
+        kind: "run_script",
+        tabId,
+        steps,
+        ...(isBoolean(value.stopOnError) ? { stopOnError: value.stopOnError } : {}),
+        ...(isBoolean(value.finalSnapshot) ? { finalSnapshot: value.finalSnapshot } : {}),
       };
     }
     default:

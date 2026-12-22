@@ -1516,6 +1516,28 @@ describe("ChannelPage", () => {
         expiresAt: "2026-12-19T00:03:00.000Z",
         status: "pending",
       },
+      {
+        requestId: "req-hold-1",
+        kind: "ask_ui",
+        agentId: otto.id,
+        agentName: "Otto",
+        threadId: null,
+        title: "Reset staging",
+        message: "Confirm hold action and ghost button.",
+        danger: false,
+        steps: [],
+        fields: [],
+        preview: "DROP SCHEMA staging;",
+        confirmHold: 1500,
+        allowText: false,
+        actions: [
+          { id: "reset", label: "Reset now", style: "primary", confirm: true },
+          { id: "dismiss", label: "Not now", style: "ghost" },
+        ],
+        createdAt: "2026-12-19T00:00:00.000Z",
+        expiresAt: "2026-12-19T00:03:00.000Z",
+        status: "pending",
+      },
     ]);
     onTestFinished(() => {
       state.askUi = prevAskUi;
@@ -1584,6 +1606,20 @@ describe("ChannelPage", () => {
         },
       }),
     );
+
+    // [CT-6] Honors preview, allowText: false, action.confirm hold confirmation, confirmHold, and ghost button.
+    const holdSection = screen.getByRole("region", { name: "Reset staging" });
+    await expect.element(holdSection).toBeVisible();
+    expect(holdSection.element().textContent).toContain("DROP SCHEMA staging;");
+    expect(holdSection.element().querySelector("input")).toBeNull();
+    expect(holdSection.element().textContent).toContain("Press and hold to confirm immediately");
+    const resetBtn = browserPage
+      .elementLocator(holdSection.element())
+      .getByRole("button", { name: "Reset now" });
+    await userEvent.click(resetBtn);
+    await expect
+      .element(browserPage.elementLocator(holdSection.element()).getByText("Confirm Reset now?"))
+      .toBeVisible();
   });
 
   it("renders AgentTasksPanel and supports start, messages, follow-up, branch, stop, close, archived pagination, and reopen", async () => {

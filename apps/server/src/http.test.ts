@@ -268,6 +268,74 @@ describe("browser API CORS", () => {
       await dispose();
     }
   });
+
+  it("exempts /openbot-mcp/*, /mcp/invite, and /.well-known/oauth-*-/openbot-mcp* from browser CORS", async () => {
+    const exemptPaths = [
+      "/openbot-mcp/mcp",
+      "/openbot-mcp/invite",
+      "/openbot-mcp/oauth/authorize",
+      "/mcp/invite",
+      "/.well-known/oauth-protected-resource/openbot-mcp/mcp",
+      "/.well-known/oauth-authorization-server/openbot-mcp",
+      "/openbot-mcp/.well-known/oauth-authorization-server",
+    ] as const;
+    const layerRoute = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const router = yield* HttpRouter.HttpRouter;
+        for (const path of exemptPaths) {
+          for (const method of ["GET", "POST", "DELETE", "OPTIONS"] as const) {
+            yield* router.add(method, path, (request) =>
+              Effect.succeed(
+                HttpServerResponse.text(`${request.method}:${path}`, {
+                  status: 200,
+                  headers: { "x-mcp-handler": "direct" },
+                }),
+              ),
+            );
+          }
+        }
+      }),
+    );
+    const layerApp = Layer.merge(layerRoute, ServerHttp.layerBrowserApiCors).pipe(
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "http-openbot-mcp-cors-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+
+    try {
+      for (const path of exemptPaths) {
+        const del = await handler(
+          new Request(`https://bots.example${path}`, {
+            method: "DELETE",
+            headers: {
+              origin: "https://evil.example",
+              "mcp-session-id": "sess-1",
+              "mcp-protocol-version": "2025-03-26",
+            },
+          }),
+        );
+        expect(del.status).toBe(200);
+        expect(del.headers.get("x-mcp-handler")).toBe("direct");
+        expect(del.headers.get("access-control-allow-origin")).toBeNull();
+
+        const preflight = await handler(
+          new Request(`https://bots.example${path}`, {
+            method: "OPTIONS",
+            headers: {
+              origin: "https://evil.example",
+              "access-control-request-method": "DELETE",
+              "access-control-request-headers": "mcp-session-id, mcp-protocol-version",
+            },
+          }),
+        );
+        expect(preflight.status).toBe(200);
+        expect(preflight.headers.get("x-mcp-handler")).toBe("direct");
+        expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+      }
+    } finally {
+      await dispose();
+    }
+  });
 });
 
 const layerBrowserTraceAuth = EnvironmentAuth.layer.pipe(

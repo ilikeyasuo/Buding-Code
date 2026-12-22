@@ -1,14 +1,17 @@
 import {
   OpenBotChannelError,
   type OpenBotAskUiAction,
+  type OpenBotAskUiAutoAnswer,
   type OpenBotAskUiButton,
   type OpenBotAskUiField,
   type OpenBotAskUiKind,
   type OpenBotAskUiRequest,
+  type OpenBotAskUiResponder,
   type OpenBotAskUiResult,
   type OpenBotAskUiSettledRequest,
   type OpenBotAskUiSettledStatus,
   type OpenBotAskUiSnapshot,
+  type OpenBotAskUiValue,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +38,12 @@ export interface CreateAskUiRequestInput {
   readonly estimatedMinutes?: number | null;
   readonly fields?: readonly OpenBotAskUiField[];
   readonly actions?: readonly OpenBotAskUiButton[];
+  readonly preview?: string;
+  readonly confirmHold?: number;
+  readonly allowText?: boolean;
+  readonly autoAnswer?: OpenBotAskUiAutoAnswer;
+  readonly outcome?: string;
+  readonly respondedBy?: OpenBotAskUiResponder;
   readonly timeoutMs?: number;
 }
 
@@ -43,7 +52,7 @@ export type AskUiDecision =
       readonly status: "answered";
       readonly requestId: string;
       readonly actionId: string;
-      readonly values: Readonly<Record<string, string>>;
+      readonly values: Readonly<Record<string, OpenBotAskUiValue>>;
       readonly text?: string;
     }
   | {
@@ -83,7 +92,11 @@ const OPTION_FIELD_KINDS = new Set<OpenBotAskUiField["kind"]>([
   "quick_replies",
 ]);
 
-const parseMultiChoiceSelection = (raw: string): readonly string[] => {
+const parseMultiChoiceSelection = (raw: OpenBotAskUiValue | undefined): readonly string[] => {
+  if (raw === undefined) return [];
+  if (typeof raw !== "string") {
+    return raw.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+  }
   const trimmed = raw.trim();
   if (!trimmed) return [];
   if (trimmed.startsWith("[")) {
@@ -106,17 +119,17 @@ const parseMultiChoiceSelection = (raw: string): readonly string[] => {
 
 const redactSecretFieldValues = (
   request: OpenBotAskUiRequest,
-  values: Readonly<Record<string, string>>,
-): Record<string, string> => {
+  values: Readonly<Record<string, OpenBotAskUiValue>>,
+): Record<string, OpenBotAskUiValue> => {
   const secretFieldIds = new Set(
     request.fields
       .filter((field) => field.kind === "password" || field.secret === true)
       .map((field) => field.id),
   );
-  const safeValues: Record<string, string> = {};
+  const safeValues: Record<string, OpenBotAskUiValue> = {};
   for (const [key, value] of Object.entries(values)) {
     if (!secretFieldIds.has(key)) {
-      safeValues[key] = value;
+      safeValues[key] = Array.isArray(value) ? [...value] : value;
     }
   }
   return safeValues;
@@ -147,8 +160,11 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
     nowMs: number,
     details?: {
       readonly actionId?: string;
-      readonly values?: Readonly<Record<string, string>>;
+      readonly values?: Readonly<Record<string, OpenBotAskUiValue>>;
       readonly text?: string;
+      readonly autoAnswer?: OpenBotAskUiAutoAnswer;
+      readonly outcome?: string;
+      readonly respondedBy?: OpenBotAskUiResponder;
     },
   ) => {
     pruneSettled(nowMs);
@@ -157,15 +173,27 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
       : undefined;
     const safeValues =
       details?.values !== undefined ? redactSecretFieldValues(request, details.values) : undefined;
+    const autoAnswer = details?.autoAnswer ?? request.autoAnswer;
+    const outcome = details?.outcome ?? request.outcome;
+    const respondedBy = details?.respondedBy ?? request.respondedBy;
     settled.push({
       settledAtMs: nowMs,
       settled: {
-        request: { ...request, status },
+        request: {
+          ...request,
+          status,
+          ...(autoAnswer !== undefined ? { autoAnswer } : {}),
+          ...(outcome !== undefined ? { outcome } : {}),
+          ...(respondedBy !== undefined ? { respondedBy } : {}),
+        },
         status,
         ...(details?.actionId !== undefined ? { actionId: details.actionId } : {}),
         ...(matchedButton !== undefined ? { actionLabel: matchedButton.label } : {}),
         ...(safeValues !== undefined ? { values: safeValues } : {}),
         ...(details?.text !== undefined ? { text: details.text } : {}),
+        ...(autoAnswer !== undefined ? { autoAnswer } : {}),
+        ...(outcome !== undefined ? { outcome } : {}),
+        ...(respondedBy !== undefined ? { respondedBy } : {}),
         settledAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
       },
     });
@@ -183,23 +211,22 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
   const settleEntry = Effect.fn("OpenBot.askUiSettle")(function* (
     requestId: string,
     decision: AskUiDecision,
+    respondedBy?: OpenBotAskUiResponder,
   ) {
     const entry = pending.get(requestId);
     if (!entry) return false;
     pending.delete(requestId);
     const nowMs = yield* Clock.currentTimeMillis;
-    recordSettled(
-      entry.request,
-      decision.status,
-      nowMs,
-      decision.status === "answered"
+    recordSettled(entry.request, decision.status, nowMs, {
+      ...(decision.status === "answered"
         ? {
             actionId: decision.actionId,
             values: decision.values,
             ...(decision.text !== undefined ? { text: decision.text } : {}),
           }
-        : undefined,
-    );
+        : {}),
+      ...(respondedBy !== undefined ? { respondedBy } : {}),
+    });
     yield* Deferred.succeed(entry.deferred, decision);
     if (hooks?.onResolved) {
       yield* hooks.onResolved(entry.request, decision).pipe(Effect.ignore);
@@ -247,6 +274,12 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
       ...(input.estimatedMinutes !== undefined ? { estimatedMinutes: input.estimatedMinutes } : {}),
       fields: [...(input.fields ?? [])],
       actions: input.actions && input.actions.length > 0 ? [...input.actions] : [...defaultActions],
+      ...(input.preview !== undefined ? { preview: input.preview } : {}),
+      ...(input.confirmHold !== undefined ? { confirmHold: input.confirmHold } : {}),
+      ...(input.allowText !== undefined ? { allowText: input.allowText } : {}),
+      ...(input.autoAnswer !== undefined ? { autoAnswer: input.autoAnswer } : {}),
+      ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
+      ...(input.respondedBy !== undefined ? { respondedBy: input.respondedBy } : {}),
       createdAt: DateTime.formatIso(now),
       expiresAt: DateTime.formatIso(DateTime.addDuration(now, Duration.millis(timeoutMs))),
       status: "pending",
@@ -284,13 +317,18 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
 
   const action = Effect.fn("OpenBot.askUiAction")(function* (
     input: OpenBotAskUiAction,
+    respondedBy?: OpenBotAskUiResponder,
   ): Effect.fn.Return<OpenBotAskUiResult, OpenBotChannelError> {
     const entry = pending.get(input.requestId);
     if (!entry) {
       return yield* notFound(`No pending confirmation card ${input.requestId}.`);
     }
     if (input._tag === "skip") {
-      yield* settleEntry(input.requestId, { status: "skipped", requestId: input.requestId });
+      yield* settleEntry(
+        input.requestId,
+        { status: "skipped", requestId: input.requestId },
+        respondedBy,
+      );
       return { _tag: "snapshot", snapshot: snapshot() };
     }
     const allowedAction =
@@ -299,7 +337,7 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
     if (!allowedAction) {
       return yield* refused(`Unknown action "${input.actionId}" for card ${input.requestId}.`);
     }
-    const values: Record<string, string> = { ...input.values };
+    const values: Record<string, OpenBotAskUiValue> = { ...input.values };
     const normalizedActionId = input.actionId.trim().toLowerCase();
     const skipsFieldValidation =
       input.actionId === "_text" ||
@@ -312,21 +350,25 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
         if (field.required) {
           const hasValue =
             field.kind === "choice" && field.multiple === true
-              ? parseMultiChoiceSelection(rawValue ?? "").length > 0
-              : Boolean(rawValue?.trim().length);
+              ? parseMultiChoiceSelection(rawValue).length > 0
+              : typeof rawValue === "string"
+                ? Boolean(rawValue.trim().length)
+                : Array.isArray(rawValue) && rawValue.some((entry) => entry.trim().length > 0);
           if (!hasValue) {
             return yield* refused(`Field "${field.label}" is required.`);
           }
         }
-        if (
-          OPTION_FIELD_KINDS.has(field.kind) &&
-          field.options &&
-          rawValue !== undefined &&
-          rawValue.length > 0
-        ) {
+        if (OPTION_FIELD_KINDS.has(field.kind) && field.options && rawValue !== undefined) {
+          const hasContent =
+            typeof rawValue === "string" ? rawValue.length > 0 : rawValue.length > 0;
+          if (!hasContent) continue;
           if (field.kind === "choice" && field.multiple === true) {
             const selected = parseMultiChoiceSelection(rawValue);
             if (selected.some((option) => !field.options!.includes(option))) {
+              return yield* refused(`Invalid option for field "${field.label}".`);
+            }
+          } else if (typeof rawValue !== "string") {
+            if (rawValue.some((option) => !field.options!.includes(option))) {
               return yield* refused(`Invalid option for field "${field.label}".`);
             }
           } else if (!field.options.includes(rawValue)) {
@@ -335,13 +377,17 @@ export const makeBotAskUi = Effect.fn("OpenBot.askUi")(function* (
         }
       }
     }
-    yield* settleEntry(input.requestId, {
-      status: "answered",
-      requestId: input.requestId,
-      actionId: input.actionId,
-      values,
-      ...(input.text !== undefined ? { text: input.text } : {}),
-    });
+    yield* settleEntry(
+      input.requestId,
+      {
+        status: "answered",
+        requestId: input.requestId,
+        actionId: input.actionId,
+        values,
+        ...(input.text !== undefined ? { text: input.text } : {}),
+      },
+      respondedBy,
+    );
     return { _tag: "snapshot", snapshot: snapshot() };
   });
 

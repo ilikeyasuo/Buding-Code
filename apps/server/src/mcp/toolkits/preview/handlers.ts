@@ -468,7 +468,98 @@ const handlers = {
     invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
   ),
   preview_set_appearance: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
+    Effect.gen(function* () {
+      if (input.colorScheme === undefined && input.reducedMotion === undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Provide at least one of colorScheme or reducedMotion.",
+        });
+      }
+      return yield* invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input);
+    }),
+  ),
+  preview_set_environment: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const ENV_PRESET_SIZES = {
+        desktop: { width: 1280, height: 800 },
+        tablet: { width: 768, height: 1024 },
+        mobile: { width: 390, height: 844 },
+      } as const;
+      if (
+        input.preset === undefined &&
+        input.width === undefined &&
+        input.height === undefined &&
+        input.colorScheme === undefined &&
+        input.reducedMotion === undefined
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Provide at least one of preset, width/height, colorScheme, or reducedMotion.",
+        });
+      }
+      let targetTabId = input.tabId;
+      let viewport: PreviewAutomationResizeResult["viewport"];
+      let toolIcon: ToolActivityIcon | undefined;
+      if (input.preset !== undefined || input.width !== undefined || input.height !== undefined) {
+        if (input.preset === "fill") {
+          const resized = yield* invokeTargeted<PreviewAutomationResizeResult>("resize", {
+            ...(targetTabId !== undefined ? { tabId: targetTabId } : {}),
+            mode: "fill",
+          });
+          targetTabId = resized.tabId;
+          viewport = resized.viewport;
+          toolIcon = resized.toolIcon ?? toolIcon;
+        } else {
+          const presetSize =
+            input.preset === "desktop" || input.preset === "tablet" || input.preset === "mobile"
+              ? ENV_PRESET_SIZES[input.preset]
+              : undefined;
+          const width = input.width ?? presetSize?.width;
+          const height = input.height ?? presetSize?.height;
+          if (width === undefined || height === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Custom viewport requires both width and height.",
+            });
+          }
+          const resized = yield* invokeTargeted<PreviewAutomationResizeResult>("resize", {
+            ...(targetTabId !== undefined ? { tabId: targetTabId } : {}),
+            mode: "freeform",
+            width,
+            height,
+          });
+          targetTabId = resized.tabId;
+          viewport = resized.viewport;
+          toolIcon = resized.toolIcon ?? toolIcon;
+        }
+      }
+      let appliedColorScheme = input.colorScheme;
+      let appliedReducedMotion = input.reducedMotion;
+      if (input.colorScheme !== undefined || input.reducedMotion !== undefined) {
+        const appearance = yield* invokeTargeted<PreviewAutomationSetColorSchemeResult>(
+          "setColorScheme",
+          {
+            ...(targetTabId !== undefined ? { tabId: targetTabId } : {}),
+            ...(input.colorScheme !== undefined ? { colorScheme: input.colorScheme } : {}),
+            ...(input.reducedMotion !== undefined ? { reducedMotion: input.reducedMotion } : {}),
+          },
+        );
+        targetTabId = appearance.tabId;
+        if (input.colorScheme !== undefined) {
+          appliedColorScheme = appearance.colorScheme;
+        }
+        appliedReducedMotion = appearance.reducedMotion ?? input.reducedMotion;
+        toolIcon = appearance.toolIcon ?? toolIcon;
+      }
+      return {
+        ...(targetTabId !== undefined ? { tabId: targetTabId } : {}),
+        ...(input.preset !== undefined ? { preset: input.preset } : {}),
+        ...(viewport !== undefined ? { viewport } : {}),
+        ...(appliedColorScheme !== undefined ? { colorScheme: appliedColorScheme } : {}),
+        ...(appliedReducedMotion !== undefined ? { reducedMotion: appliedReducedMotion } : {}),
+        ...(toolIcon !== undefined ? { toolIcon } : {}),
+      };
+    }),
   ),
   preview_snapshot: McpToolAccess.readsAsCaller((input) => {
     const { includeImage, save, ...operationInput } = input ?? {};
@@ -500,8 +591,10 @@ const handlers = {
     ).pipe(
       Effect.flatMap((decoded) =>
         Effect.gen(function* () {
+          const operation: PreviewAutomationOperation =
+            action === "set_checked" ? "setChecked" : action;
           const result = yield* invokeTargeted<object>(
-            action,
+            operation,
             decoded,
             "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
           );
@@ -697,13 +790,15 @@ const handlers = {
       }> = [];
 
       for (const step of preparedSteps) {
+        const operation: PreviewAutomationOperation =
+          step.action === "set_checked" ? "setChecked" : step.action;
         const outcome = yield* broker
           .invoke<object>({
             onTargetTab: (resolvedTabId) => {
               targetTabId = resolvedTabId;
             },
             scope,
-            operation: step.action,
+            operation,
             input: step.payload,
             ...(step.timeoutMs === undefined ? {} : { timeoutMs: step.timeoutMs }),
             ...(targetTabId === undefined ? {} : { tabId: targetTabId }),

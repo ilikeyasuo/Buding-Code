@@ -164,7 +164,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.remoteDesktopAction]: AuthAccessWriteScope,
   [WS_METHODS.deviceManagementAction]: AuthAccessWriteScope,
   [WS_METHODS.agentSkillsAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotWebhooks]: AuthAccessWriteScope,
   [WS_METHODS.openbotWebhookChange]: AuthAccessWriteScope,
+  [WS_METHODS.openbotRoutineFeed]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineAutomation]: AuthAccessWriteScope,
   [WS_METHODS.openbotDeleteSharedTable]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotDashboardChange]: AuthOrchestrationOperateScope,
@@ -218,6 +220,16 @@ export function clientRpcRequiredScopes(
     typeof input.change == "object" &&
     "_tag" in input.change &&
     input.change._tag == "update-settings"
+  ) {
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (
+    method == WS_METHODS.openbotMobileBridgeAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag !== "respond" &&
+    input._tag !== "decline"
   ) {
     return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
   }

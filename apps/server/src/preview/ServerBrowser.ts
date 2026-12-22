@@ -34,6 +34,7 @@ import {
   type PreviewAutomationResizeInput,
   type PreviewAutomationScrollInput,
   type PreviewAutomationSelectInput,
+  type PreviewAutomationSetCheckedInput,
   type PreviewAutomationSetColorSchemeInput,
   type PreviewAutomationSnapshotInput,
   type PreviewAutomationStatus,
@@ -572,6 +573,7 @@ interface ServerTab {
   /** The setting a desktop tab was last sized for; `setting` may run ahead of it. */
   desktopSetting: PreviewViewportSetting;
   colorScheme: PreviewAppearancePreference;
+  reducedMotion: boolean | null;
   zoomFactor: number;
   /** Last usable CSS size measured on the desktop. */
   desktopViewport: { readonly width: number; readonly height: number } | null;
@@ -1538,6 +1540,7 @@ const make = Effect.gen(function* () {
       setting: snapshot.viewport ?? FILL_PREVIEW_VIEWPORT,
       desktopSetting: snapshot.viewport ?? FILL_PREVIEW_VIEWPORT,
       colorScheme: "system",
+      reducedMotion: null,
       zoomFactor: 1,
       desktopViewport: null,
       desktopViewportRead: Promise.resolve(null),
@@ -3417,12 +3420,24 @@ const make = Effect.gen(function* () {
         };
       }
       case "setColorScheme": {
-        const { colorScheme } = input as PreviewAutomationSetColorSchemeInput;
-        const snapshot = await runPromise(
-          manager.adjust({ threadId: tab.threadId, tabId: tab.tabId, colorScheme }),
-        );
-        await applyRendering(tab, snapshot);
-        return { tabId: tab.tabId, colorScheme };
+        const { colorScheme, reducedMotion } = input as PreviewAutomationSetColorSchemeInput;
+        if (colorScheme !== undefined) {
+          const snapshot = await runPromise(
+            manager.adjust({ threadId: tab.threadId, tabId: tab.tabId, colorScheme }),
+          );
+          await applyRendering(tab, snapshot);
+        }
+        if (reducedMotion !== undefined && reducedMotion !== tab.reducedMotion) {
+          tab.reducedMotion = reducedMotion;
+          await tab.page.emulateMedia({
+            reducedMotion: reducedMotion ? "reduce" : "no-preference",
+          });
+        }
+        return {
+          tabId: tab.tabId,
+          colorScheme: colorScheme ?? tab.colorScheme,
+          ...(reducedMotion !== undefined ? { reducedMotion } : {}),
+        };
       }
       case "snapshot": {
         const snapshotInput = input as PreviewAutomationSnapshotInput | undefined;
@@ -3457,6 +3472,10 @@ const make = Effect.gen(function* () {
       case "select":
         return recordAction(tab, "select", () =>
           ServerBrowserPage.select(tab.page, input as PreviewAutomationSelectInput),
+        );
+      case "setChecked":
+        return recordAction(tab, "setChecked", () =>
+          ServerBrowserPage.setChecked(tab.page, input as PreviewAutomationSetCheckedInput),
         );
       case "drag":
         return recordAction(tab, "drag", () =>

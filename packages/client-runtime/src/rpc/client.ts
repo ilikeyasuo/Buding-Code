@@ -96,6 +96,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.openbotAgentTasks
   | typeof WS_METHODS.openbotMcpAccess
   | typeof WS_METHODS.openbotClientComputer
+  | typeof WS_METHODS.openbotRoutineResults
   | typeof WS_METHODS.openbotLibrary
   | typeof WS_METHODS.openbotAdminPolicies
   | typeof WS_METHODS.openbotBrowserProfiles
@@ -107,6 +108,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.openbotFollowUps
   | typeof WS_METHODS.openbotOutlook
   | typeof WS_METHODS.openbotArchivedThreads
+  | typeof WS_METHODS.openbotMeet
   | typeof WS_METHODS.remoteDesktopSnapshot
   | typeof WS_METHODS.deviceManagementSnapshot
   | typeof WS_METHODS.openbotWebhooks
@@ -378,6 +380,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   return Stream.unwrap(
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      const guard = yield* RpcPermissionGuard;
       const observer = yield* EnvironmentRpcSubscriptionObserver;
       const openingSession =
         options?.includeOpeningSession === true ? supervisor.openingSession : undefined;
@@ -426,6 +429,16 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                   Stream.unwrap(
                     Effect.gen(function* () {
                       const input = yield* makeInput(session);
+                      if (clientRpcRequiredScopes(tag, input).length > 0) {
+                        const authOutcome = yield* guard
+                          .authorize(supervisor.target.environmentId, tag, input)
+                          .pipe(Effect.result);
+                        if (authOutcome._tag === "Failure") {
+                          return Stream.fail(
+                            authOutcome.failure as EnvironmentRpcStreamFailure<TTag>,
+                          );
+                        }
+                      }
                       const completeObservation = yield* observer.observe({
                         environmentId: supervisor.target.environmentId,
                         method: tag,

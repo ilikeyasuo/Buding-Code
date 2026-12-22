@@ -376,7 +376,12 @@ export function BotAskUiCard({
           if (rawVal !== undefined && rawVal.length > 0) {
             fields.push({
               label: field.label,
-              value: isMultiChoiceAskUiField(field) ? parseMultiValue(rawVal).join(", ") : rawVal,
+              value:
+                typeof rawVal === "string"
+                  ? isMultiChoiceAskUiField(field)
+                    ? parseMultiValue(rawVal).join(", ")
+                    : rawVal
+                  : rawVal.join(", "),
             });
           }
         }

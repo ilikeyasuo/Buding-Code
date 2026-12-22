@@ -20,6 +20,7 @@ import {
   AuthSourceControlWriteScope,
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
+  CLIENT_GUARDED_RPC_SCOPES,
   clientRpcRequiredScopes,
   CommandId,
   mcpClientScopes,
@@ -1163,6 +1164,8 @@ it.effect(
         WS_METHODS.openbotClientBrowserAction,
         WS_METHODS.openbotMobileBridge,
         WS_METHODS.openbotMobileBridgeAction,
+        WS_METHODS.openbotMeet,
+        WS_METHODS.openbotRoutineResults,
       ] as const;
       const group = WsRpcGroup.omit(
         ...[...WsRpcGroup.requests.keys()].filter(
@@ -1185,7 +1188,11 @@ it.effect(
         group.toLayerHandler(WS_METHODS.openbotClientBrowser, () => Stream.empty),
         group.toLayerHandler(WS_METHODS.openbotClientBrowserAction, () => Effect.never),
         group.toLayerHandler(WS_METHODS.openbotMobileBridge, () => Stream.empty),
-        group.toLayerHandler(WS_METHODS.openbotMobileBridgeAction, () => Effect.never),
+        group.toLayerHandler(WS_METHODS.openbotMobileBridgeAction, () =>
+          Effect.succeed({ _tag: "snapshot" as const, snapshot: { pendingRequests: [] } }),
+        ),
+        group.toLayerHandler(WS_METHODS.openbotMeet, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotRoutineResults, () => Stream.empty),
       );
 
       const reader = yield* RpcTest.makeClient(group).pipe(
@@ -1194,6 +1201,8 @@ it.effect(
       expect(yield* Stream.runCollect(reader[WS_METHODS.openbotGoogleApps]({}))).toEqual([]);
       expect(yield* Stream.runCollect(reader[WS_METHODS.openbotClientBrowser]({}))).toEqual([]);
       expect(yield* Stream.runCollect(reader[WS_METHODS.openbotMobileBridge]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotMeet]({}))).toEqual([]);
+      expect(yield* Stream.runCollect(reader[WS_METHODS.openbotRoutineResults]({}))).toEqual([]);
       expect(
         yield* Stream.runCollect(reader[WS_METHODS.openbotAccess]({})).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthAccessReadScope });
@@ -1253,5 +1262,19 @@ it.effect(
       expect(
         yield* operator[WS_METHODS.openbotAccessAction]({ _tag: "exitSafeMode" }).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      expect(
+        yield* operator[WS_METHODS.openbotMobileBridgeAction]({
+          _tag: "decline",
+          requestId: "req-1",
+        }),
+      ).toMatchObject({ _tag: "snapshot" });
+      expect(
+        yield* operator[WS_METHODS.openbotMobileBridgeAction]({
+          _tag: "createInstallCommand",
+          label: "vps",
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.openbotWebhooks]).toBe(AuthAccessWriteScope);
+      expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.openbotRoutineFeed]).toBe(AuthAccessWriteScope);
     }).pipe(Effect.scoped),
 );

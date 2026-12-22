@@ -26,6 +26,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -90,6 +91,7 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import { DirectEndpoints } from "../environment/DirectEndpoints.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
@@ -373,6 +375,9 @@ export class OpenBotChannels extends Context.Service<
       readonly localHindsightUrl: string | null;
       readonly bankId: string | null;
       readonly hasApiKey: boolean;
+      readonly signedIn?: boolean;
+      readonly selfHosted?: boolean;
+      readonly accountName?: string | null;
     };
     readonly agentExternalMemory: (agentId: string) => ExternalMemorySource | null;
     readonly setAgentMemorySetting: (
@@ -3382,12 +3387,37 @@ const make = Effect.gen(function* () {
   };
   const agentMemorySettingsView = (agentId: string) => {
     const setting = readAgentMemorySetting(agentId);
+    const serverEntry = setting.mcpServerId ? settings.mcpServers[setting.mcpServerId] : undefined;
+    const serverConfigured =
+      serverEntry !== undefined &&
+      serverEntry.enabled &&
+      (serverEntry.transport.type === "http"
+        ? serverEntry.transport.url.trim().length > 0
+        : serverEntry.transport.command.trim().length > 0);
+    const selfHosted =
+      setting.mode === "hindsight" &&
+      Boolean(setting.localHindsightUrl && setting.localHindsightUrl.trim().length > 0);
+    const signedIn =
+      setting.mode === "openbot" || setting.mode === "off"
+        ? true
+        : selfHosted || serverConfigured || setting.hasApiKey;
+    const accountName =
+      setting.mode === "hindsight"
+        ? selfHosted
+          ? (setting.localHindsightUrl ?? null)
+          : (setting.mcpServerId ?? "Hindsight")
+        : setting.mode === "mem0"
+          ? (setting.mcpServerId ?? "Mem0")
+          : null;
     return {
       mode: setting.mode,
       mcpServerId: setting.mcpServerId,
       localHindsightUrl: setting.localHindsightUrl,
       bankId: setting.bankId,
       hasApiKey: setting.hasApiKey,
+      signedIn,
+      selfHosted,
+      accountName,
     };
   };
   const agentMemoryChoice = (agentId: string): AgentMemoryMode =>
@@ -3483,18 +3513,13 @@ const make = Effect.gen(function* () {
   const defaultExternalMemoryInvoker: ExternalMemoryMcpInvoker = Effect.fn(
     "OpenBot.defaultExternalMemoryInvoker",
   )(function* ({ mcpServerId, tool, arguments: toolArgs, overrideUrl, overrideApiKey }) {
-    const serverConfig = (settings.mcpServers as Record<string, unknown> | undefined)?.[
-      mcpServerId
-    ];
+    const serverConfig = settings.mcpServers[mcpServerId];
     const trimmedOverrideUrl = overrideUrl?.trim() ?? "";
     const usesOverrideUrl = trimmedOverrideUrl.length > 0;
     const targetUrl =
       trimmedOverrideUrl ||
-      (serverConfig &&
-      typeof serverConfig === "object" &&
-      "url" in serverConfig &&
-      typeof serverConfig.url === "string"
-        ? serverConfig.url.trim()
+      (serverConfig && serverConfig.enabled && serverConfig.transport.type === "http"
+        ? serverConfig.transport.url.trim()
         : "");
     if (!targetUrl) {
       return {
@@ -3508,16 +3533,9 @@ const make = Effect.gen(function* () {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     };
-    if (
-      !usesOverrideUrl &&
-      serverConfig &&
-      typeof serverConfig === "object" &&
-      "headers" in serverConfig &&
-      serverConfig.headers &&
-      typeof serverConfig.headers === "object"
-    ) {
-      for (const [k, v] of Object.entries(serverConfig.headers as Record<string, unknown>)) {
-        if (typeof v === "string") headers[k] = v;
+    if (!usesOverrideUrl && serverConfig && serverConfig.transport.type === "http") {
+      for (const header of serverConfig.transport.headers) {
+        if (header.name && header.value) headers[header.name] = header.value;
       }
     }
     if (overrideApiKey) {
@@ -3573,12 +3591,19 @@ const make = Effect.gen(function* () {
     readonly arguments: unknown;
     readonly agentId: string;
     readonly source: ExternalMemorySource;
-  }): Effect.Effect<ExternalMemoryCallResult> =>
-    handleExternalMemoryTool({
+  }): Effect.Effect<ExternalMemoryCallResult> => {
+    if (!mcpAccess.canAgentUseServer(input.source.mcpServerId, input.agentId)) {
+      return Effect.succeed({
+        ok: false,
+        text: `Agent "${input.agentId}" does not have permission to use MCP server "${input.source.mcpServerId}".`,
+      });
+    }
+    return handleExternalMemoryTool({
       ...input,
       invoke: externalMemoryInvoker ?? defaultExternalMemoryInvoker,
       redact: redactSecrets,
     });
+  };
 
   const stmtInsertMessagingPing = database.connection.prepare(
     `INSERT INTO t3_openbot_messaging_pings (id, connection_id, chat_id, agent_id, target, message_id, created_at)
@@ -3640,10 +3665,53 @@ const make = Effect.gen(function* () {
     return { name: section.name, members };
   };
 
+  const directEndpointsOpt = yield* Effect.serviceOption(DirectEndpoints);
+  const resolveLiveOrigin = Effect.fn("OpenBot.resolveLiveOrigin")(function* (
+    preferLoopbackLocalhost: boolean,
+  ) {
+    const envOpenBotOrigin = yield* Config.option(Config.String("OPENBOT_PUBLIC_ORIGIN")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const envT3PublicUrl = yield* Config.option(Config.String("T3_PUBLIC_URL")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const configured = (
+      mcpAccess.snapshot().publicOrigin?.trim() ||
+      Option.getOrElse(envOpenBotOrigin, () => "").trim() ||
+      Option.getOrElse(envT3PublicUrl, () => "").trim()
+    ).replace(/\/+$/u, "");
+    if (configured.length > 0) return configured;
+    if (Option.isSome(directEndpointsOpt)) {
+      const endpoints = yield* directEndpointsOpt.value
+        .resolveAvailable()
+        .pipe(Effect.orElseSucceed(() => []));
+      const preferred =
+        endpoints.find((ep) => ep.kind === "tailnet" && ep.httpBaseUrl.startsWith("https://")) ??
+        endpoints.find((ep) => ep.kind === "tailnet") ??
+        endpoints.find((ep) => ep.httpBaseUrl.startsWith("https://")) ??
+        endpoints[0];
+      if (preferred?.httpBaseUrl) {
+        return preferred.httpBaseUrl.replace(/\/+$/u, "");
+      }
+    }
+    const rawHost = config.host?.trim();
+    const fallbackHost = preferLoopbackLocalhost ? "localhost" : "127.0.0.1";
+    const host =
+      !rawHost || rawHost === "0.0.0.0" || rawHost === "::"
+        ? fallbackHost
+        : rawHost.includes(":") && !rawHost.startsWith("[")
+          ? `[${rawHost}]`
+          : rawHost;
+    return `http://${host}:${config.port}`;
+  });
+
   const googleApps = yield* makeBotGoogleApps(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "googleApps" })),
-    { onAudit: auditAdmin },
+    {
+      onAudit: auditAdmin,
+      resolveOrigin: () => resolveLiveOrigin(true),
+    },
   );
   googleAppsHandle = googleApps;
   const latestBotThreadId = new Map<string, string>();
@@ -3659,6 +3727,31 @@ const make = Effect.gen(function* () {
       })),
     ],
     listMailboxes: () => email.service.followUpMailboxes() ?? [],
+    listRoutines: () => {
+      const collected: Array<{
+        readonly id: string;
+        readonly name: string;
+        readonly expression: string | null;
+        readonly nextRunAt: string;
+        readonly timezone: string;
+      }> = [];
+      for (const bot of bots.all()) {
+        for (const routine of agentRoutines.list(bot.id)) {
+          if (!routine.active) continue;
+          collected.push({
+            id: routine.id,
+            name: routine.name,
+            expression:
+              routine.trigger.schedule.kind === "custom"
+                ? routine.trigger.schedule.expression
+                : null,
+            nextRunAt: routine.trigger.nextRunAt,
+            timezone: routine.timezone,
+          });
+        }
+      }
+      return collected;
+    },
     githubAvailable: () => github.snapshot().connected,
     listRecentMessages: Effect.fn("OpenBot.followUpsListRecentMessages")(function* (
       agentIds: readonly string[],
@@ -3912,6 +4005,7 @@ const make = Effect.gen(function* () {
         savedLogins: vaultAvailable && (hasVaultLogins || hasPasswordManager),
         cards: hasVaultCards,
         contacts: hasVaultContacts,
+        link: vaultSnap.linkAccount?.state === "connected",
         near: extensions.snapshot().nearWallet.connected,
       },
       computerUse: {
@@ -3943,8 +4037,10 @@ const make = Effect.gen(function* () {
     }
     return blocks;
   });
-  const outlook = yield* makeBotOutlook(config.stateDir, () =>
-    runSync(PubSub.publish(events, { type: "outlook" })),
+  const outlook = yield* makeBotOutlook(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "outlook" })),
+    { resolveOrigin: () => resolveLiveOrigin(true) },
   );
   const archivedThreads = yield* makeBotArchivedThreads(database, {
     changed: () => {
@@ -4028,7 +4124,9 @@ const make = Effect.gen(function* () {
     (created) => created.close(),
   );
   const mobileBridge = yield* Effect.acquireRelease(
-    makeBotMobileDeviceBridge(() => runSync(PubSub.publish(events, { type: "mobileBridge" }))),
+    makeBotMobileDeviceBridge(() => runSync(PubSub.publish(events, { type: "mobileBridge" })), {
+      resolveInstallBaseUrl: () => resolveLiveOrigin(false),
+    }),
     (created) => created.close(),
   );
 

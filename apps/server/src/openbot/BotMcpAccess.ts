@@ -30,15 +30,35 @@ import * as Stream from "effect/Stream";
 
 import packageJson from "../../package.json" with { type: "json" };
 import {
+  DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_MCP_ACCESS_ACTIONS,
   OPENBOT_MCP_ACCESS_GRANT_AGENT_LIMIT,
+  OPENBOT_MCP_SERVER_ACCESS_AGENT_LIMIT,
+  OPENBOT_MCP_SERVER_ACCESS_ROLE_LIMIT,
+  OPENBOT_MCP_SERVER_ACCESS_SERVER_LIMIT,
+  openbotMcpServerAccessRank,
   type OpenBotMcpAccessAction,
   type OpenBotMcpAccessKey,
   OpenBotMcpAccessPermissionAction,
   type OpenBotMcpAccessResult,
   type OpenBotMcpAccessState,
+  OpenBotMcpServerAccess,
+  type OpenBotMcpServerAccessLevel,
+  type OpenBotMcpServerAccessSnapshot,
   OpenBotMcpServerLink,
 } from "@t3tools/contracts";
+
+export interface BotMcpAccessMember {
+  readonly id: string;
+  readonly admin: boolean;
+  readonly roleIds?: readonly string[];
+  readonly addedServerIds?: ReadonlySet<string>;
+}
+
+export interface BotMcpAccessActionContext {
+  readonly member?: BotMcpAccessMember;
+  readonly actor?: string;
+}
 
 export const OPENBOT_MCP_LINK_ROUTE = "/v1/openbot-mcp/link";
 
@@ -68,6 +88,8 @@ const StoredMcpAccessConfigSchema = Schema.fromJsonString(
     publicOrigin: Schema.NullOr(Schema.String),
     serverLinks: Schema.Array(OpenBotMcpServerLink),
     peerServers: Schema.optionalKey(Schema.Array(StoredPeerServerSchema)),
+    serverAccessRevision: Schema.optionalKey(Schema.Int),
+    serverAccess: Schema.optionalKey(Schema.Record(Schema.String, OpenBotMcpServerAccess)),
   }),
 );
 const decodeStoredConfig = Schema.decodeUnknownSync(StoredMcpAccessConfigSchema);
@@ -435,6 +457,8 @@ interface PersistedConfig {
   publicOrigin: string | null;
   serverLinks: OpenBotMcpServerLink[];
   peerServers: StoredPeerMcpServer[];
+  serverAccessRevision: number;
+  serverAccess: Record<string, OpenBotMcpServerAccess>;
 }
 
 const redactApiKey = (token: string): string => {
@@ -670,6 +694,8 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     publicOrigin: options?.publicOrigin ?? null,
     serverLinks: [],
     peerServers: [],
+    serverAccessRevision: 0,
+    serverAccess: {},
   };
 
   let runtime: BotMcpAccessRuntimeHooks = {
@@ -725,6 +751,8 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
         publicOrigin: parsed.publicOrigin,
         serverLinks: [...parsed.serverLinks],
         peerServers: [...(parsed.peerServers ?? [])],
+        serverAccessRevision: Math.max(0, parsed.serverAccessRevision ?? 0),
+        serverAccess: parsed.serverAccess ? { ...parsed.serverAccess } : {},
       };
     }
   }
@@ -1165,11 +1193,15 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     }
     const links = [...mergedLinks.values()];
 
-    const endpointUrl = running && port !== null ? `http://127.0.0.1:${port}/mcp` : null;
+    const publicEndpointUrl =
+      running && config.publicOrigin ? `${config.publicOrigin}/openbot-mcp/mcp` : null;
+    const endpointUrl =
+      running && port !== null ? (publicEndpointUrl ?? `http://127.0.0.1:${port}/mcp`) : null;
     const nextState: OpenBotMcpAccessState = {
       enabled: config.enabled,
       running,
       endpointUrl,
+      publicEndpointUrl,
       port: running ? port : port,
       publicOrigin: config.publicOrigin,
       hostId: managed.hostId ?? runtime.hostId?.() ?? DEFAULT_HOST_ID,
@@ -1195,10 +1227,79 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
         totalCostUsd,
         linkedServers: links.filter((link) => link.enabled).length,
       },
+      serverAccess: serverAccessSnapshot(),
     };
     cachedState = nextState;
     return nextState;
   });
+
+  const copyServerAccess = (access: OpenBotMcpServerAccess): OpenBotMcpServerAccess => ({
+    agents: access.agents === null ? null : [...new Set(access.agents)],
+    everyone: access.everyone,
+    roles: { ...access.roles },
+  });
+
+  const getServerAccess = (mcpServerId: string): OpenBotMcpServerAccess =>
+    copyServerAccess(config.serverAccess[mcpServerId] ?? DEFAULT_OPENBOT_MCP_SERVER_ACCESS);
+
+  const canAgentUseServer = (mcpServerId: string, agentId: string | null): boolean => {
+    const entry = config.serverAccess[mcpServerId];
+    if (!entry) return true;
+    if (entry.agents === null) return true;
+    return agentId !== null && entry.agents.includes(agentId);
+  };
+
+  const serverAccessLevelForMember = (
+    mcpServerId: string,
+    member?: BotMcpAccessMember,
+  ): OpenBotMcpServerAccessLevel => {
+    if (!member || member.admin || member.addedServerIds?.has(mcpServerId)) return "manage";
+    const entry = getServerAccess(mcpServerId);
+    let level: OpenBotMcpServerAccessLevel = entry.everyone;
+    for (const roleId of member.roleIds ?? []) {
+      if (level === "manage") break;
+      const granted = entry.roles[roleId];
+      if (granted && openbotMcpServerAccessRank(granted) > openbotMcpServerAccessRank(level)) {
+        level = granted;
+      }
+    }
+    return level;
+  };
+
+  const serverAccessSnapshot = (
+    member?: BotMcpAccessMember,
+    knownServerIds?: readonly string[],
+  ): OpenBotMcpServerAccessSnapshot => {
+    const ids = new Set<string>(Object.keys(config.serverAccess));
+    for (const id of knownServerIds ?? []) ids.add(id);
+    if (knownServerIds === undefined && runtime.listServers) {
+      for (const server of runtime.listServers()) {
+        if (server.id) ids.add(server.id);
+      }
+    }
+    const mine: Record<string, OpenBotMcpServerAccessLevel> = {};
+    const servers: Record<string, OpenBotMcpServerAccess> = {};
+    for (const id of ids) {
+      const access = getServerAccess(id);
+      const level = serverAccessLevelForMember(id, member);
+      if (level !== "none") mine[id] = level;
+      servers[id] = access;
+    }
+    return member && !member.admin
+      ? { revision: config.serverAccessRevision, mine }
+      : { revision: config.serverAccessRevision, mine, servers };
+  };
+
+  const scopeStateForMember = (
+    state: OpenBotMcpAccessState,
+    member?: BotMcpAccessMember,
+  ): OpenBotMcpAccessState =>
+    member === undefined
+      ? state
+      : {
+          ...state,
+          serverAccess: serverAccessSnapshot(member),
+        };
 
   const refreshInternal = Effect.fn("OpenBot.mcpAccessRefreshInternal")(function* () {
     const managed = yield* runManage({ action: "list" });
@@ -1395,12 +1496,14 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
 
   const action = Effect.fn("OpenBot.mcpAccessAction")(function* (
     input: OpenBotMcpAccessAction,
+    context?: BotMcpAccessActionContext,
   ): Effect.fn.Return<OpenBotMcpAccessResult, OpenBotChannelError> {
+    const actor = context?.actor?.trim() || "owner";
     return yield* lock.withPermit(
       Effect.gen(function* () {
         switch (input._tag) {
           case "list": {
-            const state = yield* refreshInternal();
+            const state = scopeStateForMember(yield* refreshInternal(), context?.member);
             return { _tag: "state" as const, state };
           }
           case "setEnabled": {
@@ -1638,6 +1741,93 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
             });
             changed();
             return { _tag: "state" as const, state };
+          }
+          case "getServerAccess": {
+            const state = scopeStateForMember(yield* refreshInternal(), context?.member);
+            return {
+              _tag: "serverAccess" as const,
+              serverAccess: serverAccessSnapshot(context?.member),
+              state,
+            };
+          }
+          case "setServerAccess": {
+            const mcpServerId = input.mcpServerId.trim();
+            if (!mcpServerId) {
+              return yield* refused("MCP server ID is required.");
+            }
+            if (
+              input.access.agents !== null &&
+              input.access.agents.length > OPENBOT_MCP_SERVER_ACCESS_AGENT_LIMIT
+            ) {
+              return yield* refused(
+                `At most ${OPENBOT_MCP_SERVER_ACCESS_AGENT_LIMIT} agents are allowed per MCP server rule.`,
+              );
+            }
+            if (Object.keys(input.access.roles).length > OPENBOT_MCP_SERVER_ACCESS_ROLE_LIMIT) {
+              return yield* refused(
+                `At most ${OPENBOT_MCP_SERVER_ACCESS_ROLE_LIMIT} role overrides are allowed per MCP server rule.`,
+              );
+            }
+            if (
+              !Object.hasOwn(config.serverAccess, mcpServerId) &&
+              Object.keys(config.serverAccess).length >= OPENBOT_MCP_SERVER_ACCESS_SERVER_LIMIT
+            ) {
+              return yield* refused(
+                `At most ${OPENBOT_MCP_SERVER_ACCESS_SERVER_LIMIT} MCP server access rules are allowed.`,
+              );
+            }
+            if (input.revision !== config.serverAccessRevision) {
+              return yield* refused("MCP server access changed concurrently; refresh and retry.");
+            }
+            const nextServerAccess: Record<string, OpenBotMcpServerAccess> = {
+              ...config.serverAccess,
+              [mcpServerId]: copyServerAccess(input.access),
+            };
+            yield* persistConfig({
+              ...config,
+              serverAccessRevision: config.serverAccessRevision + 1,
+              serverAccess: nextServerAccess,
+            }).pipe(Effect.mapError(() => failed("Could not save MCP server access rules.")));
+            const state = scopeStateForMember(yield* refreshInternal(), context?.member);
+            yield* audit({
+              actor,
+              action: "mcp-access.server-rbac",
+              target: mcpServerId,
+              summary: `Updated MCP server RBAC for "${mcpServerId}" (everyone=${input.access.everyone})`,
+              outcome: "succeeded",
+            });
+            changed();
+            return {
+              _tag: "serverAccess" as const,
+              serverAccess: serverAccessSnapshot(context?.member),
+              state,
+            };
+          }
+          case "removeServerAccess": {
+            const mcpServerId = input.mcpServerId.trim();
+            if (Object.hasOwn(config.serverAccess, mcpServerId)) {
+              const nextServerAccess = { ...config.serverAccess };
+              delete nextServerAccess[mcpServerId];
+              yield* persistConfig({
+                ...config,
+                serverAccessRevision: config.serverAccessRevision + 1,
+                serverAccess: nextServerAccess,
+              }).pipe(Effect.mapError(() => failed("Could not remove MCP server access rules.")));
+              yield* audit({
+                actor,
+                action: "mcp-access.server-rbac-remove",
+                target: mcpServerId,
+                summary: `Removed MCP server RBAC for "${mcpServerId}"`,
+                outcome: "succeeded",
+              });
+              changed();
+            }
+            const state = scopeStateForMember(yield* refreshInternal(), context?.member);
+            return {
+              _tag: "serverAccess" as const,
+              serverAccess: serverAccessSnapshot(context?.member),
+              state,
+            };
           }
         }
       }),
@@ -2022,6 +2212,10 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     handleIncomingLinkRequest: handleIncomingLinkRequestMethod,
     createToolsServer,
     peerServers,
+    getServerAccess,
+    canAgentUseServer,
+    serverAccessLevelForMember,
+    serverAccessSnapshot,
     loopbackBaseUrl,
     proxyHttpRequest,
     proxyHttpRequestStream,

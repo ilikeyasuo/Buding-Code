@@ -363,6 +363,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "browser",
     "browser",
   ),
+  preview_set_environment: tool(
+    ["Configure", "Configuring", "Configured", "preview browser environment"],
+    "browser",
+    "browser",
+  ),
   preview_recording_start: tool(
     ["Start", "Starting", "Started", "recording the preview browser"],
     "browser",

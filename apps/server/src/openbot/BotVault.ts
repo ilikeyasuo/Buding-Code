@@ -1,5 +1,7 @@
 import {
+  DISCONNECTED_OPENBOT_LINK_ACCOUNT,
   OpenBotChannelError,
+  type OpenBotLinkAccountStatus,
   type OpenBotOnePasswordStatus,
   type OpenBotProtonPassStatus,
   type OpenBotVaultAction,
@@ -66,6 +68,35 @@ const VAULT_SECRET_CLEANUP_INTERVAL = Duration.minutes(15);
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const parseLinkAccountFile = (rawLink: string): OpenBotLinkAccountStatus => {
+  try {
+    const parsed = parseJsonUnknown(rawLink);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      (parsed as { state?: unknown }).state !== undefined
+    ) {
+      const rec = parsed as { state?: unknown; email?: unknown; error?: unknown };
+      if (
+        rec.state === "disconnected" ||
+        rec.state === "pending" ||
+        rec.state === "connected" ||
+        rec.state === "expired"
+      ) {
+        return {
+          state: rec.state,
+          email: typeof rec.email === "string" ? rec.email : null,
+          error: typeof rec.error === "string" ? rec.error : null,
+        };
+      }
+    }
+  } catch {
+    // Ignore corrupt Link account file and default to disconnected.
+  }
+  return { ...DISCONNECTED_OPENBOT_LINK_ACCOUNT };
+};
 
 export interface RequestSecretApprovalInput {
   readonly kind: OpenBotVaultSecretRequestKind;
@@ -437,6 +468,22 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   const store = new VaultStore(path.join(stateDir, "openbot-vault.json"), cipher);
   const service = new VaultService({ store, canPersist: () => true });
   yield* service.load();
+
+  const linkAccountPath = path.join(stateDir, "openbot-link-account-v1.json");
+  let linkAccountState: OpenBotLinkAccountStatus = { ...DISCONNECTED_OPENBOT_LINK_ACCOUNT };
+  if (yield* fs.exists(linkAccountPath).pipe(Effect.orElseSucceed(() => false))) {
+    const rawLink = yield* fs.readFileString(linkAccountPath).pipe(Effect.orElseSucceed(() => ""));
+    if (rawLink) {
+      linkAccountState = parseLinkAccountFile(rawLink);
+    }
+  }
+  const persistLinkAccount = Effect.fn("OpenBot.persistLinkAccount")(function* (
+    next: OpenBotLinkAccountStatus,
+  ) {
+    linkAccountState = next;
+    yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
+    yield* fs.writeFileString(linkAccountPath, `${encodeJsonUnknown(next)}\n`).pipe(Effect.ignore);
+  });
 
   const bitwardenDataDir = path.join(stateDir, "openbot-bitwarden-cli");
   const bitwardenCliDir = path.join(stateDir, "openbot-tools", "bitwarden");
@@ -1179,6 +1226,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         ? null
         : onePasswordInstallHintForPlatform(platform),
       protonPass: protonPassStatus(),
+      linkAccount: linkAccountState,
       pendingSecretRequests: Array.from(pendingRequests.values(), (entry) => entry.request),
     };
   };
@@ -2155,6 +2203,47 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         }
         return { _tag: "state", snapshot: snapshot() };
       }
+      case "linkAccountStatus": {
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "linkAccountConnect": {
+        const email = input.email?.trim() || null;
+        yield* persistLinkAccount({
+          state: email ? "connected" : "pending",
+          email,
+          error: null,
+        });
+        yield* audit({
+          actor: "owner",
+          action: "vault.link-connect",
+          target: email ?? "link",
+          summary: email ? `Connected Link account (${email})` : "Started Link account connection",
+          outcome: "succeeded",
+        });
+        changed();
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "linkAccountDisconnect": {
+        yield* persistLinkAccount({ ...DISCONNECTED_OPENBOT_LINK_ACCOUNT });
+        yield* audit({
+          actor: "owner",
+          action: "vault.link-disconnect",
+          target: "link",
+          summary: "Disconnected Link account",
+          outcome: "succeeded",
+        });
+        changed();
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "linkAccountSetStatus": {
+        yield* persistLinkAccount({
+          state: input.state,
+          email: input.email !== undefined ? input.email : linkAccountState.email,
+          error: input.error !== undefined ? input.error : null,
+        });
+        changed();
+        return { _tag: "state", snapshot: snapshot() };
+      }
     }
   });
 
@@ -2166,6 +2255,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     onePassword,
     passwordManagers,
     protonPass,
+    linkAccountStatus: (): OpenBotLinkAccountStatus => linkAccountState,
     snapshot,
     action,
     requestSecretApproval,

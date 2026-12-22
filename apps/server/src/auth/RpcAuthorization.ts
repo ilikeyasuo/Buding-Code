@@ -173,6 +173,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotConversationSearch]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotMcpAccess]: AuthAccessReadScope,
   [WS_METHODS.openbotClientComputer]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotRoutineResults]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotLibrary]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotAdminPolicies]: AuthAccessReadScope,
   [WS_METHODS.openbotBrowserProfiles]: AuthOrchestrationReadScope,
@@ -184,6 +185,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotFollowUps]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotOutlook]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotArchivedThreads]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotMeet]: AuthOrchestrationReadScope,
   [WS_METHODS.remoteDesktopSnapshot]: AuthAccessReadScope,
   [WS_METHODS.deviceManagementSnapshot]: AuthAccessReadScope,
   // Live webhook and routine-feed snapshots return secret URLs/tokens, so they stay behind write scope.
@@ -410,6 +412,7 @@ const OPENBOT_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.openbotAgentExtras,
   WS_METHODS.openbotMcpAccess,
   WS_METHODS.openbotClientComputer,
+  WS_METHODS.openbotRoutineResults,
   WS_METHODS.openbotLibrary,
   WS_METHODS.openbotAdminPolicies,
   WS_METHODS.openbotBrowserProfiles,
@@ -421,6 +424,7 @@ const OPENBOT_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.openbotFollowUps,
   WS_METHODS.openbotOutlook,
   WS_METHODS.openbotArchivedThreads,
+  WS_METHODS.openbotMeet,
 ]);
 
 const requiredScopesForRpcCall = (

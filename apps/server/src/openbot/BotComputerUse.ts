@@ -77,6 +77,7 @@ interface StoredComputerUseSettings {
   readonly enabled: boolean;
   readonly allowScreenCapture: boolean;
   readonly allowInputControl: boolean;
+  readonly browserProfileAccess: boolean;
   readonly targetApp: string | null;
 }
 
@@ -1266,6 +1267,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     enabled: false,
     allowScreenCapture: false,
     allowInputControl: false,
+    browserProfileAccess: true,
     targetApp: null,
   };
 
@@ -1308,8 +1310,14 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
           enabled: parsed.enabled === true,
           allowScreenCapture: parsed.allowScreenCapture === true,
           allowInputControl: parsed.allowInputControl === true,
+          browserProfileAccess: parsed.browserProfileAccess !== false,
           targetApp: rawTarget || null,
         };
+        if (cuaRuntime) {
+          yield* cuaRuntime
+            .setBrowserProfileAccess(settings.browserProfileAccess)
+            .pipe(Effect.ignore);
+        }
       }
     }
   }
@@ -1470,6 +1478,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     cuaDriverPath,
     allowScreenCapture: settings.allowScreenCapture,
     allowInputControl: settings.allowInputControl,
+    browserProfileAccess: settings.browserProfileAccess,
     keepAwake,
     emergencyStopped,
     targetApp: settings.targetApp,
@@ -2422,6 +2431,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
                 input.allowScreenCapture ?? (input.enabled ? settings.allowScreenCapture : false),
               allowInputControl:
                 input.allowInputControl ?? (input.enabled ? settings.allowInputControl : false),
+              browserProfileAccess: input.browserProfileAccess ?? settings.browserProfileAccess,
               targetApp: input.enabled ? settings.targetApp : null,
             };
             if (!input.enabled) {
@@ -2430,11 +2440,39 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
             yield* persistSettings(next).pipe(
               Effect.mapError(() => refused("Could not save Computer Use settings.")),
             );
+            if (cuaRuntime) {
+              yield* cuaRuntime
+                .setBrowserProfileAccess(next.browserProfileAccess)
+                .pipe(Effect.ignore);
+            }
             yield* audit({
               actor: "owner",
               action: "computer-use.settings",
               target: "host",
-              summary: `Updated Computer Use (enabled=${String(next.enabled)}, screenCapture=${String(next.allowScreenCapture)}, inputControl=${String(next.allowInputControl)})`,
+              summary: `Updated Computer Use (enabled=${String(next.enabled)}, screenCapture=${String(next.allowScreenCapture)}, inputControl=${String(next.allowInputControl)}, browserProfileAccess=${String(next.browserProfileAccess)})`,
+              outcome: "succeeded",
+            });
+            changed();
+            return { _tag: "snapshot" as const, snapshot: snapshot() };
+          }
+          case "setBrowserProfileAccess": {
+            const next: StoredComputerUseSettings = {
+              ...settings,
+              browserProfileAccess: input.enabled,
+            };
+            yield* persistSettings(next).pipe(
+              Effect.mapError(() => refused("Could not save Computer Use settings.")),
+            );
+            if (cuaRuntime) {
+              yield* cuaRuntime
+                .setBrowserProfileAccess(next.browserProfileAccess)
+                .pipe(Effect.ignore);
+            }
+            yield* audit({
+              actor: "owner",
+              action: "computer-use.browser-profile-access",
+              target: "host",
+              summary: `${input.enabled ? "Enabled" : "Disabled"} Computer Use browser profile access`,
               outcome: "succeeded",
             });
             changed();

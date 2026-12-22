@@ -263,6 +263,54 @@ describe("BotClientBrowser HTTP bridge & Wave 1 startup hooks", () => {
           expect(commandResult.image).toBe("aGVsbG8=");
           expect(commandResult.tab?.id).toBe("101");
 
+          // OpenBot canonical null fields in result ({ text, image: null, tab: null }) and run_script/open_tab/press_key (CT-4, CT-10)
+          const runScriptFiber = yield* Effect.forkChild(
+            channels.clientBrowser.requestCommand({
+              sessionId: "ext-session-1",
+              memberId: OPENBOT_LOCAL_MEMBER_ID,
+              agentId: designBot.id,
+              agentName: designBot.name,
+              command: {
+                kind: "run_script",
+                tabId: "101",
+                steps: [
+                  { action: "click", target: { ref: "e1" } },
+                  { action: "press_key", key: "Enter" },
+                ],
+                finalSnapshot: true,
+              },
+            }),
+          );
+          const polled2 = yield* Effect.promise(() =>
+            postJson(
+              OPENBOT_CLIENT_BROWSER_POLL_PATH,
+              { sessionId: "ext-session-1", waitMs: 500 },
+              extAuth,
+            ),
+          );
+          expect(polled2.status).toBe(200);
+          const polled2Json = polled2.json as {
+            commands: Array<{ requestId: string; command: { kind: string } }>;
+          };
+          expect(polled2Json.commands[0]?.command.kind).toBe("run_script");
+          const nullSubmitted = yield* Effect.promise(() =>
+            postJson(
+              OPENBOT_CLIENT_BROWSER_RESULT_PATH,
+              {
+                requestId: polled2Json.commands[0]!.requestId,
+                sessionId: "ext-session-1",
+                ok: true,
+                result: { text: "script ok", image: null, tab: null },
+              },
+              extAuth,
+            ),
+          );
+          expect(nullSubmitted.status).toBe(200);
+          const runScriptResult = yield* Fiber.join(runScriptFiber);
+          expect(runScriptResult.text).toBe("script ok");
+          expect(runScriptResult.image).toBeNull();
+          expect(runScriptResult.tab).toBeNull();
+
           // Submitting a duplicate/unknown requestId returns 404.
           const unknownResult = yield* Effect.promise(() =>
             postJson(

@@ -3,6 +3,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   OPENBOT_MAX_GITHUB_ACCOUNTS,
   OPENBOT_MESSAGING_STATUS_KEYS,
+  normalizeOpenBotWhatsAppFailureNoticeLanguage,
   type EnvironmentId,
   type OpenBotDiscordRole,
   type OpenBotMessagingConnection,
@@ -419,7 +420,10 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
       input: {
         _tag: "setWhatsAppFailureNotices",
         connectionId,
-        failureNotices: { privateGroups, language: language.trim() },
+        failureNotices: {
+          privateGroups,
+          language: normalizeOpenBotWhatsAppFailureNoticeLanguage(language),
+        },
       },
     });
     setBusy(false);

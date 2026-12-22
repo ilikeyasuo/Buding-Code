@@ -63,6 +63,7 @@ export const OpenBotComputerUseSnapshot = Schema.Struct({
   cuaDriverPath: Schema.NullOr(Schema.String),
   allowScreenCapture: Schema.Boolean,
   allowInputControl: Schema.Boolean,
+  browserProfileAccess: Schema.Boolean,
   keepAwake: Schema.Boolean,
   emergencyStopped: Schema.Boolean,
   targetApp: Schema.NullOr(Schema.String),
@@ -76,6 +77,10 @@ export const OpenBotComputerUseAction = Schema.Union([
     enabled: Schema.Boolean,
     allowScreenCapture: Schema.optionalKey(Schema.Boolean),
     allowInputControl: Schema.optionalKey(Schema.Boolean),
+    browserProfileAccess: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.TaggedStruct("setBrowserProfileAccess", {
+    enabled: Schema.Boolean,
   }),
   Schema.TaggedStruct("captureScreen", {}),
   Schema.TaggedStruct("listWindows", {}),

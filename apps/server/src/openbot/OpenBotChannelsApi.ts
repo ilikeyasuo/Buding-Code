@@ -99,6 +99,7 @@ import {
   type OpenBotClientComputerSnapshot,
   type OpenBotRoutineResultAction,
   type OpenBotRoutineResultResult,
+  type OpenBotRoutineResultsSnapshot,
   type OpenBotLibraryAction,
   type OpenBotLibraryResult,
   type OpenBotLibrarySnapshot,
@@ -142,6 +143,7 @@ import {
   type OpenBotSpreadsheetResult,
   type OpenBotMeetAction,
   type OpenBotMeetResult,
+  type OpenBotMeetSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -399,6 +401,7 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly clientComputerAction: (
       input: OpenBotClientComputerAction,
     ) => Effect.Effect<OpenBotClientComputerResult, OpenBotChannelError>;
+    readonly routineResults: Stream.Stream<OpenBotRoutineResultsSnapshot, OpenBotChannelError>;
     readonly routineResultsAction: (
       input: OpenBotRoutineResultAction,
     ) => Effect.Effect<OpenBotRoutineResultResult, OpenBotChannelError>;
@@ -461,6 +464,7 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly spreadsheetAction: (
       input: OpenBotSpreadsheetAction,
     ) => Effect.Effect<OpenBotSpreadsheetResult, OpenBotChannelError>;
+    readonly meet: Stream.Stream<OpenBotMeetSnapshot, OpenBotChannelError>;
     readonly meetAction: (
       input: OpenBotMeetAction,
     ) => Effect.Effect<OpenBotMeetResult, OpenBotChannelError>;
@@ -966,6 +970,7 @@ const make = Effect.gen(function* () {
         (event) =>
           event.type == "routines" ||
           event.type == "botRoutines" ||
+          event.type == "routineFlows" ||
           event.type == "bots" ||
           event.type == "workflow" ||
           (event.type == "changed" && !event.messagesOnly),
@@ -1117,7 +1122,8 @@ const make = Effect.gen(function* () {
     ),
     askUiAction: Effect.fn("OpenBotChannelsApi.askUiAction")(function* (input) {
       yield* guardSafeMode("chat");
-      return yield* channels.askUi.action(input);
+      const viewer = yield* ChannelViewer;
+      return yield* channels.askUi.action(input, { id: viewer.id, name: viewer.name });
     }),
     agentTasks: Stream.unwrap(
       Effect.gen(function* () {
@@ -1592,21 +1598,62 @@ const make = Effect.gen(function* () {
         total: hits.length,
       };
     }),
-    mcpAccess: changes(
-      (event) =>
-        event.type === "mcpAccess" ||
-        event.type === "bots" ||
-        (event.type === "changed" && !event.messagesOnly) ||
-        event.type === "workflow" ||
-        event.type === "library" ||
-        event.type === "dashboard" ||
-        event.type === "botRoutines" ||
-        event.type === "routines",
-      channels.mcpAccess.refresh().pipe(Effect.orElseSucceed(() => channels.mcpAccess.snapshot())),
+    mcpAccess: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        const viewerMember = () => {
+          const levels = channels.agentAccess.levels(LOCAL_ACCESS_SERVER_ID);
+          const roleIds =
+            levels === "closed"
+              ? []
+              : levels.roles
+                  .filter((role) => role.memberIds.includes(viewer.id))
+                  .map((role) => role.id);
+          return { id: viewer.id, admin: viewer.admin, roleIds };
+        };
+        return changes(
+          (event) =>
+            event.type === "mcpAccess" ||
+            event.type === "access" ||
+            event.type === "bots" ||
+            (event.type === "changed" && !event.messagesOnly) ||
+            event.type === "workflow" ||
+            event.type === "library" ||
+            event.type === "dashboard" ||
+            event.type === "botRoutines" ||
+            event.type === "routines",
+          channels.mcpAccess.refresh().pipe(
+            Effect.orElseSucceed(() => channels.mcpAccess.snapshot()),
+            Effect.map((state) => ({
+              ...state,
+              serverAccess: channels.mcpAccess.serverAccessSnapshot(viewerMember()),
+            })),
+          ),
+        );
+      }),
     ),
     mcpAccessAction: Effect.fn("OpenBotChannelsApi.mcpAccessAction")(function* (input) {
-      yield* guardSafeMode("manage");
-      return yield* channels.mcpAccess.action(input);
+      if (input._tag !== "list" && input._tag !== "getServerAccess") {
+        yield* guardSafeMode("manage");
+      }
+      const viewer = yield* ChannelViewer;
+      if (
+        (input._tag === "setServerAccess" || input._tag === "removeServerAccess") &&
+        !viewer.admin
+      ) {
+        return yield* failure("refused", "Only administrators can change MCP server access rules.");
+      }
+      const levels = channels.agentAccess.levels(LOCAL_ACCESS_SERVER_ID);
+      const roleIds =
+        levels === "closed"
+          ? []
+          : levels.roles
+              .filter((role) => role.memberIds.includes(viewer.id))
+              .map((role) => role.id);
+      return yield* channels.mcpAccess.action(input, {
+        member: { id: viewer.id, admin: viewer.admin, roleIds },
+        actor: viewer.name,
+      });
     }),
     clientComputer: changes(
       (event) => event.type == "clientComputer",
@@ -1616,6 +1663,10 @@ const make = Effect.gen(function* () {
       yield* guardSafeMode("manage");
       return yield* channels.clientComputer.action(input);
     }),
+    routineResults: changes(
+      (event) => event.type == "routineResults" || event.type == "messaging",
+      channels.routineResults.snapshot(),
+    ),
     routineResultsAction: Effect.fn("OpenBotChannelsApi.routineResultsAction")(function* (input) {
       yield* guardSafeMode("manage");
       return yield* channels.routineResults.action(input);
@@ -2032,7 +2083,17 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.mobileBridge.snapshot()),
     ),
     mobileBridgeAction: Effect.fn("OpenBotChannelsApi.mobileBridgeAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      const isInstallCommand = input._tag === "createInstallCommand";
+      yield* guardSafeMode(isInstallCommand ? "manage" : "chat");
+      if (isInstallCommand) {
+        const viewer = yield* ChannelViewer;
+        if (!viewer.admin) {
+          return yield* failure(
+            "refused",
+            "Only administrators can create server install commands.",
+          );
+        }
+      }
       return yield* channels.mobileBridge.action(input);
     }),
     followUps: changes(
@@ -2072,6 +2133,10 @@ const make = Effect.gen(function* () {
       }
       return yield* channels.spreadsheet.action(input);
     }),
+    meet: changes(
+      (event) => event.type == "meet",
+      Effect.sync(() => channels.meet.snapshot()),
+    ),
     meetAction: Effect.fn("OpenBotChannelsApi.meetAction")(function* (input) {
       if (
         input._tag !== "listCalls" &&
@@ -2773,7 +2838,10 @@ const make = Effect.gen(function* () {
       if ("botId" in target) {
         const { botId } = target;
         return changes(
-          (event) => event.type == "botRoutines" && event.botId == botId,
+          (event) =>
+            (event.type == "botRoutines" && event.botId == botId) ||
+            (event.type == "routineFlows" &&
+              (event.botIds.length === 0 || event.botIds.includes(botId))),
           knownBot(botId).pipe(
             Effect.andThen(
               attempt(() => ({
@@ -2789,7 +2857,9 @@ const make = Effect.gen(function* () {
       }
       const { channelId } = target;
       return changes(
-        (event) => event.type == "routines" && event.channelId == channelId,
+        (event) =>
+          (event.type == "routines" && event.channelId == channelId) ||
+          event.type == "routineFlows",
         known(channelId).pipe(
           Effect.andThen(
             attempt(() => ({

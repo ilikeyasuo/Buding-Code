@@ -542,6 +542,9 @@ export const OpenBotAgentMemorySettings = Schema.Struct({
   localHindsightUrl: Schema.NullOr(Schema.String),
   bankId: Schema.NullOr(Schema.String),
   hasApiKey: Schema.Boolean,
+  signedIn: Schema.optionalKey(Schema.Boolean),
+  selfHosted: Schema.optionalKey(Schema.Boolean),
+  accountName: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type OpenBotAgentMemorySettings = typeof OpenBotAgentMemorySettings.Type;
 

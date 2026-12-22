@@ -20,6 +20,7 @@ import {
   type OpenBotRoutineResultDestinationInput,
   type OpenBotRoutineResultPlace,
   type OpenBotRoutineResultResult,
+  type OpenBotRoutineResultsSnapshot,
 } from "../../../../packages/contracts/src/openbotRoutineResults.ts";
 
 const SWEEP_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -926,7 +927,36 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     }
   });
 
+  const snapshot = Effect.fn("OpenBot.routineResultsSnapshot")(function* () {
+    return yield* Effect.try({
+      try: (): OpenBotRoutineResultsSnapshot => {
+        const destRows = asSqlRows(db.prepare("SELECT * FROM routine_result_destinations").all());
+        const destinations: Record<string, OpenBotRoutineResultDestination> = {};
+        for (const row of destRows) {
+          const routineId = String(row.routine_id);
+          destinations[routineId] = toDestination(row);
+        }
+        const deliveryRows = asSqlRows(
+          db
+            .prepare(
+              `SELECT * FROM routine_result_deliveries
+                WHERE status <> 'quiet'
+                ORDER BY created_at DESC, run_id
+                LIMIT ?`,
+            )
+            .all(DELIVERY_LIST_LIMIT),
+        );
+        return {
+          destinations,
+          deliveries: deliveryRows.map(toDelivery),
+        };
+      },
+      catch: (error) => failed(error, "Could not read routine results snapshot."),
+    });
+  });
+
   return {
+    snapshot,
     options: listOptions,
     destination,
     setDestination,

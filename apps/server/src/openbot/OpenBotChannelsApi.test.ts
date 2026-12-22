@@ -3186,6 +3186,76 @@ describe("OpenBotChannelsApi", () => {
           if (statusAfter._tag === "usageLimits") {
             expect(statusAfter.failedModels).toHaveLength(0);
           }
+
+          // 7. [CT-3] mobileBridgeAction requires admin viewer for createInstallCommand.
+          const nonAdminInstallErr = yield* api
+            .mobileBridgeAction({ _tag: "createInstallCommand", label: "unauthorized" })
+            .pipe(Effect.provideService(ChannelViewer, viewMember), Effect.flip);
+          expect(nonAdminInstallErr.reason).toBe("refused");
+
+          const adminInstall = yield* api
+            .mobileBridgeAction({
+              _tag: "createInstallCommand",
+              label: "authorized",
+              installBaseUrl: "https://bud.example.ts.net",
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(adminInstall._tag).toBe("installCommand");
+
+          // 8. [CT-11] openbotMcpAccess stream & actions scope serverAccess by viewer and require admin to mutate.
+          const savedMcpRbac = yield* api
+            .mcpAccessAction({
+              _tag: "setServerAccess",
+              mcpServerId: "linear",
+              revision: 0,
+              access: {
+                agents: [designBot.id],
+                everyone: "none",
+                roles: { viewers: "use" },
+              },
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(savedMcpRbac._tag).toBe("serverAccess");
+
+          const nonAdminMcpStream = Option.getOrThrow(
+            yield* Stream.runHead(
+              api.mcpAccess.pipe(Stream.provideService(ChannelViewer, viewMember)),
+            ),
+          );
+          expect(nonAdminMcpStream.serverAccess?.servers).toBeUndefined();
+          expect(nonAdminMcpStream.serverAccess?.mine.linear).toBe("use");
+
+          const noneMemberMcpSnap = yield* api
+            .mcpAccessAction({ _tag: "getServerAccess" })
+            .pipe(Effect.provideService(ChannelViewer, noneMember));
+          expect(noneMemberMcpSnap._tag).toBe("serverAccess");
+          if (noneMemberMcpSnap._tag === "serverAccess") {
+            expect(noneMemberMcpSnap.serverAccess.servers).toBeUndefined();
+            expect(noneMemberMcpSnap.serverAccess.mine.linear).toBeUndefined();
+          }
+
+          const nonAdminSetErr = yield* api
+            .mcpAccessAction({
+              _tag: "setServerAccess",
+              mcpServerId: "linear",
+              revision: 1,
+              access: { agents: null, everyone: "manage", roles: {} },
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewMember), Effect.flip);
+          expect(nonAdminSetErr.reason).toBe("refused");
+
+          const nonAdminRemoveErr = yield* api
+            .mcpAccessAction({ _tag: "removeServerAccess", mcpServerId: "linear" })
+            .pipe(Effect.provideService(ChannelViewer, viewMember), Effect.flip);
+          expect(nonAdminRemoveErr.reason).toBe("refused");
+
+          const mcpAudit = yield* api
+            .adminPoliciesAction({ _tag: "listAudit", limit: 30 })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          if (mcpAudit._tag === "audit") {
+            const rbacAudit = mcpAudit.entries.find((e) => e.action === "mcp-access.server-rbac");
+            expect(rbacAudit?.actor).toBe("Alice Admin");
+          }
         }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

@@ -10,6 +10,7 @@ import {
   type OpenBotAssistanceChoice,
   type OpenBotAssistanceOffer,
   type OpenBotAssistanceOfferKind,
+  type OpenBotAssistanceRoutine,
   type OpenBotAssistanceSettings,
   type OpenBotAssistanceSnapshot,
   type OpenBotFollowUpItem,
@@ -211,6 +212,7 @@ export interface BotFollowUpsHooks {
   readonly githubToken?: (repo?: string) => Effect.Effect<string | null> | string | null;
   readonly generateReview?: (prompt: string) => Effect.Effect<string, OpenBotChannelError>;
   readonly listAssistanceChoices?: () => readonly OpenBotAssistanceChoice[];
+  readonly listRoutines?: () => readonly OpenBotAssistanceRoutine[];
   readonly httpFetch?: typeof fetch;
   readonly pollIntervalMs?: number;
   readonly isPaused?: () => boolean;
@@ -1758,6 +1760,7 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
         revision: assistance.revision,
         settings: assistance.settings,
         choices,
+        routines: [...(hooks.listRoutines?.() ?? [])],
         offers: activeOffers,
         stopped: assistance.stopped,
         ratings: assistance.ratings,
@@ -2585,6 +2588,44 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
                 usage: existingAccount?.usage ?? emptyUsage(nowMs),
               });
             }
+            hooks.changed();
+            return { _tag: "snapshot" as const, snapshot: buildSnapshot(memberId, nowMs) };
+          }
+
+          case "updateAssistanceAccountLimit": {
+            const assistance = readAssistanceState(memberId, nowMs);
+            if (input.revision !== undefined && input.revision !== assistance.revision) {
+              return yield* refused("Proactive assistance settings changed concurrently.");
+            }
+            const choices = resolveAssistanceChoices();
+            const providerKey = deriveProviderKey(assistance, choices);
+            if (!providerKey) {
+              return yield* refused(
+                "Select a model for proactive assistance before updating its account daily limit.",
+              );
+            }
+            const existingAccount = readAssistanceAccount(providerKey, nowMs);
+            const currentAccountRev = existingAccount?.revision ?? 0;
+            if (
+              input.accountRevision !== undefined &&
+              input.accountRevision !== currentAccountRev
+            ) {
+              return yield* refused("Assistance account usage changed concurrently.");
+            }
+            writeAssistanceAccount(providerKey, {
+              revision: currentAccountRev + 1,
+              dailyLimitCents: input.dailyLimitCents,
+              usage: existingAccount?.usage ?? emptyUsage(nowMs),
+            });
+            writeAssistanceState(memberId, {
+              ...assistance,
+              providerKey,
+              settings: {
+                ...assistance.settings,
+                dailyLimitCents: input.dailyLimitCents,
+              },
+              revision: assistance.revision + 1,
+            });
             hooks.changed();
             return { _tag: "snapshot" as const, snapshot: buildSnapshot(memberId, nowMs) };
           }

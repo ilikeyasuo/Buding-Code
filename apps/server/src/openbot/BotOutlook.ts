@@ -9,6 +9,7 @@ import {
   type OpenBotOutlookSnapshot,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -20,6 +21,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 export const OPENBOT_OUTLOOK_OAUTH_CALLBACK_PATH = "/api/openbot/outlook/oauth/callback";
@@ -79,6 +81,7 @@ export interface BotOutlookOptions {
   readonly httpFetch?: typeof fetch;
   readonly apiUrl?: string;
   readonly now?: () => number;
+  readonly resolveOrigin?: () => Effect.Effect<string> | string;
 }
 
 const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -207,6 +210,7 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const secrets = yield* ServerSecretStore;
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const key = yield* secrets.getOrCreateRandom("openbot-outlook-key", 32);
   const cipher = routineCipher(key);
   const httpFetch = options?.httpFetch ?? fetch;
@@ -1199,10 +1203,40 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
             const apps =
               input.apps.length > 0 ? [...new Set(input.apps)] : (["mail"] as OpenBotOutlookApp[]);
             const scopes = [...new Set(apps.flatMap((app) => OUTLOOK_APP_SCOPES[app]))];
+            const resolveDefaultOrigin = Effect.fn("BotOutlook.resolveDefaultOrigin")(function* () {
+              if (options?.resolveOrigin) {
+                const candidate = options.resolveOrigin();
+                const resolved = Effect.isEffect(candidate) ? yield* candidate : candidate;
+                const trimmed = resolved.trim().replace(/\/+$/u, "");
+                if (trimmed.length > 0) return trimmed;
+              }
+              const envOpenBotOrigin = yield* Config.option(
+                Config.String("OPENBOT_PUBLIC_ORIGIN"),
+              ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+              const envT3PublicUrl = yield* Config.option(Config.String("T3_PUBLIC_URL")).pipe(
+                Effect.orElseSucceed(() => Option.none<string>()),
+              );
+              const envPublic = (
+                Option.getOrElse(envOpenBotOrigin, () => "").trim() ||
+                Option.getOrElse(envT3PublicUrl, () => "").trim()
+              ).replace(/\/+$/u, "");
+              if (envPublic.length > 0) return envPublic;
+              if (Option.isSome(serverConfigOpt)) {
+                const rawHost = serverConfigOpt.value.host?.trim();
+                const host =
+                  !rawHost || rawHost === "0.0.0.0" || rawHost === "::"
+                    ? "localhost"
+                    : rawHost.includes(":") && !rawHost.startsWith("[")
+                      ? `[${rawHost}]`
+                      : rawHost;
+                return `http://${host}:${serverConfigOpt.value.port}`;
+              }
+              return `http://localhost:${ServerConfig.DEFAULT_PORT}`;
+            });
             const redirectUri =
               input.redirectUri?.trim() ||
               stored.oauth.redirectUri ||
-              `http://localhost:3773${OPENBOT_OUTLOOK_OAUTH_CALLBACK_PATH}`;
+              `${yield* resolveDefaultOrigin()}${OPENBOT_OUTLOOK_OAUTH_CALLBACK_PATH}`;
             const clientId = stored.oauth.clientId || DEFAULT_MICROSOFT_CLIENT_ID;
             const state = yield* random.uuidV4();
             const codeVerifier = `${yield* random.uuidV4()}${yield* random.uuidV4()}`;

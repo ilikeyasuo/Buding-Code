@@ -258,6 +258,102 @@ describe("OpenBot MCP Access", () => {
             publicOrigin: "https://bots.example.com",
           });
           expect(mcp.snapshot().publicOrigin).toBe("https://bots.example.com");
+          expect(mcp.snapshot().endpointUrl).toBe("https://bots.example.com/openbot-mcp/mcp");
+          expect(mcp.snapshot().publicEndpointUrl).toBe("https://bots.example.com/openbot-mcp/mcp");
+
+          // Per-third-party-MCP-server RBAC (CT-11)
+          const initialRbac = yield* mcp.action({ _tag: "getServerAccess" });
+          expect(initialRbac._tag).toBe("serverAccess");
+          if (initialRbac._tag === "serverAccess") {
+            expect(initialRbac.serverAccess.revision).toBe(0);
+          }
+          const updatedRbac = yield* mcp.action({
+            _tag: "setServerAccess",
+            mcpServerId: "linear",
+            revision: 0,
+            access: {
+              agents: ["bot-alpha"],
+              everyone: "none",
+              roles: { eng: "use", admins: "manage" },
+            },
+          });
+          expect(updatedRbac._tag).toBe("serverAccess");
+          if (updatedRbac._tag === "serverAccess") {
+            expect(updatedRbac.serverAccess.revision).toBe(1);
+            expect(updatedRbac.serverAccess.servers?.linear).toEqual({
+              agents: ["bot-alpha"],
+              everyone: "none",
+              roles: { eng: "use", admins: "manage" },
+            });
+          }
+          expect(mcp.canAgentUseServer("linear", "bot-alpha")).toBe(true);
+          expect(mcp.canAgentUseServer("linear", "bot-beta")).toBe(false);
+          expect(
+            mcp.serverAccessLevelForMember("linear", {
+              id: "m1",
+              admin: false,
+              roleIds: ["eng"],
+            }),
+          ).toBe("use");
+          expect(
+            mcp.serverAccessLevelForMember("linear", {
+              id: "m2",
+              admin: false,
+              roleIds: [],
+            }),
+          ).toBe("none");
+          const staleRbac = yield* mcp
+            .action({
+              _tag: "setServerAccess",
+              mcpServerId: "linear",
+              revision: 0,
+              access: { agents: null, everyone: "use", roles: {} },
+            })
+            .pipe(Effect.result);
+          expect(staleRbac._tag).toBe("Failure");
+
+          // Non-admin member snapshot omits admin `servers` map and scopes `mine`
+          const memberRbac = yield* mcp.action(
+            { _tag: "getServerAccess" },
+            { member: { id: "m1", admin: false, roleIds: ["eng"] } },
+          );
+          expect(memberRbac._tag).toBe("serverAccess");
+          if (memberRbac._tag === "serverAccess") {
+            expect(memberRbac.serverAccess.servers).toBeUndefined();
+            expect(memberRbac.serverAccess.mine).toEqual({ linear: "use" });
+            expect(memberRbac.state.serverAccess?.servers).toBeUndefined();
+          }
+
+          // Upstream bounds: >1000 agents or >100 roles are refused
+          const tooManyAgents = yield* mcp
+            .action({
+              _tag: "setServerAccess",
+              mcpServerId: "linear",
+              revision: 1,
+              access: {
+                agents: Array.from({ length: 1001 }, (_, i) => `bot-${i}`),
+                everyone: "use",
+                roles: {},
+              },
+            })
+            .pipe(Effect.result);
+          expect(tooManyAgents._tag).toBe("Failure");
+
+          const tooManyRoles = yield* mcp
+            .action({
+              _tag: "setServerAccess",
+              mcpServerId: "linear",
+              revision: 1,
+              access: {
+                agents: null,
+                everyone: "use",
+                roles: Object.fromEntries(
+                  Array.from({ length: 101 }, (_, i) => [`role-${i}`, "use" as const]),
+                ),
+              },
+            })
+            .pipe(Effect.result);
+          expect(tooManyRoles._tag).toBe("Failure");
 
           // Create local grant then mint a remote invite for it
           yield* mcp.action({

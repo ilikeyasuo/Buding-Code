@@ -630,7 +630,11 @@ import {
   OpenBotClientComputerResult,
   OpenBotClientComputerSnapshot,
 } from "./openbotClientComputer.ts";
-import { OpenBotRoutineResultAction, OpenBotRoutineResultResult } from "./openbotRoutineResults.ts";
+import {
+  OpenBotRoutineResultAction,
+  OpenBotRoutineResultResult,
+  OpenBotRoutineResultsSnapshot,
+} from "./openbotRoutineResults.ts";
 import {
   OpenBotLibraryAction,
   OpenBotLibraryResult,
@@ -667,7 +671,7 @@ import {
   OpenBotArchivedThreadsSnapshot,
 } from "./openbotArchivedThreads.ts";
 import { OpenBotSpreadsheetAction, OpenBotSpreadsheetResult } from "./openbotSpreadsheet.ts";
-import { OpenBotMeetAction, OpenBotMeetResult } from "./openbotMeet.ts";
+import { OpenBotMeetAction, OpenBotMeetResult, OpenBotMeetSnapshot } from "./openbotMeet.ts";
 import {
   OpenBotClientBrowserAction,
   OpenBotClientBrowserResult,
@@ -997,6 +1001,7 @@ export const WS_METHODS = {
   openbotMcpAccessAction: "openbot.mcpAccess.action",
   openbotClientComputer: "openbot.clientComputer",
   openbotClientComputerAction: "openbot.clientComputer.action",
+  openbotRoutineResults: "openbot.routineResults",
   openbotRoutineResultsAction: "openbot.routineResults.action",
   openbotLibrary: "openbot.library.snapshot",
   openbotLibraryAction: "openbot.library.action",
@@ -1024,6 +1029,7 @@ export const WS_METHODS = {
   openbotArchivedThreads: "openbot.archivedThreads",
   openbotArchivedThreadsAction: "openbot.archivedThreads.action",
   openbotSpreadsheetAction: "openbot.spreadsheet.action",
+  openbotMeet: "openbot.meet",
   openbotMeetAction: "openbot.meet.action",
   remoteDesktopSnapshot: "remoteDesktop.snapshot",
   remoteDesktopAction: "remoteDesktop.action",
@@ -3442,6 +3448,12 @@ const WsOpenBotClientComputerActionRpc = Rpc.make(WS_METHODS.openbotClientComput
   success: OpenBotClientComputerResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotRoutineResultsRpc = Rpc.make(WS_METHODS.openbotRoutineResults, {
+  payload: Schema.Struct({}),
+  success: OpenBotRoutineResultsSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
 const WsOpenBotRoutineResultsActionRpc = Rpc.make(WS_METHODS.openbotRoutineResultsAction, {
   payload: OpenBotRoutineResultAction,
   success: OpenBotRoutineResultResult,
@@ -3587,6 +3599,12 @@ const WsOpenBotSpreadsheetActionRpc = Rpc.make(WS_METHODS.openbotSpreadsheetActi
   payload: OpenBotSpreadsheetAction,
   success: OpenBotSpreadsheetResult,
   error: OpenBotChannelRpcError,
+});
+const WsOpenBotMeetRpc = Rpc.make(WS_METHODS.openbotMeet, {
+  payload: Schema.Struct({}),
+  success: OpenBotMeetSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
 });
 const WsOpenBotMeetActionRpc = Rpc.make(WS_METHODS.openbotMeetAction, {
   payload: OpenBotMeetAction,
@@ -4045,6 +4063,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotMcpAccessActionRpc,
   WsOpenBotClientComputerRpc,
   WsOpenBotClientComputerActionRpc,
+  WsOpenBotRoutineResultsRpc,
   WsOpenBotRoutineResultsActionRpc,
   WsOpenBotLibraryRpc,
   WsOpenBotLibraryActionRpc,
@@ -4072,6 +4091,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotArchivedThreadsRpc,
   WsOpenBotArchivedThreadsActionRpc,
   WsOpenBotSpreadsheetActionRpc,
+  WsOpenBotMeetRpc,
   WsOpenBotMeetActionRpc,
   WsRemoteDesktopSnapshotRpc,
   WsRemoteDesktopActionRpc,

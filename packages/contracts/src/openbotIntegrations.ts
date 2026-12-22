@@ -202,9 +202,43 @@ export const OpenBotMessagingStatusTextsPatch = Schema.Struct({
 });
 export type OpenBotMessagingStatusTextsPatch = typeof OpenBotMessagingStatusTextsPatch.Type;
 
+export const OPENBOT_WHATSAPP_FAILURE_NOTICE_LANGUAGES = [
+  "system",
+  "en",
+  "ar",
+  "de",
+  "es",
+  "fr",
+  "he",
+  "it",
+  "ja",
+  "ko",
+  "nl",
+  "pl",
+  "pt",
+  "ru",
+  "th",
+  "tr",
+  "zh",
+  "zh-Hant",
+] as const;
+export const OpenBotWhatsAppFailureNoticeLanguage = Schema.Literals(
+  OPENBOT_WHATSAPP_FAILURE_NOTICE_LANGUAGES,
+);
+export type OpenBotWhatsAppFailureNoticeLanguage = typeof OpenBotWhatsAppFailureNoticeLanguage.Type;
+
+export function normalizeOpenBotWhatsAppFailureNoticeLanguage(
+  value: string | undefined | null,
+): OpenBotWhatsAppFailureNoticeLanguage {
+  const trimmed = value?.trim() ?? "";
+  return (OPENBOT_WHATSAPP_FAILURE_NOTICE_LANGUAGES as readonly string[]).includes(trimmed)
+    ? (trimmed as OpenBotWhatsAppFailureNoticeLanguage)
+    : "system";
+}
+
 export const OpenBotWhatsAppFailureNotices = Schema.Struct({
   privateGroups: Schema.Boolean,
-  language: Schema.String.check(Schema.isMaxLength(32)),
+  language: OpenBotWhatsAppFailureNoticeLanguage,
 });
 export type OpenBotWhatsAppFailureNotices = typeof OpenBotWhatsAppFailureNotices.Type;
 
@@ -376,7 +410,7 @@ export const OpenBotMessagingAction = Schema.Union([
     connectionId: Id,
     failureNotices: Schema.Struct({
       privateGroups: Schema.optionalKey(Schema.Boolean),
-      language: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32))),
+      language: Schema.optionalKey(OpenBotWhatsAppFailureNoticeLanguage),
     }),
   }),
   Schema.TaggedStruct("send", {

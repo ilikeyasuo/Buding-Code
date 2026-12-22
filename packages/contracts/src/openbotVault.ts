@@ -120,6 +120,27 @@ export const OpenBotProtonPassStatus = Schema.Struct({
 });
 export type OpenBotProtonPassStatus = typeof OpenBotProtonPassStatus.Type;
 
+export const OpenBotLinkAccountState = Schema.Literals([
+  "disconnected",
+  "pending",
+  "connected",
+  "expired",
+]);
+export type OpenBotLinkAccountState = typeof OpenBotLinkAccountState.Type;
+
+export const OpenBotLinkAccountStatus = Schema.Struct({
+  state: OpenBotLinkAccountState,
+  email: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type OpenBotLinkAccountStatus = typeof OpenBotLinkAccountStatus.Type;
+
+export const DISCONNECTED_OPENBOT_LINK_ACCOUNT: OpenBotLinkAccountStatus = {
+  state: "disconnected",
+  email: null,
+  error: null,
+};
+
 export const OpenBotVaultSecretRequestKind = Schema.Literals([
   "login",
   "card",
@@ -153,6 +174,7 @@ export const OpenBotVaultSnapshot = Schema.Struct({
   onePassword: Schema.optionalKey(OpenBotOnePasswordStatus),
   onePasswordInstallHint: Schema.NullOr(Schema.String),
   protonPass: OpenBotProtonPassStatus,
+  linkAccount: Schema.optionalKey(OpenBotLinkAccountStatus),
   pendingSecretRequests: Schema.Array(OpenBotVaultSecretRequest),
 });
 export type OpenBotVaultSnapshot = typeof OpenBotVaultSnapshot.Type;
@@ -218,6 +240,16 @@ export const OpenBotVaultAction = Schema.Union([
   }),
   Schema.TaggedStruct("dismissSecretRequest", {
     requestId: Id,
+  }),
+  Schema.TaggedStruct("linkAccountStatus", {}),
+  Schema.TaggedStruct("linkAccountConnect", {
+    email: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  }),
+  Schema.TaggedStruct("linkAccountDisconnect", {}),
+  Schema.TaggedStruct("linkAccountSetStatus", {
+    state: OpenBotLinkAccountState,
+    email: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(256)))),
+    error: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(512)))),
   }),
 ]);
 export type OpenBotVaultAction = typeof OpenBotVaultAction.Type;

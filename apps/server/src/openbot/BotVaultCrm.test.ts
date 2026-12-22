@@ -1054,6 +1054,38 @@ describe("OpenBot Vault and CRM", () => {
               "password",
             );
             expect(leaked).toBeNull();
+
+            // Link account status lifecycle & persistence (CT-9)
+            expect(vault.snapshot().linkAccount).toEqual({
+              state: "disconnected",
+              email: null,
+              error: null,
+            });
+            const connectedLink = yield* vault.action({
+              _tag: "linkAccountConnect",
+              email: "alice@example.com",
+            });
+            expect(connectedLink._tag).toBe("state");
+            if (connectedLink._tag === "state") {
+              expect(connectedLink.snapshot.linkAccount).toEqual({
+                state: "connected",
+                email: "alice@example.com",
+                error: null,
+              });
+            }
+            const reloadedVault = yield* makeBotVault(baseDir, () => {});
+            expect(reloadedVault.snapshot().linkAccount).toEqual({
+              state: "connected",
+              email: "alice@example.com",
+              error: null,
+            });
+            const disconnectedLink = yield* reloadedVault.action({
+              _tag: "linkAccountDisconnect",
+            });
+            expect(disconnectedLink._tag).toBe("state");
+            if (disconnectedLink._tag === "state") {
+              expect(disconnectedLink.snapshot.linkAccount?.state).toBe("disconnected");
+            }
           }).pipe(Effect.provide(vaultDepsAt(baseDir)));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),

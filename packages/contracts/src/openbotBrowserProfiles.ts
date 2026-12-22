@@ -67,8 +67,8 @@ export const OpenBotBrowserProfilesAction = Schema.Union([
   }),
   Schema.TaggedStruct("saveProxy", {
     proxyId: Schema.optionalKey(Id),
-    address: Schema.NonEmptyString.check(Schema.isMaxLength(1024)),
-    previousAddress: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
+    address: Schema.NonEmptyString.check(Schema.isMaxLength(2048)),
+    previousAddress: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2048))),
     keepPassword: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.TaggedStruct("deleteProxy", {

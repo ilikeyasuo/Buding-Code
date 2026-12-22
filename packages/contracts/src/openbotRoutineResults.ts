@@ -73,6 +73,12 @@ export const OpenBotRoutineResultDelivery = Schema.Struct({
 });
 export type OpenBotRoutineResultDelivery = typeof OpenBotRoutineResultDelivery.Type;
 
+export const OpenBotRoutineResultsSnapshot = Schema.Struct({
+  destinations: Schema.Record(Schema.String, OpenBotRoutineResultDestination),
+  deliveries: Schema.Array(OpenBotRoutineResultDelivery),
+});
+export type OpenBotRoutineResultsSnapshot = typeof OpenBotRoutineResultsSnapshot.Type;
+
 export const OpenBotRoutineResultAction = Schema.Union([
   Schema.TaggedStruct("options", {}),
   Schema.TaggedStruct("destination", {

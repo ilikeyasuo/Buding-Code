@@ -14,6 +14,7 @@ import {
   PreviewAutomationResizeInput,
   PreviewAutomationResizeResult,
   PreviewAutomationSelectResult,
+  PreviewAutomationColorScheme,
   PreviewAutomationSetColorSchemeInput,
   PreviewAutomationSetColorSchemeResult,
   PreviewAutomationSnapshot,
@@ -129,7 +130,7 @@ const PreviewResizeTool = safeBrowserTool(
 const PreviewSetAppearanceTool = safeBrowserTool(
   Tool.make("preview_set_appearance", {
     description:
-      "Set `prefers-color-scheme` for the chosen tab: 'dark', 'light', or 'system' to clear the override.",
+      "Set `prefers-color-scheme` ('dark', 'light', or 'system' to clear) and optionally `prefers-reduced-motion` (`reducedMotion`) for the chosen tab.",
     parameters: PreviewAutomationSetColorSchemeInput,
     success: Schema.Struct({
       ...PreviewAutomationSetColorSchemeResult.fields,
@@ -139,6 +140,38 @@ const PreviewSetAppearanceTool = safeBrowserTool(
     dependencies,
   })
     .annotate(Tool.Title, "Set preview appearance")
+    .annotate(Tool.Idempotent, true),
+);
+
+export const PreviewSetEnvironmentInput = Schema.Struct({
+  ...PreviewAutomationTabTargetInput.fields,
+  preset: Schema.optional(Schema.Literals(["fill", "desktop", "tablet", "mobile", "custom"])),
+  width: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 320, maximum: 3840 }))),
+  height: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 240, maximum: 2160 }))),
+  colorScheme: Schema.optional(PreviewAutomationColorScheme),
+  reducedMotion: Schema.optional(Schema.Boolean),
+});
+export type PreviewSetEnvironmentInput = typeof PreviewSetEnvironmentInput.Type;
+
+export const PreviewSetEnvironmentResult = Schema.Struct({
+  ...presentationFields,
+  tabId: Schema.optional(Schema.String),
+  preset: Schema.optional(Schema.Literals(["fill", "desktop", "tablet", "mobile", "custom"])),
+  viewport: Schema.optional(PreviewAutomationResizeResult.fields.viewport),
+  colorScheme: Schema.optional(PreviewAutomationColorScheme),
+  reducedMotion: Schema.optional(Schema.Boolean),
+});
+
+const PreviewSetEnvironmentTool = safeBrowserTool(
+  Tool.make("preview_set_environment", {
+    description:
+      "Set viewport preset (`fill`, `desktop`, `tablet`, `mobile`, `custom` with width/height), color scheme (`light`, `dark`, `system`), and reduced-motion emulation (`reducedMotion`) on the chosen tab without changing user agent.",
+    parameters: PreviewSetEnvironmentInput,
+    success: PreviewSetEnvironmentResult,
+    failure: PreviewToolFailure,
+    dependencies,
+  })
+    .annotate(Tool.Title, "Set browser environment")
     .annotate(Tool.Idempotent, true),
 );
 
@@ -169,7 +202,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
 const PreviewActTool = browserTool(
   Tool.make("preview_act", {
     description:
-      "Act on the chosen tab. Target with `locator='aria-ref=<ref>'` from `preview_snapshot`; `x` and `y` go together. `timeoutMs` defaults to 15000. click: `button`, `clickCount` 1 to 3. type: literal `text`, `clear=true` replaces it. hover: shows menus or tooltips. select: `values` in one native <select>, by value or label; for a custom dropdown, click it open, then click the option. drag: `source` onto `target`. upload: absolute `paths` answer the file picker `preview_status` reports, [] cancels it, or a `locator` sets an <input type=file>. press: one `key`, such as 'Enter', with `modifiers`, to the focused element; click a field first to focus it. scroll: the tab, or one container with a locator; positive `deltaY` scrolls down, positive `deltaX` right.",
+      "Act on the chosen tab. Target with `locator='aria-ref=<ref>'` from `preview_snapshot`; `x` and `y` go together. `timeoutMs` defaults to 15000. click: `button`, `clickCount` 1 to 3. type: literal `text`, `clear=true` replaces it. hover: shows menus or tooltips. select: `values` in one native <select>, by value or label; for a custom dropdown, click it open, then click the option. set_checked: set a checkbox or radio target to `checked` (true/false). drag: `source` onto `target`. upload: absolute `paths` answer the file picker `preview_status` reports, [] cancels it, or a `locator` sets an <input type=file>. press: one `key`, such as 'Enter', with `modifiers`, to the focused element; click a field first to focus it. scroll: the tab, or one container with a locator; positive `deltaY` scrolls down, positive `deltaX` right.",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
       Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...presentationFields }),
@@ -287,6 +320,7 @@ const PreviewRunScriptAction = Schema.Literals([
   "type",
   "hover",
   "select",
+  "set_checked",
   "press",
   "scroll",
   "waitFor",
@@ -298,6 +332,7 @@ const PreviewRunScriptStep = Schema.Struct({
   selector: Schema.optional(TrimmedNonEmptyString),
   text: Schema.optional(Schema.String),
   clear: Schema.optional(Schema.Boolean),
+  checked: Schema.optional(Schema.Boolean),
   key: Schema.optional(Schema.String),
   modifiers: Schema.optional(Schema.Array(Schema.Literals(["Alt", "Control", "Meta", "Shift"]))),
   values: Schema.optional(Schema.Array(Schema.String)),
@@ -355,6 +390,7 @@ export const PreviewToolkit = Toolkit.make(
   PreviewNavigateTool,
   PreviewResizeTool,
   PreviewSetAppearanceTool,
+  PreviewSetEnvironmentTool,
   PreviewSnapshotTool,
   PreviewActTool,
   PreviewFillFieldsTool,
@@ -372,6 +408,7 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewNavigateTool,
   PreviewResizeTool,
   PreviewSetAppearanceTool,
+  PreviewSetEnvironmentTool,
   PreviewActTool,
   PreviewFillFieldsTool,
   PreviewRunScriptTool,

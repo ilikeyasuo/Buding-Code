@@ -47,6 +47,12 @@ export const OpenBotMeetModelSettings = Schema.Struct({
 });
 export type OpenBotMeetModelSettings = typeof OpenBotMeetModelSettings.Type;
 
+export const OpenBotMeetSnapshot = Schema.Struct({
+  calls: Schema.Array(OpenBotMeetCall),
+  modelSettings: OpenBotMeetModelSettings,
+});
+export type OpenBotMeetSnapshot = typeof OpenBotMeetSnapshot.Type;
+
 export const OpenBotMeetAction = Schema.Union([
   Schema.TaggedStruct("getModelSettings", {
     callId: Schema.NullOr(Id),

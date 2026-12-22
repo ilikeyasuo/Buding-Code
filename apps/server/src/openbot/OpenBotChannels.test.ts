@@ -19,6 +19,7 @@ import {
   type OpenBotWebhookInput,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -1862,7 +1863,107 @@ describe("OpenBotChannels", () => {
             );
             expect(importRes.status).toBe(503);
             yield* channels.safeMode.exit();
-          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+            // [CT-1 / CT-3] resolveLiveOrigin ignores T3CODE_RELAY_URL and webhookRoute uses resolveInstallBaseUrlEffect.
+            const installCmd = yield* channels.mobileBridge.createServerInstallCommand({
+              label: "vps-origin-check",
+            });
+            expect(installCmd.installBaseUrl).not.toContain("relay.t3.codes");
+
+            yield* channels.mcpAccess.action({
+              _tag: "setEnabled",
+              enabled: false,
+              publicOrigin: "https://bud.example.ts.net",
+            });
+            const scriptNoHostRes = yield* Effect.promise(() =>
+              handler(new Request("http://localhost/api/openbot/mobile-bridge/install")),
+            );
+            expect(scriptNoHostRes.status).toBe(200);
+            const scriptNoHost = yield* Effect.promise(() => scriptNoHostRes.text());
+            expect(scriptNoHost).toContain(
+              "https://bud.example.ts.net/api/openbot/mobile-bridge/install/redeem",
+            );
+            const scriptWithHostRes = yield* Effect.promise(() =>
+              handler(
+                new Request("http://localhost/api/openbot/mobile-bridge/install", {
+                  headers: { host: "custom.example.test" },
+                }),
+              ),
+            );
+            expect(scriptWithHostRes.status).toBe(200);
+            expect(yield* Effect.promise(() => scriptWithHostRes.text())).toContain(
+              "http://custom.example.test/api/openbot/mobile-bridge/install/redeem",
+            );
+            expect(yield* channels.mobileBridge.resolveInstallBaseUrl()).toBe(
+              "https://bud.example.ts.net",
+            );
+
+            // [CT-17] agentMemorySettingsView checks typed McpServerConfig.enabled + transport.
+            channels.setAgentMemorySetting(designBot.id, {
+              mode: "hindsight",
+              mcpServerId: "hindsight_http",
+              localHindsightUrl: null,
+              bankId: null,
+              apiKey: null,
+            });
+            expect(channels.agentMemorySettingsView(designBot.id).signedIn).toBe(true);
+
+            channels.setAgentMemorySetting(designBot.id, {
+              mode: "mem0",
+              mcpServerId: "mem0_disabled",
+              localHindsightUrl: null,
+              bankId: null,
+              apiKey: null,
+            });
+            expect(channels.agentMemorySettingsView(designBot.id).signedIn).toBe(false);
+
+            channels.setAgentMemorySetting(designBot.id, {
+              mode: "mem0",
+              mcpServerId: "mem0_stdio",
+              localHindsightUrl: null,
+              bankId: null,
+              apiKey: null,
+            });
+            expect(channels.agentMemorySettingsView(designBot.id).signedIn).toBe(true);
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              Layer.mergeAll(
+                channelsAt(baseDir, {
+                  mcpServers: {
+                    hindsight_http: {
+                      enabled: true,
+                      transport: {
+                        type: "http",
+                        url: "https://hindsight.example.test/mcp",
+                        headers: [],
+                      },
+                    },
+                    mem0_disabled: {
+                      enabled: false,
+                      transport: {
+                        type: "http",
+                        url: "https://mem0.example.test/mcp",
+                        headers: [],
+                      },
+                    },
+                    mem0_stdio: {
+                      enabled: true,
+                      transport: {
+                        type: "stdio",
+                        command: "mem0-mcp",
+                        args: [],
+                        env: [],
+                      },
+                    },
+                  },
+                }),
+                ConfigProvider.layer(
+                  ConfigProvider.fromEnv({ env: { T3CODE_RELAY_URL: "https://relay.t3.codes" } }),
+                ),
+              ),
+            ),
+          );
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

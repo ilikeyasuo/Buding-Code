@@ -13,6 +13,7 @@ import {
   type PreviewAutomationScrollInput,
   type PreviewAutomationSelectInput,
   type PreviewAutomationSelectResult,
+  type PreviewAutomationSetCheckedInput,
   type PreviewAutomationSnapshot,
   type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationSnapshotStage,
@@ -1264,6 +1265,15 @@ export const select = async (
       { timeout },
     ),
   };
+};
+
+export const setChecked = async (
+  page: Page,
+  input: PreviewAutomationSetCheckedInput,
+): Promise<void> => {
+  const locator = targetLocator(page, input)!;
+  const timeout = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  await locator.setChecked(input.checked, { timeout });
 };
 
 export const drag = async (

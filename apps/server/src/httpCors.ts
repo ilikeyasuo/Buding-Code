@@ -18,3 +18,17 @@ export const DESKTOP_RENDERER_ORIGINS = ["t3code://app", "t3code-dev://app"] as 
 
 /** MCP refuses every browser Origin with 403, so the browser CORS layer must not answer for it. */
 export const MCP_HTTP_PATH = "/mcp";
+
+export function isMcpCorsExemptPath(path: string | undefined): boolean {
+  if (!path) return false;
+  if (
+    path === MCP_HTTP_PATH ||
+    path.startsWith(`${MCP_HTTP_PATH}/up/`) ||
+    path === "/mcp/invite" ||
+    path === "/openbot-mcp" ||
+    path.startsWith("/openbot-mcp/")
+  ) {
+    return true;
+  }
+  return /^\/\.well-known\/oauth-[^/]+\/openbot-mcp(?:\/|$)/u.test(path);
+}

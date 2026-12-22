@@ -29,10 +29,29 @@ export const OpenBotAskUiField = Schema.Struct({
 });
 export type OpenBotAskUiField = typeof OpenBotAskUiField.Type;
 
+export const OpenBotAskUiValue = Schema.Union([Schema.String, Schema.Array(Schema.String)]);
+export type OpenBotAskUiValue = typeof OpenBotAskUiValue.Type;
+
+export const OpenBotAskUiAutoAnswer = Schema.Struct({
+  at: Schema.String,
+  actionId: Id,
+  allowed: Schema.optionalKey(Schema.Boolean),
+  done: Schema.optionalKey(Schema.Boolean),
+});
+export type OpenBotAskUiAutoAnswer = typeof OpenBotAskUiAutoAnswer.Type;
+
+export const OpenBotAskUiResponder = Schema.Struct({
+  id: Id,
+  name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  email: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+});
+export type OpenBotAskUiResponder = typeof OpenBotAskUiResponder.Type;
+
 export const OpenBotAskUiButton = Schema.Struct({
   id: Id,
   label: Schema.String.check(Schema.isMaxLength(256)),
-  style: Schema.optionalKey(Schema.Literals(["primary", "secondary", "danger"])),
+  style: Schema.optionalKey(Schema.Literals(["primary", "secondary", "ghost", "danger"])),
+  confirm: Schema.optionalKey(Schema.Boolean),
 });
 export type OpenBotAskUiButton = typeof OpenBotAskUiButton.Type;
 
@@ -58,6 +77,14 @@ export const OpenBotAskUiRequest = Schema.Struct({
   estimatedMinutes: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   fields: Schema.Array(OpenBotAskUiField),
   actions: Schema.Array(OpenBotAskUiButton),
+  preview: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8_000))),
+  confirmHold: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 3_000 })),
+  ),
+  allowText: Schema.optionalKey(Schema.Boolean),
+  autoAnswer: Schema.optionalKey(OpenBotAskUiAutoAnswer),
+  outcome: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(300))),
+  respondedBy: Schema.optionalKey(OpenBotAskUiResponder),
   createdAt: Schema.String,
   expiresAt: Schema.String,
   status: OpenBotAskUiRequestStatus,
@@ -77,8 +104,11 @@ export const OpenBotAskUiSettledRequest = Schema.Struct({
   status: OpenBotAskUiSettledStatus,
   actionId: Schema.optionalKey(Id),
   actionLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
-  values: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  values: Schema.optionalKey(Schema.Record(Schema.String, OpenBotAskUiValue)),
   text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
+  autoAnswer: Schema.optionalKey(OpenBotAskUiAutoAnswer),
+  outcome: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(300))),
+  respondedBy: Schema.optionalKey(OpenBotAskUiResponder),
   settledAt: Schema.String,
 });
 export type OpenBotAskUiSettledRequest = typeof OpenBotAskUiSettledRequest.Type;
@@ -93,7 +123,7 @@ export const OpenBotAskUiAction = Schema.Union([
   Schema.TaggedStruct("respond", {
     requestId: Id,
     actionId: Id,
-    values: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    values: Schema.optionalKey(Schema.Record(Schema.String, OpenBotAskUiValue)),
     text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
   }),
   Schema.TaggedStruct("skip", {

@@ -1,5 +1,6 @@
 import {
   type OpenBotClientBrowserCommand,
+  OpenBotClientBrowserScriptStep,
   OpenBotClientBrowserTarget,
   OpenBotHealthGroupBy,
   OpenBotHealthMetricType,
@@ -597,6 +598,26 @@ const ClientBrowserEvaluateTool = Tool.make("client_browser_evaluate", {
   .annotate(Tool.Title, "Evaluate JS in shared Chrome tab")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ClientBrowserRunScriptTool = Tool.make("client_browser_run_script", {
+  description:
+    "Run a sequence of 1 to 200 browser steps (navigate, click, type, press, scroll, wait_for, snapshot, evaluate) on a shared Chrome tab in a single roundtrip, optionally returning a final snapshot.",
+  parameters: Schema.Struct({
+    tabId: TrimmedNonEmptyString,
+    steps: Schema.Array(OpenBotClientBrowserScriptStep).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(200),
+    ),
+    stopOnError: Schema.optional(Schema.Boolean),
+    finalSnapshot: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Run script on shared Chrome tab")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 // ── Server Install Command & Mobile Device Bridge MCP Tools ────────────────────
 
 const CreateServerInstallCommandTool = Tool.make("create_server_install_command", {
@@ -608,6 +629,7 @@ const CreateServerInstallCommandTool = Tool.make("create_server_install_command"
     expiresInMinutes: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 30 })),
     ),
+    installBaseUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -699,6 +721,7 @@ export const OPENBOT_WAVE2_TOOLS = [
   ClientBrowserWaitForTool,
   ClientBrowserCloseTabTool,
   ClientBrowserEvaluateTool,
+  ClientBrowserRunScriptTool,
   CreateServerInstallCommandTool,
   RequestLocationTool,
   ReadHealthTool,
@@ -1312,6 +1335,23 @@ export const openBotWave2Handlers = {
       expression: input.expression,
     })),
   ),
+  client_browser_run_script: McpToolAccess.actsAsCaller((input) => {
+    for (const [index, step] of input.steps.entries()) {
+      if (step.action === "navigate" && step.url !== undefined) {
+        const urlError = validateClientBrowserUrl(step.url);
+        if (urlError !== null) {
+          return Effect.fail(invalid(`steps[${index}]: ${urlError}`));
+        }
+      }
+    }
+    return runBrowserTabCommand(input.tabId, (rawTabId) => ({
+      kind: "run_script",
+      tabId: rawTabId,
+      steps: [...input.steps],
+      ...(input.stopOnError !== undefined ? { stopOnError: input.stopOnError } : {}),
+      ...(input.finalSnapshot !== undefined ? { finalSnapshot: input.finalSnapshot } : {}),
+    }));
+  }),
 
   // Server Install Command & Mobile Device Bridge handlers
   create_server_install_command: McpToolAccess.actsAsCaller((input) =>
@@ -1326,13 +1366,16 @@ export const openBotWave2Handlers = {
       if (!channels.safeMode.isOperationAllowed("manage")) {
         return yield* refused("Server is in safe mode; cannot mint install commands.");
       }
-      return yield* channels.mobileBridge.createServerInstallCommand({
-        ...(input.label ? { label: input.label } : {}),
-        ...(input.hostName ? { hostName: input.hostName } : {}),
-        ...(input.expiresInMinutes !== undefined
-          ? { expiresInMinutes: input.expiresInMinutes }
-          : {}),
-      });
+      return yield* channels.mobileBridge
+        .createServerInstallCommand({
+          ...(input.label ? { label: input.label } : {}),
+          ...(input.hostName ? { hostName: input.hostName } : {}),
+          ...(input.expiresInMinutes !== undefined
+            ? { expiresInMinutes: input.expiresInMinutes }
+            : {}),
+          ...(input.installBaseUrl ? { installBaseUrl: input.installBaseUrl } : {}),
+        })
+        .pipe(Effect.mapError((error) => refused(error.message)));
     }),
   ),
   request_location: McpToolAccess.actsAsCaller((input) =>

@@ -27,7 +27,7 @@ import * as Semaphore from "effect/Semaphore";
 
 const DEFAULT_PRESENCE_TTL_MS = 90_000;
 const DEFAULT_RECONNECT_WAIT_MS = 10_000;
-const DEFAULT_COMMAND_TIMEOUT_MS = 45_000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
 const MAX_LONG_POLL_WAIT_MS = 25_000;
 const EXTENSION_TOKEN_PREFIX = "obcb_";
 const TOKENS_FILE_NAME = "openbot-client-browser-tokens.json";

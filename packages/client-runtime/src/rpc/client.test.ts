@@ -508,3 +508,41 @@ it.effect.each([true, false])(
       expect(inputs).toEqual(supported ? [{ cwd: "/repo" }] : []);
     }),
 );
+
+it.effect(
+  "pre-checks RpcPermissionGuard before subscribing to guarded streams like openbotRoutineFeed",
+  () =>
+    Effect.gen(function* () {
+      const { activeSession, supervisor } = yield* makeHarness();
+      let serverCalls = 0;
+      const client = {
+        [WS_METHODS.openbotRoutineFeed]: () => {
+          serverCalls += 1;
+          return Stream.empty;
+        },
+      } as unknown as WsRpcProtocolClient;
+      yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+      const expectedFailures: unknown[] = [];
+      const stream = subscribe(
+        WS_METHODS.openbotRoutineFeed,
+        {},
+        {
+          retryExpectedFailureAfter: "10 millis",
+          onExpectedFailure: (cause) =>
+            Effect.sync(() => {
+              expectedFailures.push(Cause.squash(cause));
+            }),
+        },
+      );
+      const fiber = yield* Stream.runDrain(stream).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("50 millis");
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(fiber);
+      expect(serverCalls).toBe(0);
+      expect(expectedFailures).toHaveLength(1);
+    }),
+);

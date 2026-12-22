@@ -22,6 +22,7 @@ import {
 } from "./BotApprovalAutomation.ts";
 import { makeBotClientBrowser } from "./BotClientBrowser.ts";
 import { GOOGLE_APPS_FREE_CALLS, makeBotGoogleApps } from "./BotGoogleApps.ts";
+import { makeBotOutlook } from "./BotOutlook.ts";
 import {
   makeBotMobileDeviceBridge,
   validateHealthReadSpec,
@@ -881,6 +882,8 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
         expiresInMinutes: 15,
       });
       expect(install.oneTime).toBe(true);
+      expect(install.loopbackOnly).toBe(true);
+      expect(install.warning).toContain("loopback");
       expect(install.command).toContain("/api/openbot/mobile-bridge/install");
       expect(install.command).not.toContain("get.openbot.app");
       expect(install.command).toContain("--name '$(whoami)'\\''s-box'");
@@ -888,8 +891,54 @@ describe("BotClientBrowser & BotMobileDeviceBridge", () => {
       expect(tokenMatch?.[1]).toBeTruthy();
       expect((yield* bridge.consumeInstallToken(tokenMatch![1]!)).valid).toBe(true);
       expect((yield* bridge.consumeInstallToken(tokenMatch![1]!)).valid).toBe(false);
+
+      // Action createInstallCommand uses explicit remote installBaseUrl without loopback warning
+      const remoteAction = yield* bridge.action({
+        _tag: "createInstallCommand",
+        label: "remote-vps",
+        installBaseUrl: "https://tailnet.example.ts.net",
+      });
+      expect(remoteAction._tag).toBe("installCommand");
+      if (remoteAction._tag === "installCommand") {
+        expect(remoteAction.loopbackOnly).toBe(false);
+        expect(remoteAction.warning).toBeUndefined();
+        expect(remoteAction.installBaseUrl).toBe("https://tailnet.example.ts.net");
+        expect(remoteAction.command).toContain(
+          "'https://tailnet.example.ts.net/api/openbot/mobile-bridge/install'",
+        );
+      }
+
+      // Dynamic resolveOrigin is respected by Google Apps and Outlook startOAuth instead of hardcoded localhost:3773
+      const fs = yield* FileSystem.FileSystem;
+      const googleDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-google-origin-" });
+      const google = yield* makeBotGoogleApps(googleDir, () => {}, {
+        resolveOrigin: () => Effect.succeed("https://relay.example.test/"),
+      }).pipe(Effect.provide(makeSecretLayer(googleDir)));
+      yield* google.action({ _tag: "setOAuthConfig", clientId: "google-client-123" });
+      const googleStart = yield* google.action({ _tag: "startOAuth", apps: ["gmail"] });
+      expect(googleStart._tag).toBe("oauthStarted");
+      if (googleStart._tag === "oauthStarted") {
+        expect(googleStart.redirectUri).toBe(
+          "https://relay.example.test/api/openbot/google-apps/oauth/callback",
+        );
+      }
+
+      const outlook = yield* makeBotOutlook(googleDir, () => {}, {
+        resolveOrigin: () => Effect.succeed("https://tailnet.example.ts.net"),
+      }).pipe(Effect.provide(makeSecretLayer(googleDir)));
+      const outlookStart = yield* outlook.action({ _tag: "startOAuth", apps: ["mail"] });
+      expect(outlookStart._tag).toBe("oauthStarted");
+      if (outlookStart._tag === "oauthStarted") {
+        expect(outlookStart.redirectUri).toBe(
+          "https://tailnet.example.ts.net/api/openbot/outlook/oauth/callback",
+        );
+      }
+
       yield* bridge.close();
-    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),
+    ),
   );
 
   it.effect(

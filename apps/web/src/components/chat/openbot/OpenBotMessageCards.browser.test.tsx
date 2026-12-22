@@ -58,6 +58,17 @@ describe("OpenBotMessageCards", () => {
         settingId: "browser",
       },
       {
+        kind: "setting-link",
+        settingId: "notifications.desktop",
+        title: "Desktop Notifications Link",
+      },
+      {
+        kind: "setting-link",
+        settingId: "custom-voice-link",
+        title: "Dictation Language Link",
+        route: "/settings/voice#speech-language",
+      },
+      {
         kind: "chat-visual",
         title: "Revenue Chart",
         html: "<div><strong>$128,400</strong></div>",
@@ -125,9 +136,18 @@ describe("OpenBotMessageCards", () => {
     expect(onReply).toHaveBeenCalledWith(expect.stringContaining("Approved file request"));
     await expect.element(page.getByText("Approved")).toBeVisible();
 
-    // Setting link card navigates the real router to the mapped Settings route.
-    await userEvent.click(page.getByRole("button", { name: "Open", exact: true }));
+    // Setting link card navigates the real router to the mapped Settings route (including canonical dotted IDs & hash anchors).
+    const openButtons = page.getByRole("button", { name: "Open", exact: true });
+    await userEvent.click(openButtons.nth(0));
     expect(screen.router?.state.location.pathname).toBe("/settings/browser");
+
+    await userEvent.click(openButtons.nth(1));
+    expect(screen.router?.state.location.pathname).toBe("/settings/general");
+    expect(screen.router?.state.location.hash).toBe("thread-notifications");
+
+    await userEvent.click(openButtons.nth(2));
+    expect(screen.router?.state.location.pathname).toBe("/settings/voice");
+    expect(screen.router?.state.location.hash).toBe("speech-language");
 
     // Webhook secret starts masked and reveals on toggle.
     expect(document.body.textContent).not.toContain("whsec_test_1234");

@@ -8476,11 +8476,11 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             if (!existing) return yield* notFound("Messaging connection not found.");
             const prev = existing.whatsappFailureNotices ?? {
               privateGroups: false,
-              language: "system",
+              language: "system" as const,
             };
             const nextNotices: OpenBotWhatsAppFailureNotices = {
               privateGroups: input.failureNotices.privateGroups ?? prev.privateGroups,
-              language: input.failureNotices.language?.trim() || prev.language,
+              language: input.failureNotices.language ?? prev.language,
             };
             const updated: StoredConnection = {
               ...existing,

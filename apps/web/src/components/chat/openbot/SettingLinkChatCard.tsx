@@ -1,3 +1,4 @@
+import { isOpenBotSettingLinkId, OPENBOT_SETTING_LINK_ROUTES } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ChevronRightIcon, SettingsIcon } from "lucide-react";
@@ -23,15 +24,96 @@ interface ResolvedSettingTarget {
   readonly modal?: OpenBotWorkspaceModal;
 }
 
+function parseSettingsRoute(
+  rawRoute: string | undefined,
+): { readonly to: string; readonly hash?: string } | null {
+  if (!rawRoute) return null;
+  const trimmed = rawRoute.trim();
+  if (!trimmed.startsWith("/settings/")) return null;
+  const hashIndex = trimmed.indexOf("#");
+  const pathname = (hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed).replace(/\/+$/u, "");
+  const hash = hashIndex >= 0 ? trimmed.slice(hashIndex + 1).trim() : "";
+  if (!/^\/settings\/[a-z0-9-]+$/u.test(pathname)) return null;
+  if (hash && !/^[a-z0-9_-]+$/iu.test(hash)) return null;
+  return hash ? { to: pathname, hash } : { to: pathname };
+}
+
+function sectionLabelForRoute(route: string, gt: ReturnType<typeof useGT>): string {
+  const pathname = route.split("#")[0] ?? route;
+  switch (pathname) {
+    case "/settings/appearance":
+      return gt`Appearance`;
+    case "/settings/chat":
+      return gt`Chat`;
+    case "/settings/browser":
+      return gt`Browser`;
+    case "/settings/voice":
+      return gt`Voice`;
+    case "/settings/devices":
+      return gt`Devices`;
+    case "/settings/maintenance":
+      return gt`Maintenance`;
+    case "/settings/remote-control":
+      return gt`Remote control`;
+    case "/settings/about":
+      return gt`About`;
+    case "/settings/providers":
+      return gt`Providers`;
+    case "/settings/bots":
+      return gt`Bots`;
+    case "/settings/skills":
+      return gt`Skills`;
+    case "/settings/scheduled-tasks":
+      return gt`Scheduled tasks`;
+    case "/settings/platform":
+      return gt`Workspace & policies`;
+    case "/settings/channels":
+      return gt`Channels`;
+    case "/settings/access":
+      return gt`Access`;
+    case "/settings/secrets":
+      return gt`Secrets`;
+    case "/settings/tools":
+      return gt`Tools`;
+    default:
+      return gt`General`;
+  }
+}
+
 function resolveSettingTarget(
   settingId: string,
   gt: ReturnType<typeof useGT>,
   agentName?: string | null,
+  explicitRoute?: string,
 ): ResolvedSettingTarget {
   const normalized = settingId.trim().toLowerCase();
   const settingsRoot = gt`Settings`;
   const botsRoot = gt`Bots`;
   const agentLabel = agentName?.trim() || botsRoot;
+
+  if (isOpenBotSettingLinkId(normalized)) {
+    const canonicalRoute = OPENBOT_SETTING_LINK_ROUTES[normalized];
+    const effectiveRoute = parseSettingsRoute(explicitRoute) ? explicitRoute! : canonicalRoute;
+    const section = sectionLabelForRoute(effectiveRoute, gt);
+    const title = normalized.startsWith("agent.") ? gt`Bot settings` : section;
+    const path = normalized.startsWith("agent.")
+      ? [settingsRoot, agentLabel, section]
+      : [settingsRoot, section];
+    return {
+      title,
+      path,
+      route: effectiveRoute,
+    };
+  }
+
+  if (parseSettingsRoute(explicitRoute)) {
+    const section = sectionLabelForRoute(explicitRoute!, gt);
+    return {
+      title: section,
+      path: [settingsRoot, section],
+      route: explicitRoute!,
+    };
+  }
 
   if (normalized.startsWith("agent.")) {
     const sub = normalized.slice("agent.".length);
@@ -284,7 +366,12 @@ function resolveSettingTarget(
 export function SettingLinkChatCard({ data, agentName }: SettingLinkChatCardProps) {
   const gt = useGT();
   const navigate = useNavigate();
-  const resolved = resolveSettingTarget(data.settingId, gt, data.agentName ?? agentName);
+  const resolved = resolveSettingTarget(
+    data.settingId,
+    gt,
+    data.agentName ?? agentName,
+    data.route,
+  );
   const title = data.title ?? resolved.title;
   const path = data.path && data.path.length > 0 ? data.path : resolved.path;
 
@@ -293,8 +380,12 @@ export function SettingLinkChatCard({ data, agentName }: SettingLinkChatCardProp
       openOpenBotWorkspaceModal(resolved.modal);
       return;
     }
-    if (resolved.route) {
-      void navigate({ to: resolved.route as "/settings/general" });
+    const parsed = parseSettingsRoute(resolved.route);
+    if (parsed) {
+      void navigate({
+        to: parsed.to as "/settings/general",
+        ...(parsed.hash ? { hash: parsed.hash } : {}),
+      });
     }
   };
 

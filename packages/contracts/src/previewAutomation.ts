@@ -50,6 +50,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "upload",
   "hover",
   "select",
+  "setChecked",
   "drag",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
@@ -280,13 +281,15 @@ export type PreviewAutomationColorScheme = typeof PreviewAutomationColorScheme.T
 
 export const PreviewAutomationSetColorSchemeInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
-  colorScheme: PreviewAutomationColorScheme,
+  colorScheme: Schema.optional(PreviewAutomationColorScheme),
+  reducedMotion: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationSetColorSchemeInput = typeof PreviewAutomationSetColorSchemeInput.Type;
 
 export const PreviewAutomationSetColorSchemeResult = Schema.Struct({
   tabId: PreviewTabId,
   colorScheme: PreviewAutomationColorScheme,
+  reducedMotion: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationSetColorSchemeResult =
   typeof PreviewAutomationSetColorSchemeResult.Type;
@@ -434,12 +437,28 @@ export const PreviewAutomationScrollInput = Schema.Struct({
 );
 export type PreviewAutomationScrollInput = typeof PreviewAutomationScrollInput.Type;
 
+export const PreviewAutomationSetCheckedInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  selector: Schema.optional(LegacySelector),
+  locator: Schema.optional(Locator),
+  checked: Schema.Boolean,
+  timeoutMs: OptionalTimeoutMs,
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      Number(input.selector !== undefined) + Number(input.locator !== undefined) === 1 ||
+      "Provide exactly one of selector or locator.",
+  ),
+);
+export type PreviewAutomationSetCheckedInput = typeof PreviewAutomationSetCheckedInput.Type;
+
 /** Strict input for each `preview_act` action. */
 export const PreviewAutomationActInputs = {
   click: PreviewAutomationClickInput,
   type: PreviewAutomationTypeInput,
   hover: PreviewAutomationHoverInput,
   select: PreviewAutomationSelectInput,
+  set_checked: PreviewAutomationSetCheckedInput,
   drag: PreviewAutomationDragInput,
   upload: PreviewAutomationUploadInput,
   press: PreviewAutomationPressInput,
@@ -454,6 +473,7 @@ export const PreviewAutomationActInput = Schema.Struct({
     "type",
     "hover",
     "select",
+    "set_checked",
     "drag",
     "upload",
     "press",
@@ -468,6 +488,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   clickCount: Schema.optional(Schema.Int),
   text: Schema.optional(Schema.String),
   clear: Schema.optional(Schema.Boolean),
+  checked: Schema.optional(Schema.Boolean),
   values: Schema.optional(Schema.Array(Schema.String)),
   source: Schema.optional(Locator),
   target: Schema.optional(Locator),

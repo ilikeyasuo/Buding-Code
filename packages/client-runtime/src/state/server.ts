@@ -1973,6 +1973,10 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotRoutineResults: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-routine-results",
+      tag: WS_METHODS.openbotRoutineResults,
+    }),
     openbotRoutineResultsAction: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-routine-results.action",
       tag: WS_METHODS.openbotRoutineResultsAction,
@@ -2112,6 +2116,10 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.openbotSpreadsheetAction,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    openbotMeet: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-meet",
+      tag: WS_METHODS.openbotMeet,
     }),
     openbotMeetAction: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-meet.action",

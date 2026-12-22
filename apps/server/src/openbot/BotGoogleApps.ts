@@ -15,14 +15,17 @@ import {
   type OpenBotGoogleAppsUsage,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 export const OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH = "/api/openbot/google-apps/oauth/callback";
@@ -141,6 +144,7 @@ interface PendingOAuthSession {
 export interface BotGoogleAppsOptions {
   readonly httpFetch?: typeof fetch;
   readonly now?: () => number;
+  readonly resolveOrigin?: () => Effect.Effect<string> | string;
   readonly onAudit?: (entry: {
     readonly actor: string;
     readonly action: string;
@@ -387,6 +391,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const clock = yield* Clock.Clock;
   const secrets = yield* ServerSecretStore;
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const key = yield* secrets.getOrCreateRandom("openbot-google-apps-key", 32);
   const rawCipher = routineCipher(key);
   const cipher = {
@@ -1031,6 +1036,37 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     return snapshotAt(currentMs);
   });
 
+  const resolveDefaultOrigin = Effect.fn("BotGoogleApps.resolveDefaultOrigin")(function* () {
+    if (options.resolveOrigin) {
+      const candidate = options.resolveOrigin();
+      const resolved = Effect.isEffect(candidate) ? yield* candidate : candidate;
+      const trimmed = resolved.trim().replace(/\/+$/u, "");
+      if (trimmed.length > 0) return trimmed;
+    }
+    const envOpenBotOrigin = yield* Config.option(Config.String("OPENBOT_PUBLIC_ORIGIN")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const envT3PublicUrl = yield* Config.option(Config.String("T3_PUBLIC_URL")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const envPublic = (
+      Option.getOrElse(envOpenBotOrigin, () => "").trim() ||
+      Option.getOrElse(envT3PublicUrl, () => "").trim()
+    ).replace(/\/+$/u, "");
+    if (envPublic.length > 0) return envPublic;
+    if (Option.isSome(serverConfigOpt)) {
+      const rawHost = serverConfigOpt.value.host?.trim();
+      const host =
+        !rawHost || rawHost === "0.0.0.0" || rawHost === "::"
+          ? "localhost"
+          : rawHost.includes(":") && !rawHost.startsWith("[")
+            ? `[${rawHost}]`
+            : rawHost;
+      return `http://${host}:${serverConfigOpt.value.port}`;
+    }
+    return `http://localhost:${ServerConfig.DEFAULT_PORT}`;
+  });
+
   const action = Effect.fn("BotGoogleApps.action")(function* (
     input: OpenBotGoogleAppsAction,
   ): Effect.fn.Return<OpenBotGoogleAppsResult, OpenBotChannelError> {
@@ -1065,7 +1101,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
             const redirectUri =
               input.redirectUri ??
               state.oauth.redirectUri ??
-              `http://localhost:3773${OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH}`;
+              `${yield* resolveDefaultOrigin()}${OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH}`;
             const stateToken = (yield* random.uuidV4()).replaceAll("-", "");
             const codeVerifier = `${yield* random.uuidV4()}${yield* random.uuidV4()}`.replaceAll(
               "-",
