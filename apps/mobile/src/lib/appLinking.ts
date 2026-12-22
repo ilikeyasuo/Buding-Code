@@ -18,6 +18,7 @@ const OPENBOT_SECTIONS = new Set([
   "extensions",
   "integrations",
   "marketplace",
+  "notifications",
   "policies",
   "archivedThreads",
   "transfer",

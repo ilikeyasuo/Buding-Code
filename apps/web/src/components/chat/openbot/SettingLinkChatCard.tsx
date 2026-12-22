@@ -46,8 +46,8 @@ function resolveSettingTarget(
       case "computer-use":
         return {
           title: gt`Computer use`,
-          path: [settingsRoot, agentLabel, gt`Computer use`],
-          route: "/settings/bots",
+          path: [settingsRoot, gt`Remote control`],
+          route: "/settings/remote-control",
         };
       case "skills":
         return {
@@ -98,12 +98,24 @@ function resolveSettingTarget(
         route: "/settings/appearance",
       };
     case "browser":
-    case "browser-profiles":
-    case "browser.profiles":
       return {
         title: gt`Browser`,
         path: [settingsRoot, gt`Browser`],
         route: "/settings/browser",
+      };
+    case "browser-profiles":
+    case "browser.profiles":
+      return {
+        title: gt`Browser profiles`,
+        path: [settingsRoot, gt`Browser`],
+        route: "/settings/browser",
+      };
+    case "bot-notifications":
+    case "notifications":
+      return {
+        title: gt`Notifications`,
+        path: [settingsRoot, gt`General`, gt`Notifications`],
+        route: "/settings/general",
       };
     case "bots":
     case "agents":
@@ -182,9 +194,14 @@ function resolveSettingTarget(
         route: "/settings/access",
       };
     case "secrets":
+      return {
+        title: gt`Secrets`,
+        path: [settingsRoot, gt`Secrets`],
+        route: "/settings/secrets",
+      };
     case "vault":
       return {
-        title: gt`Vault & secrets`,
+        title: gt`Vault`,
         path: [settingsRoot, gt`Secrets`],
         route: "/settings/secrets",
       };
@@ -195,11 +212,16 @@ function resolveSettingTarget(
         route: "/settings/remote-control",
       };
     case "devices":
-    case "device-management":
       return {
         title: gt`Devices`,
         path: [settingsRoot, gt`Devices`],
         route: "/settings/devices",
+      };
+    case "device-management":
+      return {
+        title: gt`Account & devices`,
+        path: [settingsRoot, gt`Account & devices`],
+        route: "/settings/device-management",
       };
     case "diagnostics":
       return {
@@ -214,7 +236,13 @@ function resolveSettingTarget(
         route: "/settings/storage",
       };
     case "tools":
+      return {
+        title: gt`Tools`,
+        path: [settingsRoot, gt`Tools`],
+        route: "/settings/tools",
+      };
     case "mcp":
+    case "plugins":
       return {
         title: gt`Tools`,
         path: [settingsRoot, gt`Tools`],

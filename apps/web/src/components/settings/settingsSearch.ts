@@ -35,6 +35,7 @@ export type SettingsPath =
   | "/settings/devices"
   | "/settings/scheduled-tasks"
   | "/settings/bots"
+  | "/settings/bot-notifications"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -123,6 +124,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/bots": msg("Bots"),
+  "/settings/bot-notifications": msg("Bot notifications"),
   "/settings/tools": msg("Tools"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
@@ -131,8 +133,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/access": msg("Sharing & access"),
   "/settings/remote-control": msg("Remote control"),
   "/settings/channels": msg("External channels"),
-  "/settings/secrets": msg("Secrets & Vault"),
-  "/settings/platform": msg("Platform & Workspace"),
+  "/settings/secrets": msg("Secrets"),
+  "/settings/platform": msg("Workspace & policies"),
   "/settings/maintenance": msg("Maintenance"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
@@ -190,23 +192,17 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Connections"),
     paths: [
       "/settings/connections",
-      "/settings/device-management",
       "/settings/access",
+      "/settings/secrets",
       "/settings/remote-control",
       "/settings/channels",
-      "/settings/secrets",
+      "/settings/platform",
     ],
   },
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: [
-      "/settings/platform",
-      "/settings/maintenance",
-      "/settings/labs",
-      "/settings/about",
-      "/settings/archived",
-    ],
+    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
   },
 ];
 
@@ -233,8 +229,8 @@ const navGroupsWithout = (hidden: ReadonlySet<string>) =>
 const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
   "11": navGroupsWithout(new Set()),
   "10": navGroupsWithout(new Set(["/settings/tools"])),
-  "01": navGroupsWithout(new Set()),
-  "00": navGroupsWithout(new Set(["/settings/tools"])),
+  "01": navGroupsWithout(new Set(["/settings/secrets"])),
+  "00": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
 };
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -1752,7 +1748,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "platform",
-    title: msg("Platform & Workspace"),
+    title: msg("Workspace & policies"),
     to: "/settings/platform",
     searchTerms: [
       msg("organizations team enterprise rbac hosted sites background processes near wallet crm"),
@@ -1828,7 +1824,44 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Client browser hub"),
     to: "/settings/browser",
     targetId: "client-browser-hub",
-    searchTerms: [msg("client browser relay extension tabs remote chrome openbot")],
+    searchTerms: [
+      msg("client browser relay extension tabs remote chrome openbot browser profiles"),
+    ],
+  },
+  {
+    id: "bot-notifications",
+    title: msg("Bot notifications"),
+    to: "/settings/general",
+    targetId: "bot-notifications",
+    searchTerms: [
+      msg(
+        "openbot bot channel notification rules only my agents sound preview custom keywords mute needs me nothing",
+      ),
+    ],
+  },
+  {
+    id: "openbot-vault",
+    title: msg("Vault"),
+    to: "/settings/secrets",
+    secretProvidersOnly: true,
+    searchTerms: [
+      msg(
+        "openbot vault logins cards contacts api keys 1password proton pass bitwarden credentials",
+      ),
+    ],
+  },
+  {
+    id: "openbot-plugins",
+    title: msg("Plugins"),
+    to: "/settings/tools",
+    mcpGatewayOnly: true,
+    searchTerms: [msg("openbot plugins community extensions mcp access server links")],
+  },
+  {
+    id: "instance-transfer",
+    title: msg("Instance backup & transfer"),
+    to: "/settings/maintenance",
+    searchTerms: [msg("openbot export restore backup archive transfer workspaces bots memories")],
   },
   {
     id: "skills",
@@ -1853,7 +1886,7 @@ const SETTINGS_SEARCH_ITEMS = [
   {
     id: "follow-ups",
     title: msg("Follow-ups & Proactivity"),
-    to: "/settings/bots",
+    to: "/settings/scheduled-tasks",
     targetId: "follow-ups",
     searchTerms: [
       msg("follow ups proactive assistance commitments watched pull requests snooze review"),
@@ -1862,28 +1895,28 @@ const SETTINGS_SEARCH_ITEMS = [
   {
     id: "bot-archived-threads",
     title: msg("Archived Bot Threads & Auto-Archive"),
-    to: "/settings/bots",
+    to: "/settings/archived",
     targetId: "bot-archived-threads",
     searchTerms: [msg("auto archive idle bot threads sweep restore delete max open threads")],
   },
   {
     id: "dynamic-island",
     title: msg("Dynamic Island"),
-    to: "/settings/bots",
+    to: "/settings/appearance",
     searchTerms: [msg("bot activity approvals questions replies displays haptics")],
     desktopOnly: true,
   },
   {
     id: "agent-dock",
     title: msg("Agent Dock"),
-    to: "/settings/bots",
+    to: "/settings/appearance",
     searchTerms: [msg("bot shortcuts channels display edge auto hide size unread replies")],
     desktopOnly: true,
   },
   {
     id: "browser-dock",
     title: msg("Browser Dock"),
-    to: "/settings/bots",
+    to: "/settings/appearance",
     searchTerms: [
       msg("bot browser sessions takeover teach url floating bar screen edge auto show"),
     ],
@@ -1942,6 +1975,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/platform": null,
   "/settings/scheduled-tasks": null,
   "/settings/bots": null,
+  "/settings/bot-notifications": null,
   "/settings/tools": null,
   "/settings/maintenance": null,
   "/settings/labs": null,

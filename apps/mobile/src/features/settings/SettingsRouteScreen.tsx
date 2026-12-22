@@ -269,7 +269,6 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
-        serverPage("SettingsOpenBot", "bubble.left.and.bubble.right", gt`Bots & channels`),
       ],
     },
     {
@@ -288,6 +287,10 @@ function useSettingsIndexSections(): SettingsListSection[] {
         ),
         serverPage("SettingsWorktrees", "square.on.square", gt`Worktrees`),
       ],
+    },
+    {
+      title: "OpenBot",
+      rows: [serverPage("SettingsOpenBot", "bubble.left.and.bubble.right", gt`Bots & channels`)],
     },
     {
       rows: [

@@ -55,6 +55,9 @@ import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { BotComputerUsePanel } from "./BotComputerUse";
 import { OpenBotClientComputerSettings } from "./OpenBotClientComputerSettings";
+import { isMacPlatform } from "../../lib/utils";
+import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
+import type { MacAutomationResult, MacAutomationTarget } from "@t3tools/contracts";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -1149,6 +1152,38 @@ export function RemoteControlSettingsPanel() {
   const { environment } = useSettingsScope();
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
+  const [macAutomationResults, setMacAutomationResults] = useState<
+    Readonly<Partial<Record<MacAutomationTarget, MacAutomationResult["status"]>>>
+  >({});
+  const [requestingAutomation, setRequestingAutomation] = useState<MacAutomationTarget | null>(
+    null,
+  );
+  const macAutomationFn =
+    readOpenBotDesktopBridge()?.requestMacAutomation ?? window.desktopBridge?.requestMacAutomation;
+  const MAC_AUTOMATION_TARGETS: readonly MacAutomationTarget[] = [
+    "calendar",
+    "contacts",
+    "mail",
+    "notes",
+    "reminders",
+    "messages",
+    "safari",
+  ];
+  const requestAutomationTarget = async (target: MacAutomationTarget) => {
+    if (!macAutomationFn) return;
+    setRequestingAutomation(target);
+    const results = await macAutomationFn([target]).catch(() => []);
+    setRequestingAutomation(null);
+    if (results.length > 0) {
+      setMacAutomationResults((prev) => {
+        const next = { ...prev };
+        for (const item of results) {
+          next[item.target] = item.status;
+        }
+        return next;
+      });
+    }
+  };
 
   return (
     <SettingsPageContainer>
@@ -1186,6 +1221,34 @@ export function RemoteControlSettingsPanel() {
           </p>
         </SettingsSection>
       )}
+      {macAutomationFn && isMacPlatform(navigator.platform) ? (
+        <SettingsSection
+          id="mac-automation-permissions"
+          title={gt`macOS Automation permissions`}
+          description={gt`Grant macOS Automation (TCC) access on this desktop app for native Apple app integrations.`}
+        >
+          <div className="flex flex-wrap items-center gap-1.5 p-4">
+            {MAC_AUTOMATION_TARGETS.map((target) => {
+              const status = macAutomationResults[target];
+              return (
+                <Button
+                  key={target}
+                  type="button"
+                  size="xs"
+                  variant={status === "granted" ? "secondary" : "outline"}
+                  disabled={requestingAutomation === target}
+                  onClick={() => void requestAutomationTarget(target)}
+                >
+                  <span className="capitalize">{target}</span>
+                  {status ? (
+                    <span className="ms-1 text-2xs text-muted-foreground">({status})</span>
+                  ) : null}
+                </Button>
+              );
+            })}
+          </div>
+        </SettingsSection>
+      ) : null}
     </SettingsPageContainer>
   );
 }

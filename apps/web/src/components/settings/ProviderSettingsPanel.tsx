@@ -22,12 +22,15 @@ import {
   defaultInstanceIdForDriver,
   type EnvironmentId,
   type AcpRegistryUrlAuthAction,
+  OPENBOT_POOL_STRATEGIES,
+  openBotAccountGroups,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProjectId,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
+  type ServerSettingsPatch,
   resolveEnvironmentMachineKind,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -97,7 +100,7 @@ import {
 } from "../ui/empty";
 import { ScrollArea } from "../ui/scroll-area";
 import { Switch } from "../ui/switch";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { Toggle, ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
@@ -557,6 +560,70 @@ function AccessGatedProviderSettings({
       targetInstanceId={targetInstanceId}
       projectIds={projectIds}
     />
+  );
+}
+
+function ProviderAccountPoolsSection({
+  environmentId,
+  providers,
+  readOnly,
+  canWriteSettings,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly providers: readonly ServerProvider[];
+  readonly readOnly: boolean;
+  readonly canWriteSettings: boolean;
+}) {
+  const gt = useGT();
+  const poolSettings = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotAccountPools,
+  );
+  const update = useAtomCommand(serverEnvironment.updateSettings);
+  const pools = poolSettings ? openBotAccountGroups(providers, poolSettings) : [];
+  if (readOnly || !canWriteSettings || pools.length === 0) return null;
+  const savePool = (patch: ServerSettingsPatch) => void update({ environmentId, input: { patch } });
+  return (
+    <SettingsSection id="provider-account-pools" title={gt`Account pools`}>
+      {pools.map((pool) => (
+        <div key={pool.driver}>
+          <SettingsRow
+            title={gt`Account pool`}
+            description={pool.driver}
+            control={
+              <ToggleGroup
+                aria-label={gt`Account pool`}
+                value={[pool.strategy]}
+                onValueChange={([id]) => {
+                  const strategy = OPENBOT_POOL_STRATEGIES.find((item) => item == id);
+                  if (strategy && strategy != pool.strategy) savePool(pool.patch(strategy));
+                }}
+              >
+                {OPENBOT_POOL_STRATEGIES.map((value) => (
+                  <ToggleGroupItem key={value} value={value}>
+                    {value == "off" ? gt`Off` : value == "fillFirst" ? gt`Fill first` : gt`Spread`}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            }
+          />
+          {pool.strategy != "off" &&
+            pool.accounts.map((account) => (
+              <SettingsRow
+                key={account.id}
+                title={account.label}
+                control={
+                  <Switch
+                    aria-label={account.label}
+                    checked={account.included}
+                    onCheckedChange={() => savePool(account.toggle())}
+                  />
+                }
+              />
+            ))}
+        </div>
+      ))}
+    </SettingsSection>
   );
 }
 
@@ -1180,6 +1247,13 @@ export function EnvironmentProviderSettings({
           readOnly={readOnly}
         />
       ) : null}
+
+      <ProviderAccountPoolsSection
+        environmentId={environmentId}
+        providers={serverProviders}
+        readOnly={readOnly}
+        canWriteSettings={canWriteSettings}
+      />
 
       <SettingsSection title={gt`Advanced`}>
         <SettingsRow

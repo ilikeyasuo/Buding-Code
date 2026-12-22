@@ -20,24 +20,27 @@ import {
   getThreadAutoSettlementSearchAvailability,
 } from "./settingsSearch";
 
-/** Any environment whose server enables secret providers; gates the Secrets page, nav and search. */
+/** Any environment whose server enables secret providers or is connected with Vault; gates the Secrets page, nav and search. */
 export function useHasSecretProvidersEnvironment() {
   const { environments } = useEnvironments();
-  return environments.some((environment) =>
-    hasFeatureFlag(environment.serverConfig, "secretProviders"),
+  return environments.some(
+    (environment) =>
+      hasFeatureFlag(environment.serverConfig, "secretProviders") ||
+      (environment.connection.phase === "connected" && environment.serverConfig !== null),
   );
 }
 
-/** Keep Tools reachable after removal so the user can turn an agent's server back on. */
+/** Keep Tools reachable when connected (for MCP access & plugins) or when MCP servers/failures exist. */
 export function useHasMcpGatewayEnvironment() {
   const { environments } = useEnvironments();
   const hasFailures = useAtomValue(hasMcpFailuresAtom);
   return (
     hasFailures ||
     environments.some(
-      ({ serverConfig }) =>
+      ({ connection, serverConfig }) =>
         serverConfig !== null &&
-        (serverConfig.settings.mcpGatewayEnabled ||
+        (connection.phase === "connected" ||
+          serverConfig.settings.mcpGatewayEnabled ||
           serverConfig.settings.disabledAgentMcpServers.length > 0 ||
           Object.keys(serverConfig.settings.mcpServers).length > 0),
     )

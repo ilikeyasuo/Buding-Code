@@ -23,6 +23,10 @@ import {
 import { useCustomThemes } from "../../hooks/useCustomThemes";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
+import { useDesktopWindowAppearance } from "../../openbotDesktopBridge";
+import BotPanelSettings from "../desktop/bots/BotPanelSettings";
+import { OpenBotHomeWidgetsSection } from "./OpenBotAgentExtrasSettings";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
@@ -111,6 +115,13 @@ export function AppearanceSettingsPanel() {
   const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const windowAppearance = useDesktopWindowAppearance();
+  const settingsScope = useOptionalSettingsScope();
+  const connectedEnvironment =
+    settingsScope?.environment?.connection.phase === "connected" &&
+    settingsScope.environment.serverConfig !== null
+      ? settingsScope.environment
+      : null;
   const environmentStageLabel = useEnvironmentStageLabel();
   const environmentStageVariant = resolveSidebarStageBackdropVariant(environmentStageLabel);
   const environmentIdentificationOptionList =
@@ -551,10 +562,35 @@ export function AppearanceSettingsPanel() {
               />
             }
           />
+          {windowAppearance.supported ? (
+            <SettingsRow
+              title={gt`macOS vibrancy glass window`}
+              description={gt`Use native translucent window vibrancy on macOS.`}
+              devicePreference
+              control={
+                <Switch
+                  checked={windowAppearance.transparentWindow}
+                  disabled={!windowAppearance.loaded || windowAppearance.saving}
+                  aria-label={gt`macOS vibrancy glass window`}
+                  onCheckedChange={(checked) => {
+                    void windowAppearance.setTransparentWindow(Boolean(checked));
+                  }}
+                />
+              }
+            />
+          ) : null}
         </AdvancedSettings>
       </SettingsSection>
 
       <TypographySection />
+
+      <BotPanelSettings environmentId={connectedEnvironment?.environmentId} />
+      {connectedEnvironment ? (
+        <OpenBotHomeWidgetsSection
+          key={`home-widgets:${connectedEnvironment.environmentId}`}
+          environmentId={connectedEnvironment.environmentId}
+        />
+      ) : null}
     </SettingsPageContainer>
   );
 }

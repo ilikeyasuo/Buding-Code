@@ -236,7 +236,7 @@ export function DesktopWebLinkCoordinator() {
           });
           return;
         case "plugin":
-          await router.navigate({ to: "/settings/tools" });
+          await router.navigate({ to: "/settings/tools", hash: "openbot-plugins" });
           toastManager.add({
             type: "info",
             title: gt`Opened OpenBot plugin link`,
@@ -244,14 +244,14 @@ export function DesktopWebLinkCoordinator() {
           });
           return;
         case "mcp-auth":
-          await router.navigate({ to: "/settings/tools" });
+          await router.navigate({ to: "/settings/tools", hash: "mcp-access" });
           toastManager.add({
             type: "info",
             title: gt`Received MCP OAuth callback`,
           });
           return;
         case "invite":
-          await router.navigate({ to: "/settings/tools" });
+          await router.navigate({ to: "/settings/tools", hash: "mcp-access" });
           toastManager.add({
             type: "info",
             title: gt`Opened MCP server invite link`,

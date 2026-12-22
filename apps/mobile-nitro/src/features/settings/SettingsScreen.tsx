@@ -422,20 +422,6 @@ function settingsSections(input: {
           open: openPage("ScheduledTasks"),
         },
         {
-          id: "openbot",
-          icon: "bubble.left.and.bubble.right",
-          title: m(msg("Bots & channels")),
-          disabled: noServer,
-          terms: [
-            msg({ context: "settings search keyword" })`bots`,
-            msg({ context: "settings search keyword" })`channels`,
-            "openbot",
-            msg({ context: "settings search keyword" })`memories`,
-            msg({ context: "settings search keyword" })`routines`,
-          ],
-          open: openPage("OpenBot"),
-        },
-        {
           id: "home-widgets",
           icon: "square.grid.2x2",
           title: m(msg("Home Screen widgets")),
@@ -488,6 +474,26 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`start from remote`,
           ],
           open: serverPage("worktrees"),
+        },
+      ],
+    },
+    {
+      title: "OpenBot",
+      rows: [
+        {
+          id: "openbot",
+          icon: "bubble.left.and.bubble.right",
+          title: m(msg("Bots & channels")),
+          disabled: noServer,
+          terms: [
+            msg({ context: "settings search keyword" })`bots`,
+            msg({ context: "settings search keyword" })`channels`,
+            "openbot",
+            msg({ context: "settings search keyword" })`memories`,
+            msg({ context: "settings search keyword" })`routines`,
+            msg({ context: "settings search keyword" })`only my agents`,
+          ],
+          open: openPage("OpenBot"),
         },
       ],
     },

@@ -54,6 +54,7 @@ import { Route as ChatSettingsChatRouteImport } from './routes/_chat.settings.ch
 import { Route as ChatSettingsChannelsRouteImport } from './routes/_chat.settings.channels'
 import { Route as ChatSettingsBrowserRouteImport } from './routes/_chat.settings.browser'
 import { Route as ChatSettingsBotsRouteImport } from './routes/_chat.settings.bots'
+import { Route as ChatSettingsBotNotificationsRouteImport } from './routes/_chat.settings.bot-notifications'
 import { Route as ChatSettingsBetaRouteImport } from './routes/_chat.settings.beta'
 import { Route as ChatSettingsArchivedRouteImport } from './routes/_chat.settings.archived'
 import { Route as ChatSettingsAppearanceRouteImport } from './routes/_chat.settings.appearance'
@@ -295,6 +296,12 @@ const ChatSettingsBotsRoute = ChatSettingsBotsRouteImport.update({
   path: '/bots',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsBotNotificationsRoute =
+  ChatSettingsBotNotificationsRouteImport.update({
+    id: '/bot-notifications',
+    path: '/bot-notifications',
+    getParentRoute: () => ChatSettingsRoute,
+  } as any)
 const ChatSettingsBetaRoute = ChatSettingsBetaRouteImport.update({
   id: '/beta',
   path: '/beta',
@@ -368,6 +375,7 @@ export interface FileRoutesByFullPath {
   '/settings/appearance': typeof ChatSettingsAppearanceRoute
   '/settings/archived': typeof ChatSettingsArchivedRoute
   '/settings/beta': typeof ChatSettingsBetaRoute
+  '/settings/bot-notifications': typeof ChatSettingsBotNotificationsRoute
   '/settings/bots': typeof ChatSettingsBotsRoute
   '/settings/browser': typeof ChatSettingsBrowserRoute
   '/settings/channels': typeof ChatSettingsChannelsRoute
@@ -423,6 +431,7 @@ export interface FileRoutesByTo {
   '/settings/appearance': typeof ChatSettingsAppearanceRoute
   '/settings/archived': typeof ChatSettingsArchivedRoute
   '/settings/beta': typeof ChatSettingsBetaRoute
+  '/settings/bot-notifications': typeof ChatSettingsBotNotificationsRoute
   '/settings/bots': typeof ChatSettingsBotsRoute
   '/settings/browser': typeof ChatSettingsBrowserRoute
   '/settings/channels': typeof ChatSettingsChannelsRoute
@@ -480,6 +489,7 @@ export interface FileRoutesById {
   '/_chat/settings/appearance': typeof ChatSettingsAppearanceRoute
   '/_chat/settings/archived': typeof ChatSettingsArchivedRoute
   '/_chat/settings/beta': typeof ChatSettingsBetaRoute
+  '/_chat/settings/bot-notifications': typeof ChatSettingsBotNotificationsRoute
   '/_chat/settings/bots': typeof ChatSettingsBotsRoute
   '/_chat/settings/browser': typeof ChatSettingsBrowserRoute
   '/_chat/settings/channels': typeof ChatSettingsChannelsRoute
@@ -537,6 +547,7 @@ export interface FileRouteTypes {
     | '/settings/appearance'
     | '/settings/archived'
     | '/settings/beta'
+    | '/settings/bot-notifications'
     | '/settings/bots'
     | '/settings/browser'
     | '/settings/channels'
@@ -592,6 +603,7 @@ export interface FileRouteTypes {
     | '/settings/appearance'
     | '/settings/archived'
     | '/settings/beta'
+    | '/settings/bot-notifications'
     | '/settings/bots'
     | '/settings/browser'
     | '/settings/channels'
@@ -648,6 +660,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/appearance'
     | '/_chat/settings/archived'
     | '/_chat/settings/beta'
+    | '/_chat/settings/bot-notifications'
     | '/_chat/settings/bots'
     | '/_chat/settings/browser'
     | '/_chat/settings/channels'
@@ -1011,6 +1024,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsBotsRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
+    '/_chat/settings/bot-notifications': {
+      id: '/_chat/settings/bot-notifications'
+      path: '/bot-notifications'
+      fullPath: '/settings/bot-notifications'
+      preLoaderRoute: typeof ChatSettingsBotNotificationsRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/beta': {
       id: '/_chat/settings/beta'
       path: '/beta'
@@ -1083,6 +1103,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsAppearanceRoute: typeof ChatSettingsAppearanceRoute
   ChatSettingsArchivedRoute: typeof ChatSettingsArchivedRoute
   ChatSettingsBetaRoute: typeof ChatSettingsBetaRoute
+  ChatSettingsBotNotificationsRoute: typeof ChatSettingsBotNotificationsRoute
   ChatSettingsBotsRoute: typeof ChatSettingsBotsRoute
   ChatSettingsBrowserRoute: typeof ChatSettingsBrowserRoute
   ChatSettingsChannelsRoute: typeof ChatSettingsChannelsRoute
@@ -1120,6 +1141,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsAppearanceRoute: ChatSettingsAppearanceRoute,
   ChatSettingsArchivedRoute: ChatSettingsArchivedRoute,
   ChatSettingsBetaRoute: ChatSettingsBetaRoute,
+  ChatSettingsBotNotificationsRoute: ChatSettingsBotNotificationsRoute,
   ChatSettingsBotsRoute: ChatSettingsBotsRoute,
   ChatSettingsBrowserRoute: ChatSettingsBrowserRoute,
   ChatSettingsChannelsRoute: ChatSettingsChannelsRoute,

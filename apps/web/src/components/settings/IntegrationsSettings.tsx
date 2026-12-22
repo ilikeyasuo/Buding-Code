@@ -63,6 +63,7 @@ import {
   deviceHubReadiness,
 } from "~/components/device/DeviceSetup";
 import { isElectron } from "../../env";
+import { useDesktopExternalLinks } from "../../openbotDesktopBridge";
 import { OpenBotBrowserProfilesSettings } from "./OpenBotBrowserProfilesSettings";
 
 import { Badge } from "../ui/badge";
@@ -1685,6 +1686,68 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   );
 }
 
+function PreferredExternalBrowserSetting() {
+  const gt = useGT();
+  const externalLinks = useDesktopExternalLinks();
+  if (!externalLinks.supported) return null;
+  return (
+    <SettingsRow
+      title={gt`Preferred external browser`}
+      description={gt`Choose which browser opens external links from chats and tools.`}
+      devicePreference
+      control={
+        <Select
+          value={
+            externalLinks.preference.target.kind === "app"
+              ? externalLinks.preference.target.path
+              : "__default__"
+          }
+          disabled={!externalLinks.loaded || externalLinks.saving}
+          onValueChange={(value) => {
+            if (!value || value === "__default__") {
+              void externalLinks.setPreference({ target: { kind: "default" } });
+              return;
+            }
+            void externalLinks.setPreference({
+              target: { kind: "app", path: value },
+            });
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-full sm:w-56"
+            aria-label={gt`Preferred external browser`}
+          >
+            <SelectValue>
+              {externalLinks.preference.target.kind === "app"
+                ? (externalLinks.browsers.browsers.find(
+                    (browser) =>
+                      externalLinks.preference.target.kind === "app" &&
+                      browser.path === externalLinks.preference.target.path,
+                  )?.name ?? externalLinks.preference.target.path)
+                : externalLinks.browsers.defaultBrowser
+                  ? gt`System default (${{ name: externalLinks.browsers.defaultBrowser.name }})`
+                  : gt`System default`}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem value="__default__">
+              {externalLinks.browsers.defaultBrowser
+                ? gt`System default (${{ name: externalLinks.browsers.defaultBrowser.name }})`
+                : gt`System default`}
+            </SelectItem>
+            {externalLinks.browsers.browsers.map((browser) => (
+              <SelectItem key={browser.path} value={browser.path}>
+                {browser.name}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 export function BrowserSettingsPanel() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -1696,11 +1759,11 @@ export function BrowserSettingsPanel() {
       <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
         <AgentBrowserAccessSetting />
       </SettingsSection>
-      <OpenBotBrowserProfilesSettings />
       <SettingsSection id="browser" title={gt`Browsing`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserProfilesSetting disabled={desktopOnly} />
           <BrowserLinkTargetSetting disabled={desktopOnly} />
+          <PreferredExternalBrowserSetting />
           <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
         </SettingsUnavailableGroup>
         {/* Not desktop-only: web clients search from server-run browser tabs too. */}
@@ -1719,6 +1782,7 @@ export function BrowserSettingsPanel() {
           </SettingsUnavailableGroup>
         </AdvancedSettings>
       </SettingsSection>
+      <OpenBotBrowserProfilesSettings />
       <SettingsSection id="browser-recordings" title={gt`Recordings`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserRecordingFrameRateSetting disabled={desktopOnly} />

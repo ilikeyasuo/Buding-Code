@@ -72,7 +72,27 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
       description: gt`Settings · Tools`,
       icon: <PlugIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        await navigate({ to: "/settings/tools" });
+        await navigate({ to: "/settings/tools", hash: "mcp-access" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:bot-notifications",
+      searchTerms: [
+        "bot notifications",
+        "notifications",
+        "only my agents",
+        "mute",
+        "sound",
+        "custom rules",
+        "openbot",
+        "bots",
+      ],
+      title: gt`Bot & channel notifications`,
+      description: gt`Settings · General`,
+      icon: <BellIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings/general", hash: "bot-notifications" });
       },
     },
     {
@@ -133,11 +153,11 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
         "code",
         "bots",
       ],
-      title: gt`Assistant extras and home screen widgets`,
-      description: gt`Settings · Platform`,
+      title: gt`Home screen widgets & appearance`,
+      description: gt`Settings · Appearance`,
       icon: <BlocksIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        await navigate({ to: "/settings/platform" });
+        await navigate({ to: "/settings/appearance", hash: "home-screen-widgets" });
       },
     },
   ];

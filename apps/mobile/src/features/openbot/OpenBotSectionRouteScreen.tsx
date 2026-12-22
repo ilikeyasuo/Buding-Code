@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { MessageId, ThreadId, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
 import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
 import { AsyncResult } from "effect/reactivity";
-import { msg, useMessages, type Msg } from "gt-react-native";
+import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -15,7 +15,16 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { serverEnvironment } from "../../state/server";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { SettingsSection } from "../settings/components/SettingsSection";
+import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
+import {
+  botNotificationFilterKey,
+  isBotMarkedOtherMember,
+  setBotMarkedOtherMember,
+  setOnlyMyAgents,
+  useOpenBotNotificationFilter,
+} from "./openbotNotificationFilter";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { BotAdminPolicies } from "./BotAdminPolicies";
 import { BotAgentTasks } from "./BotAgentTasks";
@@ -55,6 +64,7 @@ export type OpenBotHubSection =
   | "extensions"
   | "integrations"
   | "marketplace"
+  | "notifications"
   | "policies"
   | "archivedThreads"
   | "transfer";
@@ -90,6 +100,7 @@ export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
 ];
 
 export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
+  { id: "notifications", icon: "bell.badge", label: msg("Bot notifications") },
   { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
   { id: "archivedThreads", icon: "archivebox", label: msg("Archived threads") },
   { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
@@ -306,6 +317,8 @@ function OpenBotContextSectionContent({
       );
     case "policies":
       return <BotAdminPolicies environmentId={environmentId} bots={bots} channels={channels} />;
+    case "notifications":
+      return <OpenBotNotificationsSection environmentId={environmentId} bots={bots} />;
     case "browserProfiles":
       return <BotBrowserProfiles environmentId={environmentId} bots={bots} />;
     case "tasks":
@@ -353,4 +366,47 @@ function OpenBotContextSectionContent({
         />
       );
   }
+}
+
+function OpenBotNotificationsSection({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: readonly OpenBotBot[];
+}) {
+  const gt = useGT();
+  const filter = useOpenBotNotificationFilter();
+
+  return (
+    <SettingsSection title={gt`Bot notifications`}>
+      <SettingsSwitchRow
+        icon="robot"
+        label={gt`Only my agents`}
+        subtitle={gt`Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots.`}
+        value={filter.onlyMyAgents}
+        onValueChange={setOnlyMyAgents}
+      />
+      {filter.onlyMyAgents
+        ? bots.map((bot) => {
+            const key = botNotificationFilterKey(environmentId, bot.id);
+            const isOther = isBotMarkedOtherMember(
+              environmentId,
+              bot.id,
+              bot.hiddenAt != null,
+              filter,
+            );
+            return (
+              <SettingsSwitchRow
+                key={key}
+                label={bot.name}
+                subtitle={isOther ? gt`Other member (silenced)` : gt`My agent`}
+                value={!isOther}
+                onValueChange={(isMine) => setBotMarkedOtherMember(environmentId, bot.id, !isMine)}
+              />
+            );
+          })
+        : null}
+    </SettingsSection>
+  );
 }

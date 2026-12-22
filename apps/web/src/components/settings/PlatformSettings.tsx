@@ -2,8 +2,8 @@ import { T, useGT } from "gt-react";
 
 import { BotCrmPanel } from "../sidebar/BotCrm";
 import { BotExtensionsPanel } from "./BotExtensions";
+import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import OpenBotAdminPoliciesSettingsContainer from "./OpenBotAdminPoliciesSettings";
-import { OpenBotAgentExtrasSettings } from "./OpenBotAgentExtrasSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -19,51 +19,43 @@ export function PlatformSettingsPanel() {
     <SettingsPageContainer>
       {connected ? (
         <>
-          <SettingsSection
-            {...setting("platform")}
-            description={
-              <T>
-                Manage organizations &amp; team permissions, hosted web sites, background processes,
-                and NEAR wallet signing.
-              </T>
-            }
-          >
-            <div className="p-4">
-              <BotExtensionsPanel
-                key={environment.environmentId}
-                environmentId={environment.environmentId}
-                excludeTabs={["remoteDesktop", "plugins"]}
-              />
-            </div>
-          </SettingsSection>
-          <OpenBotAgentExtrasSettings
-            key={`agent-extras:${environment.environmentId}`}
-            environmentId={environment.environmentId}
-          />
           <section aria-label={gt`Server Policies & Audit`} className="space-y-4">
             <OpenBotAdminPoliciesSettingsContainer
               key={`admin-policies:${environment.environmentId}`}
               environmentId={environment.environmentId}
             />
           </section>
-          <SettingsSection
-            title={gt`CRM`}
-            description={<T>Customers, plans, payments, Stripe sync, and proposals.</T>}
+          <FoldedSettingsSection
+            id={setting("platform").id}
+            title={gt`Workspace extensions`}
+            summary={gt`Organizations, hosted sites, background processes, NEAR wallet, and CRM`}
           >
-            <div className="p-4">
-              <BotCrmPanel
+            <div className="space-y-6 p-4">
+              <BotExtensionsPanel
                 key={environment.environmentId}
                 environmentId={environment.environmentId}
+                excludeTabs={["remoteDesktop", "plugins"]}
               />
+              <div className="border-t border-border/50 pt-4">
+                <h3 className="mb-2 text-sm font-medium text-foreground">
+                  <T>CRM</T>
+                </h3>
+                <p className="mb-3 text-xs text-muted-foreground">
+                  <T>Customers, plans, payments, Stripe sync, and proposals.</T>
+                </p>
+                <BotCrmPanel
+                  key={environment.environmentId}
+                  environmentId={environment.environmentId}
+                />
+              </div>
             </div>
-          </SettingsSection>
+          </FoldedSettingsSection>
         </>
       ) : (
         <SettingsSection {...setting("platform")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
             <T>
-              Connect an environment to manage organizations, hosted sites, background processes,
-              and CRM.
+              Connect an environment to manage workspace policies, organizations, and extensions.
             </T>
           </p>
         </SettingsSection>

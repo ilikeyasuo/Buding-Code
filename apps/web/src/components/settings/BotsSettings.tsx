@@ -5,9 +5,6 @@ import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import {
   AuthSettingsWriteScope,
   OPENBOT_SKILL_LEARNING_MODES,
-  OPENBOT_POOL_STRATEGIES,
-  openBotAccountGroups,
-  type ServerSettingsPatch,
   OPENBOT_MEMORY_REVIEW_INTERVALS,
   type EnvironmentId,
   type OpenBotBot,
@@ -24,9 +21,6 @@ import {
 } from "lucide-react";
 
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
-import { BotArchivedThreadsPanel } from "../sidebar/BotArchivedThreads";
-import { BotFollowUpsPanel } from "../sidebar/BotFollowUps";
-import BotPanelSettings from "../desktop/bots/BotPanelSettings";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -79,45 +73,11 @@ export function BotsSettingsPanel({
   return (
     <SettingsPageContainer>
       {connected ? (
-        <>
-          <EnvironmentBots
-            key={environment.environmentId}
-            environment={environment}
-            preview={effectivePreview}
-          />
-          <SettingsSection
-            {...setting("follow-ups")}
-            description={
-              <T>
-                Review commitments, watched pull requests, proactive assistance offers, and
-                follow-up preferences.
-              </T>
-            }
-          >
-            <div className="p-4">
-              <BotFollowUpsPanel
-                key={environment.environmentId}
-                environmentId={environment.environmentId}
-              />
-            </div>
-          </SettingsSection>
-          <SettingsSection
-            {...setting("bot-archived-threads")}
-            description={
-              <T>
-                Configure idle thread auto-archiving, run manual sweeps, and restore or delete
-                archived bot threads.
-              </T>
-            }
-          >
-            <div className="p-4">
-              <BotArchivedThreadsPanel
-                key={environment.environmentId}
-                environmentId={environment.environmentId}
-              />
-            </div>
-          </SettingsSection>
-        </>
+        <EnvironmentBots
+          key={environment.environmentId}
+          environment={environment}
+          preview={effectivePreview}
+        />
       ) : (
         <SettingsSection {...setting("bots")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
@@ -125,7 +85,6 @@ export function BotsSettingsPanel({
           </p>
         </SettingsSection>
       )}
-      <BotPanelSettings environmentId={environment?.environmentId} />
     </SettingsPageContainer>
   );
 }
@@ -160,13 +119,6 @@ function EnvironmentBots({
     (s) => s?.openbotCommitCoAuthor,
   );
   const update = useAtomCommand(serverEnvironment.updateSettings);
-  const poolSettings = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (s) => s?.openbotAccountPools,
-  );
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
-  const pools = poolSettings && providers ? openBotAccountGroups(providers, poolSettings) : [];
-  const savePool = (patch: ServerSettingsPatch) => void update({ environmentId, input: { patch } });
   const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
   const { open } = useBotDirectMessages();
   const bots = query.data?.bots ?? [];
@@ -204,49 +156,6 @@ function EnvironmentBots({
           if (bot) void open(environmentId, bot);
         }}
       />
-      {canConfigure &&
-        pools.map((pool) => (
-          <div key={pool.driver}>
-            <SettingsRow
-              title={gt`Account pool`}
-              description={pool.driver}
-              control={
-                <ToggleGroup
-                  aria-label={gt`Account pool`}
-                  value={[pool.strategy]}
-                  onValueChange={([id]) => {
-                    const strategy = OPENBOT_POOL_STRATEGIES.find((item) => item == id);
-                    if (strategy && strategy != pool.strategy) savePool(pool.patch(strategy));
-                  }}
-                >
-                  {OPENBOT_POOL_STRATEGIES.map((value) => (
-                    <ToggleGroupItem key={value} value={value}>
-                      {value == "off"
-                        ? gt`Off`
-                        : value == "fillFirst"
-                          ? gt`Fill first`
-                          : gt`Spread`}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-              }
-            />
-            {pool.strategy != "off" &&
-              pool.accounts.map((account) => (
-                <SettingsRow
-                  key={account.id}
-                  title={account.label}
-                  control={
-                    <Switch
-                      aria-label={account.label}
-                      checked={account.included}
-                      onCheckedChange={() => savePool(account.toggle())}
-                    />
-                  }
-                />
-              ))}
-          </div>
-        ))}
       {canConfigure && interval != null ? (
         <SettingsRow
           title={gt`Memory review interval (turns)`}

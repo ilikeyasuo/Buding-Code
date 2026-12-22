@@ -19,6 +19,7 @@ const OPENBOT_SECTIONS = new Set<OpenBotHubSection>([
   "extensions",
   "integrations",
   "marketplace",
+  "notifications",
   "policies",
   "transfer",
 ]);

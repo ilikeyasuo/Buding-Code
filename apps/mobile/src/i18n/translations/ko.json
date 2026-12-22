@@ -4768,6 +4768,7 @@
   "4caaafb5bd6e5556": "법적 고지",
   "4cac6649910eb479": "Notification sound",
   "4cbb5148ff29cca0": "routines",
+  "551b50ef2a52a73f": "only my agents",
   "4cbc877d12a5a1c1": "보내지 않은 메시지를 복원할 수 없습니다.",
   "4cc505ac3795d0e4": "연결할 수 없음",
   "4ccecb030c5ec9d5": [
@@ -5786,6 +5787,7 @@
   "5f8a3e7eb86b1879": "검색 닫기",
   "5f8eaa146e285169": "로그아웃할까요?",
   "5f906399845f916b": "Email",
+  "7b9dea2487feb33d": "Bot notifications",
   "b3389bbea3164895": "Extensions & MCP",
   "d35254d57d471af6": "Integrations",
   "492f53d063cb49c7": "Marketplace",
@@ -11210,7 +11212,6 @@
     ["product"],
     "을(를) 선택한 뒤 알림에서 실시간 업데이트를 켜세요."
   ],
-  "74d9bd6ff8392835": "OpenBot agents",
   "cb82c7412b377512": "Only my agents",
   "e82d4dfe7f1267d9": "Silence alerts from bots marked as belonging to other members on shared servers.",
   "abb2b1c0ab8a69cf": [
@@ -13615,7 +13616,6 @@
   "d539069ef50b4453": "소스 제어 및 이슈",
   "d541200967925ba0": "시작되지 않음",
   "d54834c9ff78cc32": "에이전트 활동 업데이트를 끌 수 없습니다.",
-  "12250d5596d905e2": "Bots & agents",
   "dc623e379ee50280": "Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots.",
   "d08c56ce5a128c80": "Other member (silenced)",
   "d54b1c23533a3a4c": "원본 크기",

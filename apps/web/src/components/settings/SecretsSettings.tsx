@@ -37,32 +37,12 @@ const SECRET_PROVIDER_KINDS: Readonly<
 };
 
 export function SecretsSettingsPanel() {
-  const gt = useGT();
   const setting = useSearchableSetting();
   const { scope, environment } = useSettingsScope();
   const connected = environment?.connection.phase === "connected";
   const hasServerConfig = connected && environment.serverConfig !== null;
   return (
     <SettingsPageContainer>
-      {hasServerConfig ? (
-        <SettingsSection
-          id="vault"
-          title={gt`Vault`}
-          description={
-            <T>
-              Encrypted logins, cards, contacts, API keys, 1Password, Proton Pass, and Bitwarden
-              integrations shared across agents and bots.
-            </T>
-          }
-        >
-          <div className="p-4">
-            <BotVaultPanel
-              key={environment.environmentId}
-              environmentId={environment.environmentId}
-            />
-          </div>
-        </SettingsSection>
-      ) : null}
       {connected &&
       environment.serverConfig !== null &&
       environment.serverConfig.secretProviderSettings !== true ? (
@@ -82,12 +62,28 @@ export function SecretsSettingsPanel() {
       ) : (
         <SettingsSection {...setting("secret-providers")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
-            <T>
-              Connect an environment to manage encrypted vault credentials and secret providers.
-            </T>
+            <T>Connect an environment to manage its secret providers.</T>
           </p>
         </SettingsSection>
       )}
+      {hasServerConfig ? (
+        <SettingsSection
+          {...setting("openbot-vault")}
+          description={
+            <T>
+              Encrypted logins, cards, contacts, API keys, 1Password, Proton Pass, and Bitwarden
+              integrations shared across bots.
+            </T>
+          }
+        >
+          <div className="p-4">
+            <BotVaultPanel
+              key={environment.environmentId}
+              environmentId={environment.environmentId}
+            />
+          </div>
+        </SettingsSection>
+      ) : null}
     </SettingsPageContainer>
   );
 }

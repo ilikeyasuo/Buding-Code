@@ -1,13 +1,10 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
-import { NotificationSettings } from "./NotificationSettings";
+import { NotificationAdvancedRows, NotificationSettings } from "./NotificationSettings";
 import {
-  readOpenBotDesktopBridge,
-  useDesktopExternalLinks,
   useDesktopKeepAwake,
   useDesktopLoginItem,
-  useDesktopWindowAppearance,
   useKeepRunningInBackground,
   useShowInDock,
 } from "../../openbotDesktopBridge";
@@ -28,8 +25,6 @@ import {
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
   globalIdleCompaction,
-  type MacAutomationResult,
-  type MacAutomationTarget,
   ProviderDriverKind,
   type ProviderInstanceId,
   type SidebarProjectGroupingMode,
@@ -147,11 +142,14 @@ import { SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES, webNativeLanguageName } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
+import { BotTransferPanel } from "./BotTransfer";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
+import {
+  OpenBotBackgroundCompactionSection,
+  OpenBotChatPromptingSection,
+} from "./OpenBotAgentExtrasSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { T3CodeImportSection } from "./T3CodeImportCard";
-import { BotTransferPanel } from "./BotTransfer";
-import BotPanelSettings from "../desktop/bots/BotPanelSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
@@ -883,48 +881,11 @@ export function GeneralSettingsPanel() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const settingsScope = useOptionalSettingsScope();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const backgroundTray = useKeepRunningInBackground();
   const showInDock = useShowInDock();
   const loginItem = useDesktopLoginItem();
   const keepAwake = useDesktopKeepAwake();
-  const externalLinks = useDesktopExternalLinks();
-  const windowAppearance = useDesktopWindowAppearance();
-  const [macAutomationResults, setMacAutomationResults] = useState<
-    Readonly<Partial<Record<MacAutomationTarget, MacAutomationResult["status"]>>>
-  >({});
-  const [requestingAutomation, setRequestingAutomation] = useState<MacAutomationTarget | null>(
-    null,
-  );
-  const macAutomationFn =
-    readOpenBotDesktopBridge()?.requestMacAutomation ?? window.desktopBridge?.requestMacAutomation;
-  const MAC_AUTOMATION_TARGETS: readonly MacAutomationTarget[] = [
-    "calendar",
-    "contacts",
-    "mail",
-    "notes",
-    "reminders",
-    "messages",
-    "safari",
-  ];
-  const requestAutomationTarget = async (target: MacAutomationTarget) => {
-    if (!macAutomationFn) return;
-    setRequestingAutomation(target);
-    const results = await macAutomationFn([target]).catch(() => []);
-    setRequestingAutomation(null);
-    if (results.length > 0) {
-      setMacAutomationResults((prev) => {
-        const next = { ...prev };
-        for (const item of results) {
-          next[item.target] = item.status;
-        }
-        return next;
-      });
-    }
-  };
-  const botPanelsEnvironmentId =
-    settingsScope?.environment?.environmentId ?? primaryEnvironmentId ?? undefined;
+  const hasDesktopSection = backgroundTray.supported || loginItem.supported || keepAwake.supported;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -940,8 +901,8 @@ export function GeneralSettingsPanel() {
           {...setting("in-app-notifications")}
           description={
             <T>
-              Show a toast when another thread, bot, or channel finishes, replies, fails, or needs
-              input or approval while this app has focus.
+              Show a toast when another thread finishes, fails, or needs input or approval while
+              this app has focus.
             </T>
           }
           control={
@@ -952,6 +913,15 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+        <AdvancedSettings
+          targetIds={[
+            setting("bot-notifications").id,
+            "bot-custom-notification-rules",
+            "bot-channel-notification-rules",
+          ]}
+        >
+          <NotificationAdvancedRows />
+        </AdvancedSettings>
       </SettingsSection>
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>
@@ -1214,212 +1184,116 @@ export function GeneralSettingsPanel() {
             }
           />
         ) : null}
-        {backgroundTray.supported ? (
-          <SettingsRow
-            title={gt`Keep running in background`}
-            description={
-              <T>
-                Keep the app active in the system tray when closing the main window so bots,
-                schedules, and external channels stay online.
-              </T>
-            }
-            devicePreference
-            control={
-              <Switch
-                checked={backgroundTray.enabled}
-                disabled={!backgroundTray.loaded || backgroundTray.saving}
-                aria-label={gt`Keep running in background`}
-                onCheckedChange={(checked) => {
-                  void backgroundTray.setKeepRunningInBackground(Boolean(checked));
-                }}
-              />
-            }
-          />
-        ) : null}
-        {backgroundTray.supported && showInDock.supported && isMacPlatform(navigator.platform) ? (
-          <SettingsRow
-            title={gt`Show in Dock`}
-            description={
-              backgroundTray.enabled ? (
-                <T>
-                  When off, the Dock icon hides after you close the main window and the app stays
-                  accessible from the menu bar.
-                </T>
-              ) : (
-                <T>
-                  Turn on Keep running in background first so the app remains reachable from the
-                  menu bar when hidden from the Dock.
-                </T>
-              )
-            }
-            devicePreference
-            control={
-              <Switch
-                checked={showInDock.enabled}
-                disabled={!backgroundTray.enabled || !showInDock.loaded || showInDock.saving}
-                aria-label={gt`Show in Dock`}
-                onCheckedChange={(checked) => {
-                  void showInDock.setShowInDock(Boolean(checked));
-                }}
-              />
-            }
-          />
-        ) : null}
-        {loginItem.supported ? (
-          <SettingsRow
-            title={gt`Launch at login`}
-            description={gt`Automatically start the desktop app when you sign in to your computer.`}
-            devicePreference
-            control={
-              <Switch
-                checked={loginItem.enabled}
-                disabled={!loginItem.loaded || loginItem.saving}
-                aria-label={gt`Launch at login`}
-                onCheckedChange={(checked) => {
-                  void loginItem.setEnabled(Boolean(checked));
-                }}
-              />
-            }
-          />
-        ) : null}
-        {keepAwake.supported ? (
-          <>
+      </SettingsSection>
+
+      {hasDesktopSection ? (
+        <SettingsSection id="desktop" title={gt`Desktop`}>
+          {backgroundTray.supported ? (
             <SettingsRow
-              title={gt`Keep computer awake`}
-              description={gt`Prevent system sleep while plugged in so scheduled routines and bots keep running.`}
+              title={gt`Keep running in background`}
+              description={
+                <T>
+                  Keep the app active in the system tray when closing the main window so schedules
+                  and background services stay online.
+                </T>
+              }
               devicePreference
               control={
                 <Switch
-                  checked={keepAwake.state.enabled}
-                  disabled={!keepAwake.loaded || keepAwake.saving}
-                  aria-label={gt`Keep computer awake`}
+                  checked={backgroundTray.enabled}
+                  disabled={!backgroundTray.loaded || backgroundTray.saving}
+                  aria-label={gt`Keep running in background`}
                   onCheckedChange={(checked) => {
-                    void keepAwake.update({ enabled: Boolean(checked) });
+                    void backgroundTray.setKeepRunningInBackground(Boolean(checked));
                   }}
                 />
               }
             />
-            {keepAwake.state.enabled ? (
+          ) : null}
+          {backgroundTray.supported && showInDock.supported && isMacPlatform(navigator.platform) ? (
+            <SettingsRow
+              title={gt`Show in Dock`}
+              description={
+                backgroundTray.enabled ? (
+                  <T>
+                    When off, the Dock icon hides after you close the main window and the app stays
+                    accessible from the menu bar.
+                  </T>
+                ) : (
+                  <T>
+                    Turn on Keep running in background first so the app remains reachable from the
+                    menu bar when hidden from the Dock.
+                  </T>
+                )
+              }
+              devicePreference
+              control={
+                <Switch
+                  checked={showInDock.enabled}
+                  disabled={!backgroundTray.enabled || !showInDock.loaded || showInDock.saving}
+                  aria-label={gt`Show in Dock`}
+                  onCheckedChange={(checked) => {
+                    void showInDock.setShowInDock(Boolean(checked));
+                  }}
+                />
+              }
+            />
+          ) : null}
+          {loginItem.supported ? (
+            <SettingsRow
+              title={gt`Launch at login`}
+              description={gt`Automatically start the desktop app when you sign in to your computer.`}
+              devicePreference
+              control={
+                <Switch
+                  checked={loginItem.enabled}
+                  disabled={!loginItem.loaded || loginItem.saving}
+                  aria-label={gt`Launch at login`}
+                  onCheckedChange={(checked) => {
+                    void loginItem.setEnabled(Boolean(checked));
+                  }}
+                />
+              }
+            />
+          ) : null}
+          {keepAwake.supported ? (
+            <>
               <SettingsRow
-                title={gt`Keep awake on battery`}
-                description={gt`Also prevent system sleep when running on battery power.`}
+                title={gt`Keep computer awake`}
+                description={gt`Prevent system sleep while plugged in so scheduled routines and background tasks keep running.`}
                 devicePreference
                 control={
                   <Switch
-                    checked={keepAwake.state.onBatteryToo}
+                    checked={keepAwake.state.enabled}
                     disabled={!keepAwake.loaded || keepAwake.saving}
-                    aria-label={gt`Keep awake on battery`}
+                    aria-label={gt`Keep computer awake`}
                     onCheckedChange={(checked) => {
-                      void keepAwake.update({ onBatteryToo: Boolean(checked) });
+                      void keepAwake.update({ enabled: Boolean(checked) });
                     }}
                   />
                 }
               />
-            ) : null}
-          </>
-        ) : null}
-        {externalLinks.supported ? (
-          <SettingsRow
-            title={gt`Preferred external browser`}
-            description={gt`Choose which browser opens external links from chats and tools.`}
-            devicePreference
-            control={
-              <Select
-                value={
-                  externalLinks.preference.target.kind === "app"
-                    ? externalLinks.preference.target.path
-                    : "__default__"
-                }
-                disabled={!externalLinks.loaded || externalLinks.saving}
-                onValueChange={(value) => {
-                  if (!value || value === "__default__") {
-                    void externalLinks.setPreference({ target: { kind: "default" } });
-                    return;
+              {keepAwake.state.enabled ? (
+                <SettingsRow
+                  title={gt`Keep awake on battery`}
+                  description={gt`Also prevent system sleep when running on battery power.`}
+                  devicePreference
+                  control={
+                    <Switch
+                      checked={keepAwake.state.onBatteryToo}
+                      disabled={!keepAwake.loaded || keepAwake.saving}
+                      aria-label={gt`Keep awake on battery`}
+                      onCheckedChange={(checked) => {
+                        void keepAwake.update({ onBatteryToo: Boolean(checked) });
+                      }}
+                    />
                   }
-                  void externalLinks.setPreference({
-                    target: { kind: "app", path: value },
-                  });
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-full sm:w-56"
-                  aria-label={gt`Preferred external browser`}
-                >
-                  <SelectValue>
-                    {externalLinks.preference.target.kind === "app"
-                      ? (externalLinks.browsers.browsers.find(
-                          (browser) =>
-                            externalLinks.preference.target.kind === "app" &&
-                            browser.path === externalLinks.preference.target.path,
-                        )?.name ?? externalLinks.preference.target.path)
-                      : externalLinks.browsers.defaultBrowser
-                        ? gt`System default (${{ name: externalLinks.browsers.defaultBrowser.name }})`
-                        : gt`System default`}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="__default__">
-                    {externalLinks.browsers.defaultBrowser
-                      ? gt`System default (${{ name: externalLinks.browsers.defaultBrowser.name }})`
-                      : gt`System default`}
-                  </SelectItem>
-                  {externalLinks.browsers.browsers.map((browser) => (
-                    <SelectItem key={browser.path} value={browser.path}>
-                      {browser.name}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            }
-          />
-        ) : null}
-        {windowAppearance.supported ? (
-          <SettingsRow
-            title={gt`macOS vibrancy glass window`}
-            description={gt`Use native translucent window vibrancy on macOS.`}
-            devicePreference
-            control={
-              <Switch
-                checked={windowAppearance.transparentWindow}
-                disabled={!windowAppearance.loaded || windowAppearance.saving}
-                aria-label={gt`macOS vibrancy glass window`}
-                onCheckedChange={(checked) => {
-                  void windowAppearance.setTransparentWindow(Boolean(checked));
-                }}
-              />
-            }
-          />
-        ) : null}
-        {macAutomationFn && isMacPlatform(navigator.platform) ? (
-          <SettingsRow
-            title={gt`macOS Automation permissions`}
-            description={gt`Grant macOS Automation (TCC) access for native Apple app integrations.`}
-            devicePreference
-          >
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              {MAC_AUTOMATION_TARGETS.map((target) => {
-                const status = macAutomationResults[target];
-                return (
-                  <Button
-                    key={target}
-                    type="button"
-                    size="xs"
-                    variant={status === "granted" ? "secondary" : "outline"}
-                    disabled={requestingAutomation === target}
-                    onClick={() => void requestAutomationTarget(target)}
-                  >
-                    <span className="capitalize">{target}</span>
-                    {status ? (
-                      <span className="ms-1 text-2xs text-muted-foreground">({status})</span>
-                    ) : null}
-                  </Button>
-                );
-              })}
-            </div>
-          </SettingsRow>
-        ) : null}
-      </SettingsSection>
+                />
+              ) : null}
+            </>
+          ) : null}
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection id="display" title={gt`Display`}>
         <SettingsRow
@@ -1538,7 +1412,6 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
-      <BotPanelSettings environmentId={botPanelsEnvironmentId} />
     </SettingsPageContainer>
   );
 }
@@ -1558,6 +1431,12 @@ export function ChatSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
+  const settingsScope = useOptionalSettingsScope();
+  const connectedEnvironment =
+    settingsScope?.environment?.connection.phase === "connected" &&
+    settingsScope.environment.serverConfig !== null
+      ? settingsScope.environment
+      : null;
 
   return (
     <SettingsPageContainer>
@@ -1843,6 +1722,13 @@ export function ChatSettingsPanel() {
       <SettingsSection id="activity" title={gt`Activity`}>
         <ToolCallVisibilityRow />
       </SettingsSection>
+
+      {connectedEnvironment ? (
+        <OpenBotChatPromptingSection
+          key={`chat-prompting:${connectedEnvironment.environmentId}`}
+          environmentId={connectedEnvironment.environmentId}
+        />
+      ) : null}
 
       <SettingsSection id="screen-reader" title={gt`Screen reader`}>
         <ScreenReaderAnnouncementsRow />
@@ -2755,6 +2641,13 @@ export function ThreadsSettingsPanel() {
           />
         </AdvancedSettings>
       </SettingsSection>
+
+      {environment?.connection.phase === "connected" && environment.serverConfig !== null ? (
+        <OpenBotBackgroundCompactionSection
+          key={`background-compaction:${environment.environmentId}`}
+          environmentId={environment.environmentId}
+        />
+      ) : null}
     </SettingsPageContainer>
   );
 }
@@ -2947,10 +2840,11 @@ export function MaintenanceSettingsPanel() {
 
       <StorageCleanupSections />
 
+      <T3CodeImportSection />
+
       {environment?.connection.phase === "connected" && environment.serverConfig !== null ? (
         <SettingsSection
-          id="instance-transfer"
-          title={gt`Instance backup & transfer`}
+          {...setting("instance-transfer")}
           description={
             <T>
               Export or restore a complete instance archive including workspaces, bots, memories,
@@ -2966,8 +2860,6 @@ export function MaintenanceSettingsPanel() {
           </div>
         </SettingsSection>
       ) : null}
-
-      <T3CodeImportSection />
 
       <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>
         <AgentFeedbackRow />

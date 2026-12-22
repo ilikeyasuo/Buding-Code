@@ -206,6 +206,10 @@ function SettingsRouteLayout() {
         pathname === "/settings/providers" ||
         pathname === "/settings/secrets" ||
         pathname === "/settings/bots" ||
+        pathname === "/settings/channels" ||
+        pathname === "/settings/remote-control" ||
+        pathname === "/settings/device-management" ||
+        pathname === "/settings/platform" ||
         pathname === "/settings/tools"
       }
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}

@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 import {
   CircleAlertIcon,
   ArchiveIcon,
+  BellRingIcon,
   FlaskConicalIcon,
   BotIcon,
   BotMessageSquareIcon,
@@ -62,6 +63,7 @@ import {
   SidebarMenuItem,
   SidebarInput,
 } from "../ui/sidebar";
+import { AccountDevicesSidebarButton } from "./DeviceManagementSettings";
 import { scrollToSettingsTarget } from "./settingsLayout";
 import { useSettingsSectionPrefetch } from "./useSettingsSectionPrefetch";
 import {
@@ -124,6 +126,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/devices": SmartphoneIcon,
   "/settings/scheduled-tasks": CalendarClockIcon,
   "/settings/bots": BotMessageSquareIcon,
+  "/settings/bot-notifications": BellRingIcon,
   "/settings/source-control": GitBranchIcon,
   "/settings/worktrees": FolderTreeIcon,
   "/settings/connections": ServerIcon,
@@ -576,6 +579,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter className="max-md:hidden">
+        <AccountDevicesSidebarButton />
         <Suspense fallback={null}>
           <T3ConnectSidebarSignIn />
         </Suspense>

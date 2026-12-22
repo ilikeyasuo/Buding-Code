@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { BotFollowUpsPanel } from "../sidebar/BotFollowUps";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
@@ -565,6 +566,26 @@ export function ScheduledTasksSettings(target: {
           </div>
         )}
       </SettingsSection>
+      {defaultEnvironment &&
+      defaultEnvironment.connection.phase === "connected" &&
+      defaultEnvironment.serverConfig !== null ? (
+        <SettingsSection
+          {...setting("follow-ups")}
+          description={
+            <T>
+              Review commitments, watched pull requests, proactive assistance offers, and follow-up
+              preferences.
+            </T>
+          }
+        >
+          <div className="p-4">
+            <BotFollowUpsPanel
+              key={defaultEnvironment.environmentId}
+              environmentId={defaultEnvironment.environmentId}
+            />
+          </div>
+        </SettingsSection>
+      ) : null}
       {editor ? (
         <ScheduledTaskEditorDialog
           key={`${editor.environmentId}:${editor.task?.id ?? "new"}`}

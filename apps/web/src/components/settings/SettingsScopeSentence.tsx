@@ -82,6 +82,7 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/access",
   "/settings/about",
   "/settings/open-source-licenses",
+  "/settings/bot-notifications",
 ]);
 
 interface SettingsScopeMenuProps {

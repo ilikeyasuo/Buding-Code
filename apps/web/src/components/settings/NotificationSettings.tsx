@@ -396,6 +396,75 @@ export function NotificationSettings() {
   const m = useMessages();
   const mode = useScopedSettings((settings) => settings.notificationMode);
   const updateSettings = useUpdateScopedSettings();
+  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  const [requesting, setRequesting] = useState(false);
+
+  return (
+    <SettingsRow
+      {...searchableSetting("thread-notifications")}
+      description={
+        permissionMessage ??
+        gt`System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Bud Code is open.`
+      }
+      control={
+        <Select
+          value={mode}
+          disabled={requesting}
+          onValueChange={async (value) => {
+            if (
+              value !== "off" &&
+              value !== "notifications" &&
+              value !== "sound" &&
+              value !== "notifications-and-sound"
+            )
+              return;
+            setPermissionMessage(null);
+            if (hasNotificationSound(value)) unlockNotificationAudio();
+            if (hasDesktopNotifications(value)) {
+              if (typeof Notification === "undefined" || !window.isSecureContext) {
+                setPermissionMessage(
+                  gt`Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.`,
+                );
+                return;
+              }
+              setRequesting(true);
+              const permission = await settlePromise(() => Notification.requestPermission());
+              setRequesting(false);
+              if (permission._tag === "Failure") {
+                setPermissionMessage(
+                  gt`Notifications are unavailable in this browser. Sound only is still available.`,
+                );
+                return;
+              }
+              if (permission.value !== "granted") {
+                setPermissionMessage(
+                  gt`Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.`,
+                );
+                return;
+              }
+            }
+            updateSettings({ notificationMode: value });
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Thread notifications`}>
+            <SelectValue>{m(NOTIFICATION_MODE_LABELS[mode])}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {Object.entries(NOTIFICATION_MODE_LABELS).map(([value, label]) => (
+              <SelectItem key={value} hideIndicator value={value}>
+                {m(label)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+export function NotificationAdvancedRows() {
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
   const openBotEnvironments = useOpenBotEnvironments();
   const onlyMyAgents = useBotNotificationMatrixStore((state) => state.onlyMyAgents);
   const setOnlyMyAgents = useBotNotificationMatrixStore((state) => state.setOnlyMyAgents);
@@ -410,8 +479,6 @@ export function NotificationSettings() {
   const customRules = useBotNotificationMatrixStore((state) => state.customRules ?? []);
   const addCustomRule = useBotNotificationMatrixStore((state) => state.addCustomRule);
   const removeCustomRule = useBotNotificationMatrixStore((state) => state.removeCustomRule);
-  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
-  const [requesting, setRequesting] = useState(false);
   const [testingNotification, setTestingNotification] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
   const [newRulePattern, setNewRulePattern] = useState("");
@@ -510,69 +577,7 @@ export function NotificationSettings() {
   return (
     <>
       <SettingsRow
-        {...searchableSetting("thread-notifications")}
-        description={
-          permissionMessage ??
-          gt`System alerts when a thread, bot, or channel finishes, replies, fails, or needs input or approval. Applies to this device while Bud Code is open.`
-        }
-        control={
-          <Select
-            value={mode}
-            disabled={requesting}
-            onValueChange={async (value) => {
-              if (
-                value !== "off" &&
-                value !== "notifications" &&
-                value !== "sound" &&
-                value !== "notifications-and-sound"
-              )
-                return;
-              setPermissionMessage(null);
-              if (hasNotificationSound(value)) unlockNotificationAudio();
-              if (hasDesktopNotifications(value)) {
-                if (typeof Notification === "undefined" || !window.isSecureContext) {
-                  setPermissionMessage(
-                    gt`Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.`,
-                  );
-                  return;
-                }
-                setRequesting(true);
-                const permission = await settlePromise(() => Notification.requestPermission());
-                setRequesting(false);
-                if (permission._tag === "Failure") {
-                  setPermissionMessage(
-                    gt`Notifications are unavailable in this browser. Sound only is still available.`,
-                  );
-                  return;
-                }
-                if (permission.value !== "granted") {
-                  setPermissionMessage(
-                    gt`Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.`,
-                  );
-                  return;
-                }
-              }
-              updateSettings({ notificationMode: value });
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-full sm:w-56"
-              aria-label={gt`Thread notifications`}
-            >
-              <SelectValue>{m(NOTIFICATION_MODE_LABELS[mode])}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {Object.entries(NOTIFICATION_MODE_LABELS).map(([value, label]) => (
-                <SelectItem key={value} hideIndicator value={value}>
-                  {m(label)}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        }
-      />
-      <SettingsRow
+        id={searchableSetting("bot-notifications").id}
         title={gt`Show message previews`}
         description={gt`Include message snippets in desktop notification banners. Turn off for private lock-screen alerts.`}
         devicePreference
@@ -663,7 +668,8 @@ export function NotificationSettings() {
         }
       />
       <SettingsRow
-        title={gt`Custom notification rules`}
+        id="bot-custom-notification-rules"
+        title={gt`Keyword & mention overrides`}
         description={gt`Match keywords, @mentions, or topic tags to override notification delivery and sound.`}
         devicePreference
       >
@@ -748,40 +754,39 @@ export function NotificationSettings() {
           ) : null}
         </div>
       </SettingsRow>
-      {openBotEnvironments.length > 0 ? (
-        <>
-          <SettingsRow
-            title={gt`Only my agents`}
-            description={
-              <T>
-                Silence direct notifications, questions, and approvals from agents belonging to
-                other members or hidden bots. Messages in channels you joined still notify you.
-              </T>
-            }
-            devicePreference
-            control={
-              <Switch
-                checked={onlyMyAgents}
-                onCheckedChange={(checked) => setOnlyMyAgents(Boolean(checked))}
-                aria-label={gt`Only my agents`}
-              />
-            }
+      <SettingsRow
+        id="bot-channel-notification-rules"
+        title={gt`Only my agents`}
+        description={
+          <T>
+            Silence direct notifications, questions, and approvals from agents belonging to other
+            members or hidden bots. Messages in channels you joined still notify you.
+          </T>
+        }
+        devicePreference
+        control={
+          <Switch
+            checked={onlyMyAgents}
+            onCheckedChange={(checked) => setOnlyMyAgents(Boolean(checked))}
+            aria-label={gt`Only my agents`}
           />
-          <SettingsRow
-            title={gt`Bot & channel notification rules`}
-            description={gt`Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.`}
-          >
-            <div className="space-y-3 pt-1">
-              {openBotEnvironments.map((environment) => (
-                <EnvironmentNotificationMatrix
-                  key={environment.environmentId}
-                  environment={environment}
-                  showEnvironmentLabel={openBotEnvironments.length > 1}
-                />
-              ))}
-            </div>
-          </SettingsRow>
-        </>
+        }
+      />
+      {openBotEnvironments.length > 0 ? (
+        <SettingsRow
+          title={gt`Per-bot & channel levels`}
+          description={gt`Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.`}
+        >
+          <div className="space-y-3 pt-1">
+            {openBotEnvironments.map((environment) => (
+              <EnvironmentNotificationMatrix
+                key={environment.environmentId}
+                environment={environment}
+                showEnvironmentLabel={openBotEnvironments.length > 1}
+              />
+            ))}
+          </div>
+        </SettingsRow>
       ) : null}
     </>
   );

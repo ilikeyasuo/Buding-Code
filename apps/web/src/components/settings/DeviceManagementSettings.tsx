@@ -46,16 +46,27 @@ import type { ReactNode } from "react";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { useEnvironments, usePrimaryEnvironment } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -672,6 +683,229 @@ function DeviceManagementSettingsView({
     setQuotaDraft(null);
   };
 
+  const editionQuotaContent = (
+    <div className="space-y-4 px-4 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-semibold text-foreground">
+            {isEnterprise ? <T>Enterprise Edition</T> : <T>Personal Edition</T>}
+          </span>
+          <Badge variant="success" size="sm">
+            <T>Active</T>
+          </Badge>
+          <span className="text-xs text-muted-foreground">{snapshot.validLabel}</span>
+          {snapshot.orgName ? (
+            <Badge variant="outline" size="sm">
+              {snapshot.orgName}
+            </Badge>
+          ) : null}
+          <Badge variant="secondary" size="sm">
+            {snapshot.source === "relay" ? <T>Relay synced</T> : <T>Local fallback</T>}
+          </Badge>
+        </div>
+
+        {isEnterprise && canManage ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => {
+              if (editingQuotas) {
+                setEditingQuotas(false);
+                setQuotaDraft(null);
+              } else {
+                setQuotaDraft(quotaDraftFromSnapshot(snapshot));
+                setEditingQuotas(true);
+              }
+            }}
+          >
+            <SlidersHorizontalIcon className="size-3" aria-hidden />
+            {editingQuotas ? <T>Close quota editor</T> : <T>Configure org quotas</T>}
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <QuotaMetricCard
+          icon={<LaptopIcon className="size-3.5 shrink-0" aria-hidden />}
+          label={<T>Computers</T>}
+          metric={snapshot.quotas.computers}
+        />
+        <QuotaMetricCard
+          icon={<SmartphoneIcon className="size-3.5 shrink-0" aria-hidden />}
+          label={<T>Login devices</T>}
+          metric={snapshot.quotas.loginDevices}
+        />
+        <QuotaMetricCard
+          icon={<BotIcon className="size-3.5 shrink-0" aria-hidden />}
+          label={<T>Bots</T>}
+          metric={snapshot.quotas.bots}
+        />
+        <QuotaMetricCard
+          icon={<MonitorSmartphoneIcon className="size-3.5 shrink-0" aria-hidden />}
+          label={<T>Remote control</T>}
+          metric={snapshot.quotas.remoteControlDevices}
+        />
+        <QuotaMetricCard
+          icon={<MessageSquareIcon className="size-3.5 shrink-0" aria-hidden />}
+          label={<T>IM bridges</T>}
+          metric={snapshot.quotas.imBridges}
+        />
+      </div>
+
+      {isEnterprise && editingQuotas ? (
+        <div className="space-y-3 rounded-lg border border-border/70 bg-muted/25 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h3 className="text-xs font-semibold text-foreground">
+                <T>Organization Quota Limits</T>
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                <T>Leave any field blank for unlimited capacity.</T>
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={isBusy}
+                onClick={() =>
+                  setQuotaDraft({
+                    computersLimit: "",
+                    loginDevicesLimit: "",
+                    botsLimit: "",
+                    remoteControlDevicesLimit: "",
+                    imBridgesLimit: "",
+                  })
+                }
+              >
+                <T>Set all unlimited</T>
+              </Button>
+              <Button size="xs" disabled={isBusy} onClick={() => void handleSaveQuotas()}>
+                <CheckIcon className="size-3" aria-hidden />
+                <T>Save quotas</T>
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Computers</T>
+              </span>
+              <Input
+                size="sm"
+                type="number"
+                min={0}
+                value={activeQuotaDraft.computersLimit}
+                disabled={isBusy}
+                placeholder={gt`Unlimited`}
+                onChange={(event) =>
+                  setQuotaDraft({ ...activeQuotaDraft, computersLimit: event.target.value })
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Login devices</T>
+              </span>
+              <Input
+                size="sm"
+                type="number"
+                min={0}
+                value={activeQuotaDraft.loginDevicesLimit}
+                disabled={isBusy}
+                placeholder={gt`Unlimited`}
+                onChange={(event) =>
+                  setQuotaDraft({ ...activeQuotaDraft, loginDevicesLimit: event.target.value })
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Bots</T>
+              </span>
+              <Input
+                size="sm"
+                type="number"
+                min={0}
+                value={activeQuotaDraft.botsLimit}
+                disabled={isBusy}
+                placeholder={gt`Unlimited`}
+                onChange={(event) =>
+                  setQuotaDraft({ ...activeQuotaDraft, botsLimit: event.target.value })
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Remote control</T>
+              </span>
+              <Input
+                size="sm"
+                type="number"
+                min={0}
+                value={activeQuotaDraft.remoteControlDevicesLimit}
+                disabled={isBusy}
+                placeholder={gt`Unlimited`}
+                onChange={(event) =>
+                  setQuotaDraft({
+                    ...activeQuotaDraft,
+                    remoteControlDevicesLimit: event.target.value,
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="text-xs text-muted-foreground">
+                <T>IM bridges</T>
+              </span>
+              <Input
+                size="sm"
+                type="number"
+                min={0}
+                value={activeQuotaDraft.imBridgesLimit}
+                disabled={isBusy}
+                placeholder={gt`Unlimited`}
+                onChange={(event) =>
+                  setQuotaDraft({ ...activeQuotaDraft, imBridgesLimit: event.target.value })
+                }
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  const editionToggle = (
+    <ToggleGroup
+      value={[snapshot.edition]}
+      disabled={isBusy || !canManage}
+      onValueChange={(values) => {
+        const next = values[0];
+        if (typeof next === "string" && isDeviceEdition(next) && next !== snapshot.edition) {
+          setEditingQuotas(false);
+          setQuotaDraft(null);
+          void dispatchAction({
+            _tag: "setEdition",
+            edition: next,
+            ...(next === "enterprise" && snapshot.orgId ? { orgId: snapshot.orgId } : {}),
+          });
+        }
+      }}
+    >
+      <ToggleGroupItem value="personal">
+        <UserIcon className="size-3.5" aria-hidden />
+        <T>Personal</T>
+      </ToggleGroupItem>
+      <ToggleGroupItem value="enterprise">
+        <Building2Icon className="size-3.5" aria-hidden />
+        <T>Enterprise</T>
+      </ToggleGroupItem>
+    </ToggleGroup>
+  );
+
   return (
     <div className="space-y-6">
       {error ? (
@@ -795,243 +1029,37 @@ function DeviceManagementSettingsView({
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        id="device-edition-quotas"
-        title={<T>Edition & Quotas</T>}
-        icon={
-          isEnterprise ? (
-            <Building2Icon className="size-4 text-muted-foreground" aria-hidden />
-          ) : (
-            <UserIcon className="size-4 text-muted-foreground" aria-hidden />
-          )
-        }
-        description={
-          <T>
-            Switch between Personal and Enterprise device management modes and inspect live resource
-            usage.
-          </T>
-        }
-        headerAction={
-          <ToggleGroup
-            value={[snapshot.edition]}
-            disabled={isBusy || !canManage}
-            onValueChange={(values) => {
-              const next = values[0];
-              if (typeof next === "string" && isDeviceEdition(next) && next !== snapshot.edition) {
-                setEditingQuotas(false);
-                setQuotaDraft(null);
-                void dispatchAction({
-                  _tag: "setEdition",
-                  edition: next,
-                  ...(next === "enterprise" && snapshot.orgId ? { orgId: snapshot.orgId } : {}),
-                });
-              }
-            }}
-          >
-            <ToggleGroupItem value="personal">
-              <UserIcon className="size-3.5" aria-hidden />
-              <T>Personal</T>
-            </ToggleGroupItem>
-            <ToggleGroupItem value="enterprise">
-              <Building2Icon className="size-3.5" aria-hidden />
-              <T>Enterprise</T>
-            </ToggleGroupItem>
-          </ToggleGroup>
-        }
-      >
-        <div className="space-y-4 px-4 py-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-semibold text-foreground">
-                {isEnterprise ? <T>Enterprise Edition</T> : <T>Personal Edition</T>}
-              </span>
-              <Badge variant="success" size="sm">
-                <T>Active</T>
-              </Badge>
-              <span className="text-xs text-muted-foreground">{snapshot.validLabel}</span>
-              {snapshot.orgName ? (
-                <Badge variant="outline" size="sm">
-                  {snapshot.orgName}
-                </Badge>
-              ) : null}
-              <Badge variant="secondary" size="sm">
-                {snapshot.source === "relay" ? <T>Relay synced</T> : <T>Local fallback</T>}
-              </Badge>
-            </div>
-
-            {isEnterprise && canManage ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={isBusy}
-                onClick={() => {
-                  if (editingQuotas) {
-                    setEditingQuotas(false);
-                    setQuotaDraft(null);
-                  } else {
-                    setQuotaDraft(quotaDraftFromSnapshot(snapshot));
-                    setEditingQuotas(true);
-                  }
-                }}
-              >
-                <SlidersHorizontalIcon className="size-3" aria-hidden />
-                {editingQuotas ? <T>Close quota editor</T> : <T>Configure org quotas</T>}
-              </Button>
-            ) : null}
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <QuotaMetricCard
-              icon={<LaptopIcon className="size-3.5 shrink-0" aria-hidden />}
-              label={<T>Computers</T>}
-              metric={snapshot.quotas.computers}
-            />
-            <QuotaMetricCard
-              icon={<SmartphoneIcon className="size-3.5 shrink-0" aria-hidden />}
-              label={<T>Login devices</T>}
-              metric={snapshot.quotas.loginDevices}
-            />
-            <QuotaMetricCard
-              icon={<BotIcon className="size-3.5 shrink-0" aria-hidden />}
-              label={<T>Bots</T>}
-              metric={snapshot.quotas.bots}
-            />
-            <QuotaMetricCard
-              icon={<MonitorSmartphoneIcon className="size-3.5 shrink-0" aria-hidden />}
-              label={<T>Remote control</T>}
-              metric={snapshot.quotas.remoteControlDevices}
-            />
-            <QuotaMetricCard
-              icon={<MessageSquareIcon className="size-3.5 shrink-0" aria-hidden />}
-              label={<T>IM bridges</T>}
-              metric={snapshot.quotas.imBridges}
-            />
-          </div>
-
-          {isEnterprise && editingQuotas ? (
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/25 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    <T>Organization Quota Limits</T>
-                  </h3>
-                  <p className="text-xs text-muted-foreground">
-                    <T>Leave any field blank for unlimited capacity.</T>
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={isBusy}
-                    onClick={() =>
-                      setQuotaDraft({
-                        computersLimit: "",
-                        loginDevicesLimit: "",
-                        botsLimit: "",
-                        remoteControlDevicesLimit: "",
-                        imBridgesLimit: "",
-                      })
-                    }
-                  >
-                    <T>Set all unlimited</T>
-                  </Button>
-                  <Button size="xs" disabled={isBusy} onClick={() => void handleSaveQuotas()}>
-                    <CheckIcon className="size-3" aria-hidden />
-                    <T>Save quotas</T>
-                  </Button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <div className="space-y-1">
-                  <span className="text-xs text-muted-foreground">
-                    <T>Computers</T>
-                  </span>
-                  <Input
-                    size="sm"
-                    type="number"
-                    min={0}
-                    value={activeQuotaDraft.computersLimit}
-                    disabled={isBusy}
-                    placeholder={gt`Unlimited`}
-                    onChange={(event) =>
-                      setQuotaDraft({ ...activeQuotaDraft, computersLimit: event.target.value })
-                    }
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="text-xs text-muted-foreground">
-                    <T>Login devices</T>
-                  </span>
-                  <Input
-                    size="sm"
-                    type="number"
-                    min={0}
-                    value={activeQuotaDraft.loginDevicesLimit}
-                    disabled={isBusy}
-                    placeholder={gt`Unlimited`}
-                    onChange={(event) =>
-                      setQuotaDraft({ ...activeQuotaDraft, loginDevicesLimit: event.target.value })
-                    }
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="text-xs text-muted-foreground">
-                    <T>Bots</T>
-                  </span>
-                  <Input
-                    size="sm"
-                    type="number"
-                    min={0}
-                    value={activeQuotaDraft.botsLimit}
-                    disabled={isBusy}
-                    placeholder={gt`Unlimited`}
-                    onChange={(event) =>
-                      setQuotaDraft({ ...activeQuotaDraft, botsLimit: event.target.value })
-                    }
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="text-xs text-muted-foreground">
-                    <T>Remote control</T>
-                  </span>
-                  <Input
-                    size="sm"
-                    type="number"
-                    min={0}
-                    value={activeQuotaDraft.remoteControlDevicesLimit}
-                    disabled={isBusy}
-                    placeholder={gt`Unlimited`}
-                    onChange={(event) =>
-                      setQuotaDraft({
-                        ...activeQuotaDraft,
-                        remoteControlDevicesLimit: event.target.value,
-                      })
-                    }
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="text-xs text-muted-foreground">
-                    <T>IM bridges</T>
-                  </span>
-                  <Input
-                    size="sm"
-                    type="number"
-                    min={0}
-                    value={activeQuotaDraft.imBridgesLimit}
-                    disabled={isBusy}
-                    placeholder={gt`Unlimited`}
-                    onChange={(event) =>
-                      setQuotaDraft({ ...activeQuotaDraft, imBridgesLimit: event.target.value })
-                    }
-                  />
-                </div>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </SettingsSection>
+      {snapshot.source === "relay" ? (
+        <SettingsSection
+          id="device-edition-quotas"
+          title={<T>Edition & Quotas</T>}
+          icon={
+            isEnterprise ? (
+              <Building2Icon className="size-4 text-muted-foreground" aria-hidden />
+            ) : (
+              <UserIcon className="size-4 text-muted-foreground" aria-hidden />
+            )
+          }
+          description={
+            <T>
+              Switch between Personal and Enterprise device management modes and inspect live
+              resource usage.
+            </T>
+          }
+          headerAction={editionToggle}
+        >
+          {editionQuotaContent}
+        </SettingsSection>
+      ) : (
+        <FoldedSettingsSection
+          id="device-edition-quotas"
+          title={<T>Edition & Quotas</T>}
+          summary={gt`Local mode. No cloud relay quotas active.`}
+          control={editionToggle}
+        >
+          {editionQuotaContent}
+        </FoldedSettingsSection>
+      )}
 
       <SettingsSection
         id="device-fleet"
@@ -1490,5 +1518,58 @@ export function DeviceManagementSettingsPanel() {
         </SettingsSection>
       )}
     </SettingsPageContainer>
+  );
+}
+
+export function AccountDevicesSidebarButton() {
+  const navigate = useNavigate();
+  const primaryEnvironment = usePrimaryEnvironment();
+  const { environments } = useEnvironments();
+  const [open, setOpen] = useState(false);
+
+  const activeEnvironment =
+    primaryEnvironment?.connection.phase === "connected" && primaryEnvironment.serverConfig !== null
+      ? primaryEnvironment
+      : (environments.find(
+          (entry) => entry.connection.phase === "connected" && entry.serverConfig !== null,
+        ) ?? null);
+
+  if (activeEnvironment === null) return null;
+
+  return (
+    <>
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <SidebarMenuButton onClick={() => setOpen(true)}>
+            <MonitorSmartphoneIcon />
+            <span className="truncate">
+              <T>Account & devices</T>
+            </span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarMenu>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogPopup className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle>
+              <T>Account & devices</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>Manage your computers, active login sessions, relay node, and account quotas.</T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <DeviceManagementSettings
+              key={activeEnvironment.environmentId}
+              environmentId={activeEnvironment.environmentId}
+              onOpenServerSettings={() => {
+                setOpen(false);
+                void navigate({ to: "/settings/connections" });
+              }}
+            />
+          </DialogPanel>
+        </DialogPopup>
+      </Dialog>
+    </>
   );
 }

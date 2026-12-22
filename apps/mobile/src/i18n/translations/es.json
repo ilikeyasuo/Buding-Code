@@ -4975,6 +4975,7 @@
   "4caaafb5bd6e5556": "Legal",
   "4cac6649910eb479": "Notification sound",
   "4cbb5148ff29cca0": "routines",
+  "551b50ef2a52a73f": "only my agents",
   "4cbc877d12a5a1c1": "No se pudo restaurar el mensaje sin enviar.",
   "4cc505ac3795d0e4": "Inaccesible",
   "4ccecb030c5ec9d5": [
@@ -6027,6 +6028,7 @@
   "5f8a3e7eb86b1879": "Cerrar búsqueda",
   "5f8eaa146e285169": "¿Cerrar sesión?",
   "5f906399845f916b": "Email",
+  "7b9dea2487feb33d": "Bot notifications",
   "b3389bbea3164895": "Extensions & MCP",
   "d35254d57d471af6": "Integrations",
   "492f53d063cb49c7": "Marketplace",
@@ -11727,7 +11729,6 @@
     ["product"],
     " y activa las actualizaciones en directo en Notificaciones."
   ],
-  "74d9bd6ff8392835": "OpenBot agents",
   "cb82c7412b377512": "Only my agents",
   "e82d4dfe7f1267d9": "Silence alerts from bots marked as belonging to other members on shared servers.",
   "abb2b1c0ab8a69cf": [
@@ -14278,7 +14279,6 @@
   "d539069ef50b4453": "Control de versiones e issues",
   "d541200967925ba0": "Sin iniciar",
   "d54834c9ff78cc32": "No se pudieron desactivar las actualizaciones de actividad de agentes.",
-  "12250d5596d905e2": "Bots & agents",
   "dc623e379ee50280": "Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots.",
   "d08c56ce5a128c80": "Other member (silenced)",
   "d54b1c23533a3a4c": "tamaño original",

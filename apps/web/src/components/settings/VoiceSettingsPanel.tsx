@@ -1,4 +1,5 @@
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
+import { OpenBotVoiceGeminiLiveSection } from "./OpenBotAgentExtrasSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
@@ -2104,6 +2105,13 @@ export function VoiceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
       <ReadAloudSettingsSection />
+      {settingsScope?.environment?.connection.phase === "connected" &&
+      settingsScope.environment.serverConfig !== null ? (
+        <OpenBotVoiceGeminiLiveSection
+          key={`voice-gemini-live:${settingsScope.environment.environmentId}`}
+          environmentId={settingsScope.environment.environmentId}
+        />
+      ) : null}
     </SettingsPageContainer>
   );
 }

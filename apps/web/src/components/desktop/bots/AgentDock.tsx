@@ -427,7 +427,7 @@ function DockSurface({
                   onClick={() => {
                     close();
                     void window.desktopBridge?.revealWindow();
-                    void navigate({ to: "/settings/bots", hash: "agent-dock" });
+                    void navigate({ to: "/settings/appearance", hash: "agent-dock" });
                   }}
                 >
                   <SettingsIcon aria-hidden />

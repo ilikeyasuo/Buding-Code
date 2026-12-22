@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
 import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
 import { AsyncResult } from "effect/reactivity";
@@ -15,7 +15,16 @@ import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { SettingsPage } from "../settings/controls.tsx";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { Button } from "../../ui/Button.tsx";
+import { GroupedSection } from "../../ui/Grouped.tsx";
+import { SettingsPage, ToggleRow } from "../settings/controls.tsx";
+import {
+  isMyOpenBotAgent,
+  openbotNotificationFilterAtom,
+  setOpenBotOnlyMyAgents,
+  toggleOpenBotAgentOwnership,
+} from "./openbotNotificationFilter.ts";
 import { BotAdminPolicies } from "./BotAdminPolicies.tsx";
 import { BotAgentTasks } from "./BotAgentTasks.tsx";
 import { BotArchivedThreads } from "./BotArchivedThreads.tsx";
@@ -55,6 +64,7 @@ export type OpenBotHubSection =
   | "extensions"
   | "integrations"
   | "marketplace"
+  | "notifications"
   | "policies"
   | "transfer";
 
@@ -90,6 +100,7 @@ export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
 ];
 
 export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
+  { id: "notifications", icon: "bell.badge", label: msg("Bot notifications") },
   { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
   { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
   { id: "vault", icon: "exclamationmark.shield", label: msg("Vault") },
@@ -281,6 +292,8 @@ function OpenBotContextSectionContent({
       );
     case "policies":
       return <BotAdminPolicies environmentId={environmentId} bots={bots} channels={channels} />;
+    case "notifications":
+      return <OpenBotNotificationsSection environmentId={environmentId} bots={bots} />;
     case "archivedThreads":
       return <BotArchivedThreads environmentId={environmentId} bots={bots} />;
     case "browserProfiles":
@@ -336,4 +349,69 @@ export function openBotSectionTitle(
   section: OpenBotHubSection,
 ): string {
   return m(OPENBOT_SECTION_LABELS[section] ?? msg("Bots & channels"));
+}
+
+function OpenBotNotificationsSection({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: readonly OpenBotBot[];
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const agentFilter = useAtomValue(openbotNotificationFilterAtom);
+
+  return (
+    <GroupedSection title={m(msg("Bot notifications"))}>
+      <ToggleRow
+        title={m(msg("Only my agents"))}
+        description={m(
+          msg("Silence alerts from bots marked as belonging to other members on shared servers."),
+        )}
+        value={agentFilter.onlyMyAgents}
+        onChange={(value) => setOpenBotOnlyMyAgents(appAtomRegistry, value)}
+      />
+      {agentFilter.onlyMyAgents && bots.length > 0 ? (
+        <View
+          layout={{ gap: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 8, paddingBottom: 10 }}
+        >
+          {bots.map((bot) => {
+            const hidden = bot.hiddenAt != null;
+            const mine = isMyOpenBotAgent(agentFilter, environmentId, bot.id, hidden);
+            return (
+              <View
+                key={bot.id}
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  paddingTop: 4,
+                  paddingBottom: 4,
+                }}
+              >
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text fontSize={14} color={theme.foreground} numberOfLines={1}>
+                    {bot.name}
+                  </Text>
+                  <Text fontSize={12} color={theme.secondary}>
+                    {mine ? m(msg("My agent")) : m(msg("Other member"))}
+                  </Text>
+                </View>
+                <Button
+                  compact
+                  tone={mine ? "primary" : "secondary"}
+                  label={mine ? m(msg("My agent")) : m(msg("Other member"))}
+                  onPress={() =>
+                    toggleOpenBotAgentOwnership(appAtomRegistry, environmentId, bot.id, hidden)
+                  }
+                />
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+    </GroupedSection>
+  );
 }

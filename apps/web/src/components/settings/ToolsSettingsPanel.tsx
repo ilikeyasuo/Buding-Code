@@ -53,10 +53,11 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { useMcpServerDialog } from "./McpServerDialog";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
-import { useSettingsScope } from "./SettingsScopeContext";
 import { BotPluginsPanel } from "./BotExtensions";
 import { OpenBotMcpAccessSettings } from "./OpenBotMcpAccessSettings";
+import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import { useSettingsScope } from "./SettingsScopeContext";
+import { useSearchableSetting } from "./settingsSearch";
 import {
   classifyMcpServerGroup,
   configOf,
@@ -107,6 +108,7 @@ export function ToolsSettingsPanel() {
 function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const m = useMessages();
+  const setting = useSearchableSetting();
   const { scope, groups } = useSettingsScope();
   const navigate = useNavigate();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
@@ -397,10 +399,9 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
           </div>
         </FoldedSettingsSection>
       ) : null}
-      <OpenBotMcpAccessSettings key={environmentId} environmentId={environmentId} />
+      <OpenBotMcpAccessSettings key={`mcp-access:${environmentId}`} environmentId={environmentId} />
       <SettingsSection
-        id="plugins"
-        title={gt`Plugins`}
+        {...setting("openbot-plugins")}
         description={
           <T>Install community plugins, sync their MCP servers, and manage extensions.</T>
         }

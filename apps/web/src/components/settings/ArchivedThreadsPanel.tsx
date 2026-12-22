@@ -36,6 +36,7 @@ import {
 import { useSearchableSetting } from "./settingsSearch";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { BotArchivedThreadsPanel } from "../sidebar/BotArchivedThreads";
 
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
@@ -102,7 +103,13 @@ export function ArchivedThreadsPanel() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
-  const { scope, groups: projectGroups, environments } = useSettingsScope();
+  const { scope, groups: projectGroups, environments, environment } = useSettingsScope();
+  const connectedEnvironment =
+    environment?.connection.phase === "connected" && environment.serverConfig !== null
+      ? environment
+      : (environments.find(
+          (entry) => entry.connection.phase === "connected" && entry.serverConfig !== null,
+        ) ?? null);
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
   const pendingActionsRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -517,6 +524,24 @@ export function ArchivedThreadsPanel() {
           )}
         </>
       )}
+      {connectedEnvironment ? (
+        <SettingsSection
+          {...searchableSetting("bot-archived-threads")}
+          description={
+            <T>
+              Configure idle thread auto-archiving, run manual sweeps, and restore or delete
+              archived bot threads.
+            </T>
+          }
+        >
+          <div className="p-4">
+            <BotArchivedThreadsPanel
+              key={connectedEnvironment.environmentId}
+              environmentId={connectedEnvironment.environmentId}
+            />
+          </div>
+        </SettingsSection>
+      ) : null}
     </SettingsPageContainer>
   );
 }
