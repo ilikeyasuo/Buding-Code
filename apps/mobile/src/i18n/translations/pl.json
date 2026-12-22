@@ -2864,7 +2864,6 @@
       }
     ]
   ],
-  "2b6af986c28c818d": "Could not clear audit log",
   "2b79cc41a1d0bc6a": "Poczekaj, aż zadanie zakończy zapisywanie, przed wyjściem.",
   "2b7d3f3d55346760": "Pokaż klawiaturę",
   "2b90e6673f2ebded": "Obraz w obrazie jest niedostępny.",
@@ -9729,7 +9728,6 @@
     ". Poproś administratora tego środowiska o jego dodanie."
   ],
   "8bf1ca24166bd111": ["Dzierżawa urządzenia została zakończona: ", ["reason"]],
-  "8c0bae244f2b8422": "Clear audit log?",
   "8c1099e71b4c5938": [
     [
       "started",
@@ -10453,7 +10451,6 @@
   "92b38d7625968c1e": "Nieprawidłowe hasło. Spróbuj ponownie.",
   "92be104537cb5f65": "Uruchamianie wątku…",
   "92c2bd8b839ab9ac": "Odrzuć",
-  "92c5ef5bf54802a9": "This removes all recorded server audit entries.",
   "92d06a062c5b5236": "Dodaj środowisko",
   "92d17671e6a4dff8": "Odtwórz podgląd",
   "92d59673ade785d3": "use last project",

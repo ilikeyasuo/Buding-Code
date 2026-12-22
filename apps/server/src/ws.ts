@@ -4194,10 +4194,14 @@ const layerWsRpc = (
             withBotsMutation((bots) => bots.remove(input.botId), "manage").pipe(
               Effect.as({ botId: input.botId }),
             ),
-          [WS_METHODS.openbotBotsSetMuted]: ({ botId, muted }) =>
-            withBotsMutation((bots) => bots.setMuted(botId, muted), "chat").pipe(
-              Effect.as({ botId }),
-            ),
+          [WS_METHODS.openbotBotsSetMuted]: ({ botId, muted, level }) =>
+            withBotsMutation(
+              (bots) =>
+                level !== undefined
+                  ? bots.setNotificationLevel(botId, level)
+                  : bots.setMuted(botId, muted ?? false),
+              "chat",
+            ).pipe(Effect.as({ botId })),
           [WS_METHODS.openbotBotsSetHidden]: ({ botId, hidden }) =>
             withBotsMutation((bots) => bots.setHidden(botId, hidden), "manage"),
           [WS_METHODS.openbotBotsRestore]: (input) =>
@@ -4292,7 +4296,9 @@ const layerWsRpc = (
               ? openbotChannels.value.crm
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotCrmAction]: (input) =>
-            withChannelsMutation((api) => api.crmAction(input), "manage"),
+            input._tag === "customers" || input._tag === "payments" || input._tag === "activity"
+              ? withChannels((api) => api.crmAction(input))
+              : withChannelsMutation((api) => api.crmAction(input), "manage"),
           [WS_METHODS.openbotGitHub]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.github
@@ -4322,13 +4328,20 @@ const layerWsRpc = (
               ? openbotChannels.value.extensions
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotExtensionsAction]: (input) =>
-            withChannelsMutation((api) => api.extensionsAction(input), "manage"),
+            input._tag === "getSnapshot" ||
+            input._tag === "listCatalog" ||
+            input._tag === "readProcessLogs" ||
+            input._tag === "listOrgs"
+              ? withChannels((api) => api.extensionsAction(input))
+              : withChannelsMutation((api) => api.extensionsAction(input), "manage"),
           [WS_METHODS.openbotDashboardPages]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.dashboardPages
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotDashboardPagesAction]: (input) =>
-            withChannelsMutation((api) => api.dashboardPagesAction(input), "manage"),
+            input._tag === "read"
+              ? withChannels((api) => api.dashboardPagesAction(input))
+              : withChannelsMutation((api) => api.dashboardPagesAction(input), "manage"),
           [WS_METHODS.openbotWidgets]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.widgets
@@ -4351,10 +4364,14 @@ const layerWsRpc = (
             withChannelsMutation((api) => api.askUiAction(input), "chat"),
           [WS_METHODS.openbotAgentTasks]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.agentTasks
+              ? openbotChannels.value.agentTasks.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAgentTaskAction]: (input) =>
-            input._tag === "listArchived"
+            input._tag === "listArchived" ||
+            input._tag === "threadMessages" ||
+            input._tag === "readOlder" ||
+            input._tag === "listReads" ||
+            input._tag === "unread"
               ? withChannels((api) => api.agentTaskAction(input))
               : withChannelsMutation((api) => api.agentTaskAction(input), "chat"),
           [WS_METHODS.openbotConversationSearch]: (input) =>
@@ -4389,7 +4406,7 @@ const layerWsRpc = (
               ? openbotChannels.value.adminPolicies
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAdminPoliciesAction]: (input) =>
-            input._tag === "listAudit"
+            input._tag === "listAudit" || input._tag === "usageLimitStatus"
               ? withChannels((api) => api.adminPoliciesAction(input))
               : withChannelsMutation((api) => api.adminPoliciesAction(input), "manage"),
           [WS_METHODS.openbotBrowserProfiles]: () =>
@@ -4407,7 +4424,9 @@ const layerWsRpc = (
           [WS_METHODS.openbotSideQuestion]: (input) =>
             withChannelsMutation((api) => api.sideQuestion(input), "chat"),
           [WS_METHODS.openbotQueueAction]: (input) =>
-            withChannelsMutation((api) => api.queueAction(input), "chat"),
+            input._tag === "list"
+              ? withChannels((api) => api.queueAction(input))
+              : withChannelsMutation((api) => api.queueAction(input), "chat"),
           [WS_METHODS.openbotApprovalAutomation]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.approvalAutomation
@@ -4460,7 +4479,9 @@ const layerWsRpc = (
               ? openbotChannels.value.archivedThreads
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotArchivedThreadsAction]: (input) =>
-            withChannelsMutation((api) => api.archivedThreadsAction(input), "manage"),
+            input._tag === "list"
+              ? withChannels((api) => api.archivedThreadsAction(input))
+              : withChannelsMutation((api) => api.archivedThreadsAction(input), "manage"),
           [WS_METHODS.openbotSpreadsheetAction]: (input) =>
             input._tag === "readSheet" || input._tag === "readCell"
               ? withChannels((api) => api.spreadsheetAction(input))

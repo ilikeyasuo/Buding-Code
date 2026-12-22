@@ -170,6 +170,7 @@ export interface BotWorkflowIntegrations {
   readonly slackSend?: WorkflowsDependencies["slackSend"];
   readonly emailSend?: WorkflowsDependencies["emailSend"];
   readonly timezone?: () => string;
+  readonly isPaused?: () => boolean;
 }
 
 const buildFallbackBuilderResponse = (
@@ -1180,6 +1181,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   const receiveMessage = Effect.fn("OpenBot.workflowReceiveMessage")(function* (
     incoming: WorkflowInboundMessage,
   ) {
+    if (integrations?.isPaused?.()) return "none" as const;
     const workflows = yield* Effect.try({
       try: () => store.listWithGraphs(),
       catch: () => refused("Could not inspect message workflow triggers."),

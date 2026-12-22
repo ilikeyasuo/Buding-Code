@@ -159,6 +159,11 @@ export type OpenBotGenerateProfileInput = typeof OpenBotGenerateProfileInput.Typ
 
 export const OPENBOT_TASK_LIMITS = [1, 2, 3, 4] as const;
 export const OPENBOT_DEFAULT_TASK_LIMIT = 4;
+const OptionalColor = Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))));
+const OptionalVoice = Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))));
+const SessionSettingOverrides = Schema.optional(
+  Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+);
 const botRunSettings = {
   /** Restrict writes independently of the provider's approval mode. Defaults to full. */
   access: Schema.optional(Schema.Literals(["full", "workspace"])),
@@ -166,11 +171,25 @@ const botRunSettings = {
   taskLimit: Schema.optional(Schema.NullOr(Schema.Literals(OPENBOT_TASK_LIMITS))),
   /** Follow-ups either steer the running turn or wait for its completion. */
   busyMessageMode: Schema.optional(Schema.NullOr(Schema.Literals(["queue", "steer"]))),
+  /** Custom hex/CSS avatar color override. */
+  avatarColor: OptionalColor,
+  /** Custom hex/CSS chat bubble accent color override. */
+  chatColor: OptionalColor,
+  /** Voice used for live realtime voice calls. */
+  liveVoice: OptionalVoice,
+  /** Voice used for spoken TTS replies. */
+  spokenVoice: OptionalVoice,
+  /** Per-agent provider session setting overrides. */
+  sessionSettingOverrides: SessionSettingOverrides,
+  /** Whether fast mode is enabled for this bot. */
+  fastMode: Schema.optional(Schema.Boolean),
+  /** Whether the bot sends quick acknowledgements before long tasks. */
+  quickAcknowledgement: Schema.optional(Schema.NullOr(Schema.Boolean)),
 };
 export type OpenBotRunSettings = Pick<OpenBotBot, keyof typeof botRunSettings>;
 
 /** A persistent bot. Its model and permissions are its project's settings. */
-const OpenBotNotificationLevel = Schema.Literals(["all", "needs-me", "nothing"]);
+export const OpenBotNotificationLevel = Schema.Literals(["all", "needs-me", "nothing"]);
 export type OpenBotNotificationLevel = typeof OpenBotNotificationLevel.Type;
 
 export const OpenBotBot = Schema.Struct({

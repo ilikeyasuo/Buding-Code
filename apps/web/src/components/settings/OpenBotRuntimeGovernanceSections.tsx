@@ -38,12 +38,13 @@ interface NamedBot {
 
 const ACCESS_LEVEL_LABELS: Readonly<Record<OpenBotAgentAccessLevel, string>> = {
   none: msg("No access"),
+  view: msg("View"),
   chat: msg("Chat"),
   manage: msg("Manage"),
 };
 
 function isAccessLevel(value: string): value is OpenBotAgentAccessLevel {
-  return value === "none" || value === "chat" || value === "manage";
+  return value === "none" || value === "view" || value === "chat" || value === "manage";
 }
 
 function autoApproveToChoice(value: boolean | undefined): "inherit" | "allow" | "ask" {
@@ -456,7 +457,7 @@ export function OpenBotRbacAndSafeModeSection({
       icon={<LockIcon className="size-4 text-muted-foreground" aria-hidden />}
       description={
         <T>
-          Manage per-member and per-role agent access (No access, Chat, Manage) and trigger
+          Manage per-member and per-role agent access (No access, View, Chat, Manage) and trigger
           emergency Server Safe Mode.
         </T>
       }
@@ -622,7 +623,7 @@ export function OpenBotRbacAndSafeModeSection({
             ) : (
               <div className="grid gap-1.5 sm:grid-cols-2">
                 {agentList.map((agent) => {
-                  const level = everyoneMap[agent.id] ?? "chat";
+                  const level = everyoneMap[agent.id] ?? "manage";
                   return (
                     <div
                       key={agent.id}
@@ -650,6 +651,7 @@ export function OpenBotRbacAndSafeModeSection({
                         </SelectTrigger>
                         <SelectPopup>
                           <SelectItem value="none">{messages(ACCESS_LEVEL_LABELS.none)}</SelectItem>
+                          <SelectItem value="view">{messages(ACCESS_LEVEL_LABELS.view)}</SelectItem>
                           <SelectItem value="chat">{messages(ACCESS_LEVEL_LABELS.chat)}</SelectItem>
                           <SelectItem value="manage">
                             {messages(ACCESS_LEVEL_LABELS.manage)}
@@ -823,6 +825,9 @@ export function OpenBotRbacAndSafeModeSection({
                                 <SelectPopup>
                                   <SelectItem value="none">
                                     {messages(ACCESS_LEVEL_LABELS.none)}
+                                  </SelectItem>
+                                  <SelectItem value="view">
+                                    {messages(ACCESS_LEVEL_LABELS.view)}
                                   </SelectItem>
                                   <SelectItem value="chat">
                                     {messages(ACCESS_LEVEL_LABELS.chat)}

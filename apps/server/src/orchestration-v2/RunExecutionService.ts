@@ -2411,7 +2411,7 @@ export const layer: Layer.Layer<
             event.turnItem.runId === input.run.id &&
             countedMaxTurnStepTypes.has(event.turnItem.type)
           ) {
-            const maxTurnsPerRun = openbot.value.adminPolicies.policies().maxTurnsPerRun;
+            const maxTurnsPerRun = openbot.value.adminPolicies.effectiveMaxTurnsPerRun();
             if (maxTurnsPerRun !== null) {
               observedRunTurnSteps.add(event.turnItem.id);
               const interruptTargetTurnId =

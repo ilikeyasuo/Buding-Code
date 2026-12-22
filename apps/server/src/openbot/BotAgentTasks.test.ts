@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { OpenBotChannelError } from "@t3tools/contracts";
 import { OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -378,6 +379,317 @@ describe("BotAgentTasks", () => {
             expect(allArchived.total).toBe(4);
             expect(allArchived.tasks).toHaveLength(4);
           }
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "supports rename, open delete, read/unread cursors, readOlder, replyToMessageId, rollback on message failure, branch source-busy & attachment copy, tool guards, reporting & held-request release, and deleteForAgent",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agent-tasks-parity-" });
+          const database = yield* Effect.acquireRelease(
+            Effect.sync(() => new OpenBotDatabase(stateDir)),
+            (opened) => Effect.sync(() => opened.close()),
+          );
+          yield* database.initialize();
+
+          let clockMs = Date.parse("2026-12-20T10:00:00.000Z");
+          let failNextEnqueue = false;
+          const reports: Array<{
+            readonly taskId: string;
+            readonly turnId: string;
+            readonly status: string;
+            readonly answer: string;
+            readonly direct: boolean;
+            readonly heldRequestIds: ReadonlyArray<string>;
+          }> = [];
+          const released: Array<{
+            readonly taskId: string;
+            readonly requestIds: ReadonlyArray<string>;
+          }> = [];
+          const copiedAttachments: string[] = [];
+          const pendingForks: Array<Effect.Effect<void>> = [];
+
+          const tasks = yield* makeBotAgentTasks(database, {
+            changed: () => {},
+            agentExists: (agentId) => agentId === "bot-alpha" || agentId === "bot-beta",
+            enqueueTurn: (input) =>
+              failNextEnqueue
+                ? Effect.fail(
+                    new OpenBotChannelError({ reason: "failed", message: "Queue offline" }),
+                  )
+                : Effect.succeed({ deliveryId: `del-${input.taskId}`, turnId: `turn-${clockMs}` }),
+            copyBranchAttachment: ({ attachmentId }) =>
+              Effect.sync(() => {
+                const copy = `${attachmentId}-copy`;
+                copiedAttachments.push(copy);
+                return copy;
+              }),
+            reportTaskToMainChat: ({ task, turnId, status, answer, direct, heldRequestIds }) =>
+              Effect.sync(() => {
+                reports.push({ taskId: task.id, turnId, status, answer, direct, heldRequestIds });
+              }),
+            releaseHeldRequests: ({ task, requestIds }) =>
+              Effect.sync(() => {
+                released.push({ taskId: task.id, requestIds });
+              }),
+            fork: (work) => {
+              pendingForks.push(work);
+            },
+            now: () => {
+              clockMs += 1_000;
+              return clockMs;
+            },
+          });
+
+          // 1. Auto-title when omitted, rename, replyToMessageId, readOlder, read/unread cursors.
+          const autoStarted = yield* tasks.action({
+            _tag: "start",
+            agentId: "bot-alpha",
+            brief: "Investigate flaky webhook delivery\nMore details here",
+            attachmentDraftIds: ["att-orig"],
+          });
+          expect(autoStarted._tag).toBe("task");
+          if (autoStarted._tag !== "task") return;
+          expect(autoStarted.task.title).toBe("Investigate flaky webhook delivery");
+
+          const renamed = yield* tasks.action({
+            _tag: "rename",
+            agentId: "bot-alpha",
+            taskId: autoStarted.task.id,
+            title: "Webhook retry audit",
+          });
+          expect(renamed._tag).toBe("task");
+          if (renamed._tag === "task") expect(renamed.task.title).toBe("Webhook retry audit");
+
+          // Branch is refused while source task is running (`source-busy`).
+          const busyBranch = yield* tasks
+            .action({
+              _tag: "branch",
+              agentId: "bot-alpha",
+              sourceThreadId: autoStarted.task.threadId,
+              messageId: tasks.messages(autoStarted.task.id)[0]!.id,
+            })
+            .pipe(Effect.flip);
+          expect(busyBranch.reason).toBe("refused");
+
+          // Record 2 assistant replies and mark completed so task is idle.
+          const m1 = tasks.recordAssistantMessage(autoStarted.task.id, "Reply 1", "t-1")!;
+          const m2 = tasks.recordAssistantMessage(autoStarted.task.id, "Reply 2", "t-2")!;
+          tasks.markCompleted(autoStarted.task.id, "completed");
+
+          // Read/unread cursors.
+          const readsBefore = yield* tasks.action(
+            { _tag: "listReads", agentId: "bot-alpha" },
+            "member-1",
+          );
+          expect(readsBefore._tag).toBe("reads");
+          if (readsBefore._tag === "reads") {
+            expect(readsBefore.reads[0]?.unreadCount).toBe(2);
+          }
+          const marked = yield* tasks.action(
+            {
+              _tag: "markRead",
+              agentId: "bot-alpha",
+              taskId: autoStarted.task.id,
+              throughMessageId: m1.id,
+            },
+            "member-1",
+          );
+          expect(marked._tag).toBe("readState");
+          if (marked._tag === "readState") {
+            expect(marked.read.unreadCount).toBe(1);
+          }
+          const unreadRes = yield* tasks.action({ _tag: "unread" }, "member-1");
+          expect(unreadRes._tag).toBe("unread");
+          if (unreadRes._tag === "unread") {
+            expect(unreadRes.agents).toHaveLength(1);
+            expect(unreadRes.agents[0]?.reads[0]?.unreadCount).toBe(1);
+          }
+
+          // readOlder paginates messages before m2.
+          const older = yield* tasks.action({
+            _tag: "readOlder",
+            agentId: "bot-alpha",
+            taskId: autoStarted.task.id,
+            beforeMessageId: m2.id,
+            limit: 1,
+          });
+          expect(older._tag).toBe("messages");
+          if (older._tag === "messages") {
+            expect(older.messages.map((m) => m.id)).toEqual([m1.id]);
+            expect(older.hasMore).toBe(true);
+          }
+
+          // replyToMessageId persists on follow-up messages.
+          const replied = yield* tasks.action({
+            _tag: "message",
+            agentId: "bot-alpha",
+            taskId: autoStarted.task.id,
+            text: "Follow up on Reply 2",
+            replyToMessageId: m2.id,
+          });
+          expect(replied._tag).toBe("task");
+          expect(tasks.messages(autoStarted.task.id).at(-1)?.replyToMessageId).toBe(m2.id);
+          tasks.markCompleted(autoStarted.task.id, "completed");
+
+          // Rollback on message enqueue failure preserves prior messages and state.
+          const beforeFailCount = tasks.messages(autoStarted.task.id).length;
+          failNextEnqueue = true;
+          const failedMsg = yield* tasks
+            .action({
+              _tag: "message",
+              agentId: "bot-alpha",
+              taskId: autoStarted.task.id,
+              text: "Will fail enqueue",
+            })
+            .pipe(Effect.flip);
+          failNextEnqueue = false;
+          expect(failedMsg.reason).toBe("failed");
+          expect(tasks.messages(autoStarted.task.id)).toHaveLength(beforeFailCount);
+          expect(tasks.get(autoStarted.task.id)?.state).toBe("idle");
+          expect(tasks.get(autoStarted.task.id)?.queuedCount).toBe(0);
+
+          // Branch once idle copies attachments and respects requestId idempotency.
+          const branched1 = yield* tasks.action({
+            _tag: "branch",
+            agentId: "bot-alpha",
+            sourceThreadId: autoStarted.task.threadId,
+            messageId: m1.id,
+            requestId: "req-branch-1",
+          });
+          const branched2 = yield* tasks.action({
+            _tag: "branch",
+            agentId: "bot-alpha",
+            sourceThreadId: autoStarted.task.threadId,
+            messageId: m1.id,
+            requestId: "req-branch-1",
+          });
+          expect(branched1._tag).toBe("task");
+          expect(branched2._tag).toBe("task");
+          if (branched1._tag === "task" && branched2._tag === "task") {
+            expect(branched2.task.id).toBe(branched1.task.id);
+            expect(copiedAttachments).toEqual(["att-orig-copy"]);
+            expect(tasks.messages(branched1.task.id)[0]?.attachmentIds).toEqual(["att-orig-copy"]);
+          }
+
+          // Open delete removes task while open.
+          const deletedOpen = yield* tasks.action({
+            _tag: "delete",
+            agentId: "bot-alpha",
+            taskId: autoStarted.task.id,
+          });
+          expect(deletedOpen._tag).toBe("done");
+          expect(tasks.get(autoStarted.task.id)).toBeNull();
+
+          // 2. Agent tool guards: inExecutionThread, #startedBy, idempotency, not-running-on-close, unfinished-8, reporting & held requests.
+          const inExecErr = yield* tasks
+            .startFromAgentTool({
+              agentId: "bot-alpha",
+              title: "Nested",
+              brief: "Should fail",
+              inExecutionThread: true,
+            })
+            .pipe(Effect.flip);
+          expect(inExecErr.reason).toBe("refused");
+
+          const agentTask = yield* tasks.startFromAgentTool({
+            agentId: "bot-alpha",
+            title: "Background audit",
+            brief: "Run check",
+            inExecutionThread: false,
+            idempotencyKey: "start-key-1",
+            heldRequests: [{ requestId: "req-teammate-1", requesterAgentId: "bot-beta" }],
+          });
+          const agentTaskDup = yield* tasks.startFromAgentTool({
+            agentId: "bot-alpha",
+            title: "Background audit",
+            brief: "Run check",
+            inExecutionThread: false,
+            idempotencyKey: "start-key-1",
+          });
+          expect(agentTaskDup.id).toBe(agentTask.id);
+
+          // Cannot close while running via agent tool.
+          const closeRunningErr = yield* tasks
+            .closeFromAgentTool({
+              agentId: "bot-alpha",
+              taskId: agentTask.id,
+              inExecutionThread: false,
+            })
+            .pipe(Effect.flip);
+          expect(closeRunningErr.reason).toBe("refused");
+
+          // Completing agent-started task reports answer back to main chat with heldRequestIds.
+          tasks.markCompleted(agentTask.id, "completed", null, {
+            turnId: "turn-done-1",
+            answer: "Audit passed with zero issues.",
+          });
+          yield* Effect.all(pendingForks.splice(0), { discard: true });
+          expect(reports).toHaveLength(1);
+          expect(reports[0]).toMatchObject({
+            taskId: agentTask.id,
+            turnId: "turn-done-1",
+            status: "completed",
+            answer: "Audit passed with zero issues.",
+            direct: false,
+            heldRequestIds: ["req-teammate-1"],
+          });
+
+          // Held requests on a second task are released on close.
+          const heldTask = yield* tasks.startFromAgentTool({
+            agentId: "bot-alpha",
+            title: "Held work",
+            brief: "Working",
+            inExecutionThread: false,
+            heldRequests: [{ requestId: "req-teammate-2", requesterAgentId: "bot-beta" }],
+          });
+          yield* tasks.action({ _tag: "close", agentId: "bot-alpha", taskId: heldTask.id });
+          expect(released).toEqual([{ taskId: heldTask.id, requestIds: ["req-teammate-2"] }]);
+
+          // Held requests on a failed task are also released even when reportTaskToMainChat is wired.
+          const failedHeldTask = yield* tasks.startFromAgentTool({
+            agentId: "bot-alpha",
+            title: "Failing held work",
+            brief: "Will fail",
+            inExecutionThread: false,
+            heldRequests: [{ requestId: "req-teammate-3", requesterAgentId: "bot-beta" }],
+          });
+          tasks.markCompleted(failedHeldTask.id, "failed", "Provider error", {
+            turnId: "turn-fail-1",
+            answer: "",
+          });
+          yield* Effect.all(pendingForks.splice(0), { discard: true });
+          expect(released).toEqual([
+            { taskId: heldTask.id, requestIds: ["req-teammate-2"] },
+            { taskId: failedHeldTask.id, requestIds: ["req-teammate-3"] },
+          ]);
+
+          // Unfinished-8 cap enforced on agent-started tasks.
+          for (let i = 0; i < 8; i += 1) {
+            yield* tasks.startFromAgentTool({
+              agentId: "bot-beta",
+              title: `Job ${i}`,
+              brief: `Run ${i}`,
+              inExecutionThread: false,
+            });
+          }
+          const ninthErr = yield* tasks
+            .startFromAgentTool({
+              agentId: "bot-beta",
+              title: "Job 9",
+              brief: "Too many",
+              inExecutionThread: false,
+            })
+            .pipe(Effect.flip);
+          expect(ninthErr.reason).toBe("refused");
+
+          // deleteForAgent purges all tasks and messages for that bot.
+          tasks.deleteForAgent("bot-beta");
+          expect(tasks.snapshot().tasks.filter((t) => t.agentId === "bot-beta")).toHaveLength(0);
         }),
       ).pipe(Effect.provide(testLayer)),
   );

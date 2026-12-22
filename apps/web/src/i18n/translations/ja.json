@@ -10055,7 +10055,6 @@
   "528d326efd26ea0b": "追跡中の変更を表示しています。未追跡のファイルを確認しています...",
   "52956114bc9bcded": "リポジトリ 規約 Conventional Commits カスタム 指示 コミットメッセージ 変更 PR プルリクエスト マージリクエスト タイトル 説明 本文 スタイル プロンプト 自分で書く commit",
   "529d618a8001702b": "4-digit pairing PIN",
-  "52a11da6d853ce06": "This permanently deletes all recorded audit events on this host.",
   "52a49c91029053f0": "フォルダー",
   "52acf53fb73c5091": "テスト マイク オーディオ 再生 ループバック 録音 入力レベル test mic",
   "52b2b7d96f633199": "貸し出しは、使用中でも貸し出し時間 (分) が過ぎると終了します。",
@@ -10636,7 +10635,6 @@
     " を適用できませんでした。クリックして再試行してください。"
   ],
   "584160a2f4e6cbc8": ["デスクトップのプライマリ資格情報を読み込めませんでした: ", ["cause"]],
-  "5846be07c1a91ab9": "Could not clear server audit log",
   "58515932773d9d0e": [["name"], " のモデル"],
   "58561d3d6e47f44c": "アイコンを選択",
   "58616fde92206082": "Hourly",
@@ -17940,7 +17938,6 @@
   "9842880493c5d4b3": "待機中",
   "984c25ffcae69300": "バックエンドを追加",
   "984d1a8ef47aef2a": "一致するモデルはありません。",
-  "984ea8126a44fc51": "Clear audit log",
   "98523561eba124b7": "キュー内のメッセージを管理",
   "9853fc48123a72bc": ["失敗 · ", ["label"]],
   "985671631c3dd1db": [
@@ -18153,7 +18150,6 @@
   "99d8416db9c14812": "枠線を表示",
   "99e00c68ff416064": "インストールしています...",
   "99e7686f698db009": "親しみやすく",
-  "99e76a7193e093a9": "Clear the server audit log?",
   "99f5238fb8f708e7": "NEAR ウォレットのバックアップを確認しました",
   "99f7040672bbcd7d": [
     {
@@ -19586,6 +19582,7 @@
   "a64cd4ce499fb678": "有効",
   "df28a63545a98399": "Enter を押すと、チャンネルメッセージ、ボット DM、タスクスレッド、ファイル、ルーチンを横断検索します。",
   "870561906726e7b1": "No access",
+  "559b9c2584333c37": "View",
   "86a99c2fdac34df7": "Manage",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
   "aaf6a20479e58b21": "Auto-approve",
@@ -19622,7 +19619,7 @@
   "a90705e66e2a19b3": "Plan continuation limit",
   "c944868e2efa3f43": "Maximum automatic continuation steps when executing a multi-step plan (0 disables auto-continuation, max 20).",
   "194ccb95f17282a7": "Per-bot approval overrides",
-  "2b65f5744273d0f2": "Manage per-member and per-role agent access (No access, Chat, Manage) and trigger emergency Server Safe Mode.",
+  "f4a9184bea7afdc8": "Manage per-member and per-role agent access (No access, View, Chat, Manage) and trigger emergency Server Safe Mode.",
   "ead11928a8dd250e": "Server Safe Mode",
   "17462be01f94ec2c": "Safe Mode is active. Privileged automation and background runs are paused.",
   "967cb302dc9227d3": "Normal operation. Enter Safe Mode to immediately pause automated bot runs.",
@@ -22650,7 +22647,6 @@
   ],
   "bf3283f05a785a2d": "フォルダー",
   "bf3820a32b27b806": "Claude で [Customize]、[Connectors] の順に開きます。",
-  "bf3ecd23cd866ac1": "Server audit log cleared",
   "bf48d23c0e9359d6": "別のタイトル、プロジェクト、または環境を試してください。",
   "bf4fd6c9696b9321": "Prefer P2P",
   "bf501e8ad682bae4": "Could not delete the routine.",

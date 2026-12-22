@@ -9,12 +9,14 @@ import * as Semaphore from "effect/Semaphore";
 
 import {
   OPENBOT_ADMIN_POLICY_LIMITS,
+  OPENBOT_AGENT_MEMORY_LIMITS,
   OpenBotHostAdminPolicies,
   OpenBotServerAuditEntry,
   type OpenBotAdminPoliciesAction,
   type OpenBotAdminPoliciesPatch,
   type OpenBotAdminPoliciesResult,
   type OpenBotAdminPoliciesSnapshot,
+  type OpenBotAgentMemoryLimit,
   type OpenBotAgentPolicyOverrides,
   type OpenBotAuditOutcome,
   type OpenBotNotificationRule,
@@ -69,7 +71,10 @@ const DEFAULT_POLICIES: OpenBotHostAdminPolicies = {
   sharedInstructions: "",
   timezone: null,
   maxTurnsPerRun: null,
-  maxAgents: null,
+  turnLimit: null,
+  maxAgents: OPENBOT_ADMIN_POLICY_LIMITS.defaultMaxAgents,
+  agentTaskLimit: null,
+  agentMemoryLimit: null,
   browsingMemoryEnabled: true,
   showAcpNotes: false,
   defaultLocale: null,
@@ -123,7 +128,11 @@ const clonePolicies = (policies: OpenBotHostAdminPolicies): OpenBotHostAdminPoli
   sharedInstructions: policies.sharedInstructions,
   timezone: policies.timezone,
   maxTurnsPerRun: policies.maxTurnsPerRun,
+  turnLimit:
+    policies.turnLimit !== undefined ? policies.turnLimit : (policies.maxTurnsPerRun ?? null),
   maxAgents: policies.maxAgents,
+  agentTaskLimit: policies.agentTaskLimit ?? null,
+  agentMemoryLimit: policies.agentMemoryLimit ?? null,
   browsingMemoryEnabled: policies.browsingMemoryEnabled,
   showAcpNotes: policies.showAcpNotes ?? false,
   defaultLocale: policies.defaultLocale ?? null,
@@ -326,16 +335,6 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
     };
   };
 
-  const clearAudit = Effect.fn("OpenBot.adminPoliciesClearAudit")(function* () {
-    yield* auditLock.withPermit(
-      Effect.gen(function* () {
-        yield* rewriteAuditFile([]);
-        auditEntries = [];
-      }),
-    );
-    options.changed?.();
-  });
-
   const snapshot = (): OpenBotAdminPoliciesSnapshot => ({
     policies: clonePolicies(policies),
     systemTimezone: resolveSystemTimezone(),
@@ -366,6 +365,21 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
             );
           }
         }
+        if (
+          patch.turnLimit !== undefined &&
+          patch.turnLimit !== null &&
+          patch.turnLimit !== "unlimited"
+        ) {
+          if (
+            !Number.isInteger(patch.turnLimit) ||
+            patch.turnLimit < 1 ||
+            patch.turnLimit > OPENBOT_ADMIN_POLICY_LIMITS.maxTurnsPerRun
+          ) {
+            return yield* refused(
+              `turnLimit must be "unlimited" or between 1 and ${OPENBOT_ADMIN_POLICY_LIMITS.maxTurnsPerRun}.`,
+            );
+          }
+        }
         if (patch.maxAgents !== undefined && patch.maxAgents !== null) {
           if (
             !Number.isInteger(patch.maxAgents) ||
@@ -374,6 +388,26 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
           ) {
             return yield* refused(
               `maxAgents must be between 1 and ${OPENBOT_ADMIN_POLICY_LIMITS.maxAgents}.`,
+            );
+          }
+        }
+        if (patch.agentTaskLimit !== undefined && patch.agentTaskLimit !== null) {
+          if (
+            !Number.isInteger(patch.agentTaskLimit) ||
+            patch.agentTaskLimit < 1 ||
+            patch.agentTaskLimit > OPENBOT_ADMIN_POLICY_LIMITS.maxAgentTaskLimit
+          ) {
+            return yield* refused(
+              `agentTaskLimit must be between 1 and ${OPENBOT_ADMIN_POLICY_LIMITS.maxAgentTaskLimit}.`,
+            );
+          }
+        }
+        if (patch.agentMemoryLimit !== undefined && patch.agentMemoryLimit !== null) {
+          if (
+            !(OPENBOT_AGENT_MEMORY_LIMITS as readonly number[]).includes(patch.agentMemoryLimit)
+          ) {
+            return yield* refused(
+              `agentMemoryLimit must be one of ${OPENBOT_AGENT_MEMORY_LIMITS.join(", ")}.`,
             );
           }
         }
@@ -392,6 +426,14 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
 
         const changedFields: string[] = [];
         const next: OpenBotHostAdminPolicies = clonePolicies(policies);
+        const resolvedTurnLimit =
+          patch.turnLimit !== undefined
+            ? patch.turnLimit
+            : patch.maxTurnsPerRun !== undefined
+              ? patch.maxTurnsPerRun
+              : (next.turnLimit ?? next.maxTurnsPerRun ?? null);
+        const resolvedMaxTurnsPerRun = resolvedTurnLimit === "unlimited" ? null : resolvedTurnLimit;
+
         if (
           patch.sharedPersonality !== undefined &&
           patch.sharedPersonality !== next.sharedPersonality
@@ -407,11 +449,26 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
         if (patch.timezone !== undefined && patch.timezone !== next.timezone) {
           changedFields.push("timezone");
         }
-        if (patch.maxTurnsPerRun !== undefined && patch.maxTurnsPerRun !== next.maxTurnsPerRun) {
+        if (resolvedMaxTurnsPerRun !== next.maxTurnsPerRun) {
           changedFields.push("maxTurnsPerRun");
+        }
+        if (resolvedTurnLimit !== (next.turnLimit ?? next.maxTurnsPerRun ?? null)) {
+          changedFields.push("turnLimit");
         }
         if (patch.maxAgents !== undefined && patch.maxAgents !== next.maxAgents) {
           changedFields.push("maxAgents");
+        }
+        if (
+          patch.agentTaskLimit !== undefined &&
+          patch.agentTaskLimit !== (next.agentTaskLimit ?? null)
+        ) {
+          changedFields.push("agentTaskLimit");
+        }
+        if (
+          patch.agentMemoryLimit !== undefined &&
+          patch.agentMemoryLimit !== (next.agentMemoryLimit ?? null)
+        ) {
+          changedFields.push("agentMemoryLimit");
         }
         if (
           patch.browsingMemoryEnabled !== undefined &&
@@ -443,9 +500,17 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
           sharedPersonality: patch.sharedPersonality ?? next.sharedPersonality,
           sharedInstructions: patch.sharedInstructions ?? next.sharedInstructions,
           timezone: patch.timezone !== undefined ? patch.timezone : next.timezone,
-          maxTurnsPerRun:
-            patch.maxTurnsPerRun !== undefined ? patch.maxTurnsPerRun : next.maxTurnsPerRun,
+          maxTurnsPerRun: resolvedMaxTurnsPerRun,
+          turnLimit: resolvedTurnLimit,
           maxAgents: patch.maxAgents !== undefined ? patch.maxAgents : next.maxAgents,
+          agentTaskLimit:
+            patch.agentTaskLimit !== undefined
+              ? patch.agentTaskLimit
+              : (next.agentTaskLimit ?? null),
+          agentMemoryLimit:
+            patch.agentMemoryLimit !== undefined
+              ? patch.agentMemoryLimit
+              : (next.agentMemoryLimit ?? null),
           browsingMemoryEnabled: patch.browsingMemoryEnabled ?? next.browsingMemoryEnabled,
           showAcpNotes:
             patch.showAcpNotes !== undefined ? patch.showAcpNotes : (next.showAcpNotes ?? false),
@@ -592,6 +657,21 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
 
   const effectiveTimezone = (): string => policies.timezone ?? resolveSystemTimezone();
 
+  const effectiveMaxAgents = (): number =>
+    policies.maxAgents ?? OPENBOT_ADMIN_POLICY_LIMITS.defaultMaxAgents;
+
+  const effectiveAgentTaskLimit = (): number =>
+    policies.agentTaskLimit ?? OPENBOT_ADMIN_POLICY_LIMITS.defaultAgentTaskLimit;
+
+  const effectiveAgentMemoryLimit = (): OpenBotAgentMemoryLimit =>
+    policies.agentMemoryLimit ?? OPENBOT_ADMIN_POLICY_LIMITS.defaultAgentMemoryLimit;
+
+  const effectiveMaxTurnsPerRun = (): number | null => {
+    if (policies.turnLimit === "unlimited") return null;
+    if (typeof policies.turnLimit === "number") return policies.turnLimit;
+    return policies.maxTurnsPerRun;
+  };
+
   const effectiveNotificationRule = (scopeKey: string): OpenBotNotificationRule => {
     const exception = policies.notificationExceptions[scopeKey];
     return exception ? { ...exception } : { ...policies.notificationDefaults };
@@ -626,9 +706,9 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
         const listed = listAudit(input);
         return { _tag: "audit", entries: listed.entries, total: listed.total };
       }
-      case "clearAudit": {
-        yield* clearAudit();
-        return { _tag: "snapshot", snapshot: snapshot() };
+      case "usageLimitStatus":
+      case "resetUsageLimit": {
+        return yield* refused("Usage limit status actions must be handled by the runtime host.");
       }
     }
   });
@@ -642,9 +722,12 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
     setAgentOverrides,
     appendAudit,
     listAudit,
-    clearAudit,
     turnPromptBlock,
     effectiveTimezone,
+    effectiveMaxAgents,
+    effectiveAgentTaskLimit,
+    effectiveAgentMemoryLimit,
+    effectiveMaxTurnsPerRun,
     effectiveNotificationRule,
     agentOverrides,
     action,

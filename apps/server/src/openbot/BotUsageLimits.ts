@@ -1,10 +1,16 @@
 import type * as NodeSqlite from "node:sqlite";
-import type { ModelSelection, ServerProvider, ServerProviderUsageWindow } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  type ModelSelection,
+  type ServerProvider,
+  type ServerProviderUsageWindow,
+} from "@t3tools/contracts";
 import {
   pickPoolAccount,
   pickSpreadPoolAccount,
   type PoolCandidate,
 } from "@t3tools/openbot-vendor";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import type { BotProfile, BotRegistry } from "./BotRegistry.ts";
@@ -13,7 +19,18 @@ const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.U
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const DEFAULT_USAGE_LIMIT_COOLDOWN_MS = 15 * 60_000;
+const PROVIDER_FAILURE_HOLD_MS = 10 * 60_000;
+const REFUSED_CREDENTIAL_HOLD_MAX_MS = 60 * 60_000;
+const RESET_GRACE_MS = 30_000;
 const DEFAULT_CONTEXT_CHARACTERS = 120_000;
+
+export type UsageLimitFailureClass =
+  | "usage_limit"
+  | "transient"
+  | "refused"
+  | "not_offered"
+  | "unlicensed"
+  | "spent";
 
 const USAGE_LIMIT_ERROR_PATTERN =
   /(?:\b429\b|\busage[_ ]?limit|\brate[_ ]?limit|\btoo many requests\b|\bquota\b|\binsufficient[_ ]?quota\b|\bresource[_ ]?exhausted\b)/i;
@@ -21,6 +38,16 @@ const EARLY_TRANSIENT_PROVIDER_ERROR_PATTERN =
   /(?:\b502\b|\b503\b|\b504\b|\b529\b|\boverloaded\b|\brate[_ ]?limit|\bservice unavailable\b|\btemporarily unavailable\b|\bbad gateway\b|\bgateway timeout\b)/i;
 const ISO_TIMESTAMP_PATTERN =
   /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/;
+const RELATIVE_DURATION_CONTEXT_PATTERN =
+  /(?:resets?|retry|try again|wait|available|unlocks?)\s*(?:in|after)\s+([^.,;\n]{1,64})/i;
+const DURATION_PART_PATTERN =
+  /(\d+)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?![a-z])/gi;
+const EPOCH_RESET_PATTERN =
+  /(?:reset[_ ]?at|resetsAt|retry[_ -]?after[_ -]?epoch)\s*[:=]\s*(\d{10,13})\b/i;
+const HTTP_DATE_PATTERN =
+  /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT\b/i;
+const UTC_CLOCK_PATTERN =
+  /(?:resets?|try again|available|until)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(?\s*(?:UTC|GMT)\s*\)?)/i;
 
 export function isUsageLimitError(message: string | null | undefined): boolean {
   return (
@@ -36,12 +63,62 @@ export function isEarlyTransientProviderError(message: string | null | undefined
   );
 }
 
-export function parseUsageLimitResetAt(message: string | null | undefined): string | null {
-  if (typeof message !== "string") return null;
-  const match = ISO_TIMESTAMP_PATTERN.exec(message);
-  if (!match) return null;
-  const parsed = Date.parse(match[0]);
-  return Number.isFinite(parsed) ? match[0] : null;
+export function parseUsageLimitResetAt(
+  message: string | null | undefined,
+  nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+): string | null {
+  if (typeof message !== "string" || message.trim().length === 0) return null;
+  const isoMatch = ISO_TIMESTAMP_PATTERN.exec(message);
+  if (isoMatch) {
+    const parsed = Date.parse(isoMatch[0]);
+    if (Number.isFinite(parsed)) return isoMatch[0];
+  }
+  const httpDateMatch = HTTP_DATE_PATTERN.exec(message);
+  if (httpDateMatch) {
+    const parsed = Date.parse(httpDateMatch[0]);
+    if (Number.isFinite(parsed)) return DateTime.formatIso(DateTime.makeUnsafe(parsed));
+  }
+  const epochMatch = EPOCH_RESET_PATTERN.exec(message);
+  if (epochMatch?.[1]) {
+    const raw = Number(epochMatch[1]);
+    if (Number.isFinite(raw) && raw > 0) {
+      const ms = raw >= 1_000_000_000_000 ? raw : raw * 1_000;
+      return DateTime.formatIso(DateTime.makeUnsafe(ms));
+    }
+  }
+  const relativeMatch = RELATIVE_DURATION_CONTEXT_PATTERN.exec(message);
+  if (relativeMatch?.[1]) {
+    let totalMs = 0;
+    let matchedAny = false;
+    for (const part of relativeMatch[1].matchAll(DURATION_PART_PATTERN)) {
+      const amount = Number(part[1]);
+      const unit = part[2]?.toLowerCase() ?? "";
+      if (!Number.isFinite(amount) || amount < 0) continue;
+      matchedAny = true;
+      if (unit.startsWith("d")) totalMs += amount * 86_400_000;
+      else if (unit.startsWith("h")) totalMs += amount * 3_600_000;
+      else if (unit.startsWith("m")) totalMs += amount * 60_000;
+      else if (unit.startsWith("s")) totalMs += amount * 1_000;
+    }
+    if (matchedAny && totalMs > 0) {
+      return DateTime.formatIso(DateTime.makeUnsafe(nowMs + totalMs));
+    }
+  }
+  const clockMatch = UTC_CLOCK_PATTERN.exec(message);
+  if (clockMatch?.[1]) {
+    let hours = Number(clockMatch[1]);
+    const minutes = clockMatch[2] ? Number(clockMatch[2]) : 0;
+    const meridiem = clockMatch[3]?.toLowerCase();
+    if (meridiem === "pm" && hours >= 1 && hours <= 11) hours += 12;
+    else if (meridiem === "am" && hours === 12) hours = 0;
+    if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
+      const base = DateTime.toPartsUtc(DateTime.makeUnsafe(nowMs));
+      let candidate = Date.UTC(base.year, base.month - 1, base.day, hours, minutes, 0, 0);
+      if (candidate <= nowMs) candidate += 86_400_000;
+      return DateTime.formatIso(DateTime.makeUnsafe(candidate));
+    }
+  }
+  return null;
 }
 
 /** What a bot's next channel turn runs on while its own model may be at its usage limit. */
@@ -106,9 +183,27 @@ const parseModelSelection = (raw: unknown): ModelSelection | null => {
   return null;
 };
 
+interface ProviderFailureHold {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly failureClass: UsageLimitFailureClass;
+  readonly endsAt: number;
+  readonly recordedAt: number;
+  readonly reason: string | null;
+}
+
+interface RefusalStreak {
+  count: number;
+  endsAt: number;
+}
+
 /** A T3 instance identifies the account. Its models may have independent reset windows. */
 export class BotUsageLimits {
   readonly #until = new Map<string, number>();
+  readonly #recordedAt = new Map<string, number>();
+  readonly #failures = new Map<string, ProviderFailureHold>();
+  readonly #refusals = new Map<string, RefusalStreak>();
+  readonly #notOfferedStreaks = new Map<string, { holds: number; inRow: number }>();
   readonly #tries = new Map<string, { key: string; until: number }>();
   readonly #now: () => number;
   readonly #db: NodeSqlite.DatabaseSync | null;
@@ -166,12 +261,227 @@ export class BotUsageLimits {
       ?.prepare("INSERT OR REPLACE INTO t3_bot_model_limits VALUES (?, ?, ?)")
       .run(choice.instanceId, choice.model, resetAt);
     this.#until.set(key, resetAt);
+    this.#recordedAt.set(key, this.#now());
     for (const [driver, instanceId] of this.#inUse) {
       if (instanceId == choice.instanceId) this.#inUse.delete(driver);
     }
     for (const [botId, assigned] of this.#assigned) {
       if (keyOf(assigned) == key) this.#assigned.delete(botId);
     }
+  }
+
+  /** Record a classified provider failure hold (refused, not_offered, unlicensed, spent, transient, usage_limit). */
+  recordFailure(
+    choice: LimitKey,
+    options?: {
+      readonly failureClass?: UsageLimitFailureClass;
+      readonly resetDelayMs?: number | null;
+      readonly reason?: string | null;
+    },
+  ): number {
+    const now = this.#now();
+    const key = keyOf(choice);
+    const failureClass: UsageLimitFailureClass = options?.failureClass ?? "transient";
+    const previous = this.#failures.get(key);
+    let holdMs = PROVIDER_FAILURE_HOLD_MS;
+    if (failureClass === "refused") {
+      const last = this.#refusals.get(key);
+      const held = previous?.failureClass === "refused" && previous.endsAt > now;
+      const count =
+        !last || last.endsAt + REFUSED_CREDENTIAL_HOLD_MAX_MS < now
+          ? 1
+          : held
+            ? last.count
+            : last.count + 1;
+      holdMs = Math.min(
+        REFUSED_CREDENTIAL_HOLD_MAX_MS,
+        PROVIDER_FAILURE_HOLD_MS * 2 ** (count - 1),
+      );
+      this.#refusals.set(key, { count, endsAt: Math.max(last?.endsAt ?? 0, now + holdMs) });
+    } else if (failureClass === "not_offered") {
+      const last = this.#notOfferedStreaks.get(key);
+      const held = previous?.failureClass === "not_offered" && previous.endsAt > now;
+      const holds = (last?.holds ?? 0) + (held ? 0 : 1);
+      const inRow = (last?.inRow ?? 0) + 1;
+      this.#notOfferedStreaks.set(key, { holds, inRow });
+      holdMs = Math.min(
+        REFUSED_CREDENTIAL_HOLD_MAX_MS,
+        PROVIDER_FAILURE_HOLD_MS * 2 ** (holds - 1),
+      );
+    }
+    const effectiveHold = Math.max(holdMs, (options?.resetDelayMs ?? 0) + RESET_GRACE_MS);
+    const endsAt =
+      failureClass === "unlicensed"
+        ? Number.POSITIVE_INFINITY
+        : Math.max(previous?.endsAt ?? 0, now + effectiveHold);
+    this.#failures.set(key, {
+      instanceId: choice.instanceId,
+      model: choice.model,
+      failureClass,
+      endsAt,
+      recordedAt: now,
+      reason: options?.reason ?? null,
+    });
+    for (const [driver, instanceId] of this.#inUse) {
+      if (instanceId == choice.instanceId) this.#inUse.delete(driver);
+    }
+    for (const [botId, assigned] of this.#assigned) {
+      if (keyOf(assigned) == key) this.#assigned.delete(botId);
+    }
+    return endsAt;
+  }
+
+  isFailed(choice: LimitKey): boolean {
+    return this.#activeFailure(choice) !== null;
+  }
+
+  failureHold(choice: LimitKey): ProviderFailureHold | null {
+    return this.#activeFailure(choice);
+  }
+
+  /** Clear holds/limits for a model after a turn succeeds (unless the turn started before the hold). */
+  completed(choice: LimitKey, options?: { readonly startedAt?: number | null }): void {
+    const key = keyOf(choice);
+    const startedAt = options?.startedAt ?? null;
+    const limitRecorded = this.#recordedAt.get(key);
+    const failure = this.#failures.get(key);
+    if (startedAt === null || limitRecorded === undefined || startedAt >= limitRecorded) {
+      this.#until.delete(key);
+      this.#recordedAt.delete(key);
+      this.#db
+        ?.prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ? AND model = ?")
+        .run(choice.instanceId, choice.model);
+      for (const [id, attempt] of this.#tries) {
+        if (attempt.key === key) this.#tries.delete(id);
+      }
+      for (const [botId, backup] of this.#onBackup) {
+        if (keyOf(backup.own) === key) this.clearBackup(botId);
+      }
+    }
+    if (startedAt === null || !failure || startedAt >= failure.recordedAt) {
+      this.#failures.delete(key);
+      this.#refusals.delete(key);
+      this.#notOfferedStreaks.delete(key);
+    }
+  }
+
+  /** Clear active usage limits for an account (or a specific model on that account). */
+  accountReset(providerInstanceId: string, model?: string | null): void {
+    const prefix = `${providerInstanceId}\u0000`;
+    for (const key of this.#until.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const keyModel = key.slice(prefix.length);
+      if (model && keyModel !== model) continue;
+      this.#until.delete(key);
+      this.#recordedAt.delete(key);
+    }
+    if (model) {
+      this.#db
+        ?.prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ? AND model = ?")
+        .run(providerInstanceId, model);
+    } else {
+      this.#db
+        ?.prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ?")
+        .run(providerInstanceId);
+    }
+    for (const [id, attempt] of this.#tries) {
+      if (
+        attempt.key.startsWith(prefix) &&
+        (!model || attempt.key.slice(prefix.length) === model)
+      ) {
+        this.#tries.delete(id);
+      }
+    }
+    for (const [botId, backup] of this.#onBackup) {
+      if (backup.own.instanceId === providerInstanceId && (!model || backup.own.model === model)) {
+        this.clearBackup(botId);
+      }
+    }
+  }
+
+  /** Clear credential-related failure holds (refused/not_offered/unlicensed) after re-auth or key update. */
+  credentialChanged(providerInstanceId: string): void {
+    const prefix = `${providerInstanceId}\u0000`;
+    for (const key of this.#refusals.keys()) {
+      if (key.startsWith(prefix)) this.#refusals.delete(key);
+    }
+    for (const key of this.#notOfferedStreaks.keys()) {
+      if (key.startsWith(prefix)) this.#notOfferedStreaks.delete(key);
+    }
+    for (const [key, failure] of this.#failures) {
+      if (
+        key.startsWith(prefix) &&
+        (failure.failureClass === "refused" ||
+          failure.failureClass === "not_offered" ||
+          failure.failureClass === "unlicensed")
+      ) {
+        this.#failures.delete(key);
+      }
+    }
+  }
+
+  /** Runtime status of all currently limited agents, limited models, and failed models. */
+  status(): {
+    readonly limitedAgents: Array<{ readonly agentId: string; readonly resetsAt: number | null }>;
+    readonly limitedModels: Array<{
+      readonly providerInstanceId: string;
+      readonly model: string;
+      readonly resetsAt: number | null;
+    }>;
+    readonly failedModels: Array<{
+      readonly providerInstanceId: string;
+      readonly model: string;
+      readonly resetsAt: number | null;
+      readonly reason: string | null;
+      readonly failureClass: UsageLimitFailureClass;
+    }>;
+  } {
+    const now = this.#now();
+    const limitedModels: Array<{
+      readonly providerInstanceId: string;
+      readonly model: string;
+      readonly resetsAt: number | null;
+    }> = [];
+    for (const [key, until] of this.#until) {
+      const sep = key.indexOf("\u0000");
+      if (sep <= 0) continue;
+      const instanceId = key.slice(0, sep);
+      const model = key.slice(sep + 1);
+      if (until <= now) {
+        this.#limited({ instanceId: ProviderInstanceId.make(instanceId), model });
+        continue;
+      }
+      limitedModels.push({ providerInstanceId: instanceId, model, resetsAt: until });
+    }
+    const failedModels: Array<{
+      readonly providerInstanceId: string;
+      readonly model: string;
+      readonly resetsAt: number | null;
+      readonly reason: string | null;
+      readonly failureClass: UsageLimitFailureClass;
+    }> = [];
+    for (const [key, failure] of this.#failures) {
+      if (failure.endsAt <= now) {
+        this.#failures.delete(key);
+        continue;
+      }
+      failedModels.push({
+        providerInstanceId: failure.instanceId,
+        model: failure.model,
+        resetsAt: Number.isFinite(failure.endsAt) ? failure.endsAt : null,
+        reason: failure.reason,
+        failureClass: failure.failureClass,
+      });
+    }
+    const limitedAgents = this.#bots.profiles().flatMap((bot) => {
+      const own = bot.modelSelection;
+      if (!own) return [];
+      const until = this.#limited(own);
+      return until !== null
+        ? [{ agentId: bot.id, resetsAt: Number.isFinite(until) ? until : null }]
+        : [];
+    });
+    return { limitedAgents, limitedModels, failedModels };
   }
 
   /** Persist a cooldown timestamp for a limited provider account/model and return its expiry. */
@@ -463,19 +773,38 @@ export class BotUsageLimits {
     }
   }
 
+  #activeFailure(selection: LimitKey): ProviderFailureHold | null {
+    const key = keyOf(selection);
+    const failure = this.#failures.get(key);
+    if (!failure) return null;
+    if (failure.endsAt > this.#now()) return failure;
+    this.#failures.delete(key);
+    return null;
+  }
+
   #limited(selection: LimitKey): number | null {
     const key = keyOf(selection);
     const until = this.#until.get(key);
-    if (until === undefined) return null;
-    if (until > this.#now()) return until;
-    this.#until.delete(key);
-    this.#db
-      ?.prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ? AND model = ?")
-      .run(selection.instanceId, selection.model);
-    for (const [id, attempt] of this.#tries) {
-      if (attempt.key == key) this.#tries.delete(id);
+    let activeLimit: number | null = null;
+    if (until !== undefined) {
+      if (until > this.#now()) {
+        activeLimit = until;
+      } else {
+        this.#until.delete(key);
+        this.#recordedAt.delete(key);
+        this.#db
+          ?.prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ? AND model = ?")
+          .run(selection.instanceId, selection.model);
+        for (const [id, attempt] of this.#tries) {
+          if (attempt.key == key) this.#tries.delete(id);
+        }
+      }
     }
-    return null;
+    const failure = this.#activeFailure(selection);
+    if (failure !== null) {
+      return activeLimit !== null ? Math.max(activeLimit, failure.endsAt) : failure.endsAt;
+    }
+    return activeLimit;
   }
 
   #earliestPoolReset(bot: BotProfile, own: ModelSelection): number | null {

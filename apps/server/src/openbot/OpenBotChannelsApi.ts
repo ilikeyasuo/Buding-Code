@@ -187,6 +187,10 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  AGENT_ACCESS_AGENT_LIMIT,
+  AGENT_ACCESS_MEMBER_LIMIT,
+  AGENT_ACCESS_ROLE_LIMIT,
+  AGENT_ACCESS_ROLE_NAME_LIMIT,
   ChannelViewer,
   LOCAL_CHANNEL_VIEWER,
   LOCAL_ACCESS_SERVER_ID,
@@ -1018,7 +1022,9 @@ const make = Effect.gen(function* () {
     }),
     crm: changes((event) => event.type == "crm", channels.crm.snapshot()),
     crmAction: Effect.fn("OpenBotChannelsApi.crmAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (input._tag !== "customers" && input._tag !== "payments" && input._tag !== "activity") {
+        yield* guardSafeMode("manage");
+      }
       const viewer = yield* ChannelViewer;
       return yield* channels.crm.action(input, {
         kind: "person",
@@ -1060,15 +1066,31 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.extensions.snapshot()),
     ),
     extensionsAction: Effect.fn("OpenBotChannelsApi.extensionsAction")(function* (input) {
-      yield* guardSafeMode("manage");
-      return yield* channels.extensions.action(input);
+      if (
+        input._tag !== "getSnapshot" &&
+        input._tag !== "listCatalog" &&
+        input._tag !== "readProcessLogs" &&
+        input._tag !== "listOrgs"
+      ) {
+        yield* guardSafeMode("manage");
+      }
+      const result = yield* channels.extensions.action(input);
+      if (input._tag === "removeOrgMember") {
+        yield* channels.agentAccess.removeMember(LOCAL_ACCESS_SERVER_ID, input.memberId).pipe(
+          Effect.tap(() => PubSub.publish(channels.events, { type: "access" })),
+          Effect.ignore,
+        );
+      }
+      return result;
     }),
     dashboardPages: changes(
       (event) => event.type == "dashboardPages",
       Effect.sync(() => channels.dashboardPages.list()),
     ),
     dashboardPagesAction: Effect.fn("OpenBotChannelsApi.dashboardPagesAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (input._tag !== "read") {
+        yield* guardSafeMode("manage");
+      }
       return yield* channels.dashboardPages.action(input);
     }),
     widgets: changes(
@@ -1097,14 +1119,101 @@ const make = Effect.gen(function* () {
       yield* guardSafeMode("chat");
       return yield* channels.askUi.action(input);
     }),
-    agentTasks: changes(
-      (event) => event.type == "agentTasks",
-      Effect.sync(() => channels.agentTasks.snapshot()),
+    agentTasks: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        const readSnapshot = () => {
+          if (viewer.admin) return channels.agentTasks.snapshot();
+          const allAgentIds = ["code", ...channels.bots.all().map((bot) => bot.id)];
+          const visible = new Set(
+            allAgentIds.filter(
+              (agentId) =>
+                agentAccessRank(
+                  channels.agentAccess.levelForPerson(
+                    viewer.id,
+                    agentId,
+                    "manage",
+                    LOCAL_ACCESS_SERVER_ID,
+                    "member",
+                  ),
+                ) >= agentAccessRank("view"),
+            ),
+          );
+          const allReadOnly =
+            visible.size > 0 &&
+            [...visible].every(
+              (agentId) =>
+                channels.agentAccess.levelForPerson(
+                  viewer.id,
+                  agentId,
+                  "manage",
+                  LOCAL_ACCESS_SERVER_ID,
+                  "member",
+                ) === "view",
+            );
+          return channels.agentTasks.snapshotForAgents(visible, allReadOnly);
+        };
+        return changes(
+          (event) => event.type == "agentTasks" || event.type == "access" || event.type == "bots",
+          Effect.sync(readSnapshot),
+        );
+      }),
     ),
     agentTaskAction: Effect.fn("OpenBotChannelsApi.agentTaskAction")(function* (input) {
-      if (input._tag !== "listArchived") {
+      const viewer = yield* ChannelViewer;
+      const isReadTag =
+        input._tag === "listArchived" ||
+        input._tag === "threadMessages" ||
+        input._tag === "readOlder" ||
+        input._tag === "listReads" ||
+        input._tag === "unread";
+      if (!isReadTag) {
         yield* guardSafeMode("chat");
       }
+      const levelOf = (agentId: string) =>
+        viewer.admin
+          ? ("manage" as const)
+          : channels.agentAccess.levelForPerson(
+              viewer.id,
+              agentId,
+              "manage",
+              LOCAL_ACCESS_SERVER_ID,
+              "member",
+            );
+      const requireLevel = (agentId: string, minimum: "view" | "chat") =>
+        agentAccessRank(levelOf(agentId)) >= agentAccessRank(minimum)
+          ? Effect.void
+          : Effect.fail(
+              failure(
+                "refused",
+                minimum === "chat"
+                  ? "You do not have chat access to this agent."
+                  : "You do not have view access to this agent.",
+              ),
+            );
+      const visibleAgentsAt = (minimum: "view" | "chat"): ReadonlySet<string> | null => {
+        if (viewer.admin) return null;
+        const allIds = ["code", ...channels.bots.all().map((bot) => bot.id)];
+        return new Set(
+          allIds.filter((agentId) => agentAccessRank(levelOf(agentId)) >= agentAccessRank(minimum)),
+        );
+      };
+
+      let visibleAgentIds: ReadonlySet<string> | null = null;
+      if (input._tag === "listArchived") {
+        if (input.agentId) {
+          yield* requireLevel(input.agentId, "view");
+        } else {
+          visibleAgentIds = visibleAgentsAt("view");
+        }
+      } else if (input._tag === "threadMessages" || input._tag === "readOlder") {
+        yield* requireLevel(input.agentId, "view");
+      } else if (input._tag === "unread") {
+        visibleAgentIds = visibleAgentsAt("chat");
+      } else {
+        yield* requireLevel(input.agentId, "chat");
+      }
+
       if (input._tag === "start" || input._tag === "branch") {
         yield* channels.archivedThreads.enforceAgentCapacity(input.agentId).pipe(Effect.ignore);
       }
@@ -1125,10 +1234,14 @@ const make = Effect.gen(function* () {
           }
         }
         return yield* channels.agentTasks
-          .action({
-            ...input,
-            attachmentDraftIds: mergedDraftIds,
-          })
+          .action(
+            {
+              ...input,
+              attachmentDraftIds: mergedDraftIds,
+            },
+            viewer.id,
+            visibleAgentIds,
+          )
           .pipe(
             Effect.onError(() =>
               releaseClaimedAttachments(uploads.claimedPaths).pipe(Effect.provide(claiming)),
@@ -1140,7 +1253,7 @@ const make = Effect.gen(function* () {
             ),
           );
       }
-      return yield* channels.agentTasks.action(input);
+      return yield* channels.agentTasks.action(input, viewer.id, visibleAgentIds);
     }),
     conversationSearch: Effect.fn("OpenBotChannelsApi.conversationSearch")(function* (input) {
       const viewer = yield* ChannelViewer;
@@ -1149,11 +1262,11 @@ const make = Effect.gen(function* () {
         const level = channels.agentAccess.levelForPerson(
           viewer.id,
           agentId,
-          "chat",
+          "manage",
           LOCAL_ACCESS_SERVER_ID,
           "member",
         );
-        return agentAccessRank(level) >= agentAccessRank("chat");
+        return agentAccessRank(level) >= agentAccessRank("view");
       };
       const needle = input.query.trim().toLowerCase();
       const cap = input.limit ?? 25;
@@ -1527,16 +1640,63 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.adminPolicies.snapshot()),
     ),
     adminPoliciesAction: Effect.fn("OpenBotChannelsApi.adminPoliciesAction")(function* (input) {
-      if (input._tag !== "listAudit") {
+      if (input._tag !== "listAudit" && input._tag !== "usageLimitStatus") {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
-      const actor =
-        "actor" in input && input.actor !== undefined && input.actor.trim().length > 0
-          ? input.actor
-          : viewer.name;
+      if (input._tag === "usageLimitStatus") {
+        const status = channels.limits.status();
+        return {
+          _tag: "usageLimits" as const,
+          limitedAgents: status.limitedAgents,
+          limitedModels: status.limitedModels,
+          failedModels: status.failedModels,
+        };
+      }
+      if (input._tag === "resetUsageLimit") {
+        if (!viewer.admin) {
+          return yield* failure("refused", "Only administrators can reset usage limits.");
+        }
+        const kind = input.kind ?? "all";
+        if (input.providerInstanceId) {
+          if (kind === "account" || kind === "all") {
+            channels.limits.accountReset(input.providerInstanceId, input.model ?? null);
+          }
+          if (kind === "credential" || kind === "all") {
+            channels.limits.credentialChanged(input.providerInstanceId);
+          }
+        } else {
+          const currentStatus = channels.limits.status();
+          const instances = new Set([
+            ...currentStatus.limitedModels.map((m) => m.providerInstanceId),
+            ...currentStatus.failedModels.map((m) => m.providerInstanceId),
+          ]);
+          for (const instanceId of instances) {
+            if (kind === "account" || kind === "all") channels.limits.accountReset(instanceId);
+            if (kind === "credential" || kind === "all")
+              channels.limits.credentialChanged(instanceId);
+          }
+        }
+        yield* channels.adminPolicies
+          .appendAudit({
+            actor: viewer.name,
+            action: "usage_limits.reset",
+            target: input.providerInstanceId ?? "all",
+            summary: `Reset usage limits (${kind})${input.model ? ` for model ${input.model}` : ""}`,
+            outcome: "succeeded",
+          })
+          .pipe(Effect.ignore);
+        const nextStatus = channels.limits.status();
+        return {
+          _tag: "usageLimits" as const,
+          limitedAgents: nextStatus.limitedAgents,
+          limitedModels: nextStatus.limitedModels,
+          failedModels: nextStatus.failedModels,
+        };
+      }
+      // Always derive audit actor from authenticated viewer; ignore client-supplied input.actor.
       return yield* channels.adminPolicies.action(
-        input._tag === "listAudit" ? input : { ...input, actor },
+        input._tag === "listAudit" ? input : { ...input, actor: viewer.name },
       );
     }),
     browserProfiles: changes(
@@ -1562,7 +1722,7 @@ const make = Effect.gen(function* () {
         const level = channels.agentAccess.levelForPerson(
           viewer.id,
           input.agentId,
-          "chat",
+          "manage",
           LOCAL_ACCESS_SERVER_ID,
           "member",
         );
@@ -1576,20 +1736,26 @@ const make = Effect.gen(function* () {
       return yield* channels.askSideQuestion(input);
     }),
     queueAction: Effect.fn("OpenBotChannelsApi.queueAction")(function* (input) {
-      yield* guardSafeMode("chat");
+      if (input._tag !== "list") {
+        yield* guardSafeMode("chat");
+      }
       const viewer = yield* ChannelViewer;
       if (!viewer.admin) {
         const level = channels.agentAccess.levelForPerson(
           viewer.id,
           input.agentId,
-          "chat",
+          "manage",
           LOCAL_ACCESS_SERVER_ID,
           "member",
         );
-        if (agentAccessRank(level) < agentAccessRank("chat")) {
+        const minLevel = input._tag === "list" ? "view" : "chat";
+        if (agentAccessRank(level) < agentAccessRank(minLevel)) {
           return yield* new OpenBotChannelError({
             reason: "refused",
-            message: "You do not have chat access to this agent.",
+            message:
+              minLevel === "chat"
+                ? "You do not have chat access to this agent."
+                : "You do not have view access to this agent.",
           });
         }
       }
@@ -1623,14 +1789,18 @@ const make = Effect.gen(function* () {
         const level = channels.agentAccess.levelForPerson(
           viewer.id,
           input.agentId,
-          "chat",
+          "manage",
           LOCAL_ACCESS_SERVER_ID,
           "member",
         );
-        if (agentAccessRank(level) < agentAccessRank("chat")) {
+        const minLevel = input._tag === "status" ? "view" : "chat";
+        if (agentAccessRank(level) < agentAccessRank(minLevel)) {
           return yield* new OpenBotChannelError({
             reason: "refused",
-            message: "You do not have chat access to this agent.",
+            message:
+              minLevel === "view"
+                ? "You do not have access to this agent."
+                : "You do not have chat access to this agent.",
           });
         }
       }
@@ -1645,7 +1815,7 @@ const make = Effect.gen(function* () {
             channels.agentAccess.levels(LOCAL_ACCESS_SERVER_ID),
             { id: viewer.id, role: viewer.admin ? "admin" : "member" },
             shown,
-            "chat",
+            "manage",
           );
           return {
             serverId: LOCAL_ACCESS_SERVER_ID,
@@ -1667,17 +1837,55 @@ const make = Effect.gen(function* () {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
+      if (!viewer.admin) {
+        return yield* failure("refused", "Only administrators can change access or safe mode.");
+      }
       const serverId =
         input._tag === "saveAccess"
           ? (input.serverId ?? LOCAL_ACCESS_SERVER_ID)
           : LOCAL_ACCESS_SERVER_ID;
       if (input._tag === "saveAccess") {
         const knownIds = new Set(["code", ...channels.bots.all().map((bot) => bot.id)]);
-        const shownIds = new Set([
-          ...knownIds,
-          ...Object.keys(input.everyone),
-          ...input.roles.flatMap((role) => Object.keys(role.agents)),
-        ]);
+        const everyoneEntries = Object.entries(input.everyone);
+        if (everyoneEntries.length > AGENT_ACCESS_AGENT_LIMIT) {
+          return yield* failure("refused", "Too many agents in everyone access rules.");
+        }
+        for (const [agentId] of everyoneEntries) {
+          if (!knownIds.has(agentId)) {
+            return yield* failure("refused", `Unknown agent "${agentId}" in access rules.`);
+          }
+        }
+        if (input.roles.length > AGENT_ACCESS_ROLE_LIMIT) {
+          return yield* failure("refused", "Too many access roles.");
+        }
+        const seenRoleIds = new Set<string>();
+        for (const role of input.roles) {
+          if (seenRoleIds.has(role.id)) {
+            return yield* failure("refused", `Duplicate access role id "${role.id}".`);
+          }
+          seenRoleIds.add(role.id);
+          if (
+            role.name.trim().length === 0 ||
+            role.name.trim().length > AGENT_ACCESS_ROLE_NAME_LIMIT
+          ) {
+            return yield* failure("refused", "Invalid access role name.");
+          }
+          if (role.memberIds.length > AGENT_ACCESS_MEMBER_LIMIT) {
+            return yield* failure("refused", "Too many members in access role.");
+          }
+          const roleAgentEntries = Object.entries(role.agents);
+          if (roleAgentEntries.length > AGENT_ACCESS_AGENT_LIMIT) {
+            return yield* failure("refused", "Too many agents in access role.");
+          }
+          for (const [agentId] of roleAgentEntries) {
+            if (!knownIds.has(agentId)) {
+              return yield* failure(
+                "refused",
+                `Unknown agent "${agentId}" in role "${role.name}".`,
+              );
+            }
+          }
+        }
         yield* channels.agentAccess
           .set(
             serverId,
@@ -1686,13 +1894,13 @@ const make = Effect.gen(function* () {
               everyone: { ...input.everyone },
               roles: input.roles.map((role) => ({
                 id: role.id,
-                name: role.name,
-                memberIds: [...role.memberIds],
+                name: role.name.trim(),
+                memberIds: [...new Set(role.memberIds)],
                 agents: { ...role.agents },
               })),
             },
-            shownIds,
-            shownIds,
+            knownIds,
+            knownIds,
             viewer.name,
           )
           .pipe(
@@ -1719,6 +1927,15 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
+        yield* channels.adminPolicies
+          .appendAudit({
+            actor: viewer.name,
+            action: "safe_mode.enter",
+            target: `server:${serverId}`,
+            summary: `Entered safe mode (${input.reason})`,
+            outcome: "succeeded",
+          })
+          .pipe(Effect.ignore);
       } else {
         yield* channels.safeMode.exit().pipe(
           Effect.mapError(
@@ -1729,6 +1946,15 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
+        yield* channels.adminPolicies
+          .appendAudit({
+            actor: viewer.name,
+            action: "safe_mode.exit",
+            target: `server:${serverId}`,
+            summary: "Exited safe mode",
+            outcome: "succeeded",
+          })
+          .pipe(Effect.ignore);
       }
       yield* PubSub.publish(channels.events, { type: "access" });
       const shown = ["code", ...channels.bots.all().map((bot) => bot.id)];
@@ -1736,7 +1962,7 @@ const make = Effect.gen(function* () {
         channels.agentAccess.levels(serverId),
         { id: viewer.id, role: viewer.admin ? "admin" : "member" },
         shown,
-        "chat",
+        "manage",
       );
       return {
         _tag: "snapshot" as const,
@@ -1835,7 +2061,9 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.archivedThreads.snapshot()),
     ),
     archivedThreadsAction: Effect.fn("OpenBotChannelsApi.archivedThreadsAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (input._tag !== "list") {
+        yield* guardSafeMode("manage");
+      }
       return yield* channels.archivedThreads.action(input);
     }),
     spreadsheetAction: Effect.fn("OpenBotChannelsApi.spreadsheetAction")(function* (input) {
@@ -2420,10 +2648,22 @@ const make = Effect.gen(function* () {
       });
     }),
     folders: Effect.fn("OpenBotChannelsApi.folders")(function* (target) {
+      if ("botId" in target) {
+        const viewer = yield* ChannelViewer;
+        if (!viewer.admin) {
+          return yield* failure("refused", "Only administrators can view or manage bot folders.");
+        }
+      }
       return yield* folderList((yield* folderOwner(target)).current);
     }),
     folder: Effect.fn("OpenBotChannelsApi.folder")(function* (input) {
       yield* guardSafeMode("manage");
+      if ("botId" in input) {
+        const viewer = yield* ChannelViewer;
+        if (!viewer.admin) {
+          return yield* failure("refused", "Only administrators can view or manage bot folders.");
+        }
+      }
       const { change } = input;
       return yield* folderLock.withPermits(1)(
         Effect.gen(function* () {

@@ -852,7 +852,7 @@ describe("OpenBotChannelsApi", () => {
             ...threads.service,
             chatTargets: (_project: string, _thread: ThreadId, _run: string, quote?: string) =>
               Effect.succeed(quote == "Design" ? [messageId] : [question]),
-            chatMessages: (project: string, id: ThreadId) =>
+            chatMessages: (project: string | null, id: ThreadId) =>
               Effect.succeed(
                 project == designBot.projectId && id == ref.threadId
                   ? {
@@ -995,7 +995,7 @@ describe("OpenBotChannelsApi", () => {
             ...threads.service,
             chatTargets: (_project: string, _thread: ThreadId, _run: string, quote?: string) =>
               Effect.succeed(quote == "Design" ? [reply] : [question]),
-            chatMessages: (project: string, id: ThreadId) =>
+            chatMessages: (project: string | null, id: ThreadId) =>
               Effect.succeed(
                 project == designBot.projectId && id == ref.threadId
                   ? {
@@ -2500,6 +2500,7 @@ describe("OpenBotChannelsApi", () => {
             interruptTask: () => Effect.void,
             interrupt: () => Effect.void,
             steer: () => Effect.succeed("rejected" as const),
+            steerThread: () => Effect.succeed("rejected" as const),
             contextCharacters: () => 120_000,
           });
           const dmFound = yield* callTool(3, "search_chat", {
@@ -2992,6 +2993,200 @@ describe("OpenBotChannelsApi", () => {
           );
           expect(blockedDmHits.results).toEqual([]);
         }).pipe(Effect.scoped, Effect.provide(fullLayer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces agentTasks RBAC, BotFolders admin RBAC, non-spoofable audit actor, SafeMode read-only exemptions, saveAccess validation & audit, and usageLimit RPCs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-m2-parity-" });
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          channels.bots.upsert(designBot);
+
+          const adminViewer = { id: "admin-1", name: "Alice Admin", admin: true };
+          const viewMember = { id: "member-view", name: "View Only", admin: false };
+          const noneMember = { id: "member-none", name: "No Access", admin: false };
+
+          // 1. saveAccess rejects unknown agent IDs and audits real changes.
+          const unknownAgentErr = yield* api
+            .accessAction({
+              _tag: "saveAccess",
+              revision: 0,
+              everyone: { "bot-nonexistent": "none" },
+              roles: [],
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer), Effect.flip);
+          expect(unknownAgentErr.reason).toBe("refused");
+
+          yield* api
+            .accessAction({
+              _tag: "saveAccess",
+              revision: 0,
+              everyone: { code: "none", [designBot.id]: "none" },
+              roles: [
+                {
+                  id: "viewers",
+                  name: "Viewers",
+                  memberIds: [viewMember.id],
+                  agents: { [designBot.id]: "view" },
+                },
+              ],
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+
+          // 2. [BE-6] Per-agent RBAC on agentTasks stream & agentTaskAction.
+          const started = yield* api
+            .agentTaskAction({
+              _tag: "start",
+              agentId: designBot.id,
+              title: "Secret task",
+              brief: "Confidential brief",
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(started._tag).toBe("task");
+          if (started._tag !== "task") return;
+
+          const noneStreamSnap = Option.getOrThrow(
+            yield* Stream.runHead(
+              api.agentTasks.pipe(Stream.provideService(ChannelViewer, noneMember)),
+            ),
+          );
+          expect(noneStreamSnap.tasks).toEqual([]);
+
+          const viewStreamSnap = Option.getOrThrow(
+            yield* Stream.runHead(
+              api.agentTasks.pipe(Stream.provideService(ChannelViewer, viewMember)),
+            ),
+          );
+          expect(viewStreamSnap.tasks.map((t) => t.id)).toEqual([started.task.id]);
+          expect(viewStreamSnap.readOnly).toBe(true);
+
+          // viewMember can read task messages, cannot write; noneMember cannot read or write.
+          const viewMsgs = yield* api
+            .agentTaskAction({
+              _tag: "threadMessages",
+              agentId: designBot.id,
+              taskId: started.task.id,
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewMember));
+          expect(viewMsgs._tag).toBe("messages");
+
+          const viewWriteErr = yield* api
+            .agentTaskAction({
+              _tag: "message",
+              agentId: designBot.id,
+              taskId: started.task.id,
+              text: "Cannot write",
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewMember), Effect.flip);
+          expect(viewWriteErr.reason).toBe("refused");
+
+          const noneReadErr = yield* api
+            .agentTaskAction({
+              _tag: "threadMessages",
+              agentId: designBot.id,
+              taskId: started.task.id,
+            })
+            .pipe(Effect.provideService(ChannelViewer, noneMember), Effect.flip);
+          expect(noneReadErr.reason).toBe("refused");
+
+          // 3. [BE-7] BotFolders requires admin viewer for bot targets.
+          const nonAdminFoldersErr = yield* api
+            .folders({ botId: designBot.id })
+            .pipe(Effect.provideService(ChannelViewer, viewMember), Effect.flip);
+          expect(nonAdminFoldersErr.reason).toBe("refused");
+
+          const nonAdminFolderMutErr = yield* api
+            .folder({
+              botId: designBot.id,
+              change: { _tag: "add", path: baseDir },
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewMember), Effect.flip);
+          expect(nonAdminFolderMutErr.reason).toBe("refused");
+
+          const adminFolders = yield* api
+            .folders({ botId: designBot.id })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(adminFolders.folders).toEqual([]);
+
+          // 4. [BE-20] Audit actor always comes from authenticated viewer, ignoring spoofed input.actor.
+          yield* api
+            .adminPoliciesAction({
+              _tag: "updatePolicies",
+              actor: "spoofed-evil-actor",
+              patch: { sharedPersonality: "Helpful" },
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          const auditListed = yield* api
+            .adminPoliciesAction({ _tag: "listAudit", limit: 10 })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(auditListed._tag).toBe("audit");
+          if (auditListed._tag === "audit") {
+            const policyUpdate = auditListed.entries.find((e) => e.action === "policies.update");
+            expect(policyUpdate?.actor).toBe("Alice Admin");
+            expect(auditListed.entries.some((e) => e.actor === "spoofed-evil-actor")).toBe(false);
+          }
+
+          // 5. [BE-32 SafeMode] Read-only tags remain allowed while Safe Mode is active, and enter/exit are audited.
+          yield* api
+            .accessAction({ _tag: "enterSafeMode", reason: "audit_test" })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect((yield* api.queueAction({ _tag: "list", agentId: designBot.id }))._tag).toBe(
+            "snapshot",
+          );
+          expect((yield* api.archivedThreadsAction({ _tag: "list" }))._tag).toBe("listed");
+          expect((yield* api.dashboardPagesAction({ _tag: "read", pageId: "missing" }))._tag).toBe(
+            "page",
+          );
+          expect((yield* api.extensionsAction({ _tag: "getSnapshot" }))._tag).toBe("snapshot");
+          expect((yield* api.crmAction({ _tag: "customers" }))._tag).toBe("customers");
+          expect((yield* api.adminPoliciesAction({ _tag: "usageLimitStatus" }))._tag).toBe(
+            "usageLimits",
+          );
+          yield* api
+            .accessAction({ _tag: "exitSafeMode" })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+
+          const auditAfterSafe = yield* api
+            .adminPoliciesAction({ _tag: "listAudit", limit: 20 })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          if (auditAfterSafe._tag === "audit") {
+            expect(auditAfterSafe.entries.some((e) => e.action === "safe_mode.enter")).toBe(true);
+            expect(auditAfterSafe.entries.some((e) => e.action === "safe_mode.exit")).toBe(true);
+            expect(auditAfterSafe.entries.some((e) => e.action === "agent_access.update")).toBe(
+              true,
+            );
+          }
+
+          // 6. [BE-40] Usage limit status & reset RPCs.
+          channels.limits.recordFailure(
+            { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-4-6" },
+            { failureClass: "refused", reason: "API key rejected" },
+          );
+          const statusBefore = yield* api
+            .adminPoliciesAction({ _tag: "usageLimitStatus" })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(statusBefore._tag).toBe("usageLimits");
+          if (statusBefore._tag === "usageLimits") {
+            expect(statusBefore.failedModels).toHaveLength(1);
+            expect(statusBefore.failedModels[0]?.failureClass).toBe("refused");
+          }
+          const statusAfter = yield* api
+            .adminPoliciesAction({
+              _tag: "resetUsageLimit",
+              providerInstanceId: "claudeAgent",
+              kind: "credential",
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(statusAfter._tag).toBe("usageLimits");
+          if (statusAfter._tag === "usageLimits") {
+            expect(statusAfter.failedModels).toHaveLength(0);
+          }
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

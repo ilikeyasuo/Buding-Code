@@ -492,18 +492,15 @@ const make = Effect.gen(function* () {
   // A bot whose project names no model runs on a ready provider's default, so it follows them too.
   const providerRegistry = yield* ProviderRegistry;
   let providers = yield* providerRegistry.getProviders;
-  yield* providerRegistry.streamChanges.pipe(
-    Stream.runForEach((next) =>
-      Effect.sync(() => {
-        providers = next;
-      }).pipe(Effect.andThen(PubSub.publish(events, { type: "bots" }))),
-    ),
-    Effect.forkScoped,
-  );
+  const adminPolicies = yield* makeBotAdminPolicies({
+    stateDir: config.stateDir,
+    changed: () => runSync(PubSub.publish(events, { type: "adminPolicies" })),
+  });
   const bots = new BotRegistry(
     database.connection,
     () => settings,
     () => providers,
+    () => adminPolicies.effectiveAgentTaskLimit(),
   );
 
   const links = new ThreadLinks(database.connection);
@@ -513,10 +510,25 @@ const make = Effect.gen(function* () {
     bots,
   );
   const turns = new ChannelTurnState();
-  const adminPolicies = yield* makeBotAdminPolicies({
-    stateDir: config.stateDir,
-    changed: () => runSync(PubSub.publish(events, { type: "adminPolicies" })),
-  });
+  yield* providerRegistry.streamChanges.pipe(
+    Stream.runForEach((next) =>
+      Effect.sync(() => {
+        const previousById = new Map(providers.map((item) => [item.instanceId, item] as const));
+        for (const item of next) {
+          const prev = previousById.get(item.instanceId);
+          if (!prev) continue;
+          const authChanged =
+            prev.auth.status !== item.auth.status || prev.auth.type !== item.auth.type;
+          if (authChanged && item.auth.status === "authenticated") {
+            limits.credentialChanged(item.instanceId);
+            limits.accountReset(item.instanceId);
+          }
+        }
+        providers = next;
+      }).pipe(Effect.andThen(PubSub.publish(events, { type: "bots" }))),
+    ),
+    Effect.forkScoped,
+  );
   const auditAdmin = (entry: AppendAuditInput) =>
     adminPolicies.appendAudit(entry).pipe(Effect.asVoid, Effect.ignore);
   const agentAccess = yield* makeAgentAccessStore({
@@ -543,6 +555,7 @@ const make = Effect.gen(function* () {
     (botId) => runSync(PubSub.publish(events, { type: "botMemories", botId })),
     logError,
     () => adminPolicies.policies().browsingMemoryEnabled,
+    () => adminPolicies.effectiveAgentMemoryLimit(),
   );
   const browsingSteps = createBotBrowsingStore(
     database.connection,
@@ -992,24 +1005,31 @@ const make = Effect.gen(function* () {
         ),
       ),
     onSlackMention: (mention) =>
-      workflowsHandle
-        ? workflowsHandle.runtime
-            .receiveSlack(mention)
-            .pipe(Effect.orElseSucceed(() => "none" as const))
-        : Effect.succeed("none" as const),
+      safeMode.isActive()
+        ? Effect.succeed("none" as const)
+        : workflowsHandle
+          ? workflowsHandle.runtime
+              .receiveSlack(mention)
+              .pipe(Effect.orElseSucceed(() => "none" as const))
+          : Effect.succeed("none" as const),
     onTelegramMention: (mention) =>
-      workflowsHandle
-        ? workflowsHandle.runtime
-            .receiveTelegram(mention)
-            .pipe(Effect.orElseSucceed(() => "none" as const))
-        : Effect.succeed("none" as const),
+      safeMode.isActive()
+        ? Effect.succeed("none" as const)
+        : workflowsHandle
+          ? workflowsHandle.runtime
+              .receiveTelegram(mention)
+              .pipe(Effect.orElseSucceed(() => "none" as const))
+          : Effect.succeed("none" as const),
     onDiscordMention: (mention) =>
-      workflowsHandle
-        ? workflowsHandle.runtime
-            .receiveDiscord(mention)
-            .pipe(Effect.orElseSucceed(() => "none" as const))
-        : Effect.succeed("none" as const),
+      safeMode.isActive()
+        ? Effect.succeed("none" as const)
+        : workflowsHandle
+          ? workflowsHandle.runtime
+              .receiveDiscord(mention)
+              .pipe(Effect.orElseSucceed(() => "none" as const))
+          : Effect.succeed("none" as const),
     onInboundMessage: Effect.fn("OpenBot.messagingInbound")(function* (msg) {
+      if (safeMode.isActive()) return;
       if (workflowsHandle) {
         const wfOutcome = yield* workflowsHandle
           .receiveMessage({
@@ -1127,6 +1147,7 @@ const make = Effect.gen(function* () {
     {
       githubApp: github.login,
       githubApi: github.workflowApi,
+      isPaused: () => safeMode.isActive(),
       github: {
         catalog: () => github.catalog(),
         options: (repo) => github.options(repo),
@@ -1318,17 +1339,17 @@ const make = Effect.gen(function* () {
   );
   workflowsHandle = workflows;
   email.bindOnEmailArrival({
-    wants: (accountId) => workflows.runtime.wantsEmail(accountId),
-    matches: (arrival) => workflows.runtime.matchesEmail(arrival),
+    wants: (accountId) => !safeMode.isActive() && workflows.runtime.wantsEmail(accountId),
+    matches: (arrival) => !safeMode.isActive() && workflows.runtime.matchesEmail(arrival),
     onArrival: (arrival, mail) =>
-      mail
+      !safeMode.isActive() && mail
         ? workflows.runtime.receiveEmail(arrival, mail).pipe(Effect.asVoid, Effect.ignore)
         : Effect.void,
   });
   // Long-polling loop for Telegram connections without a webhook signingSecret.
   // Uses timeoutSeconds=25 when enabled polling connections exist, and sleeps gently when idle.
   yield* Effect.gen(function* () {
-    if (messaging.hasTelegramPollingConnections()) {
+    if (!safeMode.isActive() && messaging.hasTelegramPollingConnections()) {
       yield* messaging.pollTelegramOnce({ timeoutSeconds: 25 }).pipe(
         Effect.tapError(() => Effect.sleep("2 seconds")),
         Effect.ignore,
@@ -1634,6 +1655,111 @@ const make = Effect.gen(function* () {
     changed: () => runSync(PubSub.publish(events, { type: "agentTasks" })),
     onTaskEvent: () => notifyMcpAgentEvent(),
     agentExists: (agentId) => bots.has(agentId),
+    fork: (work) => {
+      runSync(Effect.forkIn(work, scope));
+    },
+    isSourceThreadBusy: (sourceThreadId, agentId) =>
+      Effect.sync(() => {
+        const linkedT3 = links.get(sourceThreadId)?.t3ThreadId;
+        if (delivery.busy(agentId, sourceThreadId)) return true;
+        if (linkedT3 !== undefined && delivery.busy(agentId, linkedT3)) return true;
+        return mailbox
+          .unfinished()
+          .some(
+            (ctx) =>
+              ctx.delivery.recipientAgentId === agentId &&
+              ctx.delivery.status === "running" &&
+              (ctx.taskId === sourceThreadId ||
+                (linkedT3 !== undefined && ctx.taskId === linkedT3)),
+          );
+      }),
+    copyBranchAttachment: Effect.fn("OpenBot.agentTaskCopyAttachment")(function* ({
+      attachmentId,
+    }) {
+      const resolved = yield* mailbox
+        .resolveAttachment(attachmentId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!resolved) return null;
+      const copyId = `openbot-branch-${yield* random.uuidV4()}`;
+      const ext = path.extname(resolved.name || resolved.path);
+      const targetDir = path.join(config.attachmentsDir, "openbot-branch-copies");
+      const targetPath = path.join(targetDir, `${copyId}${ext}`);
+      yield* fs.makeDirectory(targetDir, { recursive: true }).pipe(Effect.ignore);
+      const copied = yield* fs.copyFile(resolved.path, targetPath).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!copied) return null;
+      const summary = { ...resolved, id: copyId };
+      const { path: _ignored, ...storedSummary } = summary;
+      const encodedSummary = yield* encodeUnknownJson(storedSummary).pipe(
+        Effect.orElseSucceed(() => "{}"),
+      );
+      database.connection
+        .prepare(
+          "INSERT OR REPLACE INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)",
+        )
+        .run(copyId, targetPath, encodedSummary);
+      return copyId;
+    }),
+    reportTaskToMainChat: Effect.fn("OpenBot.agentTaskReportMain")(function* ({
+      task,
+      turnId,
+      status,
+      answer,
+      direct,
+      heldRequestIds,
+    }) {
+      const baseSummary =
+        status === "completed"
+          ? direct && answer.length > 0
+            ? answer
+            : answer.length > 0
+              ? `Task "${task.title}" completed:\n\n${answer}`
+              : `Task "${task.title}" completed.`
+          : status === "failed"
+            ? `Task "${task.title}" failed${task.error ? `: ${task.error}` : "."}`
+            : `Task "${task.title}" was interrupted.`;
+      const summaryText =
+        status === "completed" && heldRequestIds.length > 0
+          ? `${baseSummary}\n\nHeld teammate request(s) awaiting reply: ${heldRequestIds.join(", ")}.`
+          : baseSummary;
+      yield* mailbox
+        .enqueue({
+          sender: { kind: "agent", agentId: task.agentId },
+          senderTaskId: task.id,
+          recipientAgentIds: [task.agentId],
+          text: summaryText,
+          replyToMessageId: null,
+          expectsReply: false,
+          idempotencyKey: `task-report:${turnId}`,
+        })
+        .pipe(
+          Effect.tap(() => Effect.sync(() => delivery.schedule(task.agentId))),
+          Effect.ignore,
+        );
+    }),
+    releaseHeldRequests: Effect.fn("OpenBot.agentTaskReleaseHeld")(function* ({
+      task,
+      requestIds,
+    }) {
+      if (requestIds.length === 0) return;
+      const key = `task-release:${task.id}:${[...requestIds].sort().join(",")}`;
+      yield* mailbox
+        .enqueue({
+          sender: { kind: "agent", agentId: task.agentId },
+          senderTaskId: task.id,
+          recipientAgentIds: [task.agentId],
+          text: `Task "${task.title}" ended without replying to held teammate request(s).`,
+          replyToMessageId: null,
+          expectsReply: false,
+          idempotencyKey: key,
+        })
+        .pipe(
+          Effect.tap(() => Effect.sync(() => delivery.schedule(task.agentId))),
+          Effect.ignore,
+        );
+    }),
     readSourceThreadMessages: Effect.fn("OpenBot.agentTaskReadSource")(
       function* (sourceThreadId, agentId) {
         const bot = bots.get(agentId);
@@ -1653,12 +1779,16 @@ const make = Effect.gen(function* () {
     enqueueTurn: Effect.fn("OpenBot.agentTaskEnqueue")(function* (input) {
       const receipt = yield* mailbox
         .enqueue({
-          sender: { kind: "user" },
+          sender:
+            input.senderKind === "agent"
+              ? { kind: "agent", agentId: input.agentId }
+              : { kind: "user" },
           recipientAgentIds: [input.agentId],
           text: input.text,
           draftIds: [...input.attachmentDraftIds],
-          replyToMessageId: null,
+          replyToMessageId: input.replyToMessageId ?? null,
           taskId: input.taskId,
+          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
         })
         .pipe(
           Effect.mapError(
@@ -3103,6 +3233,7 @@ const make = Effect.gen(function* () {
     yield* scheduler.value.register(
       "openbot-bot-routines",
       Effect.gen(function* () {
+        if (safeMode.isActive()) return;
         const now = DateTime.toDateUtc(yield* DateTime.now);
         if (!botRoutinesRecovered) {
           agentRoutines.skipMissed(now);
@@ -3113,7 +3244,7 @@ const make = Effect.gen(function* () {
           botRoutinesRecovered = true;
         }
         yield* agentRoutines.processDue(now);
-        yield* workflows.triggers.processDue(now, () => true);
+        yield* workflows.triggers.processDue(now, () => !safeMode.isActive());
         yield* routineResults.sweep();
         if (webhooks.routines.routes.pendingRevocations().length) {
           yield* webhooks.open.pipe(
@@ -3127,6 +3258,7 @@ const make = Effect.gen(function* () {
     yield* scheduler.value.register(
       "openbot-channel-routines",
       Effect.gen(function* () {
+        if (safeMode.isActive()) return;
         if (!recovered) {
           routines.skipMissed(DateTime.toDateUtc(yield* DateTime.now));
           yield* routines.resumePendingRuns();
@@ -3517,6 +3649,7 @@ const make = Effect.gen(function* () {
   const latestBotThreadId = new Map<string, string>();
   const followUps = yield* makeBotFollowUps(database, {
     changed: () => runSync(PubSub.publish(events, { type: "followUps" })),
+    isPaused: () => safeMode.isActive(),
     listAgents: () => [
       { id: "code", name: "Code", threadId: latestBotThreadId.get("code") ?? null },
       ...bots.all().map((bot) => ({
@@ -4791,6 +4924,12 @@ const make = Effect.gen(function* () {
       if (text !== null && text.trim().length > 0) {
         recordTurnAnswer(agentId, turnId, text);
       }
+      if (status === "completed") {
+        const profile = bots.profile(agentId);
+        if (profile?.modelSelection) {
+          limits.completed(profile.modelSelection);
+        }
+      }
       if (geminiLiveDeliveryIds.delete(deliveryId)) {
         agentExtras.recordGeminiLiveReply(agentId, deliveryId, {
           success: status === "completed" && text !== null && text.trim().length > 0,
@@ -4800,7 +4939,8 @@ const make = Effect.gen(function* () {
         });
       }
       const linkedTaskId = mailbox.taskIdForDelivery(deliveryId);
-      if (linkedTaskId && agentTasks.get(linkedTaskId)) {
+      const existingTask = linkedTaskId ? agentTasks.get(linkedTaskId) : null;
+      if (linkedTaskId && existingTask) {
         if (text !== null && text.trim().length > 0) {
           agentTasks.recordAssistantMessage(linkedTaskId, text, turnId);
         }
@@ -4810,11 +4950,20 @@ const make = Effect.gen(function* () {
             : status === "cancelled" || status === "interrupted"
               ? "interrupted"
               : "failed";
-        agentTasks.markCompleted(
-          linkedTaskId,
-          outcome,
-          outcome === "failed" ? (text ?? "Task failed.") : null,
-        );
+        if (existingTask.state === "running" || existingTask.state === "queued") {
+          agentTasks.markCompleted(
+            linkedTaskId,
+            outcome,
+            outcome === "failed" ? (text ?? "Task failed.") : null,
+            { turnId, answer: text },
+          );
+        } else {
+          agentTasks.reportCompletedTurn(linkedTaskId, {
+            turnId,
+            status: outcome,
+            answer: text,
+          });
+        }
         const taskThreadId = agentTasks.get(linkedTaskId)?.threadId;
         if (outcome === "completed" && taskThreadId) {
           armCacheExpiryCompaction({ agentId, threadId: taskThreadId });

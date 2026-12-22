@@ -29,7 +29,6 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
-import { requestConfirmDialog } from "../../confirmDialog";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -122,7 +121,6 @@ export interface OpenBotAdminPoliciesSettingsProps {
     overrides: OpenBotAgentPolicyOverrides | null,
   ) => void | boolean | Promise<void | boolean>;
   readonly onRefreshAuditLog?: () => void | Promise<void>;
-  readonly onClearAuditLog?: () => void | boolean | Promise<void | boolean>;
 }
 
 const EMPTY_AUDIT_ENTRIES: readonly OpenBotAuditLogEntry[] = [];
@@ -596,7 +594,6 @@ function OpenBotAdminPoliciesSettings({
   onRemoveNotificationException,
   onSetAgentOverrides,
   onRefreshAuditLog,
-  onClearAuditLog,
 }: OpenBotAdminPoliciesSettingsProps) {
   const gt = useGT();
   const [localSaved, setLocalSaved] = useState<OpenBotAdminPoliciesValue>(
@@ -611,7 +608,6 @@ function OpenBotAdminPoliciesSettings({
   const [draft, setDraft] = useState<OpenBotAdminPoliciesValue | null>(null);
   const [localSaving, setLocalSaving] = useState(false);
   const [exceptionBusy, setExceptionBusy] = useState(false);
-  const [clearingAudit, setClearingAudit] = useState(false);
   const [auditSearch, setAuditSearch] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState<OpenBotAuditOutcome | "all">("all");
 
@@ -770,17 +766,6 @@ function OpenBotAdminPoliciesSettings({
     if (trimmed.length === 0) return;
     const ok = await handleSaveAgentOverrides(trimmed, { allowComputerUse: false });
     if (ok) setCustomAgentIdDraft("");
-  };
-
-  const handleClearAudit = async () => {
-    if (!onClearAuditLog) return;
-    const message = `${gt`Clear the server audit log?`}\n${gt`This permanently deletes all recorded audit events on this host.`}`;
-    const confirmed =
-      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
-    if (!confirmed) return;
-    setClearingAudit(true);
-    await onClearAuditLog();
-    setClearingAudit(false);
   };
 
   const exceptionEntries = Object.entries(effectiveExceptions).toSorted(([left], [right]) =>
@@ -1322,30 +1307,17 @@ function OpenBotAdminPoliciesSettings({
           </T>
         }
         headerAction={
-          onRefreshAuditLog || (canManage && onClearAuditLog) ? (
+          onRefreshAuditLog ? (
             <div className="flex items-center gap-1.5">
-              {onRefreshAuditLog ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy || clearingAudit}
-                  onClick={() => void onRefreshAuditLog()}
-                >
-                  <RefreshCwIcon className="size-3" aria-hidden />
-                  <T>Refresh</T>
-                </Button>
-              ) : null}
-              {canManage && onClearAuditLog ? (
-                <Button
-                  size="xs"
-                  variant="destructive-outline"
-                  disabled={busy || clearingAudit || auditEntries.length === 0}
-                  onClick={() => void handleClearAudit()}
-                >
-                  <Trash2Icon className="size-3" aria-hidden />
-                  <T>Clear audit log</T>
-                </Button>
-              ) : null}
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void onRefreshAuditLog()}
+              >
+                <RefreshCwIcon className="size-3" aria-hidden />
+                <T>Refresh</T>
+              </Button>
             </div>
           ) : null
         }
@@ -1700,23 +1672,6 @@ function ConnectedOpenBotAdminPoliciesSettings({
     showFailureToast(gt`Could not refresh server audit log`, result);
   };
 
-  const handleClearAuditLog = async (): Promise<boolean> => {
-    const result = await runAction({
-      environmentId,
-      input: { _tag: "clearAudit" },
-    });
-    if (result._tag === "Success") {
-      setLoadedAudit(null);
-      toastManager.add({
-        type: "info",
-        title: gt`Server audit log cleared`,
-      });
-      return true;
-    }
-    showFailureToast(gt`Could not clear server audit log`, result);
-    return false;
-  };
-
   const queryError = AsyncResult.isFailure(snapshotResult)
     ? (formatEnvironmentQueryError(snapshotResult.cause, messages) ??
       gt`Could not load host admin policies.`)
@@ -1753,7 +1708,6 @@ function ConnectedOpenBotAdminPoliciesSettings({
         }
         onSetAgentOverrides={overrides.onSetAgentOverrides ?? handleSetAgentOverrides}
         onRefreshAuditLog={overrides.onRefreshAuditLog ?? handleRefreshAuditLog}
-        onClearAuditLog={overrides.onClearAuditLog ?? handleClearAuditLog}
       />
       <OpenBotApprovalAutomationSection
         environmentId={environmentId}

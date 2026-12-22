@@ -10058,7 +10058,6 @@
   "528d326efd26ea0b": "추적된 변경 사항을 표시합니다. 추적되지 않은 파일을 확인하는 중...",
   "52956114bc9bcded": "저장소 규칙 conventional commits 사용자 지정 지침 커밋 메시지 변경 PR 풀 리퀘스트 병합 요청 제목 설명 본문 스타일 프롬프트 직접 작성",
   "529d618a8001702b": "4-digit pairing PIN",
-  "52a11da6d853ce06": "This permanently deletes all recorded audit events on this host.",
   "52a49c91029053f0": "폴더",
   "52acf53fb73c5091": "마이크 테스트 오디오 재생 루프백 녹음 입력 레벨",
   "52b2b7d96f633199": "임대는 사용 중이어도 임대 시간(분)이 지나면 종료됩니다.",
@@ -10629,7 +10628,6 @@
     "이(가) 적용되지 않았습니다. 클릭하여 다시 시도하세요."
   ],
   "584160a2f4e6cbc8": ["데스크톱 기본 자격 증명을 불러올 수 없습니다: ", ["cause"]],
-  "5846be07c1a91ab9": "Could not clear server audit log",
   "58515932773d9d0e": [["name"], " 모델"],
   "58561d3d6e47f44c": "아이콘 선택",
   "58616fde92206082": "Hourly",
@@ -17905,7 +17903,6 @@
   "9842880493c5d4b3": "대기 중",
   "984c25ffcae69300": "백엔드 추가",
   "984d1a8ef47aef2a": "일치하는 모델이 없습니다.",
-  "984ea8126a44fc51": "Clear audit log",
   "98523561eba124b7": "대기 중인 메시지 관리",
   "9853fc48123a72bc": ["실패 · ", ["label"]],
   "985671631c3dd1db": [
@@ -18120,7 +18117,6 @@
   "99d8416db9c14812": "테두리 표시",
   "99e00c68ff416064": "설치 중...",
   "99e7686f698db009": "더 친근하게",
-  "99e76a7193e093a9": "Clear the server audit log?",
   "99f5238fb8f708e7": "NEAR 지갑 백업이 확인되었습니다",
   "99f7040672bbcd7d": [
     {
@@ -19541,6 +19537,7 @@
   "a64cd4ce499fb678": "사용",
   "df28a63545a98399": "Enter 키를 눌러 채널 메시지, 봇 DM, 작업 스레드, 파일 및 루틴을 검색하세요.",
   "870561906726e7b1": "No access",
+  "559b9c2584333c37": "View",
   "86a99c2fdac34df7": "Manage",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
   "aaf6a20479e58b21": "Auto-approve",
@@ -19577,7 +19574,7 @@
   "a90705e66e2a19b3": "Plan continuation limit",
   "c944868e2efa3f43": "Maximum automatic continuation steps when executing a multi-step plan (0 disables auto-continuation, max 20).",
   "194ccb95f17282a7": "Per-bot approval overrides",
-  "2b65f5744273d0f2": "Manage per-member and per-role agent access (No access, Chat, Manage) and trigger emergency Server Safe Mode.",
+  "f4a9184bea7afdc8": "Manage per-member and per-role agent access (No access, View, Chat, Manage) and trigger emergency Server Safe Mode.",
   "ead11928a8dd250e": "Server Safe Mode",
   "17462be01f94ec2c": "Safe Mode is active. Privileged automation and background runs are paused.",
   "967cb302dc9227d3": "Normal operation. Enter Safe Mode to immediately pause automated bot runs.",
@@ -22566,7 +22563,6 @@
   "bf2f724f147bb77a": [["command"], "로 또는 ", ["url"], "에서 Jujutsu를 설치하세요."],
   "bf3283f05a785a2d": "폴더",
   "bf3820a32b27b806": "Claude에서 Customize를 연 다음 Connectors를 여세요.",
-  "bf3ecd23cd866ac1": "Server audit log cleared",
   "bf48d23c0e9359d6": "다른 제목, 프로젝트 또는 환경을 사용해 보세요.",
   "bf4fd6c9696b9321": "Prefer P2P",
   "bf501e8ad682bae4": "Could not delete the routine.",

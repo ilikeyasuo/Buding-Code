@@ -169,6 +169,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       outlook,
       mobileBridge,
       clientBrowser,
+      safeMode,
     } = yield* OpenBotChannels;
     const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
@@ -386,6 +387,12 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
     yield* router.add("POST", "/api/openbot/transfer/import", (request) =>
       Effect.gen(function* () {
         if (Option.isNone(maybeBots) || Option.isNone(maybeAuth)) return answer(503);
+        if (safeMode.isActive()) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "Server is in safe mode; transfer imports are disabled." },
+            { status: 503, headers: { "cache-control": "no-store" } },
+          );
+        }
         const session = yield* maybeAuth.value.authenticateHttpRequest(request).pipe(Effect.option);
         if (Option.isNone(session)) return answer(401);
         if (!session.value.scopes.includes(AuthAccessWriteScope)) return answer(403);
@@ -874,6 +881,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
 
     yield* router.add("POST", OPENBOT_GITHUB_WEBHOOK_PATH, (request) =>
       Effect.gen(function* () {
+        if (safeMode.isActive()) return answer(503);
         const now = yield* Clock.currentTimeMillis;
         const ghKey = `github:${Option.getOrNull(request.remoteAddress) ?? "local"}`;
         const ghWin = windows.get(ghKey);
@@ -920,6 +928,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
 
     const handleSlackIngress = Effect.fn("OpenBotWebhookRoute.handleSlackIngress")(
       function* (request: HttpServerRequest.HttpServerRequest) {
+        if (safeMode.isActive()) return answer(503);
         const { connectionId } = yield* HttpRouter.params;
         if (!connectionId) return answer(404);
         const body = yield* request.arrayBuffer.pipe(
@@ -954,6 +963,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       "/api/openbot/messaging/telegram/:connectionId",
       (request) =>
         Effect.gen(function* () {
+          if (safeMode.isActive()) return answer(503);
           const { connectionId } = yield* HttpRouter.params;
           if (!connectionId) return answer(404);
           const body = yield* request.arrayBuffer.pipe(
@@ -995,6 +1005,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       "/api/openbot/messaging/whatsapp/:connectionId",
       (request) =>
         Effect.gen(function* () {
+          if (safeMode.isActive()) return answer(503);
           const { connectionId } = yield* HttpRouter.params;
           if (!connectionId) return answer(404);
           const body = yield* request.arrayBuffer.pipe(
@@ -1017,6 +1028,7 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         routeId: string | undefined,
         pathToken: string | null,
       ) {
+        if (safeMode.isActive()) return answer(503);
         if (!routeId || !protocol.WEBHOOK_ROUTE_ID_PATTERN.test(routeId)) return answer(404);
         const length = Number(request.headers["content-length"] ?? "0");
         if (!Number.isFinite(length) || length > maxBytes) return answer(413);

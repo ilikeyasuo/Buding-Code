@@ -213,6 +213,7 @@ export interface BotFollowUpsHooks {
   readonly listAssistanceChoices?: () => readonly OpenBotAssistanceChoice[];
   readonly httpFetch?: typeof fetch;
   readonly pollIntervalMs?: number;
+  readonly isPaused?: () => boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -2176,6 +2177,7 @@ export const makeBotFollowUps = Effect.fn("OpenBot.followUps")(function* (
     const bgLoop = Effect.gen(function* () {
       for (;;) {
         yield* Effect.sleep(intervalMs);
+        if (hooks.isPaused?.()) continue;
         const rows = stmtListFollowUpMembers.all() as Array<{ member_id?: unknown }>;
         for (const row of rows) {
           if (typeof row.member_id !== "string") continue;

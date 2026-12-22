@@ -355,20 +355,6 @@ function AdminPoliciesContent({
       .includes(normalizedAuditSearch);
   });
 
-  const handleClearAudit = () => {
-    Dialog.confirm({
-      title: m(msg("Clear audit log?")),
-      message: m(msg("This removes all recorded server audit entries.")),
-      confirmText: m(msg("Clear")),
-      destructive: true,
-      onConfirm: () => {
-        void dispatch(m(msg("Could not clear audit log")), { _tag: "clearAudit" }).then((res) => {
-          if (res) setLoadedAudit([]);
-        });
-      },
-    });
-  };
-
   if (activeView === null) {
     return (
       <View className="gap-4">
@@ -1078,15 +1064,6 @@ function AdminPoliciesContent({
                 });
               }}
             />
-            {canManage ? (
-              <Button
-                size="compact"
-                tone="danger"
-                disabled={busy}
-                label={m(msg("Clear"))}
-                onPress={handleClearAudit}
-              />
-            ) : null}
           </View>
           <TextInput
             value={auditSearch}

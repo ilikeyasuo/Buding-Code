@@ -371,9 +371,9 @@ export const makeChannelHooks = ({
       if (safeMode?.isActive()) return "none";
       if (personId == "local") return "manage";
       if (agentAccess && agentId) {
-        return agentAccess.levelForPerson(personId, agentId, "chat");
+        return agentAccess.levelForPerson(personId, agentId, "manage");
       }
-      return "chat";
+      return "manage";
     },
     remotePerson: (personId) => personId != "local",
     ...(routines ? { routines } : {}),

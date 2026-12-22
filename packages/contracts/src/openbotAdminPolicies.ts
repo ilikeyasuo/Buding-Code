@@ -7,11 +7,48 @@ export const OPENBOT_ADMIN_POLICY_LIMITS = {
   sharedInstructions: 32_000,
   timezone: 128,
   maxTurnsPerRun: 128,
-  maxAgents: 200,
+  maxAgents: 500,
+  defaultMaxAgents: 100,
+  maxAgentTaskLimit: 64,
+  defaultAgentTaskLimit: 4,
+  defaultAgentMemoryLimit: 256,
   notificationExceptions: 1_000,
   auditEntries: 1_000,
   auditText: 1_000,
 } as const;
+
+export const OPENBOT_AGENT_MEMORY_LIMITS = [64, 128, 256, 512] as const;
+export const OpenBotAgentMemoryLimit = Schema.Literals(OPENBOT_AGENT_MEMORY_LIMITS);
+export type OpenBotAgentMemoryLimit = typeof OpenBotAgentMemoryLimit.Type;
+
+export const OpenBotTurnLimit = Schema.Union([Schema.Int, Schema.Literal("unlimited")]);
+export type OpenBotTurnLimit = typeof OpenBotTurnLimit.Type;
+
+export const OpenBotUsageLimitedAgent = Schema.Struct({
+  agentId: Id,
+  resetsAt: Schema.NullOr(Schema.Number),
+});
+export type OpenBotUsageLimitedAgent = typeof OpenBotUsageLimitedAgent.Type;
+
+export const OpenBotUsageLimitedModel = Schema.Struct({
+  providerInstanceId: Id,
+  model: Id,
+  resetsAt: Schema.NullOr(Schema.Number),
+  reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  failureClass: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Literals([
+        "usage_limit",
+        "transient",
+        "refused",
+        "not_offered",
+        "unlicensed",
+        "spent",
+      ]),
+    ),
+  ),
+});
+export type OpenBotUsageLimitedModel = typeof OpenBotUsageLimitedModel.Type;
 
 const OPENBOT_NOTIFICATION_MODES = ["all", "mentions", "muted"] as const;
 export const OpenBotNotificationMode = Schema.Literals(OPENBOT_NOTIFICATION_MODES);
@@ -44,7 +81,10 @@ export const OpenBotHostAdminPolicies = Schema.Struct({
     Schema.String.check(Schema.isMaxLength(OPENBOT_ADMIN_POLICY_LIMITS.timezone)),
   ),
   maxTurnsPerRun: Schema.NullOr(Schema.Int),
+  turnLimit: Schema.optionalKey(Schema.NullOr(OpenBotTurnLimit)),
   maxAgents: Schema.NullOr(Schema.Int),
+  agentTaskLimit: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  agentMemoryLimit: Schema.optionalKey(Schema.NullOr(OpenBotAgentMemoryLimit)),
   browsingMemoryEnabled: Schema.Boolean,
   showAcpNotes: Schema.optionalKey(Schema.Boolean),
   defaultLocale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
@@ -89,7 +129,10 @@ export const OpenBotAdminPoliciesPatch = Schema.Struct({
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(OPENBOT_ADMIN_POLICY_LIMITS.timezone))),
   ),
   maxTurnsPerRun: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  turnLimit: Schema.optionalKey(Schema.NullOr(OpenBotTurnLimit)),
   maxAgents: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  agentTaskLimit: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  agentMemoryLimit: Schema.optionalKey(Schema.NullOr(OpenBotAgentMemoryLimit)),
   browsingMemoryEnabled: Schema.optionalKey(Schema.Boolean),
   showAcpNotes: Schema.optionalKey(Schema.Boolean),
   defaultLocale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
@@ -122,8 +165,11 @@ export const OpenBotAdminPoliciesAction = Schema.Union([
     actor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
     search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   }),
-  Schema.TaggedStruct("clearAudit", {
-    actor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  Schema.TaggedStruct("usageLimitStatus", {}),
+  Schema.TaggedStruct("resetUsageLimit", {
+    providerInstanceId: Schema.optionalKey(Id),
+    model: Schema.optionalKey(Id),
+    kind: Schema.optionalKey(Schema.Literals(["account", "credential", "all"])),
   }),
 ]);
 export type OpenBotAdminPoliciesAction = typeof OpenBotAdminPoliciesAction.Type;
@@ -135,6 +181,11 @@ export const OpenBotAdminPoliciesResult = Schema.Union([
   Schema.TaggedStruct("audit", {
     entries: Schema.Array(OpenBotServerAuditEntry),
     total: Schema.Int,
+  }),
+  Schema.TaggedStruct("usageLimits", {
+    limitedAgents: Schema.Array(OpenBotUsageLimitedAgent),
+    limitedModels: Schema.Array(OpenBotUsageLimitedModel),
+    failedModels: Schema.Array(OpenBotUsageLimitedModel),
   }),
 ]);
 export type OpenBotAdminPoliciesResult = typeof OpenBotAdminPoliciesResult.Type;

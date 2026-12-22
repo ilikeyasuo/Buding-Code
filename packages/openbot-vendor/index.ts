@@ -116,9 +116,11 @@ export {
   confineSpawnTarget,
   canConfineProcesses,
   antigravityStatePaths,
+  cursorConfinedEnv,
   cursorStatePaths,
   customAgentStatePaths,
   museStatePaths,
+  OPENCODE_CONFINED_ENV,
   openCodeStatePaths,
   piStatePaths,
 } from "./src/backend/process-confinement";

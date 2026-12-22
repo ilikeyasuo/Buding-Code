@@ -2354,24 +2354,43 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         if (Option.isNone(channelsOpt)) {
           return yield* invalid("OpenBot agent tasks are not available on this host.");
         }
+        const channels = channelsOpt.value;
         const agentId = scope.openbotBotId ?? "code";
-        const result = yield* channelsOpt.value.agentTasks
-          .action({
-            _tag: "start",
+        const threadId = scope.thread?.threadId;
+        const linked = threadId ? channels.links.byT3Thread(threadId) : undefined;
+        const inExecutionThread =
+          scope.openbotChannel === true ||
+          (threadId !== undefined &&
+            (isOpenBotWorkThreadId(threadId) ||
+              channels.agentTasks.getByThreadId(threadId) !== null ||
+              linked?.openbotThreadId.startsWith("openbot:task:") === true));
+        const runningDeliveries = channels.mailbox
+          .unfinished()
+          .filter(
+            (ctx) => ctx.delivery.recipientAgentId === agentId && ctx.delivery.status === "running",
+          );
+        const heldRequests = runningDeliveries.flatMap((ctx) =>
+          ctx.delivery.sender.kind === "agent" && ctx.delivery.expectsReply === true
+            ? [{ requestId: ctx.delivery.id, requesterAgentId: ctx.delivery.sender.agentId }]
+            : [],
+        );
+        const activeTurnId =
+          runningDeliveries.find((ctx) => ctx.delivery.turnId)?.delivery.turnId ?? undefined;
+        const task = yield* channels.agentTasks
+          .startFromAgentTool({
             agentId,
             title: input.title,
             brief: input.brief,
-            origin: "agent",
+            inExecutionThread,
+            heldRequests,
+            briefTurnId: activeTurnId,
           })
           .pipe(Effect.mapError((error) => invalid(error.message)));
-        if (result._tag !== "task") {
-          return yield* invalid("Unexpected response when starting agent task.");
-        }
         return {
-          taskId: result.task.id,
-          threadId: result.task.threadId,
-          state: result.task.state,
-          title: result.task.title,
+          taskId: task.id,
+          threadId: task.threadId,
+          state: task.state,
+          title: task.title,
         };
       }),
     ),
@@ -2383,22 +2402,28 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         if (Option.isNone(channelsOpt)) {
           return yield* invalid("OpenBot agent tasks are not available on this host.");
         }
+        const channels = channelsOpt.value;
         const agentId = scope.openbotBotId ?? "code";
-        const result = yield* channelsOpt.value.agentTasks
-          .action({
-            _tag: "message",
+        const threadId = scope.thread?.threadId;
+        const linked = threadId ? channels.links.byT3Thread(threadId) : undefined;
+        const inExecutionThread =
+          scope.openbotChannel === true ||
+          (threadId !== undefined &&
+            (isOpenBotWorkThreadId(threadId) ||
+              channels.agentTasks.getByThreadId(threadId) !== null ||
+              linked?.openbotThreadId.startsWith("openbot:task:") === true));
+        const task = yield* channels.agentTasks
+          .messageFromAgentTool({
             agentId,
             taskId: input.taskId,
             text: input.text,
+            inExecutionThread,
           })
           .pipe(Effect.mapError((error) => invalid(error.message)));
-        if (result._tag !== "task") {
-          return yield* invalid("Unexpected response when messaging agent task.");
-        }
         return {
-          taskId: result.task.id,
-          threadId: result.task.threadId,
-          state: result.task.state,
+          taskId: task.id,
+          threadId: task.threadId,
+          state: task.state,
         };
       }),
     ),
@@ -2410,20 +2435,26 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         if (Option.isNone(channelsOpt)) {
           return yield* invalid("OpenBot agent tasks are not available on this host.");
         }
+        const channels = channelsOpt.value;
         const agentId = scope.openbotBotId ?? "code";
-        const result = yield* channelsOpt.value.agentTasks
-          .action({
-            _tag: "close",
+        const threadId = scope.thread?.threadId;
+        const linked = threadId ? channels.links.byT3Thread(threadId) : undefined;
+        const inExecutionThread =
+          scope.openbotChannel === true ||
+          (threadId !== undefined &&
+            (isOpenBotWorkThreadId(threadId) ||
+              channels.agentTasks.getByThreadId(threadId) !== null ||
+              linked?.openbotThreadId.startsWith("openbot:task:") === true));
+        const task = yield* channels.agentTasks
+          .closeFromAgentTool({
             agentId,
             taskId: input.taskId,
+            inExecutionThread,
           })
           .pipe(Effect.mapError((error) => invalid(error.message)));
-        if (result._tag !== "task") {
-          return yield* invalid("Unexpected response when closing agent task.");
-        }
         return {
-          taskId: result.task.id,
-          state: result.task.state,
+          taskId: task.id,
+          state: task.state,
         };
       }),
     ),

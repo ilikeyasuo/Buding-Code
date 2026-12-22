@@ -656,14 +656,19 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       env: input.environment,
       shared: true,
     });
-    const spawnCommand = yield* resolveCommand(launch.command, launch.args, input.environment);
+    const launchEnv = launch.env ?? input.environment;
+    const spawnCommand = yield* resolveCommand(
+      launch.command,
+      launch.args,
+      input.environment === undefined ? undefined : launchEnv,
+    );
     // A server T3 starts always has a password; without a configured one it is generated and
     // kept in memory.
     const serverPassword =
       resolveOpenCodeServerPassword({
         external: false,
         ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),
-        ...(input.environment !== undefined ? { environment: input.environment } : {}),
+        ...(launchEnv !== undefined ? { environment: launchEnv } : {}),
       }) || Base64Url.encode(yield* random.randomBytes(32));
 
     // Scopes close in reverse order. Forking this before the group kill is
@@ -679,11 +684,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           detached: hostPlatform !== "win32",
           shell: spawnCommand.shell,
           env: {
-            ...input.environment,
+            ...launchEnv,
             OPENCODE_SERVER_PASSWORD: serverPassword,
             // The value is set explicitly (rather than relying on inheritance) because
             // `extendEnv` is false whenever `input.environment` is provided.
-            OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
+            OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(launchEnv),
           },
           extendEnv: input.environment === undefined,
         }),

@@ -223,7 +223,7 @@ export type OpenBotContextResult = typeof OpenBotContextResult.Type;
 
 // ── RBAC Agent Access & Server Safe Mode ───────────────────────────────────────
 
-export const OpenBotAgentAccessLevel = Schema.Literals(["none", "chat", "manage"]);
+export const OpenBotAgentAccessLevel = Schema.Literals(["none", "view", "chat", "manage"]);
 export type OpenBotAgentAccessLevel = typeof OpenBotAgentAccessLevel.Type;
 
 export const OpenBotAgentAccessRole = Schema.Struct({

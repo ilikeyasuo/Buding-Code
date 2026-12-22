@@ -2773,7 +2773,6 @@
       }
     ]
   ],
-  "2b6af986c28c818d": "Could not clear audit log",
   "2b79cc41a1d0bc6a": "Vänta tills uppgiften har sparats innan du lämnar.",
   "2b7d3f3d55346760": "Visa tangentbordet",
   "2b90e6673f2ebded": "Bild-i-bild är inte tillgängligt.",
@@ -9186,7 +9185,6 @@
     ". Be en administratör där att lägga till en."
   ],
   "8bf1ca24166bd111": ["Enhetslånet upphörde: ", ["reason"]],
-  "8c0bae244f2b8422": "Clear audit log?",
   "8c1099e71b4c5938": [
     [
       "started",
@@ -9807,7 +9805,6 @@
   "92b38d7625968c1e": "Fel lösenord. Försök igen.",
   "92be104537cb5f65": "Startar tråden…",
   "92c2bd8b839ab9ac": "Avböj",
-  "92c5ef5bf54802a9": "This removes all recorded server audit entries.",
   "92d06a062c5b5236": "Lägg till miljö",
   "92d17671e6a4dff8": "Spela upp förhandsvisning",
   "92d59673ade785d3": "use last project",

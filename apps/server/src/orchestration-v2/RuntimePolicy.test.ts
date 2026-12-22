@@ -364,12 +364,40 @@ it.effect("bot turns use current channel grants even when project tracking is st
         modelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("pi") },
       });
       if ((yield* HostProcess.Platform) == "darwin") {
-        const scoped = botProcessScope(yield* AgentScope, "pi", yield* pi);
+        const piPolicy = yield* pi;
+        const scoped = botProcessScope(yield* AgentScope, "pi", piPolicy);
         assert.isDefined(scoped);
         const target = yield* scoped.wrap({ command: "/bin/echo", args: ["ok"], name: "pi" });
         assert.equal(target.command, "/usr/bin/sandbox-exec");
         assert.isTrue(target.args[1]?.includes(shared + "/private"));
         assert.deepEqual(target.args.slice(-2), ["/bin/echo", "ok"]);
+
+        // acpRegistry, opencode (OPENCODE_CONFINED_ENV), and cursor (cursorConfinedEnv) confinement parity.
+        const acpScoped = botProcessScope(yield* AgentScope, "acpRegistry", piPolicy);
+        assert.isDefined(acpScoped);
+        const opencodeScoped = botProcessScope(yield* AgentScope, "opencode", piPolicy);
+        assert.isDefined(opencodeScoped);
+        const opencodeTarget = yield* opencodeScoped.wrap({
+          command: "/bin/echo",
+          args: ["ok"],
+          name: "opencode",
+          env: { EXISTING_VAR: "1" },
+        });
+        assert.equal(opencodeTarget.env?.EXISTING_VAR, "1");
+        assert.isTrue(Boolean(opencodeTarget.env?.XDG_CACHE_HOME));
+        assert.isTrue(Boolean(opencodeTarget.env?.NPM_CONFIG_CACHE));
+
+        const cursorScoped = botProcessScope(yield* AgentScope, "cursor", piPolicy);
+        assert.isDefined(cursorScoped);
+        const cursorTarget = yield* cursorScoped.wrap({
+          command: "/bin/echo",
+          args: ["ok"],
+          name: "cursor",
+          env: { EXISTING_VAR: "2" },
+        });
+        assert.equal(cursorTarget.env?.EXISTING_VAR, "2");
+        assert.isTrue(Boolean(cursorTarget.env?.CURSOR_CONFIG_DIR));
+        assert.isTrue(Boolean(cursorTarget.env?.NODE_COMPILE_CACHE));
       } else {
         assert.equal((yield* Effect.flip(pi))._tag, "RuntimePolicyResolveError");
       }

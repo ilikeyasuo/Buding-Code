@@ -38,14 +38,18 @@ describe("BotAdminPolicies", () => {
           expect(initial.policies.sharedInstructions).toBe("");
           expect(initial.policies.timezone).toBeNull();
           expect(initial.policies.maxTurnsPerRun).toBeNull();
-          expect(initial.policies.maxAgents).toBeNull();
+          expect(initial.policies.turnLimit).toBeNull();
+          expect(initial.policies.maxAgents).toBe(100);
+          expect(admin.effectiveMaxAgents()).toBe(100);
+          expect(admin.effectiveAgentTaskLimit()).toBe(4);
+          expect(admin.effectiveAgentMemoryLimit()).toBe(256);
           expect(initial.policies.browsingMemoryEnabled).toBe(true);
           expect(initial.policies.notificationDefaults).toEqual({ mode: "all", sound: true });
           expect(initial.systemTimezone).toBe("America/Los_Angeles");
           expect(admin.effectiveTimezone()).toBe("America/Los_Angeles");
           expect(admin.turnPromptBlock()).toBeNull();
 
-          // Invalid timezone / bounds are refused.
+          // Invalid timezone / bounds are refused; maxAgents allows up to 500.
           const badTz = yield* admin
             .updatePolicies({ timezone: "Mars/Olympus_Mons" })
             .pipe(Effect.flip);
@@ -54,10 +58,38 @@ describe("BotAdminPolicies", () => {
           const badTurns = yield* admin.updatePolicies({ maxTurnsPerRun: 0 }).pipe(Effect.flip);
           expect(badTurns.reason).toBe("refused");
 
-          const badAgents = yield* admin.updatePolicies({ maxAgents: 999 }).pipe(Effect.flip);
+          const badAgents = yield* admin.updatePolicies({ maxAgents: 501 }).pipe(Effect.flip);
           expect(badAgents.reason).toBe("refused");
 
-          // Update host-wide policies via RPC action union.
+          const badTaskLimit = yield* admin
+            .updatePolicies({ agentTaskLimit: 65 })
+            .pipe(Effect.flip);
+          expect(badTaskLimit.reason).toBe("refused");
+
+          // Update host-wide policies via RPC action union (including turnLimit: "unlimited", 500 maxAgents, task & memory limits).
+          const unlimited = yield* admin.action({
+            _tag: "updatePolicies",
+            actor: "alice",
+            patch: {
+              turnLimit: "unlimited",
+              maxAgents: 500,
+              agentTaskLimit: 12,
+              agentMemoryLimit: 512,
+            },
+          });
+          expect(unlimited._tag).toBe("snapshot");
+          if (unlimited._tag === "snapshot") {
+            expect(unlimited.snapshot.policies.turnLimit).toBe("unlimited");
+            expect(unlimited.snapshot.policies.maxTurnsPerRun).toBeNull();
+            expect(unlimited.snapshot.policies.maxAgents).toBe(500);
+            expect(unlimited.snapshot.policies.agentTaskLimit).toBe(12);
+            expect(unlimited.snapshot.policies.agentMemoryLimit).toBe(512);
+          }
+          expect(admin.effectiveMaxTurnsPerRun()).toBeNull();
+          expect(admin.effectiveMaxAgents()).toBe(500);
+          expect(admin.effectiveAgentTaskLimit()).toBe(12);
+          expect(admin.effectiveAgentMemoryLimit()).toBe(512);
+
           const updated = yield* admin.action({
             _tag: "updatePolicies",
             actor: "alice",
@@ -75,13 +107,14 @@ describe("BotAdminPolicies", () => {
           if (updated._tag === "snapshot") {
             expect(updated.snapshot.policies.timezone).toBe("UTC");
             expect(updated.snapshot.policies.maxTurnsPerRun).toBe(24);
+            expect(updated.snapshot.policies.turnLimit).toBe(24);
             expect(updated.snapshot.policies.maxAgents).toBe(12);
             expect(updated.snapshot.policies.browsingMemoryEnabled).toBe(false);
             expect(updated.snapshot.policies.notificationDefaults).toEqual({
               mode: "mentions",
               sound: false,
             });
-            expect(updated.snapshot.auditCount).toBe(1);
+            expect(updated.snapshot.auditCount).toBe(2);
           }
 
           expect(admin.effectiveTimezone()).toBe("UTC");
@@ -141,7 +174,7 @@ describe("BotAdminPolicies", () => {
             sound: true,
           });
           expect(reloaded.agentOverrides("bot-ops").browserProfileId).toBe("profile-work");
-          expect(reloaded.snapshot().auditCount).toBe(3);
+          expect(reloaded.snapshot().auditCount).toBe(4);
 
           // Remove notification exception and clear agent overrides.
           yield* reloaded.action({
@@ -155,12 +188,12 @@ describe("BotAdminPolicies", () => {
           });
           expect(reloaded.policies().notificationExceptions["agent:bot-ops"]).toBeUndefined();
           expect(reloaded.agentOverrides("bot-ops")).toEqual({});
-          expect(changeCount).toBe(3);
+          expect(changeCount).toBe(4);
         }).pipe(Effect.provide(testLayer)),
       ),
   );
 
-  it.effect("appends, filters, safely rotates, and clears the JSONL server audit log", () =>
+  it.effect("appends, filters, and safely rotates the append-only JSONL server audit log", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -220,18 +253,10 @@ describe("BotAdminPolicies", () => {
           .filter((line) => line.length > 0);
         expect(lines).toHaveLength(5);
 
-        // Reload confirms rotated audit log persists.
+        // Reload confirms rotated audit log persists and no destructive clearAudit exists.
         const reloaded = yield* makeBotAdminPolicies({ stateDir, maxAuditEntries: 5 });
         expect(reloaded.listAudit().total).toBe(5);
-
-        // Clear audit empties both memory and file.
-        const cleared = yield* reloaded.action({ _tag: "clearAudit" });
-        expect(cleared._tag).toBe("snapshot");
-        if (cleared._tag === "snapshot") {
-          expect(cleared.snapshot.auditCount).toBe(0);
-        }
-        const emptyContent = yield* fs.readFileString(path.join(stateDir, BOT_SERVER_AUDIT_FILE));
-        expect(emptyContent).toBe("");
+        expect("clearAudit" in reloaded).toBe(false);
       }).pipe(Effect.provide(testLayer)),
     ),
   );

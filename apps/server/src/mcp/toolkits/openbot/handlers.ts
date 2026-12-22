@@ -347,7 +347,11 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
               name: yield* required(input.name, "name"),
               memberIds: yield* required(input.members, "members"),
               leadId: yield* required(input.lead, "lead"),
-            }).pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+            }).pipe(
+              Effect.mapError((failure) =>
+                invalid("cause" in failure ? stated(failure.cause) : failure.message),
+              ),
+            );
             return { channel: { id: channel.id, name: channel.name } };
           }
           const channelId = yield* knownChannel(
@@ -355,7 +359,9 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
             yield* required(input.channelId, "channelId"),
           );
           yield* sendToChannel(channels, channelId, yield* required(input.text, "text")).pipe(
-            Effect.mapError((failure) => invalid(stated(failure.cause))),
+            Effect.mapError((failure) =>
+              invalid("cause" in failure ? stated(failure.cause) : failure.message),
+            ),
           );
           return { view: showChannel(channels, channelId) };
         }

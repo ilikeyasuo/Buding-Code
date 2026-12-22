@@ -27,10 +27,11 @@ function createRoleId(): string {
 }
 
 const PLAN_LIMIT_PRESETS = [0, 1, 3, 5, 10, 20] as const;
-const ACCESS_LEVELS: readonly OpenBotAgentAccessLevel[] = ["none", "chat", "manage"];
+const ACCESS_LEVELS: readonly OpenBotAgentAccessLevel[] = ["none", "view", "chat", "manage"];
 
 const ACCESS_LABELS: Readonly<Record<OpenBotAgentAccessLevel, string>> = {
   none: msg("None"),
+  view: msg("View"),
   chat: msg("Chat"),
   manage: msg("Manage"),
 };
@@ -298,7 +299,7 @@ export function AgentRbacAccessView({
           </View>
         ) : (
           bots.map((bot, index) => {
-            const level: OpenBotAgentAccessLevel = everyone[bot.id] ?? "chat";
+            const level: OpenBotAgentAccessLevel = everyone[bot.id] ?? "manage";
             const mine: OpenBotAgentAccessLevel = snapshot.mine[bot.id] ?? level;
             return (
               <Fragment key={bot.id}>

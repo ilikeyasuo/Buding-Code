@@ -4769,7 +4769,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             const level = openbot.value.agentAccess.levelForPerson(
               viewer.id,
               bot.id,
-              "chat",
+              "manage",
               LOCAL_ACCESS_SERVER_ID,
               "member",
             );
@@ -8500,7 +8500,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const level = openbot.value.agentAccess.levelForPerson(
             viewer.id,
             bot.id,
-            "chat",
+            "manage",
             LOCAL_ACCESS_SERVER_ID,
             "member",
           );

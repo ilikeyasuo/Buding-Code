@@ -24,7 +24,6 @@ import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { confirmAlert } from "../../ui/uikit.ts";
 import { BotArchivedThreads } from "./BotArchivedThreads.tsx";
 import {
   AgentRbacAndSafeModeSection,
@@ -303,18 +302,6 @@ function AdminPoliciesContent({
       .toLowerCase()
       .includes(normalizedAuditSearch);
   });
-
-  const handleClearAudit = async () => {
-    const confirmed = await confirmAlert({
-      title: m(msg("Clear audit log?")),
-      message: m(msg("This removes all recorded server audit entries.")),
-      confirmTitle: m(msg("Clear")),
-      destructive: true,
-    });
-    if (!confirmed) return;
-    const res = await dispatch(m(msg("Could not clear audit log")), { _tag: "clearAudit" });
-    if (res) setLoadedAudit([]);
-  };
 
   return (
     <View layout={{ gap: 12 }}>
@@ -901,15 +888,6 @@ function AdminPoliciesContent({
                 });
               }}
             />
-            {canManage ? (
-              <Button
-                compact
-                tone="danger"
-                disabled={busy}
-                label={m(msg("Clear"))}
-                onPress={() => void handleClearAudit()}
-              />
-            ) : null}
           </View>
         </View>
         <TextInput

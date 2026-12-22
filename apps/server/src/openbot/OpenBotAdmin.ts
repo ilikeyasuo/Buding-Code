@@ -18,6 +18,7 @@ export const createChannel = Effect.fn("OpenBotAdmin.createChannel")(function* (
     readonly instructions?: string | undefined;
   },
 ) {
+  yield* channels.safeMode.guardOperation("manage");
   const random = yield* SecureRandom.SecureRandom;
   const channelId = `channel-${yield* random.uuidV4()}`;
   const channel = yield* channels.service.command(
@@ -43,6 +44,7 @@ export const sendToChannel = Effect.fn("OpenBotAdmin.sendToChannel")(function* (
   channelId: string,
   text: string,
 ) {
+  yield* channels.safeMode.guardOperation("chat");
   const random = yield* SecureRandom.SecureRandom;
   yield* channels.service.command(
     {

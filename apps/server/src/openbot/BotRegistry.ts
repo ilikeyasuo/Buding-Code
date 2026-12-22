@@ -102,6 +102,28 @@ function scriptModel(provider: AgentProviderId, model: ServerProviderModel): Age
   };
 }
 
+const SPOKEN_VOICES = new Set<NonNullable<AgentSummary["spokenVoice"]>>([
+  "F1",
+  "F2",
+  "F3",
+  "F4",
+  "F5",
+  "M1",
+  "M2",
+  "M3",
+  "M4",
+  "M5",
+]);
+
+function isSpokenVoice(
+  value: string | null | undefined,
+): value is NonNullable<AgentSummary["spokenVoice"]> {
+  return (
+    typeof value === "string" &&
+    SPOKEN_VOICES.has(value as NonNullable<AgentSummary["spokenVoice"]>)
+  );
+}
+
 const agentSummaryOf = (bot: BotProfile, runtime: LocalRuntime): AgentSummary => ({
   id: bot.id,
   name: bot.name,
@@ -117,6 +139,14 @@ const agentSummaryOf = (bot: BotProfile, runtime: LocalRuntime): AgentSummary =>
   access: bot.access ?? (bot.runtimeMode === "full-access" ? "full" : "workspace"),
   ...(bot.excludedFolders?.length ? { excludedFolders: [...bot.excludedFolders] } : {}),
   ...(bot.additionalFolders?.length ? { additionalFolders: [...bot.additionalFolders] } : {}),
+  ...(bot.avatarColor?.startsWith("#") ? { avatarColor: bot.avatarColor as `#${string}` } : {}),
+  ...(bot.chatColor?.startsWith("#") ? { chatColor: bot.chatColor as `#${string}` } : {}),
+  ...(bot.liveVoice ? { liveVoice: bot.liveVoice as NonNullable<AgentSummary["liveVoice"]> } : {}),
+  ...(isSpokenVoice(bot.spokenVoice) ? { spokenVoice: bot.spokenVoice } : {}),
+  ...(bot.fastMode !== undefined ? { fastMode: bot.fastMode } : {}),
+  ...(bot.quickAcknowledgement !== undefined && bot.quickAcknowledgement !== null
+    ? { quickAcknowledgement: bot.quickAcknowledgement }
+    : {}),
   preview: "",
   updatedAt: null,
   avatarSeed: bot.avatarSeed ?? bot.id,
@@ -145,6 +175,17 @@ const botOf = (stored: StoredBot): Bot => {
     backupModels: stored.backupModels ?? null,
     taskLimit: stored.taskLimit ?? null,
     busyMessageMode: stored.busyMessageMode ?? null,
+    ...(stored.avatarColor === undefined ? {} : { avatarColor: stored.avatarColor }),
+    ...(stored.chatColor === undefined ? {} : { chatColor: stored.chatColor }),
+    ...(stored.liveVoice === undefined ? {} : { liveVoice: stored.liveVoice }),
+    ...(stored.spokenVoice === undefined ? {} : { spokenVoice: stored.spokenVoice }),
+    ...(stored.sessionSettingOverrides === undefined
+      ? {}
+      : { sessionSettingOverrides: stored.sessionSettingOverrides }),
+    ...(stored.fastMode === undefined ? {} : { fastMode: stored.fastMode }),
+    ...(stored.quickAcknowledgement === undefined
+      ? {}
+      : { quickAcknowledgement: stored.quickAcknowledgement }),
   };
 };
 
@@ -175,16 +216,19 @@ export class BotRegistry {
   readonly #connection: NodeSqlite.DatabaseSync;
   readonly #settings: () => ServerSettings;
   readonly #providers: () => ReadonlyArray<ServerProvider>;
+  readonly #defaultTaskLimit: () => number;
 
   constructor(
     connection: NodeSqlite.DatabaseSync,
     settings: () => ServerSettings,
     providers: () => ReadonlyArray<ServerProvider>,
+    defaultTaskLimit: () => number = () => OPENBOT_DEFAULT_TASK_LIMIT,
   ) {
     connection.exec(SCHEMA);
     this.#connection = connection;
     this.#settings = settings;
     this.#providers = providers;
+    this.#defaultTaskLimit = defaultTaskLimit;
   }
 
   /** The bots channels can address; removed bots wait apart until restored or forgotten. */
@@ -245,7 +289,19 @@ export class BotRegistry {
   }
 
   taskLimit(id: string) {
-    return this.get(id)?.taskLimit ?? OPENBOT_DEFAULT_TASK_LIMIT;
+    return this.get(id)?.taskLimit ?? this.#defaultTaskLimit();
+  }
+
+  reasoningOptionId(selection: ModelSelection | null): string {
+    if (!selection) return "reasoningEffort";
+    const instance = this.#providers().find((entry) => entry.instanceId == selection.instanceId);
+    const model = instance?.models.find((entry) => entry.slug == selection.model);
+    const descriptor = model ? reasoning(model) : undefined;
+    if (descriptor) return descriptor.id;
+    const existing = selection.options?.find(
+      (opt) => opt.id === "reasoningEffort" || opt.id === "effort",
+    );
+    return existing?.id ?? "reasoningEffort";
   }
 
   accountPool(bot: BotProfile, selection: ModelSelection) {

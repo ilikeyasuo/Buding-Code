@@ -10441,7 +10441,6 @@
   "528d326efd26ea0b": "Affichage des modifications suivies. Vérification des fichiers non suivis...",
   "52956114bc9bcded": "dépôt conventions conventional commits instructions personnalisées messages de commit modification pr pull request merge request titres descriptions corps style prompt écrire le mien",
   "529d618a8001702b": "4-digit pairing PIN",
-  "52a11da6d853ce06": "This permanently deletes all recorded audit events on this host.",
   "52a49c91029053f0": "Dossier",
   "52acf53fb73c5091": "tester micro audio lecture boucle enregistrer niveau d’entrée",
   "52b2b7d96f633199": "Une location se termine après le nombre de minutes de location, même en cours d’utilisation.",
@@ -11052,7 +11051,6 @@
     "Impossible de charger l’identifiant principal de l’app desktop : ",
     ["cause"]
   ],
-  "5846be07c1a91ab9": "Could not clear server audit log",
   "58515932773d9d0e": ["Modèles ", ["name"]],
   "58561d3d6e47f44c": "Sélectionner une icône",
   "58616fde92206082": "Hourly",
@@ -18657,7 +18655,6 @@
   "9842880493c5d4b3": "En attente",
   "984c25ffcae69300": "Ajouter le backend",
   "984d1a8ef47aef2a": "Aucun modèle ne correspond.",
-  "984ea8126a44fc51": "Clear audit log",
   "98523561eba124b7": "Gérer les messages en file d’attente",
   "9853fc48123a72bc": ["Échec · ", ["label"]],
   "985671631c3dd1db": [
@@ -18875,7 +18872,6 @@
   "99d8416db9c14812": "Afficher les bordures",
   "99e00c68ff416064": "Installation...",
   "99e7686f698db009": "Plus amical",
-  "99e76a7193e093a9": "Clear the server audit log?",
   "99f5238fb8f708e7": "Sauvegarde NEAR vérifiée",
   "99f7040672bbcd7d": [
     {
@@ -20341,6 +20337,7 @@
   "a64cd4ce499fb678": "Activé",
   "df28a63545a98399": "Appuyez sur Entrée pour rechercher dans les messages de canaux, les messages directs des bots, les fils de tâches, les fichiers et les routines.",
   "870561906726e7b1": "No access",
+  "559b9c2584333c37": "View",
   "86a99c2fdac34df7": "Manage",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
   "aaf6a20479e58b21": "Auto-approve",
@@ -20377,7 +20374,7 @@
   "a90705e66e2a19b3": "Plan continuation limit",
   "c944868e2efa3f43": "Maximum automatic continuation steps when executing a multi-step plan (0 disables auto-continuation, max 20).",
   "194ccb95f17282a7": "Per-bot approval overrides",
-  "2b65f5744273d0f2": "Manage per-member and per-role agent access (No access, Chat, Manage) and trigger emergency Server Safe Mode.",
+  "f4a9184bea7afdc8": "Manage per-member and per-role agent access (No access, View, Chat, Manage) and trigger emergency Server Safe Mode.",
   "ead11928a8dd250e": "Server Safe Mode",
   "17462be01f94ec2c": "Safe Mode is active. Privileged automation and background runs are paused.",
   "967cb302dc9227d3": "Normal operation. Enter Safe Mode to immediately pause automated bot runs.",
@@ -23564,7 +23561,6 @@
   "bf2f724f147bb77a": ["Installez Jujutsu avec ", ["command"], " ou depuis ", ["url"], "."],
   "bf3283f05a785a2d": "Dossier",
   "bf3820a32b27b806": "Dans Claude, ouvrez Customize, puis Connectors.",
-  "bf3ecd23cd866ac1": "Server audit log cleared",
   "bf48d23c0e9359d6": "Essayez un autre titre, projet ou environnement.",
   "bf4fd6c9696b9321": "Prefer P2P",
   "bf501e8ad682bae4": "Could not delete the routine.",

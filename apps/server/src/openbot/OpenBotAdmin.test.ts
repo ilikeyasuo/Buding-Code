@@ -58,4 +58,46 @@ describe("OpenBotAdmin", () => {
       Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),
     ),
   );
+
+  it.effect("refuses createChannel and sendToChannel while ServerSafeMode is active", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-admin-safe-" });
+
+      yield* Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        const bot = yield* (yield* OpenBotBots).create({
+          name: "Dana",
+          title: "Designer",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-haiku-5-5",
+          },
+        });
+        const channel = yield* createChannel(channels, {
+          name: "ops",
+          memberIds: [bot.id],
+          leadId: bot.id,
+        });
+
+        yield* channels.safeMode.enter({ reason: "maintenance" });
+        const createBlocked = yield* createChannel(channels, {
+          name: "blocked",
+          memberIds: [bot.id],
+          leadId: bot.id,
+        }).pipe(Effect.flip);
+        expect(createBlocked._tag).toBe("ServerSafeModeRefused");
+
+        const sendBlocked = yield* sendToChannel(channels, channel.id, "@Dana hello").pipe(
+          Effect.flip,
+        );
+        expect(sendBlocked._tag).toBe("ServerSafeModeRefused");
+
+        yield* channels.safeMode.exit();
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, fakeProjects())));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),
+    ),
+  );
 });

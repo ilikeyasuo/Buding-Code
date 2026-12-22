@@ -2,9 +2,11 @@ import {
   antigravityStatePaths,
   canConfineProcesses,
   confineSpawnTarget,
+  cursorConfinedEnv,
   cursorStatePaths,
   customAgentStatePaths,
   museStatePaths,
+  OPENCODE_CONFINED_ENV,
   openCodeStatePaths,
   piStatePaths,
 } from "@t3tools/openbot-vendor";
@@ -20,7 +22,14 @@ const statePaths = new Map<string, typeof piStatePaths>([
   ["cursor", cursorStatePaths],
   ["kiro", customAgentStatePaths],
   ["fx", customAgentStatePaths],
+  ["acpRegistry", customAgentStatePaths],
 ]);
+
+const confinedDriverEnv = (driver: string): Readonly<Record<string, string>> => {
+  if (driver === "opencode") return OPENCODE_CONFINED_ENV;
+  if (driver === "cursor") return cursorConfinedEnv();
+  return {};
+};
 
 export function supportsBotProcessScope(driver: string | undefined) {
   return driver !== undefined && statePaths.has(driver) && canConfineProcesses();
@@ -39,12 +48,19 @@ export function botProcessScope(
     ...scope,
     wrap: (launch) =>
       Effect.suspend(() => {
+        const extraEnv = confinedDriverEnv(driver);
+        const hasExtraEnv = Object.keys(extraEnv).length > 0;
+        const env: NodeJS.ProcessEnv | undefined = hasExtraEnv
+          ? { ...launch.env, ...extraEnv }
+          : launch.env;
         const { command, args } = confineSpawnTarget(
           { command: launch.command, args: [...launch.args], windowsVerbatimArguments: false },
           confinement,
-          paths(launch.env),
+          paths(env),
         );
-        return scope.wrap({ ...launch, command, args });
+        return scope
+          .wrap({ ...launch, command, args, env })
+          .pipe(Effect.map((wrapped) => (env !== undefined ? { ...wrapped, env } : wrapped)));
       }),
   };
 }

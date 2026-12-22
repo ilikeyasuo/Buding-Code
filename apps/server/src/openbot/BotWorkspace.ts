@@ -1,9 +1,11 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Recursive copy preserving verbatim symlinks requires node:fs/promises cp.
+// oxlint-disable effecttsgo/node-builtin-import -- Recursive copy with atomic staging and verbatim symlink rewriting requires node:fs/promises and node:path.
 // A bot's workspace is its T3 project root. Every CLI reads AGENTS.md there; Claude reads only
 // CLAUDE.md, which points at AGENTS.md, so the bot's identity and rules reach every provider.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
-import { openBotIdentity } from "@t3tools/openbot-vendor";
+import { folderInside, openBotIdentity } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -67,16 +69,69 @@ export const seedBotWorkspace = Effect.fn("BotWorkspace.seed")(function* (
   }).pipe(Effect.mapError(failed));
 });
 
-/** OpenBot's copy: every file of the source workspace, links kept as written. */
+const rewriteInternalWorkspaceSymlinks = async (
+  sourceRoot: string,
+  stagedRoot: string,
+  finalRoot: string,
+): Promise<void> => {
+  const canonicalSourceRoot = await NodeFSP.realpath(sourceRoot);
+  const resolveInternalTarget = async (
+    sourcePath: string,
+    target: string,
+  ): Promise<string | null> => {
+    const resolvedSourceTarget = NodePath.resolve(NodePath.dirname(sourcePath), target);
+    try {
+      const realTarget = await NodeFSP.realpath(resolvedSourceTarget);
+      if (!folderInside(canonicalSourceRoot, realTarget)) return null;
+      return NodePath.join(finalRoot, NodePath.relative(canonicalSourceRoot, realTarget));
+    } catch {
+      if (!folderInside(sourceRoot, resolvedSourceTarget)) return null;
+      return NodePath.join(finalRoot, NodePath.relative(sourceRoot, resolvedSourceTarget));
+    }
+  };
+  const visit = async (stagedDir: string, sourceDir: string, finalDir: string): Promise<void> => {
+    const entries = await NodeFSP.readdir(stagedDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const stagedPath = NodePath.join(stagedDir, entry.name);
+      const sourcePath = NodePath.join(sourceDir, entry.name);
+      const finalPath = NodePath.join(finalDir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = await NodeFSP.readlink(stagedPath);
+        const finalTarget = await resolveInternalTarget(sourcePath, target);
+        if (finalTarget === null) continue;
+        const rewrittenTarget = NodePath.isAbsolute(target)
+          ? finalTarget
+          : NodePath.relative(NodePath.dirname(finalPath), finalTarget) || ".";
+        await NodeFSP.rm(stagedPath);
+        await NodeFSP.symlink(rewrittenTarget, stagedPath);
+      } else if (entry.isDirectory()) {
+        await visit(stagedPath, sourcePath, finalPath);
+      }
+    }
+  };
+  await visit(stagedRoot, sourceRoot, finalRoot);
+};
+
+/** OpenBot's atomic workspace copy: stage, rewrite internal symlinks to the new root, then rename. */
 export const copyBotWorkspace = (from: string, to: string) =>
   Effect.tryPromise({
-    try: () =>
-      NodeFSP.cp(from, to, {
-        recursive: true,
-        dereference: false,
-        errorOnExist: true,
-        force: false,
-        verbatimSymlinks: true,
-      }),
+    try: async () => {
+      const staged = `${to}.openbot-stage-${NodeCrypto.randomUUID()}`;
+      await NodeFSP.mkdir(NodePath.dirname(to), { recursive: true });
+      try {
+        await NodeFSP.cp(from, staged, {
+          recursive: true,
+          dereference: false,
+          errorOnExist: true,
+          force: false,
+          verbatimSymlinks: true,
+        });
+        await rewriteInternalWorkspaceSymlinks(from, staged, to);
+        await NodeFSP.rename(staged, to);
+      } catch (error) {
+        await NodeFSP.rm(staged, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+    },
     catch: (cause) => new BotWorkspaceError({ path: to, cause }),
   });

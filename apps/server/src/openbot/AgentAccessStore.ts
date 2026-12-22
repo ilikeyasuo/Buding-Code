@@ -27,8 +27,13 @@ export const ChannelViewer = Context.Reference<OpenBotViewer>("openbot/ChannelVi
   defaultValue: () => LOCAL_CHANNEL_VIEWER,
 });
 
-export type AgentAccessLevel = "none" | "chat" | "manage";
+export type AgentAccessLevel = "none" | "view" | "chat" | "manage";
 export type AgentAccessLevels = Record<string, AgentAccessLevel>;
+
+export const AGENT_ACCESS_ROLE_LIMIT = 100;
+export const AGENT_ACCESS_ROLE_NAME_LIMIT = 100;
+export const AGENT_ACCESS_AGENT_LIMIT = 1_000;
+export const AGENT_ACCESS_MEMBER_LIMIT = 1_000;
 
 export interface AgentAccessRole {
   readonly id: string;
@@ -93,8 +98,9 @@ export class AgentAccessStoreError extends Schema.TaggedError<AgentAccessStoreEr
 const EMPTY: AgentAccessState = { revision: 0, everyone: {}, roles: [] };
 const ACCESS_RANK: Readonly<Record<AgentAccessLevel, number>> = {
   none: 0,
-  chat: 1,
-  manage: 2,
+  view: 1,
+  chat: 2,
+  manage: 3,
 };
 
 export function agentAccessRank(level: AgentAccessLevel): number {
@@ -105,7 +111,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isAccessLevel = (value: unknown): value is AgentAccessLevel =>
-  value === "none" || value === "chat" || value === "manage";
+  value === "none" || value === "view" || value === "chat" || value === "manage";
 
 const parseLevels = (raw: unknown): AgentAccessLevels => {
   if (!isRecord(raw)) return {};
@@ -382,7 +388,7 @@ export const makeAgentAccessStore = Effect.fn("OpenBot.makeAgentAccessStore")(fu
   const levelForPerson = (
     personId: string,
     agentId: string,
-    defaultEveryoneLevel: AgentAccessLevel = "chat",
+    defaultEveryoneLevel: AgentAccessLevel = "manage",
     serverId: string = defaultServerId,
     role: AgentAccessMember["role"] = personId === "local" ? "owner" : "member",
   ): AgentAccessLevel =>

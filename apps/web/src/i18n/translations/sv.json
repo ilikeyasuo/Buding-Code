@@ -10356,7 +10356,6 @@
   "528d326efd26ea0b": "Visar spårade ändringar. Kontrollerar ospårade filer...",
   "52956114bc9bcded": "repo konventioner conventional commits anpassade instruktioner commit-meddelanden ändring pr pull request merge request titlar beskrivningar brödtext stil prompt skriv egen",
   "529d618a8001702b": "4-digit pairing PIN",
-  "52a11da6d853ce06": "This permanently deletes all recorded audit events on this host.",
   "52a49c91029053f0": "Mapp",
   "52acf53fb73c5091": "testa mikrofon ljud uppspelning loopback spela in indatanivå",
   "52b2b7d96f633199": "En hyra upphör efter hyrminuterna även om enheten används.",
@@ -10961,7 +10960,6 @@
     "Kunde inte läsa in skrivbordsappens primära autentiseringsuppgift: ",
     ["cause"]
   ],
-  "5846be07c1a91ab9": "Could not clear server audit log",
   "58515932773d9d0e": ["Modeller för ", ["name"]],
   "58561d3d6e47f44c": "Välj ikon",
   "58616fde92206082": "Hourly",
@@ -18501,7 +18499,6 @@
   "9842880493c5d4b3": "Väntar",
   "984c25ffcae69300": "Lägg till backend",
   "984d1a8ef47aef2a": "Inga modeller matchar.",
-  "984ea8126a44fc51": "Clear audit log",
   "98523561eba124b7": "Hantera köade meddelanden",
   "9853fc48123a72bc": ["Misslyckades · ", ["label"]],
   "985671631c3dd1db": [
@@ -18719,7 +18716,6 @@
   "99d8416db9c14812": "Visa kantlinjer",
   "99e00c68ff416064": "Installerar...",
   "99e7686f698db009": "Vänligare",
-  "99e76a7193e093a9": "Clear the server audit log?",
   "99f5238fb8f708e7": "NEAR-plånbokens säkerhetskopia verifierad",
   "99f7040672bbcd7d": [
     {
@@ -20189,6 +20185,7 @@
   "a64cd4ce499fb678": "Aktiverad",
   "df28a63545a98399": "Tryck på Retur för att söka i kanalmeddelanden, direktmeddelanden med botar, uppgiftstrådar, filer och rutiner.",
   "870561906726e7b1": "No access",
+  "559b9c2584333c37": "View",
   "86a99c2fdac34df7": "Manage",
   "5c695edfd5abe2bf": "Updated plan continuation limit",
   "aaf6a20479e58b21": "Auto-approve",
@@ -20225,7 +20222,7 @@
   "a90705e66e2a19b3": "Plan continuation limit",
   "c944868e2efa3f43": "Maximum automatic continuation steps when executing a multi-step plan (0 disables auto-continuation, max 20).",
   "194ccb95f17282a7": "Per-bot approval overrides",
-  "2b65f5744273d0f2": "Manage per-member and per-role agent access (No access, Chat, Manage) and trigger emergency Server Safe Mode.",
+  "f4a9184bea7afdc8": "Manage per-member and per-role agent access (No access, View, Chat, Manage) and trigger emergency Server Safe Mode.",
   "ead11928a8dd250e": "Server Safe Mode",
   "17462be01f94ec2c": "Safe Mode is active. Privileged automation and background runs are paused.",
   "967cb302dc9227d3": "Normal operation. Enter Safe Mode to immediately pause automated bot runs.",
@@ -23376,7 +23373,6 @@
   "bf2f724f147bb77a": ["Installera Jujutsu med ", ["command"], " eller från ", ["url"], "."],
   "bf3283f05a785a2d": "Mapp",
   "bf3820a32b27b806": "Öppna Customize och sedan Connectors i Claude.",
-  "bf3ecd23cd866ac1": "Server audit log cleared",
   "bf48d23c0e9359d6": "Prova en annan titel, ett annat projekt eller en annan miljö.",
   "bf4fd6c9696b9321": "Prefer P2P",
   "bf501e8ad682bae4": "Could not delete the routine.",

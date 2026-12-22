@@ -35,6 +35,7 @@ import { ChannelTurnState } from "./ChannelTurnState.ts";
 import { buildIncrementalOpenBotTurnContext } from "./DeveloperInstructions.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
+import { parseUsageLimitResetAt } from "./BotUsageLimits.ts";
 import { listAppliedOpenBotMigrations, runOpenBotMigrations } from "./OpenBotMigrations.ts";
 import { makeServerSafeMode } from "./ServerSafeMode.ts";
 import { estimateProviderTurnsCostUsd } from "./TurnCostEstimator.ts";
@@ -1768,6 +1769,100 @@ describe("OpenBotChannels", () => {
               ),
             ),
           );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces SafeMode on webhook ingress, parses broad usage-limit reset formats, wires failure holds/completed/reset, and honors configured agentTaskLimit",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-m2-limits-webhook-" });
+
+          // Broad parseUsageLimitResetAt formats.
+          const nowMs = Date.parse("2026-12-22T10:00:00.000Z");
+          expect(parseUsageLimitResetAt("Resets in 4m42s.", nowMs)).toBe(
+            "2026-12-22T10:04:42.000Z",
+          );
+          expect(parseUsageLimitResetAt("Please retry after 2 hours 15 minutes", nowMs)).toBe(
+            "2026-12-22T12:15:00.000Z",
+          );
+          expect(parseUsageLimitResetAt("reset_at=1797940800", nowMs)).toBe(
+            DateTime.formatIso(DateTime.makeUnsafe(1797940800 * 1000)),
+          );
+          expect(parseUsageLimitResetAt("Retry-After: Tue, 22 Dec 2026 11:30:00 GMT", nowMs)).toBe(
+            "2026-12-22T11:30:00.000Z",
+          );
+          expect(parseUsageLimitResetAt("Quota resets at 2:30 pm UTC", nowMs)).toBe(
+            "2026-12-22T14:30:00.000Z",
+          );
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+
+            // BotRegistry honors configured adminPolicies.agentTaskLimit instead of hardcoding 4.
+            expect(channels.bots.taskLimit(designBot.id)).toBe(4);
+            yield* channels.adminPolicies.updatePolicies({ agentTaskLimit: 10 });
+            expect(channels.bots.taskLimit(designBot.id)).toBe(10);
+
+            // BotMemoryStore honors configured adminPolicies.agentMemoryLimit.
+            expect(channels.botMemories.actions.limit()).toBe(256);
+            yield* channels.adminPolicies.updatePolicies({ agentMemoryLimit: 128 });
+            expect(channels.botMemories.actions.limit()).toBe(128);
+
+            // BotUsageLimits completed(), accountReset(), credentialChanged(), failure classes.
+            const modelKey = {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-sonnet-4-6",
+            };
+            channels.limits.recordFailure(modelKey, {
+              failureClass: "not_offered",
+              reason: "Model deprecated",
+            });
+            expect(channels.limits.isFailed(modelKey)).toBe(true);
+            channels.limits.credentialChanged("claudeAgent");
+            expect(channels.limits.isFailed(modelKey)).toBe(false);
+
+            channels.limits.recordUsageLimit(modelKey);
+            expect(channels.limits.isLimited(modelKey)).toBe(true);
+            channels.limits.completed(modelKey);
+            expect(channels.limits.isLimited(modelKey)).toBe(false);
+
+            // SafeMode blocks webhook ingress and transfer import with HTTP 503.
+            const { handler, dispose } = HttpRouter.toWebHandler(
+              layerBotWebhookRoute.pipe(
+                Layer.provide(Layer.succeed(OpenBotChannels, channels)),
+                Layer.provide(NodeServices.layer),
+              ),
+              { disableLogger: true },
+            );
+            yield* Effect.addFinalizer(() => Effect.promise(dispose));
+            yield* channels.safeMode.enter({ reason: "safe_webhook_test" });
+            const res = yield* Effect.promise(() =>
+              handler(
+                new Request("http://localhost/v1/webhooks/route-123", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: "{}",
+                }),
+              ),
+            );
+            expect(res.status).toBe(503);
+            const importRes = yield* Effect.promise(() =>
+              handler(
+                new Request("http://localhost/api/openbot/transfer/import", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: "{}",
+                }),
+              ),
+            );
+            expect(importRes.status).toBe(503);
+            yield* channels.safeMode.exit();
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

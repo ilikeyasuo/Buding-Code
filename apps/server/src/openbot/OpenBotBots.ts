@@ -187,6 +187,10 @@ export class OpenBotBots extends Context.Service<
       projectId: ProjectId,
     ) => Effect.Effect<OpenBotNotificationLevel, OpenBotBotError>;
     readonly setMuted: (botId: string, muted: boolean) => Effect.Effect<void, OpenBotBotError>;
+    readonly setNotificationLevel: (
+      botId: string,
+      level: OpenBotNotificationLevel | null,
+    ) => Effect.Effect<void, OpenBotBotError>;
     readonly create: (
       input: OpenBotRunSettings & {
         readonly name: string;
@@ -364,6 +368,17 @@ const make = Effect.gen(function* () {
     avatarUrl: bot.avatarUrl,
     avatarHue: resolvePolicyAvatarHue(bot.id, bot.avatarHue),
     ...(bot.avatarSeed ? { avatarSeed: bot.avatarSeed } : {}),
+    ...(bot.avatarColor !== undefined ? { avatarColor: bot.avatarColor } : {}),
+    ...(bot.chatColor !== undefined ? { chatColor: bot.chatColor } : {}),
+    ...(bot.liveVoice !== undefined ? { liveVoice: bot.liveVoice } : {}),
+    ...(bot.spokenVoice !== undefined ? { spokenVoice: bot.spokenVoice } : {}),
+    ...(bot.sessionSettingOverrides !== undefined
+      ? { sessionSettingOverrides: bot.sessionSettingOverrides }
+      : {}),
+    ...(bot.fastMode !== undefined ? { fastMode: bot.fastMode } : {}),
+    ...(bot.quickAcknowledgement !== undefined
+      ? { quickAcknowledgement: bot.quickAcknowledgement }
+      : {}),
   });
   const pictureKey = (botId: string) => `bot-${botId}`;
   const savePicture = (
@@ -417,7 +432,7 @@ const make = Effect.gen(function* () {
         const level = channels.agentAccess.levelForPerson(
           viewer.id,
           botId,
-          "chat",
+          "manage",
           LOCAL_ACCESS_SERVER_ID,
           "member",
         );
@@ -428,7 +443,9 @@ const make = Effect.gen(function* () {
                 "failed",
                 required === "manage"
                   ? "You do not have manage access to this agent."
-                  : "You do not have chat access to this agent.",
+                  : required === "chat"
+                    ? "You do not have chat access to this agent."
+                    : "You do not have access to this agent.",
               ),
             );
       }),
@@ -519,10 +536,23 @@ const make = Effect.gen(function* () {
           for (const deliveryId of channels.mailbox.queuedDeliveryIds(bot.id)) {
             channels.mailbox.cancelNow(bot.id, deliveryId);
           }
+          channels.botMemories.actions.clear(bot.id);
+          channels.agentTasks.deleteForAgent(bot.id);
+          for (const routine of channels.agentRoutines.listRecords(bot.id)) {
+            channels.agentRoutines.delete(bot.id, routine.id);
+          }
           channels.service.removeDeletedMembers(
             new Set([...bots.all(), ...bots.removed()].map((candidate) => candidate.id)),
           );
         }).pipe(
+          Effect.andThen(
+            loadNotifications.pipe(
+              Effect.andThen(
+                notifications.set(OWNER_NOTIFICATION_KEY, { agentId: bot.id, level: null }),
+              ),
+              Effect.ignore,
+            ),
+          ),
           Effect.andThen(channels.service.settleAgentDeliveries(bot.id).pipe(Effect.ignore)),
           Effect.andThen(channels.webhooks.forget(bot.id)),
           Effect.andThen(channels.sidebar.removeAgent(bot.id)),
@@ -578,7 +608,7 @@ const make = Effect.gen(function* () {
                   channels.agentAccess.levelForPerson(
                     viewer.id,
                     bot.id,
-                    "chat",
+                    "manage",
                     LOCAL_ACCESS_SERVER_ID,
                     "member",
                   ) !== "none",
@@ -608,8 +638,9 @@ const make = Effect.gen(function* () {
     create: Effect.fn("OpenBotBots.create")(function* (input) {
       yield* guardSafeMode("manage");
       yield* requireAdminViewer("create bots");
-      const maxAgents = channels.adminPolicies.policies().maxAgents;
-      if (maxAgents !== null && bots.all().length >= maxAgents) {
+      const viewer = yield* ChannelViewer;
+      const maxAgents = channels.adminPolicies.effectiveMaxAgents();
+      if (bots.all().length >= maxAgents) {
         return yield* failure(
           "failed",
           `Agent limit reached (max ${maxAgents} agents allowed by host policy).`,
@@ -698,6 +729,13 @@ const make = Effect.gen(function* () {
               access: (source ?? input).access,
               avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
               avatarSeed: (source ?? input).avatarSeed,
+              avatarColor: (source ?? input).avatarColor,
+              chatColor: (source ?? input).chatColor,
+              liveVoice: (source ?? input).liveVoice,
+              spokenVoice: (source ?? input).spokenVoice,
+              sessionSettingOverrides: (source ?? input).sessionSettingOverrides,
+              fastMode: (source ?? input).fastMode,
+              quickAcknowledgement: (source ?? input).quickAcknowledgement,
               projectId,
               workspacePath,
               ...(source ? { backupModels: source.backupModels } : {}),
@@ -740,6 +778,12 @@ const make = Effect.gen(function* () {
             ),
           );
           if (additionalFolders?.length) yield* syncMemberFolders(id);
+          if (source) {
+            yield* channels.agentAccess.copyAgent(LOCAL_ACCESS_SERVER_ID, source.id, id).pipe(
+              Effect.tap(() => PubSub.publish(channels.events, { type: "access" })),
+              Effect.ignore,
+            );
+          }
           if (source && input.sectionId === undefined) {
             yield* channels.sidebar
               .placeDuplicateAfter(source.id, id, [...channels.sidebarChatIds()])
@@ -752,7 +796,7 @@ const make = Effect.gen(function* () {
           yield* syncCreator(id);
           yield* channels.adminPolicies
             .appendAudit({
-              actor: "owner",
+              actor: viewer.name,
               action: "bot.create",
               target: `agent:${id}`,
               summary: `Created bot "${name}"`,
@@ -826,6 +870,17 @@ const make = Effect.gen(function* () {
             ...(input.avatarImage === undefined ? {} : { avatarUrl }),
             ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
             ...(input.avatarHue === undefined ? {} : { avatarHue: input.avatarHue }),
+            ...(input.avatarColor === undefined ? {} : { avatarColor: input.avatarColor }),
+            ...(input.chatColor === undefined ? {} : { chatColor: input.chatColor }),
+            ...(input.liveVoice === undefined ? {} : { liveVoice: input.liveVoice }),
+            ...(input.spokenVoice === undefined ? {} : { spokenVoice: input.spokenVoice }),
+            ...(input.sessionSettingOverrides === undefined
+              ? {}
+              : { sessionSettingOverrides: input.sessionSettingOverrides }),
+            ...(input.fastMode === undefined ? {} : { fastMode: input.fastMode }),
+            ...(input.quickAcknowledgement === undefined
+              ? {}
+              : { quickAcknowledgement: input.quickAcknowledgement }),
             ...(input.access === undefined ? {} : { access: input.access }),
             ...(input.taskLimit === undefined ? {} : { taskLimit: input.taskLimit }),
             ...(input.busyMessageMode === undefined
@@ -858,9 +913,22 @@ const make = Effect.gen(function* () {
       if (rule.mode === "mentions") return "needs-me" as const;
       return bot.hiddenAt == null ? ("all" as const) : ("needs-me" as const);
     }),
+    setNotificationLevel: Effect.fn("OpenBotBots.setNotificationLevel")(function* (botId, level) {
+      yield* guardSafeMode("chat");
+      yield* requireBotAccess(botId, "view");
+      yield* loadNotifications;
+      const bot = yield* known(botId);
+      const key = yield* notificationKey;
+      yield* notifications
+        .set(key, { agentId: botId, level })
+        .pipe(Effect.mapError(failed("Could not save notification preferences")));
+      if (level === "nothing" && key == OWNER_NOTIFICATION_KEY)
+        yield* PubSub.publish(ownerMutes, ProjectId.make(bot.projectId));
+      yield* PubSub.publish(channels.events, { type: "botNotifications", key });
+    }),
     setMuted: Effect.fn("OpenBotBots.setMuted")(function* (botId, muted) {
       yield* guardSafeMode("chat");
-      yield* requireBotAccess(botId, "chat");
+      yield* requireBotAccess(botId, "view");
       yield* loadNotifications;
       const bot = yield* known(botId);
       const key = yield* notificationKey;
@@ -883,7 +951,8 @@ const make = Effect.gen(function* () {
     }),
     remove: Effect.fn("OpenBotBots.remove")(function* (botId) {
       yield* guardSafeMode("manage");
-      yield* requireBotAccess(botId, "manage");
+      yield* requireAdminViewer("remove bots");
+      const viewer = yield* ChannelViewer;
       const existing = yield* known(botId);
       yield* channels.dashboard.service
         .removeAgent(botId)
@@ -893,7 +962,7 @@ const make = Effect.gen(function* () {
       bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
       yield* channels.adminPolicies
         .appendAudit({
-          actor: "owner",
+          actor: viewer.name,
           action: "bot.remove",
           target: `agent:${botId}`,
           summary: `Removed bot "${existing.name}"`,
@@ -904,13 +973,13 @@ const make = Effect.gen(function* () {
     }),
     restore: Effect.fn("OpenBotBots.restore")(function* (botId) {
       yield* guardSafeMode("manage");
-      yield* requireBotAccess(botId, "manage");
+      const viewer = yield* requireAdminViewer("restore bots");
       const removed = bots.getRemoved(botId);
       if (removed === undefined) {
         return yield* failure("not-found", `No removed bot ${botId}.`);
       }
-      const maxAgents = channels.adminPolicies.policies().maxAgents;
-      if (maxAgents !== null && bots.all().length >= maxAgents) {
+      const maxAgents = channels.adminPolicies.effectiveMaxAgents();
+      if (bots.all().length >= maxAgents) {
         return yield* failure(
           "failed",
           `Agent limit reached (max ${maxAgents} agents allowed by host policy).`,
@@ -921,7 +990,7 @@ const make = Effect.gen(function* () {
       yield* syncMemberFolders(botId);
       yield* channels.adminPolicies
         .appendAudit({
-          actor: "owner",
+          actor: viewer.name,
           action: "bot.restore",
           target: `agent:${botId}`,
           summary: `Restored bot "${removed.name}"`,
@@ -932,7 +1001,7 @@ const make = Effect.gen(function* () {
       return yield* viewOf(botId);
     }),
     readInstructions: Effect.fn("OpenBotBots.readInstructions")(function* (botId) {
-      yield* requireBotAccess(botId, "chat");
+      yield* requireAdminViewer("read bot instructions");
       const bot = yield* known(botId);
       return yield* readAgentInstructionsFile(workspaceOf(bot)).pipe(
         Effect.mapError(instructionsFailure),
@@ -940,7 +1009,7 @@ const make = Effect.gen(function* () {
     }),
     saveInstructions: Effect.fn("OpenBotBots.saveInstructions")(function* (input) {
       yield* guardSafeMode("manage");
-      yield* requireBotAccess(input.botId, "manage");
+      yield* requireAdminViewer("save bot instructions");
       const bot = yield* known(input.botId);
       return yield* saveAgentInstructionsFile(workspaceOf(bot), input.text, input.expected).pipe(
         Effect.mapError(instructionsFailure),
@@ -1030,7 +1099,9 @@ const make = Effect.gen(function* () {
             });
             return;
           } else if (change._tag == "delete") {
-            channels.botMemories.delete(botId, change.memoryId);
+            if (!channels.botMemories.delete(botId, change.memoryId)) {
+              throw new Error("That memory no longer exists.");
+            }
           } else {
             channels.botMemories.actions.clear(botId);
             return;
@@ -1046,7 +1117,15 @@ const make = Effect.gen(function* () {
     const bot = yield* known(id);
     yield* projects.remove(ProjectId.make(bot.projectId));
     channels.botMemories.actions.clear(id);
+    channels.agentTasks.deleteForAgent(id);
+    for (const routine of channels.agentRoutines.listRecords(id)) {
+      channels.agentRoutines.delete(id, routine.id);
+    }
     bots.forget(id);
+    yield* loadNotifications.pipe(
+      Effect.andThen(notifications.set(OWNER_NOTIFICATION_KEY, { agentId: id, level: null })),
+      Effect.ignore,
+    );
     for (const deliveryId of channels.mailbox.queuedDeliveryIds(id)) {
       channels.mailbox.cancelNow(id, deliveryId);
     }
@@ -1120,25 +1199,28 @@ const make = Effect.gen(function* () {
     }),
     update: Effect.fn("OpenBotBots.mcpUpdate")(function* (input) {
       const currentProfile = bots.profile(input.agentId);
-      const nextModelSelection =
-        input.model !== undefined
-          ? currentProfile?.modelSelection
-            ? {
-                ...currentProfile.modelSelection,
-                model: input.model,
-                ...(input.reasoningEffort !== undefined
-                  ? {
-                      options: [
-                        ...(currentProfile.modelSelection.options ?? []).filter(
-                          (opt) => opt.id !== "reasoningEffort",
-                        ),
-                        { id: "reasoningEffort", value: input.reasoningEffort },
-                      ],
-                    }
-                  : {}),
-              }
-            : undefined
-          : undefined;
+      let nextModelSelection: ModelSelection | undefined;
+      if (
+        (input.model !== undefined || input.reasoningEffort !== undefined) &&
+        currentProfile?.modelSelection
+      ) {
+        const baseSelection: ModelSelection = {
+          ...currentProfile.modelSelection,
+          ...(input.model !== undefined ? { model: input.model } : {}),
+        };
+        if (input.reasoningEffort !== undefined) {
+          const optionId = bots.reasoningOptionId(baseSelection);
+          nextModelSelection = {
+            ...baseSelection,
+            options: [
+              ...(baseSelection.options ?? []).filter((opt) => opt.id !== optionId),
+              { id: optionId, value: input.reasoningEffort },
+            ],
+          };
+        } else {
+          nextModelSelection = baseSelection;
+        }
+      }
       yield* actions
         .update({
           botId: input.agentId,

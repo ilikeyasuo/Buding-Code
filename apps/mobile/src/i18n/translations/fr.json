@@ -2795,7 +2795,6 @@
       }
     ]
   ],
-  "2b6af986c28c818d": "Could not clear audit log",
   "2b79cc41a1d0bc6a": "Attendez la fin de l’enregistrement de la tâche avant de quitter.",
   "2b7d3f3d55346760": "Afficher le clavier",
   "2b90e6673f2ebded": "Le mode image dans l’image n’est pas disponible.",
@@ -9286,7 +9285,6 @@
     ". Demandez à un administrateur de cet environnement d’en ajouter une."
   ],
   "8bf1ca24166bd111": ["Bail de l’appareil terminé : ", ["reason"]],
-  "8c0bae244f2b8422": "Clear audit log?",
   "8c1099e71b4c5938": [
     [
       "started",
@@ -9910,7 +9908,6 @@
   "92b38d7625968c1e": "Mot de passe incorrect. Réessayez.",
   "92be104537cb5f65": "Démarrage du fil…",
   "92c2bd8b839ab9ac": "Refuser",
-  "92c5ef5bf54802a9": "This removes all recorded server audit entries.",
   "92d06a062c5b5236": "Ajouter un environnement",
   "92d17671e6a4dff8": "Lire l’aperçu",
   "92d59673ade785d3": "use last project",

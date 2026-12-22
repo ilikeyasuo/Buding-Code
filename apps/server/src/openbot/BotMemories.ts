@@ -21,8 +21,9 @@ export class BotMemoryStore extends AgentMemoryStore {
     changed: (botId: string) => void,
     report: (code: string, cause: unknown) => void,
     browsingMemoryEnabled: () => boolean = () => true,
+    memoryLimit?: () => number,
   ) {
-    super(database);
+    super(database, memoryLimit);
     this.#browsingMemoryEnabled = browsingMemoryEnabled;
     this.actions = new AgentMemories({
       store: { database },
@@ -35,6 +36,7 @@ export class BotMemoryStore extends AgentMemoryStore {
         if (event.type == "memories-changed") changed(event.agentId);
       },
       emitError: report,
+      ...(memoryLimit ? { limit: memoryLimit } : {}),
     });
   }
 

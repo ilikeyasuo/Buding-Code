@@ -1448,7 +1448,7 @@ describe("OpenBotBots", () => {
         const noneRead = yield* bots
           .readInstructions(created.id)
           .pipe(Effect.provideService(ChannelViewer, memberNone), Effect.flip);
-        expect(noneRead.message).toContain("chat access");
+        expect(noneRead.message).toContain("Only administrators can read bot instructions");
 
         const noneList = Option.getOrThrow(
           yield* Stream.runHead(
@@ -1457,20 +1457,124 @@ describe("OpenBotBots", () => {
         );
         expect(noneList.bots.map((b) => b.id)).not.toContain(created.id);
 
+        // Non-admin cannot readInstructions, saveInstructions, or remove even with chat/manage access.
         const chatRead = yield* bots
           .readInstructions(created.id)
-          .pipe(Effect.provideService(ChannelViewer, memberChat));
-        expect(chatRead.exists).toBe(true);
+          .pipe(Effect.provideService(ChannelViewer, memberChat), Effect.flip);
+        expect(chatRead.message).toContain("Only administrators");
+        const mgrSave = yield* bots
+          .saveInstructions({ botId: created.id, text: "nope", expected: "" })
+          .pipe(Effect.provideService(ChannelViewer, memberMgr), Effect.flip);
+        expect(mgrSave.message).toContain("Only administrators");
+        const mgrRemove = yield* bots
+          .remove(created.id)
+          .pipe(Effect.provideService(ChannelViewer, memberMgr), Effect.flip);
+        expect(mgrRemove.message).toContain("Only administrators");
+
+        // "view" level can see the bot and set notification level, but cannot update it.
+        const memberView = { id: "member-view", name: "Viewer", admin: false };
+        yield* channels.agentAccess.set(
+          "local",
+          {
+            revision: 1,
+            everyone: { [created.id]: "none" },
+            roles: [
+              {
+                id: "role-view",
+                name: "Viewers",
+                memberIds: [memberView.id],
+                agents: { [created.id]: "view" },
+              },
+              {
+                id: "role-chat",
+                name: "Chatters",
+                memberIds: [memberChat.id],
+                agents: { [created.id]: "chat" },
+              },
+              {
+                id: "role-mgr",
+                name: "Managers",
+                memberIds: [memberMgr.id],
+                agents: { [created.id]: "manage" },
+              },
+            ],
+          },
+          shown,
+          shown,
+          "owner",
+        );
+        const viewList = Option.getOrThrow(
+          yield* Stream.runHead(
+            bots.changes.pipe(Stream.provideService(ChannelViewer, memberView)),
+          ),
+        );
+        expect(viewList.bots.map((b) => b.id)).toContain(created.id);
+        yield* bots
+          .setNotificationLevel(created.id, "needs-me")
+          .pipe(Effect.provideService(ChannelViewer, memberView));
+        const viewListAfterNotif = Option.getOrThrow(
+          yield* Stream.runHead(
+            bots.changes.pipe(Stream.provideService(ChannelViewer, memberView)),
+          ),
+        );
+        expect(viewListAfterNotif.bots.find((b) => b.id === created.id)?.notificationLevel).toBe(
+          "needs-me",
+        );
 
         const chatUpdate = yield* bots
           .update({ botId: created.id, title: "Nope" })
           .pipe(Effect.provideService(ChannelViewer, memberChat), Effect.flip);
         expect(chatUpdate.message).toContain("manage access");
 
+        // Profile fields (avatarColor, chatColor, liveVoice, spokenVoice, sessionSettingOverrides, fastMode, quickAcknowledgement).
         const mgrUpdate = yield* bots
-          .update({ botId: created.id, title: "Updated by Manager" })
+          .update({
+            botId: created.id,
+            title: "Updated by Manager",
+            avatarColor: "#2563eb",
+            chatColor: "#1d4ed8",
+            liveVoice: "ash",
+            spokenVoice: "nova",
+            sessionSettingOverrides: { effort: "high" },
+            fastMode: true,
+            quickAcknowledgement: true,
+          })
           .pipe(Effect.provideService(ChannelViewer, memberMgr));
         expect(mgrUpdate.title).toBe("Updated by Manager");
+        expect(mgrUpdate.avatarColor).toBe("#2563eb");
+        expect(mgrUpdate.chatColor).toBe("#1d4ed8");
+        expect(mgrUpdate.liveVoice).toBe("ash");
+        expect(mgrUpdate.spokenVoice).toBe("nova");
+        expect(mgrUpdate.sessionSettingOverrides).toEqual({ effort: "high" });
+        expect(mgrUpdate.fastMode).toBe(true);
+        expect(mgrUpdate.quickAcknowledgement).toBe(true);
+
+        // Copying a bot copies its agent access rules and profile fields.
+        const copied = yield* bots.create({ name: "SecBotCopy", copyFromBotId: created.id });
+        expect(copied.avatarColor).toBe("#2563eb");
+        expect(copied.liveVoice).toBe("ash");
+        expect(channels.agentAccess.levelForPerson(memberView.id, copied.id, "manage")).toBe(
+          "view",
+        );
+        expect(channels.agentAccess.levelForPerson(memberNone.id, copied.id, "manage")).toBe(
+          "none",
+        );
+
+        // Deleting a non-existent memory returns a clear failure when delete() returns false.
+        const missingDelete = yield* bots
+          .memory({
+            botId: created.id,
+            change: { _tag: "delete", memoryId: "does-not-exist" },
+          })
+          .pipe(Effect.flip);
+        expect(missingDelete.message).toContain("no longer exists");
+
+        // Restoring a removed bot requires admin even when a non-admin has "manage" access.
+        yield* bots.remove(copied.id);
+        const mgrRestore = yield* bots
+          .restore(copied.id)
+          .pipe(Effect.provideService(ChannelViewer, memberMgr), Effect.flip);
+        expect(mgrRestore.message).toContain("Only administrators");
       }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

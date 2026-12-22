@@ -520,6 +520,7 @@ import {
   OpenBotMessageState,
   OpenBotBotRef,
   OpenBotBotUpdateInput,
+  OpenBotNotificationLevel,
   OpenBotInstructions,
   OpenBotVoiceInput,
   OpenBotVoiceEvent,
@@ -3153,7 +3154,9 @@ const WsOpenBotBotsSetMutedRpc = Rpc.make(WS_METHODS.openbotBotsSetMuted, {
   payload: Schema.Struct({
     ...OpenBotBotRef.fields,
     /** Mute notifications for the current viewer or restore the host default. */
-    muted: Schema.Boolean,
+    muted: Schema.optionalKey(Schema.Boolean),
+    /** Full per-bot notification level override; null clears back to host default. */
+    level: Schema.optionalKey(Schema.NullOr(OpenBotNotificationLevel)),
   }),
   success: OpenBotBotRef,
   error: OpenBotBotRpcError,
