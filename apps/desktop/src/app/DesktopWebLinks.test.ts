@@ -107,4 +107,41 @@ describe("DesktopWebLinks", () => {
       ]);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "buffers immediate OAuth callbacks during cold start and reload and flushes on setCallbacksReady without waiting for workspace readiness",
+    () => {
+      const { sent, layer, reload } = makeWindow();
+      return Effect.gen(function* () {
+        const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
+        // Arrives before coordinator mounts: must queue instead of dropping.
+        yield* webLinks.receive("openbot://mcp-auth?state=s1&code=c1");
+        yield* webLinks.receive("https://example.com/regular");
+        assert.deepStrictEqual(sent, []);
+
+        // Lightweight callback listener mounts (workspace still not ready): only callback flushes.
+        yield* webLinks.setCallbacksReady(true);
+        assert.deepStrictEqual(sent, ["openbot://mcp-auth?state=s1&code=c1"]);
+
+        // Navigation/reload resets callback listener so incoming callbacks buffer again.
+        reload();
+        yield* webLinks.receive("openbot://near-signature?nonce=n1&data=sig1");
+        assert.deepStrictEqual(sent, ["openbot://mcp-auth?state=s1&code=c1"]);
+
+        yield* webLinks.setCallbacksReady(true);
+        assert.deepStrictEqual(sent, [
+          "openbot://mcp-auth?state=s1&code=c1",
+          "openbot://near-signature?nonce=n1&data=sig1",
+        ]);
+
+        // Full workspace ready flushes remaining regular links.
+        yield* webLinks.setRendererReady(true);
+        assert.deepStrictEqual(sent, [
+          "openbot://mcp-auth?state=s1&code=c1",
+          "openbot://near-signature?nonce=n1&data=sig1",
+          "https://example.com/regular",
+        ]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 });

@@ -267,5 +267,47 @@ export function OpenBotDesktopMenuBridge() {
     });
   }, []);
 
+  const handleExternalLinkFallback = useEffectEvent((fallback: { readonly name: string }) => {
+    toastManager.add({
+      type: "info",
+      title: gt`Opened in default browser`,
+      description: gt`Could not open ${{ name: fallback.name }}.`,
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Notify the user when a custom preferred browser fails to launch and falls back to the system default.
+  useEffect(() => {
+    const onFallback = readOpenBotDesktopBridge()?.externalLinks?.onFallback;
+    if (!onFallback) return;
+    return onFallback((fallback) => {
+      handleExternalLinkFallback(fallback);
+    });
+  }, []);
+
+  const handleScreenAskRouteToDock = useEffectEvent(
+    (payload: {
+      readonly serverId: string;
+      readonly agentId: string;
+      readonly messageId: string;
+      readonly title?: string;
+    }) => {
+      if (!dock.enabled) {
+        updateDock({ enabled: true });
+      }
+      window.dispatchEvent(
+        new CustomEvent("bud:openbot-route-screen-ask-dock", { detail: payload }),
+      );
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Route Screen Ask replies into Agent Dock when the Dock panel is active.
+  useEffect(() => {
+    const onRouteToDock = readOpenBotDesktopBridge()?.screenAsk?.onRouteToDock;
+    if (!onRouteToDock) return;
+    return onRouteToDock((payload) => {
+      handleScreenAskRouteToDock(payload);
+    });
+  }, []);
+
   return null;
 }

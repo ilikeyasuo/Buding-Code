@@ -111,6 +111,7 @@ export async function requestClientComputerApproval(
   options: {
     readonly signal?: AbortSignal;
     readonly dialog?: Pick<typeof import("electron").dialog, "showMessageBox">;
+    readonly targetWindow?: Electron.BrowserWindow | null;
     readonly attention?: () => void;
   } = {},
 ): Promise<ClientComputerApproval> {
@@ -121,14 +122,13 @@ export async function requestClientComputerApproval(
   }
   if (options.attention) {
     options.attention();
-  } else if (electron) {
+  } else {
     try {
-      electron.app?.dock?.bounce?.("informational");
-      const main = electron.BrowserWindow?.getAllWindows?.().find(
-        (win) => !win.isDestroyed() && win.isFocusable(),
-      );
-      if (main && !main.isFocused()) {
-        main.flashFrame(true);
+      electron?.app?.dock?.bounce?.("informational");
+      const target =
+        options.targetWindow && !options.targetWindow.isDestroyed() ? options.targetWindow : null;
+      if (target && !target.isFocused()) {
+        target.flashFrame(true);
       }
     } catch {
       // Ignore attention failures in headless or test environments.

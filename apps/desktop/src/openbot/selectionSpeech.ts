@@ -8,7 +8,13 @@ import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
-import { macHotkeyHeldByAnotherApp } from "./macHotkeyProbe.ts";
+import { OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL } from "../ipc/channels.ts";
+import {
+  macHotkeyHeldByAnotherApp,
+  releaseMacShortcutLock,
+  reserveMacShortcutLock,
+} from "./macHotkeyProbe.ts";
+import { createNonGlassWindow } from "./windowAppearance.ts";
 
 const SELECTION_SPEECH_STATE_FILE = "selection-speech.json";
 const MAX_SELECTION_CHARS = 12_000;
@@ -82,10 +88,89 @@ let currentConfig: SelectionSpeechConfig = {
   accelerator: DEFAULT_SELECTION_SPEECH_ACCELERATOR,
 };
 let registeredAccelerator: string | null = null;
+let registeredLockFd: number | null = null;
 let triggerCallback: ((payload: SelectionSpeechTriggerPayload) => void) | null = null;
 let activeReadAbort: AbortController | null = null;
+let activePopup: SelectionSpeechPopup | null = null;
+let activePopupNotifyAnchor: ((anchor: SelectionSpeechAnchor | null) => void) | null = null;
 const suspendedReasons = new Set<"lock" | "sleep">();
 let powerListenersDetach: (() => void) | null = null;
+
+function buildSelectionSpeechPopupHtml(): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.pill{display:flex;align-items:center;gap:6px;height:100%;padding:0 10px;border-radius:999px;background:rgba(20,23,26,0.92);color:#f4f6f8;border:1px solid rgba(255,255,255,0.14);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:#38bdf8;flex-shrink:0}
+.label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style></head><body><div class="pill"><span class="dot"></span><span class="label">Reading selection…</span></div></body></html>`;
+}
+
+function ensureLiveSelectionSpeechPopup(platform: NodeJS.Platform): SelectionSpeechPopup | null {
+  if (activePopup) return activePopup;
+  if (
+    typeof Electron.BrowserWindow !== "function" ||
+    typeof Electron.screen?.getCursorScreenPoint !== "function" ||
+    typeof Electron.screen?.getDisplayNearestPoint !== "function"
+  ) {
+    return null;
+  }
+  const popup = new SelectionSpeechPopup({
+    screen: Electron.screen,
+    createWindow: (bounds) => {
+      const win = createNonGlassWindow(
+        () =>
+          new Electron.BrowserWindow({
+            ...bounds,
+            frame: false,
+            transparent: true,
+            resizable: false,
+            movable: false,
+            minimizable: false,
+            maximizable: false,
+            fullscreenable: false,
+            focusable: false,
+            skipTaskbar: true,
+            alwaysOnTop: true,
+            show: false,
+            ...(platform === "darwin" ? { type: "panel" as const } : {}),
+            webPreferences: {
+              contextIsolation: true,
+              sandbox: true,
+              nodeIntegration: false,
+            },
+          }),
+      );
+      win.setAlwaysOnTop(true, platform === "darwin" ? "floating" : "normal");
+      win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      win.webContents.on("will-navigate", (event) => event.preventDefault());
+      return win;
+    },
+    loadWindow: async (win) => {
+      await win.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(buildSelectionSpeechPopupHtml())}`,
+      );
+    },
+    sendState: (win, state) => {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return false;
+      win.webContents.send(OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL, state);
+      return true;
+    },
+    watch: (changed) => {
+      activePopupNotifyAnchor = changed;
+      return () => {
+        if (activePopupNotifyAnchor === changed) activePopupNotifyAnchor = null;
+      };
+    },
+  });
+  popup.enable();
+  activePopup = popup;
+  return popup;
+}
+
+export function dismissSelectionSpeechPopup(): void {
+  activePopup?.finished();
+  activePopupNotifyAnchor?.(null);
+}
 
 function execFileStdout(
   command: string,
@@ -717,15 +802,18 @@ function attachPowerLifecycleListeners(): void {
 }
 
 function unregisterSelectionSpeechShortcut(): void {
-  if (!registeredAccelerator) return;
-  try {
-    if (typeof Electron.globalShortcut?.unregister === "function") {
-      Electron.globalShortcut.unregister(registeredAccelerator);
+  if (registeredAccelerator) {
+    try {
+      if (typeof Electron.globalShortcut?.unregister === "function") {
+        Electron.globalShortcut.unregister(registeredAccelerator);
+      }
+    } catch {
+      // Ignore globalShortcut cleanup errors during shutdown or tests.
     }
-  } catch {
-    // Ignore globalShortcut cleanup errors during shutdown or tests.
+    registeredAccelerator = null;
   }
-  registeredAccelerator = null;
+  releaseMacShortcutLock(registeredLockFd);
+  registeredLockFd = null;
 }
 
 export function getSelectionSpeechState(): SelectionSpeechState {
@@ -740,6 +828,7 @@ export function applySelectionSpeechShortcut(
   config: SelectionSpeechConfig,
   platform: NodeJS.Platform,
   onTrigger: (payload: SelectionSpeechTriggerPayload) => void,
+  options?: { readonly stateDir?: string },
 ): SelectionSpeechState {
   cancelActiveSelectionRead();
   unregisterSelectionSpeechShortcut();
@@ -753,6 +842,9 @@ export function applySelectionSpeechShortcut(
   };
 
   if (!currentConfig.enabled || !normalizedAccelerator) {
+    activePopup?.disable();
+    activePopup = null;
+    activePopupNotifyAnchor = null;
     return getSelectionSpeechState();
   }
 
@@ -760,17 +852,33 @@ export function applySelectionSpeechShortcut(
     return getSelectionSpeechState();
   }
 
-  if (platform === "darwin" && macHotkeyHeldByAnotherApp(normalizedAccelerator, { platform })) {
-    return getSelectionSpeechState();
-  }
-
-  attachPowerLifecycleListeners();
-
+  let lockFd: number | null = null;
+  let registered = false;
   try {
+    if (platform === "darwin") {
+      const lock = reserveMacShortcutLock(normalizedAccelerator, {
+        platform: "darwin",
+        ...(options?.stateDir ? { lockDir: options.stateDir } : {}),
+      });
+      if (lock.taken) {
+        return getSelectionSpeechState();
+      }
+      lockFd = lock.fd;
+      if (macHotkeyHeldByAnotherApp(normalizedAccelerator, { platform: "darwin" })) {
+        return getSelectionSpeechState();
+      }
+    }
+
+    attachPowerLifecycleListeners();
+    const popup = ensureLiveSelectionSpeechPopup(platform);
+
     const ok = Electron.globalShortcut.register(normalizedAccelerator, () => {
       if (suspendedReasons.size > 0) return;
       // Pressing the shortcut while an OS selection read is already in flight cancels it cleanly.
-      if (cancelActiveSelectionRead()) return;
+      if (cancelActiveSelectionRead()) {
+        dismissSelectionSpeechPopup();
+        return;
+      }
       const focusedWindow = Electron.BrowserWindow.getFocusedWindow();
       if (focusedWindow && !focusedWindow.isDestroyed()) {
         triggerCallback?.({ text: "", fromFocusedApp: true });
@@ -784,6 +892,10 @@ export function applySelectionSpeechShortcut(
             activeReadAbort = null;
           }
           if (controller.signal.aborted) return;
+          if (text.length > 0 && popup && activePopupNotifyAnchor) {
+            activePopupNotifyAnchor({ key: `${text.slice(0, 64)}:${text.length}`, text });
+            popup.reading();
+          }
           triggerCallback?.({ text, fromFocusedApp: false });
         })
         .catch(() => {
@@ -793,10 +905,16 @@ export function applySelectionSpeechShortcut(
         });
     });
     if (ok) {
+      registered = true;
       registeredAccelerator = normalizedAccelerator;
+      registeredLockFd = lockFd;
     }
   } catch {
     registeredAccelerator = null;
+  } finally {
+    if (!registered && lockFd !== null) {
+      releaseMacShortcutLock(lockFd);
+    }
   }
 
   return getSelectionSpeechState();
@@ -805,6 +923,9 @@ export function applySelectionSpeechShortcut(
 export function disposeSelectionSpeech(): void {
   cancelActiveSelectionRead();
   unregisterSelectionSpeechShortcut();
+  activePopup?.disable();
+  activePopup = null;
+  activePopupNotifyAnchor = null;
   powerListenersDetach?.();
   suspendedReasons.clear();
   triggerCallback = null;

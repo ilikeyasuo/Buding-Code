@@ -9,6 +9,7 @@ import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { enqueueOpenBotDeepLink, parseOpenBotWebDeepLink } from "../../openBotDeepLinkStore";
+import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { useRouter } from "@tanstack/react-router";
@@ -370,13 +371,23 @@ export function DesktopWebLinkCoordinator() {
     window.history.replaceState(window.history.state, "", nextUrl);
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Forward OAuth/signing callbacks immediately without blocking on full workspace readiness.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Forward OAuth/signing callbacks immediately without blocking on full workspace readiness and notify main once subscribed so cold-start callbacks never drop.
   useEffect(() => {
     if (webLinks === undefined) return;
-    return webLinks.onOpen((url) => {
+    let active = true;
+    const deepLinks = readOpenBotDesktopBridge()?.deepLinks;
+    const unsubscribe = webLinks.onOpen((url) => {
       if (!isImmediateOpenBotCallback(url)) return;
       receiveLink(url);
     });
+    queueMicrotask(() => {
+      if (active) void deepLinks?.setCallbacksReady(true).catch(() => undefined);
+    });
+    return () => {
+      active = false;
+      void deepLinks?.setCallbacksReady(false).catch(() => undefined);
+      unsubscribe();
+    };
   }, [webLinks]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to desktop web link opens over the bridge and marks the renderer ready

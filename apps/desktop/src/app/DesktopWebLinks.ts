@@ -21,6 +21,7 @@ export class DesktopWebLinks extends Context.Service<
   {
     readonly receive: (url: string) => Effect.Effect<void>;
     readonly setRendererReady: (ready: boolean) => Effect.Effect<void>;
+    readonly setCallbacksReady: (ready: boolean) => Effect.Effect<void>;
   }
 >()("@t3tools/desktop/app/DesktopWebLinks") {}
 
@@ -28,14 +29,23 @@ const make = Effect.gen(function* () {
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const pending: Array<string> = [];
+  const pendingCallbacks: Array<string> = [];
   let listening: Electron.WebContents | null = null;
   let detachListening: (() => void) | null = null;
+  let callbacksListening: Electron.WebContents | null = null;
+  let detachCallbacksListening: (() => void) | null = null;
   let rendererHasListened = false;
 
   const stopListening = () => {
     detachListening?.();
     detachListening = null;
     listening = null;
+  };
+
+  const stopCallbacksListening = () => {
+    detachCallbacksListening?.();
+    detachCallbacksListening = null;
+    callbacksListening = null;
   };
 
   const flush = Effect.gen(function* () {
@@ -47,6 +57,20 @@ const make = Effect.gen(function* () {
       return;
     }
     for (const url of pending.splice(0)) listening.send(WEB_LINK_OPEN_CHANNEL, url);
+    yield* desktopWindow.activate.pipe(Effect.ignore);
+  });
+
+  const flushCallbacks = Effect.gen(function* () {
+    const target = callbacksListening ?? listening;
+    if (target === null || pendingCallbacks.length === 0) return;
+    const window = yield* electronWindow.currentMainOrFirst;
+    if (Option.isNone(window) || window.value.webContents !== target) return;
+    if (target.isDestroyed()) {
+      if (target === callbacksListening) stopCallbacksListening();
+      if (target === listening) stopListening();
+      return;
+    }
+    for (const url of pendingCallbacks.splice(0)) target.send(WEB_LINK_OPEN_CHANNEL, url);
     yield* desktopWindow.activate.pipe(Effect.ignore);
   });
 
@@ -73,21 +97,40 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const startCallbacksListening = Effect.gen(function* () {
+    const window = yield* electronWindow.currentMainOrFirst;
+    if (Option.isNone(window) || window.value.webContents.isDestroyed()) return;
+    const webContents = window.value.webContents;
+    if (callbacksListening === webContents) return;
+    stopCallbacksListening();
+    callbacksListening = webContents;
+    rendererHasListened = true;
+    const onNavigation = (
+      event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+    ) => {
+      if (event.isMainFrame && !event.isSameDocument) stopCallbacksListening();
+    };
+    webContents.on("did-start-navigation", onNavigation);
+    webContents.on("render-process-gone", stopCallbacksListening);
+    webContents.once("destroyed", stopCallbacksListening);
+    detachCallbacksListening = () => {
+      webContents.removeListener("did-start-navigation", onNavigation);
+      webContents.removeListener("render-process-gone", stopCallbacksListening);
+      webContents.removeListener("destroyed", stopCallbacksListening);
+    };
+  });
+
   return DesktopWebLinks.of({
     receive: Effect.fn("DesktopWebLinks.receive")(function* (url) {
-      // OAuth and signing callbacks must reach the renderer immediately without waiting on full
-      // workspace readiness so external auth flows never stall during startup or reconnect.
+      // OAuth and signing callbacks queue separately and flush as soon as the renderer's
+      // lightweight callback listener mounts, without waiting for full workspace readiness
+      // and without dropping callbacks arriving during cold start or reload.
       if (isImmediateOpenBotCallbackDeepLink(url)) {
-        const main = yield* electronWindow.main;
-        if (
-          Option.isSome(main) &&
-          !main.value.isDestroyed() &&
-          !main.value.webContents.isDestroyed()
-        ) {
-          main.value.webContents.send(WEB_LINK_OPEN_CHANNEL, url);
-          yield* desktopWindow.activate.pipe(Effect.ignore);
-          return;
-        }
+        pendingCallbacks.push(url);
+        yield* flushCallbacks;
+        if (!rendererHasListened || Option.isSome(yield* electronWindow.main)) return;
+        yield* desktopWindow.activate.pipe(Effect.ignore);
+        return;
       }
       pending.push(url);
       yield* flush;
@@ -95,9 +138,16 @@ const make = Effect.gen(function* () {
       // macOS fires `activate` only on reopen, not when a link opens the app.
       yield* desktopWindow.activate.pipe(Effect.ignore);
     }),
-    setRendererReady: Effect.fn("DesktopWebLinks.setRendererReady")(function (ready) {
-      return ready ? startListening : Effect.sync(stopListening);
-    }, Effect.andThen(flush)),
+    setRendererReady: Effect.fn("DesktopWebLinks.setRendererReady")(
+      function (ready) {
+        return ready ? startListening : Effect.sync(stopListening);
+      },
+      Effect.andThen(flush),
+      Effect.andThen(flushCallbacks),
+    ),
+    setCallbacksReady: Effect.fn("DesktopWebLinks.setCallbacksReady")(function (ready) {
+      return ready ? startCallbacksListening : Effect.sync(stopCallbacksListening);
+    }, Effect.andThen(flushCallbacks)),
   });
 });
 

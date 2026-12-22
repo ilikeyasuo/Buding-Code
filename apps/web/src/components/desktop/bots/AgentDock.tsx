@@ -295,6 +295,28 @@ function DockSurface({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The pointer may leave when a display is disconnected.
   useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the matching bot seat in Agent Dock when main routes a Screen Ask reply to the Dock.
+  useEffect(() => {
+    const onRoute = (event: Event) => {
+      const detail = (event as CustomEvent<{ serverId?: string; agentId?: string }>).detail;
+      if (!detail?.agentId) return;
+      const targetSeat = seats.find(
+        (seat): seat is Extract<DockSeat, { kind: "bot" }> =>
+          seat.kind === "bot" &&
+          seat.bot.id === detail.agentId &&
+          (!detail.serverId || seat.environmentId === detail.serverId),
+      );
+      if (!targetSeat) return;
+      useBotsSidebarStore.getState().clearUnread(targetSeat.key);
+      const preferred =
+        needsAttention(targetSeat) ?? targetSeat.activities.find((item) => item.mode == "message");
+      const targetThread = preferred?.thread.id ?? targetSeat.threads[0]?.id ?? null;
+      show({ displayId, kind: "chat", key: targetSeat.key, threadId: targetThread });
+    };
+    window.addEventListener("bud:openbot-route-screen-ask-dock", onRoute);
+    return () => window.removeEventListener("bud:openbot-route-screen-ask-dock", onRoute);
+  }, [displayId, seats, show]);
   const toggle = (key: string) =>
     save(saved.includes(key) ? saved.filter((id) => id != key) : [...saved, key]);
   const open = (seat: DockSeat, threadId?: ThreadId) => {

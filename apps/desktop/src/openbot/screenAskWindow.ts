@@ -20,7 +20,11 @@ import {
 } from "../ipc/channels.ts";
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
 import { captureLinuxWindow } from "../snapShot/LinuxSnapShot.ts";
-import { macHotkeyHeldByAnotherApp, withHotkeyProbeLock } from "./macHotkeyProbe.ts";
+import {
+  macHotkeyHeldByAnotherApp,
+  releaseMacShortcutLock,
+  reserveMacShortcutLock,
+} from "./macHotkeyProbe.ts";
 import { createNonGlassWindow } from "./windowAppearance.ts";
 
 const SCREEN_ASK_SHORTCUT_STATE_FILE = "screen-ask-shortcut.json";
@@ -168,6 +172,7 @@ const OVERLAY_BLUR_SETTLE_MS = 80;
 const OVERLAY_FREEZE_JPEG_QUALITY = 88;
 
 let registeredAccelerator: string | null = null;
+let registeredLockFd: number | null = null;
 let overlayWindows: Electron.BrowserWindow[] = [];
 let overlayCleanup: (() => void) | null = null;
 let openingOverlay = false;
@@ -903,31 +908,46 @@ export function setScreenAskShortcut(
     } catch {}
     registeredAccelerator = null;
   }
+  releaseMacShortcutLock(registeredLockFd);
+  registeredLockFd = null;
 
   if (normalized === null) {
     return { registered: false, accelerator: null };
   }
 
-  return withHotkeyProbeLock(options?.stateDir, () => {
-    if (
-      options?.platform === "darwin" &&
-      macHotkeyHeldByAnotherApp(normalized, { platform: "darwin" })
-    ) {
-      return { registered: false, accelerator: null };
-    }
-    try {
-      const ok = Electron.globalShortcut.register(normalized, () => {
-        onTriggered();
+  let lockFd: number | null = null;
+  let registered = false;
+  try {
+    if (options?.platform === "darwin") {
+      const lock = reserveMacShortcutLock(normalized, {
+        platform: "darwin",
+        ...(options.stateDir ? { lockDir: options.stateDir } : {}),
       });
-      if (ok) {
-        registeredAccelerator = normalized;
-        return { registered: true, accelerator: normalized };
+      if (lock.taken) {
+        return { registered: false, accelerator: null };
       }
-      return { registered: false, accelerator: null };
-    } catch {
-      return { registered: false, accelerator: null };
+      lockFd = lock.fd;
+      if (macHotkeyHeldByAnotherApp(normalized, { platform: "darwin" })) {
+        return { registered: false, accelerator: null };
+      }
     }
-  });
+    const ok = Electron.globalShortcut.register(normalized, () => {
+      onTriggered();
+    });
+    if (ok) {
+      registered = true;
+      registeredAccelerator = normalized;
+      registeredLockFd = lockFd;
+      return { registered: true, accelerator: normalized };
+    }
+    return { registered: false, accelerator: null };
+  } catch {
+    return { registered: false, accelerator: null };
+  } finally {
+    if (!registered && lockFd !== null) {
+      releaseMacShortcutLock(lockFd);
+    }
+  }
 }
 
 function closeScreenAskOverlay(): void {
@@ -1369,6 +1389,8 @@ export function disposeScreenAsk(): void {
     } catch {}
     registeredAccelerator = null;
   }
+  releaseMacShortcutLock(registeredLockFd);
+  registeredLockFd = null;
   clearScreenAskDraft();
   closeScreenAskOverlay();
   closeScreenAskFloatingReply();

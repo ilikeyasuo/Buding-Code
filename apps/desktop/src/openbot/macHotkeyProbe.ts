@@ -1,7 +1,11 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Optional native Carbon hotkey probe via koffi.
+// oxlint-disable effecttsgo/node-builtin-import -- Optional native Carbon hotkey probe via koffi and macOS O_EXLOCK lockfile.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+
+const DARWIN_O_EXLOCK = 0x20;
 
 const CARBON_PATH = "/System/Library/Frameworks/Carbon.framework/Carbon";
 const EVENT_HOT_KEY_EXCLUSIVE = 1;
@@ -213,27 +217,48 @@ export function macHotkeyHeldByAnotherApp(
   }
 }
 
+export interface MacShortcutLockResult {
+  readonly fd: number | null;
+  readonly taken: boolean;
+}
+
 /**
- * Advisory lockfile guard around macOS shortcut probing/registration so concurrent instances
- * don't race Carbon hotkey registration.
+ * Acquires an exclusive non-blocking macOS `O_EXLOCK` lockfile matching OpenBot's
+ * `desktop-shortcut.ts`. Callers MUST hold the returned `fd` until the shortcut is
+ * unregistered or replaced, and release it with `releaseMacShortcutLock(fd)`.
  */
-export function withHotkeyProbeLock<T>(stateDir: string | undefined, fn: () => T): T {
-  if (!stateDir) return fn();
-  const lockPath = NodePath.join(stateDir, "openbot-hotkey-probe.lock");
-  let fd: number | null = null;
-  try {
-    NodeFS.mkdirSync(stateDir, { recursive: true });
-    fd = NodeFS.openSync(lockPath, NodeFS.constants.O_CREAT | NodeFS.constants.O_RDWR, 0o600);
-  } catch {
-    fd = null;
+export function reserveMacShortcutLock(
+  accelerator: string,
+  options: { readonly platform: NodeJS.Platform; readonly lockDir?: string },
+): MacShortcutLockResult {
+  if (options.platform !== "darwin") {
+    return { fd: null, taken: false };
   }
+  const identifier = NodeCrypto.createHash("sha256").update(accelerator).digest("hex");
+  const directory = options.lockDir ?? NodeOS.tmpdir();
+  const lockPath = NodePath.join(directory, `openbot-screen-${identifier}.lock`);
   try {
-    return fn();
-  } finally {
-    if (fd !== null) {
-      try {
-        NodeFS.closeSync(fd);
-      } catch {}
+    const fd = NodeFS.openSync(
+      lockPath,
+      NodeFS.constants.O_RDONLY |
+        NodeFS.constants.O_CREAT |
+        NodeFS.constants.O_NOFOLLOW |
+        NodeFS.constants.O_NONBLOCK |
+        DARWIN_O_EXLOCK,
+      0o600,
+    );
+    return { fd, taken: false };
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EAGAIN") {
+      return { fd: null, taken: true };
     }
+    return { fd: null, taken: false };
   }
+}
+
+export function releaseMacShortcutLock(fd: number | null): void {
+  if (fd === null) return;
+  try {
+    NodeFS.closeSync(fd);
+  } catch {}
 }

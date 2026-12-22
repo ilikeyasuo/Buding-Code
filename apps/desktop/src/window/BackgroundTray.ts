@@ -889,6 +889,7 @@ export const installBackgroundTray: Effect.Effect<
         {
           preloadPath: screenAskPreloadPath,
           platform: environment.platform,
+          appId: environment.appUserModelId,
           onPermissionMissing: handleScreenAskPermissionMissing,
         },
       ).catch((error) => {

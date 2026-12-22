@@ -179,6 +179,7 @@ export const IS_CUSTOM_FRONTEND_CHANNEL = "desktop:is-custom-frontend";
 export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-frontend";
 export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
 export const OPENBOT_CLIENT_COMPUTER_EXECUTE_CHANNEL = "desktop:openbot-client-computer-execute";
+export const OPENBOT_CLIENT_COMPUTER_APPROVE_CHANNEL = "desktop:openbot-client-computer-approve";
 export const OPENBOT_CLIENT_COMPUTER_MACHINE_INFO_CHANNEL =
   "desktop:openbot-client-computer-machine-info";
 export const OPENBOT_SCREEN_ASK_OPEN_OVERLAY_CHANNEL = "desktop:openbot-screen-ask-open-overlay";
@@ -204,6 +205,8 @@ export const OPENBOT_SCREEN_ASK_FLOATING_ACTION_CHANNEL =
   "desktop:openbot-screen-ask-floating-action";
 export const OPENBOT_SCREEN_ASK_FLOATING_REPLIES_CHANNEL =
   "desktop:openbot-screen-ask-floating-replies";
+export const OPENBOT_SCREEN_ASK_ROUTE_TO_DOCK_CHANNEL = "desktop:openbot-screen-ask-route-to-dock";
+export const OPENBOT_WEB_LINK_CALLBACKS_READY_CHANNEL = "desktop:openbot-web-link-callbacks-ready";
 export const OPENBOT_LOGIN_ITEM_GET_CHANNEL = "desktop:openbot-login-item-get";
 export const OPENBOT_LOGIN_ITEM_SET_CHANNEL = "desktop:openbot-login-item-set";
 export const OPENBOT_KEEP_AWAKE_GET_CHANNEL = "desktop:openbot-keep-awake-get";
@@ -233,6 +236,10 @@ export const OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL = "desktop:openbot-show-in-doc
 export const OPENBOT_SELECTION_SPEECH_GET_CHANNEL = "desktop:openbot-selection-speech-get";
 export const OPENBOT_SELECTION_SPEECH_SET_CHANNEL = "desktop:openbot-selection-speech-set";
 export const OPENBOT_SELECTION_SPEECH_TRIGGER_CHANNEL = "desktop:openbot-selection-speech-trigger";
+export const OPENBOT_SELECTION_SPEECH_POPUP_ACTION_CHANNEL =
+  "desktop:openbot-selection-speech-popup-action";
+export const OPENBOT_SELECTION_SPEECH_POPUP_STATE_CHANNEL =
+  "desktop:openbot-selection-speech-popup-state";
 export const OPENBOT_BROWSER_PIP_OPEN_CHANNEL = "desktop:openbot-browser-pip-open";
 export const OPENBOT_BROWSER_PIP_DOCK_CHANNEL = "desktop:openbot-browser-pip-dock";
 export const OPENBOT_BROWSER_PIP_CLOSE_CHANNEL = "desktop:openbot-browser-pip-close";

@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import * as DesktopWebLinks from "../../app/DesktopWebLinks.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import { MAC_PERMISSION_SETTINGS_URLS } from "../../permissions/MacPermission.ts";
@@ -44,6 +45,7 @@ import {
   disposeClientComputerRunner,
   executeClientComputerCommand,
   getClientComputerMachineInfo,
+  requestClientComputerApproval,
 } from "../../openbot/clientComputerRunner.ts";
 import {
   forgetRetainedNotifications,
@@ -216,6 +218,36 @@ export const clientComputerExecute = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const clientComputerApprove = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_CLIENT_COMPUTER_APPROVE_CHANNEL,
+  payload: Schema.Struct({
+    agentName: Schema.String,
+    serverName: Schema.String,
+    command: OpenBotClientComputerCommand,
+  }),
+  result: Schema.Literals(["deny", "allow", "always"]),
+  handler: Effect.fn("desktop.ipc.openbot.clientComputerApprove")(function* (input) {
+    const mainResolver = yield* makeMainWindowResolver;
+    return yield* Effect.promise(() =>
+      requestClientComputerApproval(input, {
+        targetWindow: mainResolver.getMain(),
+      }),
+    );
+  }),
+});
+
+export const webLinkCallbacksSetReady = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_WEB_LINK_CALLBACKS_READY_CHANNEL,
+  payload: Schema.Boolean,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.webLinkCallbacksSetReady")(function* (ready) {
+    const webLinks = yield* Effect.serviceOption(DesktopWebLinks.DesktopWebLinks);
+    if (Option.isSome(webLinks)) {
+      yield* webLinks.value.setCallbacksReady(ready);
+    }
+  }),
+});
+
 export const clientComputerMachineInfo = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPENBOT_CLIENT_COMPUTER_MACHINE_INFO_CHANNEL,
   payload: Schema.Void,
@@ -376,11 +408,11 @@ export const screenAskShowFloatingReply = DesktopIpc.makeIpcMethod({
           onRouteToAgentDock: () => {
             const liveMain = mainResolver.getMain();
             if (liveMain && !liveMain.isDestroyed() && !liveMain.webContents.isDestroyed()) {
-              liveMain.webContents.send(IpcChannels.OPENBOT_SCREEN_ASK_FLOATING_REPLIES_CHANNEL, {
+              liveMain.webContents.send(IpcChannels.OPENBOT_SCREEN_ASK_ROUTE_TO_DOCK_CHANNEL, {
                 serverId: input.serverId,
                 agentId: input.agentId,
                 messageId: input.messageId,
-                routeToAgentDock: true,
+                title: input.title,
               });
             }
           },
@@ -774,9 +806,14 @@ export const selectionSpeechSet = DesktopIpc.makeIpcMethod({
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const platform = yield* HostProcess.Platform;
     const mainResolver = yield* makeMainWindowResolver;
-    const state = applySelectionSpeechShortcut(config, platform, (payload) => {
-      broadcastSelectionSpeechPayload(mainResolver, payload);
-    });
+    const state = applySelectionSpeechShortcut(
+      config,
+      platform,
+      (payload) => {
+        broadcastSelectionSpeechPayload(mainResolver, payload);
+      },
+      { stateDir: environment.stateDir },
+    );
     yield* writeSelectionSpeechConfig(environment.stateDir, {
       enabled: state.enabled,
       accelerator: state.accelerator,
@@ -835,6 +872,30 @@ export function broadcastBrowserWindowEvent(
   main.webContents.send(IpcChannels.OPENBOT_BROWSER_WINDOW_EVENT_CHANNEL, event);
 }
 
+const previewPartitionCache = new Map<string, string>();
+
+const resolveAndCachePreviewPartition = Effect.fn(
+  "desktop.ipc.openbot.resolveAndCachePreviewPartition",
+)(function* (profileId: string | null | undefined) {
+  const key = profileId?.trim() || "shared";
+  if (key === "incognito") return null;
+  const cached = previewPartitionCache.get(key);
+  if (cached) return cached;
+  const previewManager = yield* Effect.serviceOption(PreviewManager.PreviewManager);
+  if (Option.isNone(previewManager)) return null;
+  const resolved = yield* previewManager.value
+    .getBrowserPartition(
+      key === "shared" ? undefined : key,
+      true,
+      key === "shared" ? undefined : "profile",
+    )
+    .pipe(Effect.orElseSucceed(() => null));
+  if (resolved) {
+    previewPartitionCache.set(key, resolved);
+  }
+  return resolved;
+});
+
 function attachBrowserControllerToMain(
   resolver: MainWindowResolver,
   platform: NodeJS.Platform,
@@ -844,6 +905,11 @@ function attachBrowserControllerToMain(
   if (stateDir) {
     controller.configurePersistence(stateDir);
   }
+  controller.configurePreviewPartitionResolver((profileId) => {
+    const key = profileId?.trim() || "shared";
+    if (key === "incognito") return null;
+    return previewPartitionCache.get(key) ?? null;
+  });
   controller.attachMainWindow(resolver.getMain(), platform, (event) => {
     broadcastBrowserWindowEvent(resolver, event);
   });
@@ -857,6 +923,7 @@ export const browserPipOpen = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.openbot.browserPipOpen")(function* (descriptor) {
     const platform = yield* HostProcess.Platform;
     const mainResolver = yield* makeMainWindowResolver;
+    yield* resolveAndCachePreviewPartition(descriptor.profileId);
     const controller = attachBrowserControllerToMain(mainResolver, platform);
     return controller.openPip(descriptor);
   }),
@@ -893,6 +960,7 @@ export const browserWindowOpen = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.openbot.browserWindowOpen")(function* (descriptor) {
     const platform = yield* HostProcess.Platform;
     const mainResolver = yield* makeMainWindowResolver;
+    yield* resolveAndCachePreviewPartition(descriptor.profileId);
     const controller = attachBrowserControllerToMain(mainResolver, platform);
     return controller.openDetachedWindow(descriptor);
   }),
@@ -938,6 +1006,9 @@ export const browserWindowUpdate = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.openbot.browserWindowUpdate")(function* (descriptor) {
     const platform = yield* HostProcess.Platform;
     const mainResolver = yield* makeMainWindowResolver;
+    if (descriptor.profileId !== undefined) {
+      yield* resolveAndCachePreviewPartition(descriptor.profileId);
+    }
     const controller = attachBrowserControllerToMain(mainResolver, platform);
     return controller.updateSessionState(descriptor);
   }),
@@ -958,7 +1029,6 @@ export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.insta
     const platform = yield* HostProcess.Platform;
     const env = yield* HostProcess.Environment;
     const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
-    const previewManager = yield* Effect.serviceOption(PreviewManager.PreviewManager);
     const mainResolver = yield* makeMainWindowResolver;
 
     const browserController = getOpenBotBrowserWindowController();
@@ -969,35 +1039,12 @@ export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.insta
     browserController.configurePagePreload(
       environment.path.join(environment.dirname, "openbot-browser-page-preload.cjs"),
     );
-    if (Option.isSome(previewManager)) {
-      const manager = previewManager.value;
-      const runPreviewPromise = Effect.runPromiseWith(yield* Effect.context<never>());
-      const partitionCache = new Map<string, string>();
-      const warmPartition = (profileId: string | null) => {
-        const key = profileId?.trim() || "shared";
-        if (key === "incognito" || partitionCache.has(key)) return;
-        void runPreviewPromise(
-          manager.getBrowserPartition(
-            key === "shared" ? undefined : key,
-            true,
-            key === "shared" ? undefined : "profile",
-          ),
-        )
-          .then((partition) => {
-            partitionCache.set(key, partition);
-          })
-          .catch(() => undefined);
-      };
-      warmPartition(null);
-      browserController.configurePreviewPartitionResolver((profileId) => {
-        const key = profileId?.trim() || "shared";
-        if (key === "incognito") return null;
-        const cached = partitionCache.get(key);
-        if (cached) return cached;
-        warmPartition(profileId);
-        return null;
-      });
-    }
+    yield* resolveAndCachePreviewPartition(null);
+    browserController.configurePreviewPartitionResolver((profileId) => {
+      const key = profileId?.trim() || "shared";
+      if (key === "incognito") return null;
+      return previewPartitionCache.get(key) ?? null;
+    });
 
     const screenAskPreloadPath = environment.path.join(
       environment.dirname,
@@ -1031,9 +1078,14 @@ export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.insta
 
     const savedSelectionSpeech = yield* readSelectionSpeechConfig(environment.stateDir);
     if (savedSelectionSpeech.enabled && savedSelectionSpeech.accelerator) {
-      applySelectionSpeechShortcut(savedSelectionSpeech, platform, (payload) => {
-        broadcastSelectionSpeechPayload(mainResolver, payload);
-      });
+      applySelectionSpeechShortcut(
+        savedSelectionSpeech,
+        platform,
+        (payload) => {
+          broadcastSelectionSpeechPayload(mainResolver, payload);
+        },
+        { stateDir: environment.stateDir },
+      );
     }
     const savedKeepAwake = yield* readKeepAwakePreference(environment.stateDir);
     if (savedKeepAwake.enabled || savedKeepAwake.onBatteryToo) {

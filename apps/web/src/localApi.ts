@@ -29,7 +29,8 @@ export function createLocalApi(): LocalApi {
       openExternal: async (url) => {
         const m = await getMessages();
         const externalLinks = readOpenBotDesktopBridge()?.externalLinks;
-        if (externalLinks && isWebUrl(url)) {
+        const isMailto = /^mailto:/iu.test(url.trim());
+        if (externalLinks && (isWebUrl(url) || isMailto)) {
           const opened = await externalLinks.open(url);
           if (!opened) {
             throw new Error(m(msg("Unable to open link.")));

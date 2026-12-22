@@ -36,7 +36,12 @@ import {
 } from "./externalLinkOpener.ts";
 import { KeepAwake } from "./keepAwake.ts";
 import { createLinuxAutostartLoginItem, isEnabledAutostartEntry } from "./loginItem.ts";
-import { macHotkeyHeldByAnotherApp, parseAcceleratorForMacProbe } from "./macHotkeyProbe.ts";
+import {
+  macHotkeyHeldByAnotherApp,
+  parseAcceleratorForMacProbe,
+  releaseMacShortcutLock,
+  reserveMacShortcutLock,
+} from "./macHotkeyProbe.ts";
 import {
   clearScreenAskDraft,
   computeFloatingReplyBounds,
@@ -599,6 +604,23 @@ describe("OpenBot desktop shell parity", () => {
         },
       }),
     );
+
+    const lockDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "bud-hotkey-lock-"));
+    try {
+      const first = reserveMacShortcutLock("Command+Shift+K", { platform: "darwin", lockDir });
+      assert.isFalse(first.taken);
+      if (first.fd !== null) {
+        const second = reserveMacShortcutLock("Command+Shift+K", { platform: "darwin", lockDir });
+        assert.isTrue(second.taken);
+        assert.isNull(second.fd);
+        releaseMacShortcutLock(first.fd);
+        const third = reserveMacShortcutLock("Command+Shift+K", { platform: "darwin", lockDir });
+        assert.isFalse(third.taken);
+        releaseMacShortcutLock(third.fd);
+      }
+    } finally {
+      await NodeFSP.rm(lockDir, { recursive: true, force: true });
+    }
 
     let routed = false;
     const openedFloating = await showScreenAskFloatingReply(

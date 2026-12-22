@@ -747,6 +747,54 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
     return () =>
       ipcRenderer.removeListener(IpcChannels.OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL, wrapped);
   },
+  clientComputer: {
+    approve: (input: {
+      readonly agentName: string;
+      readonly serverName: string;
+      readonly command: unknown;
+    }): Promise<"deny" | "allow" | "always"> =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_CLIENT_COMPUTER_APPROVE_CHANNEL, input),
+  },
+  deepLinks: {
+    setCallbacksReady: (ready: boolean): Promise<void> =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_WEB_LINK_CALLBACKS_READY_CHANNEL, ready),
+  },
+  screenAsk: {
+    onRouteToDock: (
+      listener: (payload: {
+        readonly serverId: string;
+        readonly agentId: string;
+        readonly messageId: string;
+        readonly title?: string;
+      }) => void,
+    ) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        const candidate = payload as {
+          serverId?: unknown;
+          agentId?: unknown;
+          messageId?: unknown;
+          title?: unknown;
+        };
+        if (
+          typeof candidate.serverId !== "string" ||
+          typeof candidate.agentId !== "string" ||
+          typeof candidate.messageId !== "string"
+        ) {
+          return;
+        }
+        listener({
+          serverId: candidate.serverId,
+          agentId: candidate.agentId,
+          messageId: candidate.messageId,
+          ...(typeof candidate.title === "string" ? { title: candidate.title } : {}),
+        });
+      };
+      ipcRenderer.on(IpcChannels.OPENBOT_SCREEN_ASK_ROUTE_TO_DOCK_CHANNEL, wrapped);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.OPENBOT_SCREEN_ASK_ROUTE_TO_DOCK_CHANNEL, wrapped);
+    },
+  },
   selectionSpeech: {
     getConfig: () => ipcRenderer.invoke(IpcChannels.OPENBOT_SELECTION_SPEECH_GET_CHANNEL),
     setConfig: (config: { readonly enabled: boolean; readonly accelerator: string | null }) =>

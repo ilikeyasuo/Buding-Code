@@ -385,12 +385,13 @@ const startup = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const previewPasskeys = yield* PreviewPasskeys.PreviewPasskeys;
 
-  if (environment.platform === "win32") {
-    configureWindowsGpu({
-      ownsInstance: true,
-      platform: environment.platform,
-    });
-  }
+  const windowsGpuRecovery =
+    environment.platform === "win32"
+      ? configureWindowsGpu({
+          ownsInstance: true,
+          platform: environment.platform,
+        })
+      : null;
 
   yield* shellEnvironment.installIntoProcess;
   const hasCommandLinePasswordStore =
@@ -436,6 +437,17 @@ const startup = Effect.gen(function* () {
   const languageReady = yield* Deferred.make<void>();
   const lifecycleContext =
     yield* Effect.context<DesktopLifecycle.DesktopLifecycleRuntimeServices>();
+  if (windowsGpuRecovery) {
+    const runSoftwareRelaunch = (reason: string) => {
+      void Effect.runPromiseWith(lifecycleContext)(lifecycle.relaunch(reason)).catch(
+        () => undefined,
+      );
+    };
+    windowsGpuRecovery.onSoftwareRestart({
+      whenIdle: () => runSoftwareRelaunch("windows-gpu-software-rendering-when-idle"),
+      now: () => runSoftwareRelaunch("windows-gpu-software-rendering-now"),
+    });
+  }
   yield* clerk.configure({
     relaunch: (reason, execPath, reportFailure) =>
       lifecycle

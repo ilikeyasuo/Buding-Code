@@ -10,6 +10,7 @@ import type {
   DesktopWindowAppearanceState,
   MacAutomationResult,
   MacAutomationTarget,
+  OpenBotClientComputerCommand,
 } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
 
@@ -138,6 +139,26 @@ export interface OpenBotDesktopBridge {
     ) => Promise<DesktopWindowAppearanceState>;
   };
   readonly notifications?: OpenBotDesktopNotificationsBridge;
+  readonly clientComputer?: {
+    readonly approve: (input: {
+      readonly agentName: string;
+      readonly serverName: string;
+      readonly command: OpenBotClientComputerCommand;
+    }) => Promise<"deny" | "allow" | "always">;
+  };
+  readonly deepLinks?: {
+    readonly setCallbacksReady: (ready: boolean) => Promise<void>;
+  };
+  readonly screenAsk?: {
+    readonly onRouteToDock: (
+      listener: (payload: {
+        readonly serverId: string;
+        readonly agentId: string;
+        readonly messageId: string;
+        readonly title?: string;
+      }) => void,
+    ) => () => void;
+  };
   readonly selectionSpeech?: {
     readonly getConfig: () => Promise<OpenBotSelectionSpeechState>;
     readonly setConfig: (
