@@ -51,6 +51,12 @@ body {
   gap: 8px;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .brand {
   display: flex;
   align-items: center;

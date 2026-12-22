@@ -1,10 +1,13 @@
 import {
   AuthAccessWriteScope,
+  OPENBOT_BROWSER_EXTENSION_X_RULES_PATH,
   OPENBOT_LOCAL_MEMBER_ID,
   OpenBotClientBrowserFailureCode,
   OpenBotClientBrowserResultData,
   OpenBotClientBrowserTab,
   TrimmedNonEmptyString,
+  X_PAGE_RULES_DEFAULT,
+  xPageRulesHash,
 } from "@t3tools/contracts";
 import {
   WEBHOOK_DELIVERY_BODY_BYTES_LIMIT as maxBytes,
@@ -689,6 +692,38 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         return HttpServerResponse.jsonUnsafe(
           { ok: true, snapshot: outcome.snapshot },
           { status: 200, headers: { "cache-control": "no-store" } },
+        );
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
+
+    yield* router.add("GET", OPENBOT_BROWSER_EXTENSION_X_RULES_PATH, (request) =>
+      Effect.gen(function* () {
+        const bearer = bearerToken(request.headers["authorization"]);
+        let authorized = false;
+        if (bearer !== null) {
+          const verified = yield* clientBrowser.verifyConnectionToken(bearer);
+          if (verified !== null) {
+            authorized = true;
+          }
+        }
+        if (!authorized && Option.isSome(maybeAuth)) {
+          const session = yield* maybeAuth.value
+            .authenticateHttpRequest(request)
+            .pipe(Effect.option);
+          if (Option.isSome(session)) {
+            authorized = true;
+          }
+        }
+        if (!authorized) return answer(401);
+        const hash = yield* Effect.promise(() => xPageRulesHash(X_PAGE_RULES_DEFAULT));
+        const url = new URL(request.url, "http://localhost");
+        const same = url.searchParams.get("hash") === hash;
+        return HttpServerResponse.jsonUnsafe(
+          { hash, rules: same ? null : X_PAGE_RULES_DEFAULT },
+          {
+            status: 200,
+            headers: { "cache-control": "private, max-age=300" },
+          },
         );
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
     );

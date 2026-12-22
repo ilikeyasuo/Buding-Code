@@ -1,8 +1,12 @@
 # Buding-Code Chrome Browser Extension
 
-Manifest V3 Chrome / Chromium extension ported from OpenBot's browser extension and wired directly to Buding-Code's authenticated `/api/openbot/client-browser/*` HTTP bridge.
+Manifest V3 Chrome / Chromium extension ported from OpenBot's browser extension and wired directly to Buding-Code's authenticated `/api/openbot/client-browser/*`, `/api/openbot/browser-extension/x-rules`, and `/ws` RPC endpoints.
 
-It lets Buding-Code OpenBot agents inspect and interact with your real Chrome tabs (preserving your logged-in sessions) with per-site approval prompts, sensitive field guards (passwords, payments, OAuth grants, downloads), and an on-page "Take over" control overlay.
+It provides:
+
+- **Side Panel Chat (`sidepanel.html`)**: Browse pinned items, OpenBot channels, and agents, send/stream messages, switch agent task threads, approve browser requests, and manage settings right beside any tab.
+- **X (Twitter) Integration (`x-content.js` + `x-content.css`)**: Mention `@openbot_` in any reply box on `x.com` / `twitter.com` to arm the reply button, capture thread context, queue offline replies with automatic retry in the outbox, and route them to your OpenBot X Desk agent.
+- **Chrome Browser Bridge (`popup.html` + `background.js`)**: Quick bridge toggle/pairing popup letting OpenBot agents inspect and interact with your shared Chrome tabs with per-site approval prompts, sensitive field guards, and a "Take over" control overlay.
 
 ## Build
 

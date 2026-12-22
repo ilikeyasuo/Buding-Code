@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Buding-Code Side Panel</title>
+    <link rel="stylesheet" href="./src/sidepanel.css" />
+  </head>
+  <body>
+    <main class="sp-app">
+      <header class="sp-topbar">
+        <button id="sp-back-btn" type="button" class="sp-icon-btn hidden" aria-label="Back">
+          &larr;
+        </button>
+        <div class="sp-title-group">
+          <h1 id="sp-title" class="sp-title">Buding-Code</h1>
+          <p id="sp-subtitle" class="sp-subtitle">Not connected</p>
+        </div>
+        <span id="sp-status-pill" class="sp-pill sp-pill-disconnected">Offline</span>
+        <button id="sp-settings-btn" type="button" class="sp-icon-btn" aria-label="Settings">
+          &#9881;
+        </button>
+      </header>
+
+      <section id="sp-asks" class="sp-asks hidden" aria-label="Pending browser approvals">
+        <div class="sp-asks-title">Pending Chrome Approvals</div>
+        <div id="sp-asks-list" class="sp-stack"></div>
+      </section>
+
+      <section id="sp-banner" class="sp-banner hidden" role="status">
+        <span id="sp-banner-text"></span>
+        <button id="sp-banner-settings" type="button" class="sp-btn sp-btn-sm sp-btn-secondary">
+          Settings
+        </button>
+      </section>
+
+      <!-- Home View -->
+      <section id="view-home" class="sp-view">
+        <div class="sp-scroll">
+          <section id="sp-outbox" class="sp-outbox hidden" aria-live="polite">
+            <button id="sp-outbox-head" type="button" class="sp-outbox-head" aria-expanded="false">
+              <span id="sp-outbox-count" class="sp-badge">0</span>
+              <span id="sp-outbox-title" class="sp-outbox-title">Queued X replies</span>
+              <span id="sp-outbox-chevron" class="sp-chevron">&#9662;</span>
+            </button>
+            <div id="sp-outbox-body" class="sp-outbox-body hidden">
+              <ul id="sp-outbox-list" class="sp-outbox-list"></ul>
+              <p id="sp-outbox-foot" class="sp-muted-note"></p>
+            </div>
+            <button id="sp-outbox-send" type="button" class="sp-btn sp-btn-primary sp-btn-sm">
+              Send now
+            </button>
+          </section>
+
+          <div id="home-pins-section" class="sp-section hidden">
+            <h2 class="sp-section-title">Pinned</h2>
+            <div id="home-pins" class="sp-pins"></div>
+          </div>
+
+          <div id="home-channels-section" class="sp-section">
+            <h2 class="sp-section-title">Channels</h2>
+            <ul id="home-channels" class="sp-list"></ul>
+          </div>
+
+          <div id="home-bots-section" class="sp-section">
+            <h2 class="sp-section-title">Agents</h2>
+            <ul id="home-bots" class="sp-list"></ul>
+          </div>
+        </div>
+
+        <form id="home-search-form" class="sp-composer sp-search-bar">
+          <input
+            id="home-search-input"
+            type="text"
+            class="sp-input"
+            placeholder="Search or @agent message…"
+            autocomplete="off"
+          />
+          <button type="submit" class="sp-btn sp-btn-secondary sp-btn-sm">Go</button>
+        </form>
+      </section>
+
+      <!-- Channel Chat View -->
+      <section id="view-channel" class="sp-view hidden">
+        <div class="sp-subbar">
+          <label class="sp-inline-field">
+            <span>Route to</span>
+            <select id="channel-recipient" class="sp-select"></select>
+          </label>
+          <span id="channel-workers" class="sp-workers hidden"></span>
+        </div>
+        <div id="channel-messages" class="sp-messages" aria-live="polite"></div>
+        <div id="channel-error" class="sp-inline-error hidden" role="alert"></div>
+        <form id="channel-form" class="sp-composer">
+          <textarea
+            id="channel-input"
+            class="sp-textarea"
+            rows="1"
+            placeholder="Message channel…"
+          ></textarea>
+          <button id="channel-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
+        </form>
+      </section>
+
+      <!-- Bot Chat View -->
+      <section id="view-bot" class="sp-view hidden">
+        <div class="sp-subbar">
+          <select
+            id="bot-thread-select"
+            class="sp-select sp-select-grow"
+            aria-label="Agent threads"
+          ></select>
+          <button id="bot-new-thread" type="button" class="sp-btn sp-btn-secondary sp-btn-sm">
+            + New
+          </button>
+          <button id="bot-stop-task" type="button" class="sp-btn sp-btn-danger sp-btn-sm hidden">
+            Stop
+          </button>
+        </div>
+        <div id="bot-progress" class="sp-progress hidden"></div>
+        <div id="bot-messages" class="sp-messages" aria-live="polite"></div>
+        <div id="bot-error" class="sp-inline-error hidden" role="alert"></div>
+        <form id="bot-form" class="sp-composer">
+          <textarea
+            id="bot-input"
+            class="sp-textarea"
+            rows="1"
+            placeholder="Message agent…"
+          ></textarea>
+          <button id="bot-send" type="submit" class="sp-btn sp-btn-primary">Send</button>
+        </form>
+      </section>
+
+      <!-- Settings View -->
+      <section id="view-settings" class="sp-view hidden">
+        <div class="sp-scroll sp-settings-body">
+          <div class="sp-card">
+            <h2 class="sp-section-title">Buding-Code Server</h2>
+            <form id="settings-config-form" class="sp-stack">
+              <label class="sp-field">
+                <span>Server URL</span>
+                <input
+                  id="settings-server-url"
+                  class="sp-input"
+                  type="url"
+                  placeholder="http://localhost:3773"
+                  autocomplete="off"
+                  required
+                />
+              </label>
+              <label class="sp-field">
+                <span>Auth Token (Session Bearer token for Chat, or obcb_... for Bridge)</span>
+                <div class="sp-row">
+                  <input
+                    id="settings-auth-token"
+                    class="sp-input sp-grow"
+                    type="password"
+                    placeholder="Bearer token"
+                    autocomplete="off"
+                    required
+                  />
+                  <button
+                    id="settings-toggle-token"
+                    type="button"
+                    class="sp-btn sp-btn-ghost sp-btn-sm"
+                  >
+                    Show
+                  </button>
+                </div>
+              </label>
+              <div class="sp-row">
+                <button type="submit" class="sp-btn sp-btn-primary sp-grow">
+                  Save &amp; Connect
+                </button>
+                <button id="settings-disconnect" type="button" class="sp-btn sp-btn-danger">
+                  Disconnect
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div class="sp-card">
+            <div class="sp-row sp-between">
+              <h2 class="sp-section-title">Browser Tab Sharing</h2>
+              <button
+                id="settings-sharing-toggle"
+                type="button"
+                class="sp-btn sp-btn-secondary sp-btn-sm"
+              >
+                Pause
+              </button>
+            </div>
+            <p id="settings-sharing-meta" class="sp-muted-note">0 tabs shared</p>
+            <h3 class="sp-subsection-title">Always Allowed Sites</h3>
+            <ul id="settings-sites-list" class="sp-list"></ul>
+          </div>
+
+          <div class="sp-card">
+            <div class="sp-row sp-between">
+              <h2 class="sp-section-title">X (Twitter) Integration</h2>
+              <button
+                id="settings-refresh-x-rules"
+                type="button"
+                class="sp-btn sp-btn-secondary sp-btn-sm"
+              >
+                Refresh Rules
+              </button>
+            </div>
+            <p id="settings-x-rules-meta" class="sp-muted-note">Mention: @openbot_</p>
+            <label class="sp-field">
+              <span>X Desk Agent</span>
+              <select id="settings-x-agent" class="sp-select"></select>
+            </label>
+            <p class="sp-muted-note">
+              Mention <code>@openbot_</code> in any reply box on x.com to arm the reply button and
+              route the post thread straight to your X agent.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="./src/sidepanel.ts"></script>
+  </body>
+</html>

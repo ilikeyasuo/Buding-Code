@@ -13,6 +13,7 @@ import {
 } from "./storage.ts";
 
 const statusPill = document.getElementById("status-pill") as HTMLSpanElement;
+const openSidepanelBtn = document.getElementById("open-sidepanel-btn") as HTMLButtonElement | null;
 const errorBanner = document.getElementById("error-banner") as HTMLElement;
 const asksSection = document.getElementById("asks-section") as HTMLElement;
 const asksList = document.getElementById("asks-list") as HTMLDivElement;
@@ -258,6 +259,20 @@ disconnectBtn.addEventListener("click", () => {
 
 refreshTabsBtn.addEventListener("click", () => {
   void chrome.runtime.sendMessage({ type: "refreshTabs" });
+});
+
+openSidepanelBtn?.addEventListener("click", () => {
+  void chrome.windows
+    .getCurrent()
+    .then((win) =>
+      win.id !== undefined
+        ? chrome.sidePanel.open({ windowId: win.id })
+        : chrome.runtime.sendMessage({ type: "openSidePanel" }),
+    )
+    .then(() => window.close())
+    .catch(() => {
+      void chrome.runtime.sendMessage({ type: "openSidePanel" });
+    });
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
