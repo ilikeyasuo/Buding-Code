@@ -1921,6 +1921,11 @@ export const layer: Layer.Layer<
             memberId: viewer.id,
           });
           openbotPrefixParts.push(...developerBlocks);
+          const skillSuggestionNote = openbot.value.skills.pendingSuggestionNote(
+            bot.id,
+            projection.thread.id,
+          );
+          if (skillSuggestionNote) openbotPrefixParts.push(skillSuggestionNote);
         }
         const memoryAgentId = bot ? bot.id : "code";
         if (openbot.value.isOpenBotMemoryActive(memoryAgentId)) {

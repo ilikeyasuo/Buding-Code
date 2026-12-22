@@ -58,6 +58,7 @@ import * as ServiceLauncherClient from "../cloud/serviceLauncherClient.ts";
 import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -167,6 +168,7 @@ import {
   type AgentMemoryMode,
   type ExternalMemoryCallResult,
   type ExternalMemoryMcpInvoker,
+  type ExternalMemoryServerState,
   type ExternalMemorySource,
 } from "./ExternalMemory.ts";
 import { runOpenBotMigrations } from "./OpenBotMigrations.ts";
@@ -397,6 +399,7 @@ export class OpenBotChannels extends Context.Service<
       readonly arguments: unknown;
       readonly agentId: string;
       readonly source: ExternalMemorySource;
+      readonly signal?: AbortSignal | undefined;
     }) => Effect.Effect<ExternalMemoryCallResult>;
     readonly bindExternalMemoryInvoker: (invoker: ExternalMemoryMcpInvoker | null) => void;
     readonly buildTurnContext: (input: {
@@ -3754,9 +3757,13 @@ const make = Effect.gen(function* () {
 
   let externalMemoryInvoker: ExternalMemoryMcpInvoker | null = null;
   const httpClientOpt = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const mcpClientOAuthOpt = yield* Effect.serviceOption(McpClientOAuth.McpClientOAuth);
   const defaultExternalMemoryInvoker: ExternalMemoryMcpInvoker = Effect.fn(
     "OpenBot.defaultExternalMemoryInvoker",
-  )(function* ({ mcpServerId, tool, arguments: toolArgs, overrideUrl, overrideApiKey }) {
+  )(function* ({ mcpServerId, tool, arguments: toolArgs, overrideUrl, overrideApiKey, signal }) {
+    if (signal?.aborted) {
+      return { error: "External memory MCP call aborted." };
+    }
     const serverConfig = settings.mcpServers[mcpServerId];
     const trimmedOverrideUrl = overrideUrl?.trim() ?? "";
     const usesOverrideUrl = trimmedOverrideUrl.length > 0;
@@ -3784,6 +3791,23 @@ const make = Effect.gen(function* () {
     }
     if (overrideApiKey) {
       headers.authorization = `Bearer ${overrideApiKey}`;
+    } else if (
+      !usesOverrideUrl &&
+      serverConfig &&
+      serverConfig.transport.type === "http" &&
+      !Object.keys(headers).some((key) => key.toLowerCase() === "authorization") &&
+      Option.isSome(mcpClientOAuthOpt)
+    ) {
+      const oauthToken = yield* mcpClientOAuthOpt.value.accessToken({
+        name: mcpServerId,
+        transport: serverConfig.transport,
+      });
+      if (oauthToken) {
+        headers.authorization = `Bearer ${oauthToken}`;
+      }
+    }
+    if (signal?.aborted) {
+      return { error: "External memory MCP call aborted." };
     }
     const body = yield* encodeUnknownJson({
       jsonrpc: "2.0",
@@ -3830,24 +3854,48 @@ const make = Effect.gen(function* () {
     return { result: value.result ?? value };
   });
 
-  const callExternalMemoryTool = (input: {
+  const callExternalMemoryTool = Effect.fn("OpenBot.callExternalMemoryTool")(function* (input: {
     readonly tool: string;
     readonly arguments: unknown;
     readonly agentId: string;
     readonly source: ExternalMemorySource;
-  }): Effect.Effect<ExternalMemoryCallResult> => {
+    readonly signal?: AbortSignal | undefined;
+  }): Effect.fn.Return<ExternalMemoryCallResult> {
     if (!mcpAccess.canAgentUseServer(input.source.mcpServerId, input.agentId)) {
-      return Effect.succeed({
+      return {
         ok: false,
         text: `Agent "${input.agentId}" does not have permission to use MCP server "${input.source.mcpServerId}".`,
-      });
+      };
     }
-    return handleExternalMemoryTool({
+    const configuredServer = settings.mcpServers[input.source.mcpServerId];
+    let serverState: ExternalMemoryServerState | null | undefined;
+    if (configuredServer && configuredServer.transport.type === "http") {
+      const hasStaticAuth = configuredServer.transport.headers.some(
+        (h) => h.name.trim().toLowerCase() === "authorization" && h.value.trim().length > 0,
+      );
+      const hasOAuthToken =
+        !hasStaticAuth && Option.isSome(mcpClientOAuthOpt)
+          ? yield* mcpClientOAuthOpt.value.holdsToken({
+              name: input.source.mcpServerId,
+              transport: configuredServer.transport,
+            })
+          : false;
+      serverState = {
+        enabled: configuredServer.enabled,
+        url: configuredServer.transport.url,
+        headers: configuredServer.transport.headers,
+        signedIn: hasStaticAuth || hasOAuthToken,
+      };
+    } else {
+      serverState = externalMemoryInvoker ? undefined : null;
+    }
+    return yield* handleExternalMemoryTool({
       ...input,
+      ...(serverState !== undefined ? { server: serverState } : {}),
       invoke: externalMemoryInvoker ?? defaultExternalMemoryInvoker,
       redact: redactSecrets,
     });
-  };
+  });
 
   const stmtInsertMessagingPing = database.connection.prepare(
     `INSERT INTO t3_openbot_messaging_pings (id, connection_id, chat_id, agent_id, target, message_id, created_at)
@@ -4309,6 +4357,8 @@ const make = Effect.gen(function* () {
   archivedThreadsHandle = archivedThreads;
   const spreadsheet = yield* makeBotSpreadsheet({
     resolveAgentWorkspace: (agentId) => bots.get(agentId)?.workspacePath ?? null,
+    resolveCodeWorkspace: () => config.cwd,
+    resolveExcludedFolders: (agentId) => bots.get(agentId)?.excludedFolders ?? [],
     sharedRoot: () => folders.sharedRoot,
   });
   const meet = yield* makeBotMeet(config.stateDir, () =>

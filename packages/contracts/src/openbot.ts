@@ -420,13 +420,16 @@ export const OpenBotGithubSkills = Schema.Struct({
 });
 export type OpenBotGithubSkills = typeof OpenBotGithubSkills.Type;
 export const OpenBotSkills = Schema.Struct({
-  /** Local library entries and installed GitHub skills for this bot. */
+  /** Local library entries, workspace folder skills, and installed GitHub/marketplace skills for this bot. */
   skills: Schema.Array(
     Schema.Struct({
       id: TrimmedNonEmptyString,
       /** Remote packages can only be updated from their original source. */
       github: Schema.optional(Schema.Literal(true)),
       marketplace: Schema.optional(Schema.Literal(true)),
+      workspace: Schema.optional(Schema.Literal(true)),
+      location: Schema.optional(Schema.String),
+      problem: Schema.optional(Schema.String),
       name: Schema.String,
       description: Schema.String,
       version: Schema.Number,
@@ -456,10 +459,25 @@ export const OpenBotSkillChange = Schema.Struct({
   botId: TrimmedNonEmptyString,
   /** Install exactly the version reviewed on the client. */
   change: Schema.Union([
-    Schema.TaggedStruct("install", OpenBotSkillRef.fields),
-    Schema.TaggedStruct("github", skillRef),
+    Schema.TaggedStruct("install", {
+      ...OpenBotSkillRef.fields,
+      replaceModified: Schema.optional(Schema.Boolean),
+    }),
+    Schema.TaggedStruct("github", {
+      ...skillRef,
+      replaceModified: Schema.optional(Schema.Boolean),
+    }),
     Schema.TaggedStruct("enable", { ...skillRef, enabled: Schema.Boolean }),
-    Schema.TaggedStruct("uninstall", skillRef),
+    Schema.TaggedStruct("uninstall", {
+      ...skillRef,
+      removeModified: Schema.optional(Schema.Boolean),
+    }),
+    Schema.TaggedStruct("deleteLibrary", {
+      skillIds: Schema.Array(TrimmedNonEmptyString).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(100),
+      ),
+    }),
     Schema.TaggedStruct("decide", { suggestionId: TrimmedNonEmptyString, accept: Schema.Boolean }),
     Schema.TaggedStruct("create", {
       name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),

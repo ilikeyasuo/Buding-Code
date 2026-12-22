@@ -235,6 +235,7 @@ export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function
             agentId: input.botId,
             skillId: input.skillId,
             versionId: input.versionId,
+            ...(input.replaceModified ? { replaceModified: true } : {}),
           });
           return yield* installed(input.botId);
         }

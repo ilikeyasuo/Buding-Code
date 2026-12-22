@@ -11,8 +11,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
-const MAX_WORKBOOK_BYTES = 20 * 1024 * 1024;
-const MAX_DECOMPRESSED_BYTES = 50 * 1024 * 1024;
+const MAX_WORKBOOK_BYTES = 50 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 150 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 2_000;
 const DEFAULT_MAX_ROWS = 500;
 const DEFAULT_MAX_COLUMNS = 50;
@@ -30,6 +30,7 @@ interface ParsedCell {
   formula: string | null;
   type: "s" | "str" | "inlineStr" | "n" | "b" | "e";
   style: string | null;
+  extraAttrs: string;
   formulaAttrs: string | null;
   selfClosingFormula: boolean;
   sharedStringIndex: number | null;
@@ -38,17 +39,20 @@ interface ParsedCell {
 
 interface SheetRef {
   readonly name: string;
+  readonly sheetId: string | null;
   readonly target: string;
 }
 
 type SheetGrid = Map<number, Map<number, ParsedCell>>;
+type RowAttrsMap = Map<number, string>;
 
 type FormulaValue =
   | { readonly kind: "number"; readonly value: number }
   | { readonly kind: "string"; readonly value: string }
   | { readonly kind: "boolean"; readonly value: boolean }
   | { readonly kind: "empty" }
-  | { readonly kind: "error"; readonly value: string };
+  | { readonly kind: "error"; readonly value: string }
+  | { readonly kind: "unsupported" };
 
 const EXCEL_ERRORS = new Set([
   "#DIV/0!",
@@ -174,15 +178,32 @@ const parseWorkbookSheets = (entries: Record<string, Uint8Array>): SheetRef[] =>
   while ((sheetMatch = sheetRegex.exec(workbookXml)) !== null) {
     const attrs = sheetMatch[1] ?? "";
     const name = readXmlAttr(attrs, "name");
+    const sheetId = readXmlAttr(attrs, "sheetId");
     const rId = readXmlAttr(attrs, "r:id");
     if (!name) continue;
     const target =
       (rId ? relTargets.get(rId) : undefined) ?? `xl/worksheets/sheet${fallbackIndex}.xml`;
     fallbackIndex += 1;
-    sheets.push({ name, target });
+    sheets.push({ name, sheetId, target });
   }
   return sheets;
 };
+
+const stripXmlAttrs = (attrs: string, names: ReadonlySet<string>): string => {
+  const parts: string[] = [];
+  const attrRegex = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(attrs)) !== null) {
+    const attrName = match[1]!;
+    if (names.has(attrName)) continue;
+    const rawVal = match[2] ?? match[3] ?? "";
+    parts.push(` ${attrName}="${rawVal}"`);
+  }
+  return parts.join("");
+};
+
+const MANAGED_CELL_ATTRS = new Set(["r", "s", "t"]);
+const MANAGED_ROW_ATTRS = new Set(["r"]);
 
 const parseCellElement = (
   attrs: string,
@@ -191,6 +212,7 @@ const parseCellElement = (
 ): ParsedCell => {
   const tAttr = readXmlAttr(attrs, "t");
   const style = readXmlAttr(attrs, "s");
+  const extraAttrs = stripXmlAttrs(attrs, MANAGED_CELL_ATTRS);
   const fSelfMatch = /<f\b([^>]*)\/>/u.exec(inner);
   const fPairMatch = fSelfMatch ? null : /<f\b([^>]*)>([\s\S]*?)<\/f>/u.exec(inner);
   const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/u.exec(inner);
@@ -245,6 +267,7 @@ const parseCellElement = (
     formula,
     type,
     style,
+    extraAttrs,
     formulaAttrs,
     selfClosingFormula,
     sharedStringIndex,
@@ -252,8 +275,12 @@ const parseCellElement = (
   };
 };
 
-const parseSheetCells = (sheetXml: string, sharedStrings: readonly string[]): SheetGrid => {
+const parseSheetCells = (
+  sheetXml: string,
+  sharedStrings: readonly string[],
+): { readonly cells: SheetGrid; readonly rowAttrs: RowAttrsMap } => {
   const rows: SheetGrid = new Map();
+  const rowAttrs: RowAttrsMap = new Map();
   const recordCell = (row: number, col: number, cell: ParsedCell) => {
     let rowMap = rows.get(row);
     if (!rowMap) {
@@ -270,13 +297,17 @@ const parseSheetCells = (sheetXml: string, sharedStrings: readonly string[]): Sh
 
   while ((rowMatch = rowRegex.exec(sheetXml)) !== null) {
     sawRowTag = true;
-    const rowAttrs = rowMatch[1] ?? "";
+    const rawRowAttrs = rowMatch[1] ?? "";
     const rowInner = rowMatch[2] ?? "";
-    const rowNumAttr = readXmlAttr(rowAttrs, "r");
+    const rowNumAttr = readXmlAttr(rawRowAttrs, "r");
     const parsedRowNum = rowNumAttr ? Number.parseInt(rowNumAttr, 10) - 1 : Number.NaN;
     const currentRow =
       Number.isInteger(parsedRowNum) && parsedRowNum >= 0 ? parsedRowNum : nextRowIndex;
     nextRowIndex = currentRow + 1;
+    const preservedRowAttrs = stripXmlAttrs(rawRowAttrs, MANAGED_ROW_ATTRS);
+    if (preservedRowAttrs) {
+      rowAttrs.set(currentRow, preservedRowAttrs);
+    }
 
     const cellRegex = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/gu;
     let cellMatch: RegExpExecArray | null;
@@ -307,7 +338,7 @@ const parseSheetCells = (sheetXml: string, sharedStrings: readonly string[]): Sh
     }
   }
 
-  return rows;
+  return { cells: rows, rowAttrs };
 };
 
 const emptyCell = (): ParsedCell => ({
@@ -315,20 +346,26 @@ const emptyCell = (): ParsedCell => ({
   formula: null,
   type: "n",
   style: null,
+  extraAttrs: "",
   formulaAttrs: null,
   selfClosingFormula: false,
   sharedStringIndex: null,
   rawInlineXml: null,
 });
 
-const cellFromInput = (input: string, existingStyle: string | null = null): ParsedCell | null => {
+const cellFromInput = (
+  input: string,
+  existingStyle: string | null = null,
+  extraAttrs = "",
+): ParsedCell | null => {
   if (input === "") return null;
   if (input.startsWith("=")) {
     return {
       value: "",
       formula: input.slice(1),
-      type: "str",
+      type: "n",
       style: existingStyle,
+      extraAttrs,
       formulaAttrs: null,
       selfClosingFormula: false,
       sharedStringIndex: null,
@@ -342,6 +379,7 @@ const cellFromInput = (input: string, existingStyle: string | null = null): Pars
       formula: null,
       type: "e",
       style: existingStyle,
+      extraAttrs,
       formulaAttrs: null,
       selfClosingFormula: false,
       sharedStringIndex: null,
@@ -354,6 +392,7 @@ const cellFromInput = (input: string, existingStyle: string | null = null): Pars
       formula: null,
       type: "b",
       style: existingStyle,
+      extraAttrs,
       formulaAttrs: null,
       selfClosingFormula: false,
       sharedStringIndex: null,
@@ -366,6 +405,7 @@ const cellFromInput = (input: string, existingStyle: string | null = null): Pars
       formula: null,
       type: "n",
       style: existingStyle,
+      extraAttrs,
       formulaAttrs: null,
       selfClosingFormula: false,
       sharedStringIndex: null,
@@ -377,6 +417,7 @@ const cellFromInput = (input: string, existingStyle: string | null = null): Pars
     formula: null,
     type: "inlineStr",
     style: existingStyle,
+    extraAttrs,
     formulaAttrs: null,
     selfClosingFormula: false,
     sharedStringIndex: null,
@@ -785,7 +826,7 @@ class FormulaParser {
     const startRef = parseCellRef(startTok.value);
     if (!startRef) {
       this.consume();
-      return { kind: "literal", value: { kind: "error", value: "#NAME?" } };
+      return { kind: "literal", value: { kind: "unsupported" } };
     }
     this.consume();
 
@@ -811,6 +852,7 @@ class FormulaParser {
 }
 
 const errVal = (value: string): FormulaValue => ({ kind: "error", value });
+const unsupportedVal: FormulaValue = { kind: "unsupported" };
 
 const toNumber = (
   val: FormulaValue,
@@ -833,6 +875,7 @@ const toNumber = (
         : { ok: false, error: errVal("#VALUE!") };
     }
     case "error":
+    case "unsupported":
       return { ok: false, error: val };
   }
 };
@@ -852,6 +895,7 @@ const toStringVal = (
     case "empty":
       return { ok: true, value: "" };
     case "error":
+    case "unsupported":
       return { ok: false, error: val };
   }
 };
@@ -875,6 +919,7 @@ const toBoolean = (
       return { ok: false, error: errVal("#VALUE!") };
     }
     case "error":
+    case "unsupported":
       return { ok: false, error: val };
   }
 };
@@ -945,13 +990,51 @@ class WorkbookEvaluator {
   private readonly visiting = new Set<string>();
   private readonly sheetsByLower = new Map<
     string,
-    { readonly name: string; readonly grid: SheetGrid }
+    {
+      readonly name: string;
+      readonly grid: SheetGrid;
+      readonly sharedMasters: ReadonlyMap<
+        string,
+        { readonly row: number; readonly col: number; readonly formula: string }
+      >;
+    }
   >();
 
   constructor(sheets: ReadonlyMap<string, SheetGrid>) {
     for (const [name, grid] of sheets) {
-      this.sheetsByLower.set(name.toLowerCase(), { name, grid });
+      this.sheetsByLower.set(name.toLowerCase(), {
+        name,
+        grid,
+        sharedMasters: findSharedFormulaMasters(grid),
+      });
     }
+  }
+
+  evaluateCellFormula(sheetName: string, row: number, col: number): FormulaValue {
+    const resolved = this.sheetsByLower.get(sheetName.toLowerCase());
+    if (!resolved) return errVal("#REF!");
+    const key = `${resolved.name}!${row}:${col}`;
+    const cell = resolved.grid.get(row)?.get(col);
+    const formulaText = cell
+      ? resolveCellFormulaText(resolved.grid, row, col, cell, resolved.sharedMasters)
+      : null;
+    if (!cell || formulaText === null || formulaText.length === 0) {
+      return this.evaluateCell(sheetName, row, col);
+    }
+    if (this.visiting.has(key)) return errVal("#CYCLE!");
+    this.visiting.add(key);
+    let result: FormulaValue;
+    try {
+      result = this.evaluateFormula(resolved.name, formulaText);
+    } finally {
+      this.visiting.delete(key);
+    }
+    // Cache the resolved value (or fallback to existing cached <v> when unsupported so dependents don't break).
+    this.cache.set(
+      key,
+      result.kind === "unsupported" && cell.value !== "" ? this.cellStoredValue(cell) : result,
+    );
+    return result;
   }
 
   evaluateCell(sheetName: string, row: number, col: number): FormulaValue {
@@ -969,16 +1052,25 @@ class WorkbookEvaluator {
       return empty;
     }
 
-    if (cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula) {
+    const formulaText = resolveCellFormulaText(
+      resolved.grid,
+      row,
+      col,
+      cell,
+      resolved.sharedMasters,
+    );
+    if (formulaText !== null && formulaText.length > 0) {
       this.visiting.add(key);
       let result: FormulaValue;
       try {
-        result = this.evaluateFormula(resolved.name, cell.formula);
+        result = this.evaluateFormula(resolved.name, formulaText);
       } finally {
         this.visiting.delete(key);
       }
-      this.cache.set(key, result);
-      return result;
+      const effective =
+        result.kind === "unsupported" && cell.value !== "" ? this.cellStoredValue(cell) : result;
+      this.cache.set(key, effective);
+      return effective;
     }
 
     const literal = this.cellStoredValue(cell);
@@ -1002,9 +1094,9 @@ class WorkbookEvaluator {
 
   evaluateFormula(sheetName: string, formula: string): FormulaValue {
     const tokens = tokenizeFormula(formula);
-    if (!tokens) return errVal("#VALUE!");
+    if (!tokens) return unsupportedVal;
     const ast = new FormulaParser(tokens).parse();
-    if (!ast) return errVal("#VALUE!");
+    if (!ast) return unsupportedVal;
     return this.evalNode(sheetName, ast);
   }
 
@@ -1053,9 +1145,9 @@ class WorkbookEvaluator {
 
       case "binary": {
         const left = this.evalNode(sheetName, node.left);
-        if (left.kind === "error") return left;
+        if (left.kind === "error" || left.kind === "unsupported") return left;
         const right = this.evalNode(sheetName, node.right);
-        if (right.kind === "error") return right;
+        if (right.kind === "error" || right.kind === "unsupported") return right;
 
         if (node.op === "&") {
           const ls = toStringVal(left);
@@ -1137,12 +1229,14 @@ class WorkbookEvaluator {
         const expanded = this.expandRange(sheetName, arg);
         if (!expanded.ok) return expanded;
         for (const value of expanded.values) {
-          if (value.kind === "error") return { ok: false, error: value };
+          if (value.kind === "error" || value.kind === "unsupported")
+            return { ok: false, error: value };
           items.push({ value, fromRange: true });
         }
       } else {
         const value = this.evalNode(sheetName, arg);
-        if (value.kind === "error") return { ok: false, error: value };
+        if (value.kind === "error" || value.kind === "unsupported")
+          return { ok: false, error: value };
         items.push({ value, fromRange: false });
       }
     }
@@ -1163,6 +1257,7 @@ class WorkbookEvaluator {
       case "IFERROR": {
         if (args.length !== 2) return errVal("#VALUE!");
         const primary = this.evalNode(sheetName, args[0]!);
+        if (primary.kind === "unsupported") return unsupportedVal;
         return primary.kind === "error" ? this.evalNode(sheetName, args[1]!) : primary;
       }
 
@@ -1236,10 +1331,12 @@ class WorkbookEvaluator {
             const expanded = this.expandRange(sheetName, arg);
             if (!expanded.ok) return expanded.error;
             for (const val of expanded.values) {
+              if (val.kind === "unsupported") return unsupportedVal;
               if (val.kind === "number") count += 1;
             }
           } else {
             const val = this.evalNode(sheetName, arg);
+            if (val.kind === "unsupported") return unsupportedVal;
             if (val.kind === "number" || val.kind === "boolean") {
               count += 1;
             } else if (
@@ -1261,10 +1358,12 @@ class WorkbookEvaluator {
             const expanded = this.expandRange(sheetName, arg);
             if (!expanded.ok) return expanded.error;
             for (const val of expanded.values) {
+              if (val.kind === "unsupported") return unsupportedVal;
               if (val.kind !== "empty") count += 1;
             }
           } else {
             const val = this.evalNode(sheetName, arg);
+            if (val.kind === "unsupported") return unsupportedVal;
             if (val.kind !== "empty") count += 1;
           }
         }
@@ -1410,41 +1509,54 @@ class WorkbookEvaluator {
       }
 
       case "COUNTIF": {
-        if (args.length !== 2 || args[0]?.kind !== "range") return errVal("#VALUE!");
+        if (args.length !== 2) return errVal("#VALUE!");
+        if (args[0]?.kind !== "range") {
+          const probe = args[0] ? this.evalNode(sheetName, args[0]) : errVal("#VALUE!");
+          return probe.kind === "unsupported" ? unsupportedVal : errVal("#VALUE!");
+        }
         const expanded = this.expandRange(sheetName, args[0]);
         if (!expanded.ok) return expanded.error;
         const criteria = this.evalNode(sheetName, args[1]!);
+        if (criteria.kind === "unsupported") return unsupportedVal;
         let count = 0;
         for (const val of expanded.values) {
+          if (val.kind === "unsupported") return unsupportedVal;
           if (matchesCriteria(val, criteria)) count += 1;
         }
         return { kind: "number", value: count };
       }
 
       case "SUMIF": {
-        if (args.length < 2 || args.length > 3 || args[0]?.kind !== "range")
-          return errVal("#VALUE!");
+        if (args.length < 2 || args.length > 3) return errVal("#VALUE!");
+        if (args[0]?.kind !== "range") {
+          const probe = args[0] ? this.evalNode(sheetName, args[0]) : errVal("#VALUE!");
+          return probe.kind === "unsupported" ? unsupportedVal : errVal("#VALUE!");
+        }
         const condRange = this.expandRange(sheetName, args[0]);
         if (!condRange.ok) return condRange.error;
         const criteria = this.evalNode(sheetName, args[1]!);
+        if (criteria.kind === "unsupported") return unsupportedVal;
         const sumRangeNode = args[2];
-        const sumValues =
-          sumRangeNode && sumRangeNode.kind === "range"
-            ? this.expandRange(sheetName, sumRangeNode)
-            : condRange;
+        if (sumRangeNode !== undefined && sumRangeNode.kind !== "range") {
+          const probe = this.evalNode(sheetName, sumRangeNode);
+          return probe.kind === "unsupported" ? unsupportedVal : errVal("#VALUE!");
+        }
+        const sumValues = sumRangeNode ? this.expandRange(sheetName, sumRangeNode) : condRange;
         if (!sumValues.ok) return sumValues.error;
         let total = 0;
         for (let i = 0; i < condRange.values.length; i += 1) {
-          if (matchesCriteria(condRange.values[i]!, criteria)) {
-            const v = sumValues.values[i];
-            if (v?.kind === "number") total += v.value;
+          const cv = condRange.values[i]!;
+          const sv = sumValues.values[i];
+          if (cv.kind === "unsupported" || sv?.kind === "unsupported") return unsupportedVal;
+          if (matchesCriteria(cv, criteria)) {
+            if (sv?.kind === "number") total += sv.value;
           }
         }
         return { kind: "number", value: total };
       }
 
       default:
-        return errVal("#NAME?");
+        return unsupportedVal;
     }
   }
 }
@@ -1471,19 +1583,31 @@ const applyFormulaValueToCell = (cell: ParsedCell, evaluated: FormulaValue): voi
       cell.type = "e";
       cell.value = evaluated.value;
       break;
+    case "unsupported":
+      // Preserve existing cached <v> and type without overwriting with #NAME?.
+      break;
   }
 };
 
-const recalculateWorkbookSheets = (sheets: ReadonlyMap<string, SheetGrid>): Set<string> => {
+const recalculateWorkbookSheets = (
+  sheets: ReadonlyMap<string, SheetGrid>,
+): { readonly dirtySheets: Set<string>; readonly hasUnsupported: boolean } => {
   const evaluator = new WorkbookEvaluator(sheets);
   const dirtySheets = new Set<string>();
+  let hasUnsupported = false;
   for (const [sheetName, grid] of sheets) {
+    const sharedMasters = findSharedFormulaMasters(grid);
     for (const [r, rowMap] of grid) {
       for (const [c, cell] of rowMap) {
-        if (cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula) {
+        const formulaText = resolveCellFormulaText(grid, r, c, cell, sharedMasters);
+        if (formulaText !== null && formulaText.length > 0) {
           const prevType = cell.type;
           const prevValue = cell.value;
-          const evaluated = evaluator.evaluateCell(sheetName, r, c);
+          const evaluated = evaluator.evaluateCellFormula(sheetName, r, c);
+          if (evaluated.kind === "unsupported") {
+            hasUnsupported = true;
+            continue;
+          }
           applyFormulaValueToCell(cell, evaluated);
           if (cell.type !== prevType || cell.value !== prevValue) {
             dirtySheets.add(sheetName);
@@ -1492,7 +1616,7 @@ const recalculateWorkbookSheets = (sheets: ReadonlyMap<string, SheetGrid>): Set<
       }
     }
   }
-  return dirtySheets;
+  return { dirtySheets, hasUnsupported };
 };
 
 // Shifts relative cell references inside a formula on row/column insert or delete.
@@ -1581,6 +1705,325 @@ const shiftFormulaReferences = (
   return out;
 };
 
+const shiftFormulaByDelta = (formula: string, rowDelta: number, colDelta: number): string => {
+  if (rowDelta === 0 && colDelta === 0) return formula;
+  let out = "";
+  let i = 0;
+  while (i < formula.length) {
+    const ch = formula[i]!;
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < formula.length) {
+        if (formula[i] === '"') {
+          if (formula[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+    const rest = formula.slice(i);
+    const refMatch =
+      /^(?:('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?[A-Za-z]+\$?\d+)(?::(\$?[A-Za-z]+\$?\d+))?(?![A-Za-z0-9_(])/u.exec(
+        rest,
+      );
+    if (refMatch) {
+      const shiftOne = (token: string): string => {
+        const parsed = parseCellRef(token);
+        if (!parsed) return token;
+        const row = parsed.absRow ? parsed.row : parsed.row + rowDelta;
+        const col = parsed.absCol ? parsed.col : parsed.col + colDelta;
+        if (row < 0 || col < 0) return "#REF!";
+        return `${parsed.absCol ? "$" : ""}${columnIndexToLetters(col)}${parsed.absRow ? "$" : ""}${row + 1}`;
+      };
+      const prefix = refMatch[1] ? `${refMatch[1]}!` : "";
+      const left = shiftOne(refMatch[2]!);
+      const right = refMatch[3] ? shiftOne(refMatch[3]) : null;
+      out +=
+        left === "#REF!" || right === "#REF!"
+          ? "#REF!"
+          : right
+            ? `${prefix}${left}:${right}`
+            : `${prefix}${left}`;
+      i += refMatch[0].length;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+};
+
+const shiftA1Range = (
+  rangeStr: string,
+  axis: "row" | "col",
+  atIndex: number,
+  delta: 1 | -1,
+): string | null => {
+  const parts = rangeStr.split(":");
+  const start = parseCellRef(parts[0] ?? "");
+  if (!start) return rangeStr;
+  const end = parts[1] ? parseCellRef(parts[1]) : start;
+  if (!end) return rangeStr;
+  let r1 = start.row;
+  let c1 = start.col;
+  let r2 = end.row;
+  let c2 = end.col;
+  if (axis === "row") {
+    if (delta === 1) {
+      if (r1 >= atIndex) r1 += 1;
+      if (r2 >= atIndex) r2 += 1;
+    } else {
+      if (r1 === atIndex && r2 === atIndex) return null;
+      if (r1 > atIndex) r1 -= 1;
+      if (r2 >= atIndex) r2 -= 1;
+      if (r2 < r1) return null;
+    }
+  } else {
+    if (delta === 1) {
+      if (c1 >= atIndex) c1 += 1;
+      if (c2 >= atIndex) c2 += 1;
+    } else {
+      if (c1 === atIndex && c2 === atIndex) return null;
+      if (c1 > atIndex) c1 -= 1;
+      if (c2 >= atIndex) c2 -= 1;
+      if (c2 < c1) return null;
+    }
+  }
+  const s = `${columnIndexToLetters(c1)}${r1 + 1}`;
+  if (!parts[1]) return s;
+  const e = `${columnIndexToLetters(c2)}${r2 + 1}`;
+  return s === e ? s : `${s}:${e}`;
+};
+
+const findSharedFormulaMasters = (
+  grid: SheetGrid,
+): Map<string, { readonly row: number; readonly col: number; readonly formula: string }> => {
+  const masters = new Map<
+    string,
+    { readonly row: number; readonly col: number; readonly formula: string }
+  >();
+  for (const [r, rowMap] of grid) {
+    for (const [c, cell] of rowMap) {
+      if (
+        cell.formula !== null &&
+        cell.formula.length > 0 &&
+        !cell.selfClosingFormula &&
+        cell.formulaAttrs
+      ) {
+        const t = readXmlAttr(cell.formulaAttrs, "t");
+        const si = readXmlAttr(cell.formulaAttrs, "si");
+        if (t === "shared" && si !== null) {
+          masters.set(si, { row: r, col: c, formula: cell.formula });
+        }
+      }
+    }
+  }
+  return masters;
+};
+
+const resolveCellFormulaText = (
+  grid: SheetGrid,
+  row: number,
+  col: number,
+  cell: ParsedCell,
+  masters?: ReadonlyMap<
+    string,
+    { readonly row: number; readonly col: number; readonly formula: string }
+  >,
+): string | null => {
+  if (cell.formula === null) return null;
+  if (cell.formula.length > 0 && !cell.selfClosingFormula) return cell.formula;
+  if (cell.selfClosingFormula && cell.formulaAttrs) {
+    const si = readXmlAttr(cell.formulaAttrs, "si");
+    if (si !== null) {
+      const master = (masters ?? findSharedFormulaMasters(grid)).get(si);
+      if (master) {
+        return shiftFormulaByDelta(master.formula, row - master.row, col - master.col);
+      }
+    }
+  }
+  return null;
+};
+
+const promoteSharedFormulaIfNeeded = (
+  grid: SheetGrid,
+  removedRow: number,
+  removedCol: number,
+  removedCell: ParsedCell | undefined,
+): void => {
+  if (
+    !removedCell ||
+    removedCell.formula === null ||
+    removedCell.formula.length === 0 ||
+    removedCell.selfClosingFormula ||
+    !removedCell.formulaAttrs
+  ) {
+    return;
+  }
+  const t = readXmlAttr(removedCell.formulaAttrs, "t");
+  const si = readXmlAttr(removedCell.formulaAttrs, "si");
+  if (t !== "shared" || si === null) return;
+
+  const slaves: Array<{ readonly row: number; readonly col: number; readonly cell: ParsedCell }> =
+    [];
+  for (const [r, rowMap] of grid) {
+    for (const [c, cell] of rowMap) {
+      if (r === removedRow && c === removedCol) continue;
+      if (
+        cell.selfClosingFormula &&
+        cell.formulaAttrs &&
+        readXmlAttr(cell.formulaAttrs, "si") === si
+      ) {
+        slaves.push({ row: r, col: c, cell });
+      }
+    }
+  }
+  if (slaves.length === 0) return;
+  slaves.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
+  const nextMaster = slaves[0]!;
+  let minR = nextMaster.row;
+  let maxR = nextMaster.row;
+  let minC = nextMaster.col;
+  let maxC = nextMaster.col;
+  for (const s of slaves) {
+    if (s.row < minR) minR = s.row;
+    if (s.row > maxR) maxR = s.row;
+    if (s.col < minC) minC = s.col;
+    if (s.col > maxC) maxC = s.col;
+  }
+  const refStr =
+    minR === maxR && minC === maxC
+      ? `${columnIndexToLetters(minC)}${minR + 1}`
+      : `${columnIndexToLetters(minC)}${minR + 1}:${columnIndexToLetters(maxC)}${maxR + 1}`;
+  nextMaster.cell.formula = shiftFormulaByDelta(
+    removedCell.formula,
+    nextMaster.row - removedRow,
+    nextMaster.col - removedCol,
+  );
+  nextMaster.cell.selfClosingFormula = false;
+  nextMaster.cell.formulaAttrs = ` t="shared" ref="${refStr}" si="${xmlEncode(si)}"`;
+};
+
+const shiftMergeCellsXml = (
+  sheetXml: string,
+  axis: "row" | "col",
+  atIndex: number,
+  delta: 1 | -1,
+): string => {
+  return sheetXml.replace(
+    /<mergeCells\b[^>]*>([\s\S]*?)<\/mergeCells>/u,
+    (_full, inner: string) => {
+      const kept: string[] = [];
+      const mcRegex = /<mergeCell\b([^>]*)\/>/gu;
+      let m: RegExpExecArray | null;
+      while ((m = mcRegex.exec(inner)) !== null) {
+        const ref = readXmlAttr(m[1] ?? "", "ref");
+        if (!ref) continue;
+        const shifted = shiftA1Range(ref, axis, atIndex, delta);
+        if (shifted && shifted.includes(":")) {
+          kept.push(`<mergeCell ref="${shifted}"/>`);
+        }
+      }
+      if (kept.length === 0) return "";
+      return `<mergeCells count="${kept.length}">${kept.join("")}</mergeCells>`;
+    },
+  );
+};
+
+const updateCalcChainXml = (
+  entries: Record<string, Uint8Array>,
+  sheetId: string | null,
+  options: {
+    readonly shift?: {
+      readonly axis: "row" | "col";
+      readonly atIndex: number;
+      readonly delta: 1 | -1;
+    };
+    readonly removeRefs?: ReadonlySet<string>;
+  },
+): void => {
+  const raw = entries["xl/calcChain.xml"];
+  if (!raw) return;
+  const xml = decoder.decode(raw);
+  let activeSheetId = "1";
+  let pendingSheetId: string | null = null;
+  let survivingCount = 0;
+  const updated = xml.replace(/<c\b([^>]*)\/>/gu, (match, attrs: string) => {
+    const iAttr = readXmlAttr(attrs, "i");
+    if (iAttr) activeSheetId = iAttr;
+    const matchesTargetSheet = sheetId === null || activeSheetId === sheetId;
+    const rAttr = readXmlAttr(attrs, "r");
+
+    let nextAttrs = attrs;
+    let deleted = false;
+    if (matchesTargetSheet && rAttr) {
+      if (options.removeRefs?.has(rAttr.toUpperCase())) {
+        deleted = true;
+      } else if (options.shift) {
+        const shifted = shiftA1Range(
+          rAttr,
+          options.shift.axis,
+          options.shift.atIndex,
+          options.shift.delta,
+        );
+        if (!shifted) {
+          deleted = true;
+        } else {
+          nextAttrs = nextAttrs.replace(/\br="[^"]*"/u, `r="${shifted}"`);
+        }
+      }
+    }
+
+    if (deleted) {
+      if (iAttr && pendingSheetId === null) {
+        pendingSheetId = iAttr;
+      }
+      return "";
+    }
+
+    survivingCount += 1;
+    if (iAttr) {
+      pendingSheetId = null;
+    } else if (pendingSheetId !== null) {
+      nextAttrs = `${nextAttrs} i="${xmlEncode(pendingSheetId)}"`;
+      pendingSheetId = null;
+    }
+    return nextAttrs === attrs ? match : `<c${nextAttrs}/>`;
+  });
+  if (survivingCount === 0) {
+    delete entries["xl/calcChain.xml"];
+    return;
+  }
+  entries["xl/calcChain.xml"] = encoder.encode(updated);
+};
+
+const markWorkbookFullCalcOnLoad = (entries: Record<string, Uint8Array>): void => {
+  const raw = entries["xl/workbook.xml"];
+  if (!raw) return;
+  const xml = decoder.decode(raw);
+  if (/<calcPr\b[^>]*fullCalcOnLoad\s*=\s*["']1["']/u.test(xml)) return;
+  let updated: string;
+  if (/<calcPr\b([^>]*?)(\/?)>/u.test(xml)) {
+    updated = xml.replace(/<calcPr\b([^>]*?)(\/?)>/u, (_m, attrs: string, selfClose: string) =>
+      /\bfullCalcOnLoad\s*=/u.test(attrs)
+        ? `<calcPr${attrs.replace(/\bfullCalcOnLoad\s*=\s*(?:"[^"]*"|'[^']*')/u, 'fullCalcOnLoad="1"')}${selfClose}>`
+        : `<calcPr${attrs} fullCalcOnLoad="1"${selfClose}>`,
+    );
+  } else if (/<\/workbook>/u.test(xml)) {
+    updated = xml.replace(/<\/workbook>/u, '<calcPr fullCalcOnLoad="1"/></workbook>');
+  } else {
+    return;
+  }
+  entries["xl/workbook.xml"] = encoder.encode(updated);
+};
+
 const shiftAllSheetFormulas = (
   allSheets: ReadonlyMap<string, SheetGrid>,
   targetSheetName: string,
@@ -1590,6 +2033,7 @@ const shiftAllSheetFormulas = (
 ): Set<string> => {
   const modified = new Set<string>();
   for (const [sheetName, grid] of allSheets) {
+    const isTarget = sheetName.toLowerCase() === targetSheetName.toLowerCase();
     for (const rowMap of grid.values()) {
       for (const cell of rowMap.values()) {
         if (cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula) {
@@ -1605,6 +2049,19 @@ const shiftAllSheetFormulas = (
             cell.formula = shifted;
             modified.add(sheetName);
           }
+          if (isTarget && cell.formulaAttrs && readXmlAttr(cell.formulaAttrs, "t") === "shared") {
+            const refAttr = readXmlAttr(cell.formulaAttrs, "ref");
+            if (refAttr) {
+              const shiftedRef = shiftA1Range(refAttr, axis, atIndex, delta);
+              if (shiftedRef && shiftedRef !== refAttr) {
+                cell.formulaAttrs = cell.formulaAttrs.replace(
+                  /\bref="[^"]*"/u,
+                  `ref="${shiftedRef}"`,
+                );
+                modified.add(sheetName);
+              }
+            }
+          }
         }
       }
     }
@@ -1612,67 +2069,79 @@ const shiftAllSheetFormulas = (
   return modified;
 };
 
-const renderSheetDataXml = (rows: SheetGrid): string => {
-  const sortedRows = [...rows.keys()].toSorted((a, b) => a - b);
+const renderSheetDataXml = (rows: SheetGrid, rowAttrs: RowAttrsMap): string => {
+  const rowIndexSet = new Set<number>([...rows.keys(), ...rowAttrs.keys()]);
+  const sortedRows = [...rowIndexSet].toSorted((a, b) => a - b);
   const rowXmlParts: string[] = [];
   for (const r of sortedRows) {
     const rowMap = rows.get(r);
-    if (!rowMap || rowMap.size === 0) continue;
-    const sortedCols = [...rowMap.keys()].toSorted((a, b) => a - b);
+    const extraRowAttrs = rowAttrs.get(r) ?? "";
     const cellParts: string[] = [];
-    for (const c of sortedCols) {
-      const cell = rowMap.get(c);
-      if (!cell) continue;
-      const ref = `${columnIndexToLetters(c)}${r + 1}`;
-      const styleAttr = cell.style !== null ? ` s="${xmlEncode(cell.style)}"` : "";
-      if (cell.formula !== null) {
-        const fAttrs = cell.formulaAttrs ?? "";
-        const fTag = cell.selfClosingFormula
-          ? `<f${fAttrs}/>`
-          : `<f${fAttrs}>${xmlEncode(cell.formula)}</f>`;
-        const typeAttr =
-          cell.type === "e"
-            ? ' t="e"'
-            : cell.type === "b"
-              ? ' t="b"'
-              : cell.type === "n"
-                ? ""
-                : ' t="str"';
-        const valTag =
-          cell.type === "b"
-            ? `<v>${cell.value === "TRUE" ? "1" : "0"}</v>`
-            : cell.value !== ""
-              ? `<v>${xmlEncode(cell.value)}</v>`
+    if (rowMap && rowMap.size > 0) {
+      const sortedCols = [...rowMap.keys()].toSorted((a, b) => a - b);
+      for (const c of sortedCols) {
+        const cell = rowMap.get(c);
+        if (!cell) continue;
+        const ref = `${columnIndexToLetters(c)}${r + 1}`;
+        const styleAttr = cell.style !== null ? ` s="${xmlEncode(cell.style)}"` : "";
+        const extra = cell.extraAttrs;
+        if (cell.formula !== null) {
+          const fAttrs = cell.formulaAttrs ?? "";
+          const fTag = cell.selfClosingFormula
+            ? `<f${fAttrs}/>`
+            : `<f${fAttrs}>${xmlEncode(cell.formula)}</f>`;
+          const typeAttr =
+            cell.type === "e"
+              ? ' t="e"'
+              : cell.type === "b"
+                ? ' t="b"'
+                : cell.type === "n"
+                  ? ""
+                  : ' t="str"';
+          const valTag =
+            cell.type === "b"
+              ? `<v>${cell.value === "TRUE" ? "1" : "0"}</v>`
+              : cell.value !== ""
+                ? `<v>${xmlEncode(cell.value)}</v>`
+                : "";
+          cellParts.push(`<c r="${ref}"${styleAttr}${typeAttr}${extra}>${fTag}${valTag}</c>`);
+        } else if (cell.type === "s" && cell.sharedStringIndex !== null) {
+          cellParts.push(
+            `<c r="${ref}"${styleAttr} t="s"${extra}><v>${cell.sharedStringIndex}</v></c>`,
+          );
+        } else if (cell.type === "e") {
+          cellParts.push(
+            `<c r="${ref}"${styleAttr} t="e"${extra}><v>${xmlEncode(cell.value)}</v></c>`,
+          );
+        } else if (cell.type === "n") {
+          cellParts.push(
+            cell.value === ""
+              ? `<c r="${ref}"${styleAttr}${extra}/>`
+              : `<c r="${ref}"${styleAttr}${extra}><v>${xmlEncode(cell.value)}</v></c>`,
+          );
+        } else if (cell.type === "b") {
+          cellParts.push(
+            `<c r="${ref}"${styleAttr} t="b"${extra}><v>${cell.value === "TRUE" ? "1" : "0"}</v></c>`,
+          );
+        } else if (cell.type === "inlineStr" && cell.rawInlineXml !== null) {
+          cellParts.push(
+            `<c r="${ref}"${styleAttr} t="inlineStr"${extra}>${cell.rawInlineXml}</c>`,
+          );
+        } else {
+          const preserve =
+            cell.value.startsWith(" ") || cell.value.endsWith(" ") || cell.value.includes("\n")
+              ? ' xml:space="preserve"'
               : "";
-        cellParts.push(`<c r="${ref}"${styleAttr}${typeAttr}>${fTag}${valTag}</c>`);
-      } else if (cell.type === "s" && cell.sharedStringIndex !== null) {
-        cellParts.push(`<c r="${ref}"${styleAttr} t="s"><v>${cell.sharedStringIndex}</v></c>`);
-      } else if (cell.type === "e") {
-        cellParts.push(`<c r="${ref}"${styleAttr} t="e"><v>${xmlEncode(cell.value)}</v></c>`);
-      } else if (cell.type === "n") {
-        cellParts.push(
-          cell.value === ""
-            ? `<c r="${ref}"${styleAttr}/>`
-            : `<c r="${ref}"${styleAttr}><v>${xmlEncode(cell.value)}</v></c>`,
-        );
-      } else if (cell.type === "b") {
-        cellParts.push(
-          `<c r="${ref}"${styleAttr} t="b"><v>${cell.value === "TRUE" ? "1" : "0"}</v></c>`,
-        );
-      } else if (cell.type === "inlineStr" && cell.rawInlineXml !== null) {
-        cellParts.push(`<c r="${ref}"${styleAttr} t="inlineStr">${cell.rawInlineXml}</c>`);
-      } else {
-        const preserve =
-          cell.value.startsWith(" ") || cell.value.endsWith(" ") || cell.value.includes("\n")
-            ? ' xml:space="preserve"'
-            : "";
-        cellParts.push(
-          `<c r="${ref}"${styleAttr} t="inlineStr"><is><t${preserve}>${xmlEncode(cell.value)}</t></is></c>`,
-        );
+          cellParts.push(
+            `<c r="${ref}"${styleAttr} t="inlineStr"${extra}><is><t${preserve}>${xmlEncode(cell.value)}</t></is></c>`,
+          );
+        }
       }
     }
     if (cellParts.length > 0) {
-      rowXmlParts.push(`<row r="${r + 1}">${cellParts.join("")}</row>`);
+      rowXmlParts.push(`<row r="${r + 1}"${extraRowAttrs}>${cellParts.join("")}</row>`);
+    } else if (extraRowAttrs) {
+      rowXmlParts.push(`<row r="${r + 1}"${extraRowAttrs}/>`);
     }
   }
   return `<sheetData>${rowXmlParts.join("")}</sheetData>`;
@@ -1727,9 +2196,9 @@ const updateDimensionTag = (sheetXml: string, rows: SheetGrid): string => {
   return sheetXml;
 };
 
-const replaceSheetData = (sheetXml: string, rows: SheetGrid): string => {
+const replaceSheetData = (sheetXml: string, rows: SheetGrid, rowAttrs: RowAttrsMap): string => {
   const withDim = updateDimensionTag(sheetXml, rows);
-  const rendered = renderSheetDataXml(rows);
+  const rendered = renderSheetDataXml(rows, rowAttrs);
   if (/<sheetData\b[^>]*\/>/u.test(withDim)) {
     return withDim.replace(/<sheetData\b[^>]*\/>/u, () => rendered);
   }
@@ -1742,6 +2211,8 @@ const replaceSheetData = (sheetXml: string, rows: SheetGrid): string => {
 export interface BotSpreadsheetHooks {
   readonly resolveAgentWorkspace: (agentId: string) => string | null;
   readonly sharedRoot: () => string;
+  readonly resolveCodeWorkspace?: (() => string | null) | undefined;
+  readonly resolveExcludedFolders?: ((agentId: string) => readonly string[]) | undefined;
 }
 
 export interface BotSpreadsheetAddColumnInput {
@@ -1789,11 +2260,20 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
       );
     });
 
+  const isInsideFolder = (target: string, folder: string): boolean => {
+    const withSep = folder.endsWith(path.sep) ? folder : `${folder}${path.sep}`;
+    return target === folder || target.startsWith(withSep);
+  };
+
   const resolveConfinedPath = Effect.fn("OpenBot.spreadsheetResolvePath")(function* (
     file: OpenBotSpreadsheetFile,
-  ): Effect.fn.Return<string, OpenBotChannelError> {
+  ): Effect.fn.Return<{ readonly filePath: string; readonly mode: number }, OpenBotChannelError> {
     const rawRoot =
-      file.kind === "shared" ? hooks.sharedRoot() : hooks.resolveAgentWorkspace(file.agentId);
+      file.kind === "shared"
+        ? hooks.sharedRoot()
+        : file.agentId === "code"
+          ? (hooks.resolveCodeWorkspace?.() ?? hooks.resolveAgentWorkspace("code"))
+          : hooks.resolveAgentWorkspace(file.agentId);
     if (!rawRoot) {
       return yield* notFound(
         file.kind === "shared"
@@ -1807,10 +2287,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     }
     const rootResolved = path.resolve(rawRoot);
     const candidate = path.resolve(rootResolved, rel);
-    const rootWithSep = rootResolved.endsWith(path.sep)
-      ? rootResolved
-      : `${rootResolved}${path.sep}`;
-    if (candidate !== rootResolved && !candidate.startsWith(rootWithSep)) {
+    if (!isInsideFolder(candidate, rootResolved)) {
       return yield* refused("Spreadsheet path escapes the allowed workspace root.");
     }
     if (path.extname(candidate).toLowerCase() !== ".xlsx") {
@@ -1826,17 +2303,38 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     const realCandidate = yield* fs
       .realPath(candidate)
       .pipe(Effect.mapError(() => notFound(`Spreadsheet file not found: ${rel}`)));
-    const realRootWithSep = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-    if (realCandidate !== realRoot && !realCandidate.startsWith(realRootWithSep)) {
+    if (!isInsideFolder(realCandidate, realRoot)) {
       return yield* refused("Spreadsheet symlink target escapes the allowed workspace root.");
+    }
+    if (file.kind === "workspace" && hooks.resolveExcludedFolders) {
+      const excluded = hooks.resolveExcludedFolders(file.agentId);
+      for (const rawExcluded of excluded) {
+        const trimmed = rawExcluded.trim();
+        if (!trimmed) continue;
+        const resolvedExcluded = path.isAbsolute(trimmed)
+          ? path.resolve(trimmed)
+          : path.resolve(rootResolved, trimmed);
+        const realExcluded = yield* fs
+          .realPath(resolvedExcluded)
+          .pipe(Effect.orElseSucceed(() => resolvedExcluded));
+        if (
+          isInsideFolder(candidate, resolvedExcluded) ||
+          isInsideFolder(realCandidate, realExcluded)
+        ) {
+          return yield* refused("Spreadsheet path is inside an excluded folder.");
+        }
+      }
     }
     const stat = yield* fs
       .stat(realCandidate)
       .pipe(Effect.mapError(() => failed("Cannot stat spreadsheet file.")));
-    if (Number(stat.size) > MAX_WORKBOOK_BYTES) {
-      return yield* refused("Spreadsheet exceeds the 20 MB editing limit.");
+    if (stat.type !== "File") {
+      return yield* refused("Spreadsheet target must be a regular file.");
     }
-    return realCandidate;
+    if (Number(stat.size) > MAX_WORKBOOK_BYTES) {
+      return yield* refused("Spreadsheet exceeds the 50 MB editing limit.");
+    }
+    return { filePath: realCandidate, mode: stat.mode };
   });
 
   const loadWorkbook = Effect.fn("OpenBot.spreadsheetLoadWorkbook")(function* (filePath: string) {
@@ -1844,7 +2342,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
       .readFile(filePath)
       .pipe(Effect.mapError(() => failed("Could not read spreadsheet file.")));
     if (bytes.byteLength > MAX_WORKBOOK_BYTES) {
-      return yield* refused("Spreadsheet exceeds the 20 MB editing limit.");
+      return yield* refused("Spreadsheet exceeds the 50 MB editing limit.");
     }
     const entries = yield* Effect.try({
       try: () => {
@@ -1871,7 +2369,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
       },
       catch: (cause) =>
         cause instanceof Error && cause.message.includes("decompressed size limit")
-          ? refused("Spreadsheet exceeds the 50 MB decompressed size limit.")
+          ? refused("Spreadsheet exceeds the decompressed size limit.")
           : refused("Invalid or corrupted .xlsx workbook."),
     });
     const sheets = parseWorkbookSheets(entries);
@@ -1883,19 +2381,23 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     );
     const sheetXmlByName = new Map<string, string>();
     const sheetGrids = new Map<string, SheetGrid>();
+    const sheetRowAttrs = new Map<string, RowAttrsMap>();
     for (const ref of sheets) {
       const rawBytes = entries[ref.target];
       if (!rawBytes) continue;
       const xml = decoder.decode(rawBytes);
       sheetXmlByName.set(ref.name, xml);
-      sheetGrids.set(ref.name, parseSheetCells(xml, sharedStrings));
+      const parsed = parseSheetCells(xml, sharedStrings);
+      sheetGrids.set(ref.name, parsed.cells);
+      sheetRowAttrs.set(ref.name, parsed.rowAttrs);
     }
-    return { entries, sheets, sharedStrings, sheetXmlByName, sheetGrids };
+    return { entries, sheets, sharedStrings, sheetXmlByName, sheetGrids, sheetRowAttrs };
   });
 
   const saveWorkbookAtomically = Effect.fn("OpenBot.spreadsheetSaveWorkbook")(function* (
     filePath: string,
     entries: Record<string, Uint8Array>,
+    mode: number,
   ) {
     const packed = yield* Effect.try({
       try: () => zipSync(entries),
@@ -1904,8 +2406,12 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     const tmpName = `.${path.basename(filePath)}.${yield* random.uuidV4()}.tmp`;
     const tmpPath = path.join(path.dirname(filePath), tmpName);
     yield* fs
-      .writeFile(tmpPath, packed)
+      .writeFile(tmpPath, packed, { mode: 0o600 })
       .pipe(Effect.mapError(() => failed("Could not write temporary spreadsheet file.")));
+    const targetMode = mode & 0o7777;
+    if (targetMode > 0) {
+      yield* fs.chmod(tmpPath, targetMode).pipe(Effect.ignore);
+    }
     yield* fs.rename(tmpPath, filePath).pipe(
       Effect.tapError(() => fs.remove(tmpPath, { force: true }).pipe(Effect.ignore)),
       Effect.mapError(() => failed("Could not commit updated spreadsheet file.")),
@@ -1917,25 +2423,32 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     sheets: readonly SheetRef[],
     sheetXmlByName: ReadonlyMap<string, string>,
     sheetGrids: ReadonlyMap<string, SheetGrid>,
+    sheetRowAttrs: ReadonlyMap<string, RowAttrsMap>,
     dirtyNames: ReadonlySet<string>,
+    hasUnsupported: boolean,
   ): void => {
     for (const ref of sheets) {
       if (!dirtyNames.has(ref.name)) continue;
       const xml = sheetXmlByName.get(ref.name);
       const grid = sheetGrids.get(ref.name);
+      const rowAttrs = sheetRowAttrs.get(ref.name) ?? new Map<number, string>();
       if (xml === undefined || !grid) continue;
-      entries[ref.target] = encoder.encode(replaceSheetData(xml, grid));
+      entries[ref.target] = encoder.encode(replaceSheetData(xml, grid, rowAttrs));
+    }
+    if (hasUnsupported) {
+      markWorkbookFullCalcOnLoad(entries);
     }
   };
 
   const addColumn = Effect.fn("OpenBot.spreadsheetAddColumn")(function* (
     input: BotSpreadsheetAddColumnInput,
   ): Effect.fn.Return<Extract<OpenBotSpreadsheetResult, { _tag: "updated" }>, OpenBotChannelError> {
-    const filePath = yield* resolveConfinedPath(input.file);
+    const { filePath, mode } = yield* resolveConfinedPath(input.file);
     return yield* withFileLock(
       filePath,
       Effect.gen(function* () {
-        const { entries, sheets, sheetXmlByName, sheetGrids } = yield* loadWorkbook(filePath);
+        const { entries, sheets, sheetXmlByName, sheetGrids, sheetRowAttrs } =
+          yield* loadWorkbook(filePath);
         const ref = sheets.find((s) => s.name === input.sheet);
         if (!ref) return yield* notFound(`Sheet "${input.sheet}" not found in workbook.`);
         const cells = sheetGrids.get(ref.name);
@@ -1982,13 +2495,29 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           }
         }
         sheetGrids.set(ref.name, nextCells);
+        const curXml = sheetXmlByName.get(ref.name);
+        if (curXml !== undefined) {
+          sheetXmlByName.set(ref.name, shiftMergeCellsXml(curXml, "col", insertCol, 1));
+        }
+        updateCalcChainXml(entries, ref.sheetId, {
+          shift: { axis: "col", atIndex: insertCol, delta: 1 },
+        });
         const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "col", insertCol, 1);
         dirty.add(ref.name);
-        for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+        const recalc = recalculateWorkbookSheets(sheetGrids);
+        for (const recalculated of recalc.dirtySheets) {
           dirty.add(recalculated);
         }
-        flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
-        yield* saveWorkbookAtomically(filePath, entries);
+        flushModifiedSheets(
+          entries,
+          sheets,
+          sheetXmlByName,
+          sheetGrids,
+          sheetRowAttrs,
+          dirty,
+          recalc.hasUnsupported,
+        );
+        yield* saveWorkbookAtomically(filePath, entries, mode);
         const nextBounds = computeBounds(nextCells);
         return {
           _tag: "updated" as const,
@@ -2007,16 +2536,20 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     if (!Number.isInteger(input.column) || input.column < 0) {
       return yield* refused("Column index must be a non-negative integer.");
     }
-    const filePath = yield* resolveConfinedPath(input.file);
+    const { filePath, mode } = yield* resolveConfinedPath(input.file);
     return yield* withFileLock(
       filePath,
       Effect.gen(function* () {
-        const { entries, sheets, sheetXmlByName, sheetGrids } = yield* loadWorkbook(filePath);
+        const { entries, sheets, sheetXmlByName, sheetGrids, sheetRowAttrs } =
+          yield* loadWorkbook(filePath);
         const ref = sheets.find((s) => s.name === input.sheet);
         if (!ref) return yield* notFound(`Sheet "${input.sheet}" not found in workbook.`);
         const cells = sheetGrids.get(ref.name);
         if (!cells) return yield* notFound(`Worksheet data missing for "${ref.name}".`);
 
+        for (const [r, rowMap] of cells) {
+          promoteSharedFormulaIfNeeded(cells, r, input.column, rowMap.get(input.column));
+        }
         const nextCells: SheetGrid = new Map();
         for (const [r, rowMap] of cells) {
           const shiftedRow = new Map<number, ParsedCell>();
@@ -2027,13 +2560,29 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           if (shiftedRow.size > 0) nextCells.set(r, shiftedRow);
         }
         sheetGrids.set(ref.name, nextCells);
+        const curXml = sheetXmlByName.get(ref.name);
+        if (curXml !== undefined) {
+          sheetXmlByName.set(ref.name, shiftMergeCellsXml(curXml, "col", input.column, -1));
+        }
+        updateCalcChainXml(entries, ref.sheetId, {
+          shift: { axis: "col", atIndex: input.column, delta: -1 },
+        });
         const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "col", input.column, -1);
         dirty.add(ref.name);
-        for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+        const recalc = recalculateWorkbookSheets(sheetGrids);
+        for (const recalculated of recalc.dirtySheets) {
           dirty.add(recalculated);
         }
-        flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
-        yield* saveWorkbookAtomically(filePath, entries);
+        flushModifiedSheets(
+          entries,
+          sheets,
+          sheetXmlByName,
+          sheetGrids,
+          sheetRowAttrs,
+          dirty,
+          recalc.hasUnsupported,
+        );
+        yield* saveWorkbookAtomically(filePath, entries, mode);
         const nextBounds = computeBounds(nextCells);
         return {
           _tag: "updated" as const,
@@ -2055,11 +2604,12 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     if (input._tag === "deleteColumn") {
       return yield* deleteColumn(input);
     }
-    const filePath = yield* resolveConfinedPath(input.file);
+    const { filePath, mode } = yield* resolveConfinedPath(input.file);
     return yield* withFileLock(
       filePath,
       Effect.gen(function* () {
-        const { entries, sheets, sheetXmlByName, sheetGrids } = yield* loadWorkbook(filePath);
+        const { entries, sheets, sheetXmlByName, sheetGrids, sheetRowAttrs } =
+          yield* loadWorkbook(filePath);
         const sheetNames = sheets.map((s) => s.name);
 
         const resolveSheet = Effect.fn("OpenBot.spreadsheetResolveSheet")(function* (
@@ -2081,6 +2631,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           case "readSheet": {
             const { ref, cells } = yield* resolveSheet(input.sheet);
             const evaluator = new WorkbookEvaluator(sheetGrids);
+            const sharedMasters = findSharedFormulaMasters(cells);
             const bounds = computeBounds(cells);
             const rowLimit = Math.min(bounds.rowCount, input.maxRows ?? DEFAULT_MAX_ROWS);
             const colLimit = Math.min(bounds.columnCount, input.maxColumns ?? DEFAULT_MAX_COLUMNS);
@@ -2094,17 +2645,20 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
                 if (!cell) {
                   line.push("");
                 } else {
-                  const hasFormulaText =
-                    cell.formula !== null && cell.formula.length > 0 && !cell.selfClosingFormula;
-                  if (hasFormulaText) {
+                  const resolvedFormula = resolveCellFormulaText(cells, r, c, cell, sharedMasters);
+                  if (resolvedFormula !== null && resolvedFormula.length > 0) {
                     // Canonical A1 cell key ("A1", "B2") with leading "=" formula value ("=SUM(A2:A5)").
-                    formulas[`${columnIndexToLetters(c)}${r + 1}`] = `=${cell.formula}`;
+                    formulas[`${columnIndexToLetters(c)}${r + 1}`] = `=${resolvedFormula}`;
                     if (cell.value !== "") {
                       line.push(cell.value);
                     } else {
-                      const evaluated = evaluator.evaluateCell(ref.name, r, c);
-                      applyFormulaValueToCell(cell, evaluated);
-                      line.push(cell.value);
+                      const evaluated = evaluator.evaluateCellFormula(ref.name, r, c);
+                      if (evaluated.kind === "unsupported") {
+                        line.push("");
+                      } else {
+                        applyFormulaValueToCell(cell, evaluated);
+                        line.push(cell.value);
+                      }
                     }
                   } else {
                     line.push(cell.value);
@@ -2130,17 +2684,25 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
             if (!cell) {
               return { _tag: "cell" as const, input: "", formula: false };
             }
-            if (cell.formula !== null && cell.formula.length > 0) {
-              return { _tag: "cell" as const, input: `=${cell.formula}`, formula: true };
+            const resolvedFormula = resolveCellFormulaText(cells, input.row, input.column, cell);
+            if (resolvedFormula !== null && resolvedFormula.length > 0) {
+              return { _tag: "cell" as const, input: `=${resolvedFormula}`, formula: true };
             }
             return { _tag: "cell" as const, input: cell.value, formula: false };
           }
 
           case "updateCells": {
             const { ref, cells } = yield* resolveSheet(input.sheet);
+            const removedFormulaRefs = new Set<string>();
             for (const edit of input.edits) {
-              const existingStyle = cells.get(edit.row)?.get(edit.column)?.style ?? null;
-              const parsed = cellFromInput(edit.input, existingStyle);
+              const existing = cells.get(edit.row)?.get(edit.column);
+              const existingStyle = existing?.style ?? null;
+              const existingExtra = existing?.extraAttrs ?? "";
+              promoteSharedFormulaIfNeeded(cells, edit.row, edit.column, existing);
+              const parsed = cellFromInput(edit.input, existingStyle, existingExtra);
+              if (existing?.formula !== null && (!parsed || parsed.formula === null)) {
+                removedFormulaRefs.add(`${columnIndexToLetters(edit.column)}${edit.row + 1}`);
+              }
               if (parsed === null) {
                 const rowMap = cells.get(edit.row);
                 rowMap?.delete(edit.column);
@@ -2154,10 +2716,22 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
                 rowMap.set(edit.column, parsed);
               }
             }
-            const dirty = recalculateWorkbookSheets(sheetGrids);
+            if (removedFormulaRefs.size > 0) {
+              updateCalcChainXml(entries, ref.sheetId, { removeRefs: removedFormulaRefs });
+            }
+            const recalc = recalculateWorkbookSheets(sheetGrids);
+            const dirty = recalc.dirtySheets;
             dirty.add(ref.name);
-            flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
-            yield* saveWorkbookAtomically(filePath, entries);
+            flushModifiedSheets(
+              entries,
+              sheets,
+              sheetXmlByName,
+              sheetGrids,
+              sheetRowAttrs,
+              dirty,
+              recalc.hasUnsupported,
+            );
+            yield* saveWorkbookAtomically(filePath, entries, mode);
             const bounds = computeBounds(cells);
             return {
               _tag: "updated" as const,
@@ -2176,6 +2750,12 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
             for (const [r, rowMap] of cells) {
               nextCells.set(r >= insertRow ? r + 1 : r, rowMap);
             }
+            const prevRowAttrs = sheetRowAttrs.get(ref.name) ?? new Map<number, string>();
+            const nextRowAttrs: RowAttrsMap = new Map();
+            for (const [r, attrs] of prevRowAttrs) {
+              nextRowAttrs.set(r >= insertRow ? r + 1 : r, attrs);
+            }
+            sheetRowAttrs.set(ref.name, nextRowAttrs);
             const inserted = new Map<number, ParsedCell>();
             for (let c = 0; c < input.values.length; c += 1) {
               const parsed = cellFromInput(input.values[c] ?? "");
@@ -2189,13 +2769,29 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
             }
             nextCells.set(insertRow, inserted);
             sheetGrids.set(ref.name, nextCells);
+            const curXml = sheetXmlByName.get(ref.name);
+            if (curXml !== undefined) {
+              sheetXmlByName.set(ref.name, shiftMergeCellsXml(curXml, "row", insertRow, 1));
+            }
+            updateCalcChainXml(entries, ref.sheetId, {
+              shift: { axis: "row", atIndex: insertRow, delta: 1 },
+            });
             const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "row", insertRow, 1);
             dirty.add(ref.name);
-            for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+            const recalc = recalculateWorkbookSheets(sheetGrids);
+            for (const recalculated of recalc.dirtySheets) {
               dirty.add(recalculated);
             }
-            flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
-            yield* saveWorkbookAtomically(filePath, entries);
+            flushModifiedSheets(
+              entries,
+              sheets,
+              sheetXmlByName,
+              sheetGrids,
+              sheetRowAttrs,
+              dirty,
+              recalc.hasUnsupported,
+            );
+            yield* saveWorkbookAtomically(filePath, entries, mode);
             const nextBounds = computeBounds(nextCells);
             return {
               _tag: "updated" as const,
@@ -2208,19 +2804,48 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
 
           case "deleteRow": {
             const { ref, cells } = yield* resolveSheet(input.sheet);
+            const deletedRowMap = cells.get(input.row);
+            if (deletedRowMap) {
+              for (const [c, cell] of deletedRowMap) {
+                promoteSharedFormulaIfNeeded(cells, input.row, c, cell);
+              }
+            }
             const nextCells: SheetGrid = new Map();
             for (const [r, rowMap] of cells) {
               if (r === input.row) continue;
               nextCells.set(r > input.row ? r - 1 : r, rowMap);
             }
+            const prevRowAttrs = sheetRowAttrs.get(ref.name) ?? new Map<number, string>();
+            const nextRowAttrs: RowAttrsMap = new Map();
+            for (const [r, attrs] of prevRowAttrs) {
+              if (r === input.row) continue;
+              nextRowAttrs.set(r > input.row ? r - 1 : r, attrs);
+            }
+            sheetRowAttrs.set(ref.name, nextRowAttrs);
             sheetGrids.set(ref.name, nextCells);
+            const curXml = sheetXmlByName.get(ref.name);
+            if (curXml !== undefined) {
+              sheetXmlByName.set(ref.name, shiftMergeCellsXml(curXml, "row", input.row, -1));
+            }
+            updateCalcChainXml(entries, ref.sheetId, {
+              shift: { axis: "row", atIndex: input.row, delta: -1 },
+            });
             const dirty = shiftAllSheetFormulas(sheetGrids, ref.name, "row", input.row, -1);
             dirty.add(ref.name);
-            for (const recalculated of recalculateWorkbookSheets(sheetGrids)) {
+            const recalc = recalculateWorkbookSheets(sheetGrids);
+            for (const recalculated of recalc.dirtySheets) {
               dirty.add(recalculated);
             }
-            flushModifiedSheets(entries, sheets, sheetXmlByName, sheetGrids, dirty);
-            yield* saveWorkbookAtomically(filePath, entries);
+            flushModifiedSheets(
+              entries,
+              sheets,
+              sheetXmlByName,
+              sheetGrids,
+              sheetRowAttrs,
+              dirty,
+              recalc.hasUnsupported,
+            );
+            yield* saveWorkbookAtomically(filePath, entries, mode);
             const nextBounds = computeBounds(nextCells);
             return {
               _tag: "updated" as const,

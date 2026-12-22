@@ -4240,7 +4240,7 @@ const layerWsRpc = (
               ? openbotBots.value.skills.live(input.botId)
               : Stream.fail(openbotUnavailable()),
           [WS_METHODS.openbotSkillChange]: (input) =>
-            withBotsMutation((bots) => bots.skills.change(input), "manage").pipe(
+            withBotsMutation((bots) => bots.skills.change(input, channelViewer), "manage").pipe(
               Effect.as({ botId: input.botId }),
             ),
           [WS_METHODS.openbotBotsMemories]: (input) =>

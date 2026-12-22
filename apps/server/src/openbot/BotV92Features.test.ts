@@ -696,6 +696,106 @@ describe("BotMemories archive & ExternalMemory local Hindsight", () => {
           overrideUrl: "http://localhost:8888/mcp",
           overrideApiKey: "hs-secret",
         });
+
+        // 1. BotMemories siteMemoriesForHost calls forHost, redacts secrets, and respects browsingMemoryEnabled.
+        let browsingEnabled = true;
+        const siteStore = new BotMemoryStore(
+          db,
+          () => {},
+          () => {},
+          () => browsingEnabled,
+        );
+        siteStore.actions.applyReview(
+          "bot-1",
+          siteStore.actions.reviewBase("bot-1"),
+          [
+            {
+              type: "add",
+              text: "Use token ghp_123456789012345678901234567890123456 on PRs",
+              inclusion: "searchable",
+              site: "github.com",
+            },
+          ],
+          "turn-site-1",
+        );
+        const hostMems = siteStore.siteMemoriesForHost("bot-1", "api.github.com");
+        expect(hostMems).toHaveLength(1);
+        expect(hostMems[0]?.site).toBe("github.com");
+        expect(hostMems[0]?.text).not.toContain("ghp_123456789012345678901234567890123456");
+        browsingEnabled = false;
+        expect(siteStore.siteMemoriesForHost("bot-1", "api.github.com")).toEqual([]);
+
+        // 2. ExternalMemory hindsightSingleBankUrl omits bank_id.
+        const singleBankCalls: Array<{
+          readonly tool: string;
+          readonly args: Record<string, unknown>;
+        }> = [];
+        const singleBank = yield* handleExternalMemoryTool({
+          tool: "remember",
+          arguments: { text: "Single bank note" },
+          agentId: "bot-1",
+          source: {
+            app: "hindsight",
+            mcpServerId: "hindsight-1",
+            localHindsightUrl: "https://hindsight.example.com/mcp/team-bank",
+          },
+          invoke: ({ tool, arguments: args }) => {
+            singleBankCalls.push({ tool, args: { ...args } });
+            return Effect.succeed({ result: { content: [{ type: "text", text: "ok" }] } });
+          },
+        });
+        expect(singleBank.ok).toBe(true);
+        expect(singleBankCalls[0]).toEqual({
+          tool: "retain",
+          args: { content: "Single bank note" },
+        });
+
+        // 3. ExternalMemory refuses disabled MCP server and unsigned-in cloud server.
+        const disabled = yield* handleExternalMemoryTool({
+          tool: "remember",
+          arguments: { text: "blocked" },
+          agentId: "bot-1",
+          source: { app: "hindsight", mcpServerId: "hindsight-1" },
+          server: {
+            enabled: false,
+            url: "https://api.hindsight.vectorize.io/mcp/",
+            signedIn: true,
+          },
+          invoke: () => Effect.succeed({ result: {} }),
+        });
+        expect(disabled.ok).toBe(false);
+
+        const signedOut = yield* handleExternalMemoryTool({
+          tool: "remember",
+          arguments: { text: "blocked" },
+          agentId: "bot-1",
+          source: { app: "mem0", mcpServerId: "mem0-1" },
+          server: {
+            enabled: true,
+            url: "https://api.mem0.ai/v1/mcp/",
+            signedIn: false,
+          },
+          invoke: () => Effect.succeed({ result: {} }),
+        });
+        expect(signedOut.ok).toBe(false);
+        expect(signedOut.text).toContain("signed out");
+
+        // 4. ExternalMemory honors AbortSignal interruption.
+        const aborted = yield* Effect.exit(
+          handleExternalMemoryTool({
+            tool: "remember",
+            arguments: { text: "aborted" },
+            agentId: "bot-1",
+            source: {
+              app: "hindsight",
+              mcpServerId: "hindsight-1",
+              localHindsightUrl: "http://127.0.0.1:9999/mcp",
+            },
+            signal: AbortSignal.abort(),
+            invoke: () => Effect.never,
+          }),
+        );
+        expect(aborted._tag).toBe("Failure");
       } finally {
         db.close();
       }

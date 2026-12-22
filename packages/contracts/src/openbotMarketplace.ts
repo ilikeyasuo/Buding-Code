@@ -40,7 +40,12 @@ export const OpenBotMarketplaceInput = Schema.Union([
     sort: Schema.optional(Schema.Literals(["installs", "updated", "name"])),
   }),
   Schema.TaggedStruct("skill", { skillId: id }),
-  Schema.TaggedStruct("installSkill", { botId: id, skillId: id, versionId: id }),
+  Schema.TaggedStruct("installSkill", {
+    botId: id,
+    skillId: id,
+    versionId: id,
+    replaceModified: Schema.optional(Schema.Boolean),
+  }),
   Schema.TaggedStruct("agents", { ...search, sort: Schema.optional(Schema.Literal("installs")) }),
   Schema.TaggedStruct("agent", { listingId: id }),
   Schema.TaggedStruct("listingLink", {
