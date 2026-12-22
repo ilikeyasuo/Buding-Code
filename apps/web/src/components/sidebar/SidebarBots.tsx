@@ -50,6 +50,7 @@ import {
   WorkflowIcon,
   MoreHorizontalIcon,
   PinIcon,
+  PlayIcon,
   PlusIcon,
   ServerIcon,
   SquarePenIcon,
@@ -62,7 +63,7 @@ import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextM
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useBotDirectMessages } from "./botDirectMessages";
-import { SidebarPeopleSection } from "./SidebarPeopleSection";
+import { isPersonDirectChannel, SidebarPeopleSection } from "./SidebarPeopleSection";
 import { SidebarPinSync } from "./SidebarPinSync";
 import { sidebarDropIndicator, useOpenBotSidebarDrag } from "./useOpenBotSidebarDrag";
 import { useBotLayoutMenu } from "./useBotLayoutMenu";
@@ -528,7 +529,9 @@ export function BotsSidebar() {
 
   const allChannelsListed: ListedChannel[] = shown.flatMap((environment) => {
     const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
-    const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];
+    const channels = (
+      AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? []
+    ).filter((channel) => !isPersonDirectChannel(channel));
     return channels.map((channel) => ({
       environment,
       channel,
@@ -1799,6 +1802,8 @@ export function BotsSidebar() {
                 ) : null}
               </SidebarGroup>
             ) : null}
+
+            {!isFiltered && allBots.length > 0 ? <SidebarWrappedPromoCard /> : null}
           </>
         )}
       </SidebarContent>
@@ -2226,5 +2231,60 @@ function BotCard(props: {
         </ul>
       ) : null}
     </li>
+  );
+}
+
+const WRAPPED_PROMO_DISMISSED_KEY = "t3code:openbot-wrapped-promo-dismissed:v1";
+
+function SidebarWrappedPromoCard() {
+  const gt = useGT();
+  const [year] = useState(() => new Date().getFullYear());
+  const [dismissedYear, setDismissedYear] = useLocalStorage(
+    WRAPPED_PROMO_DISMISSED_KEY,
+    0,
+    Schema.Number,
+  );
+
+  if (dismissedYear === year) return null;
+
+  return (
+    <SidebarGroup>
+      <section
+        aria-label={gt`Wrapped recap`}
+        className="relative mx-1 my-1 flex flex-col gap-2 rounded-lg border border-border/70 bg-accent/35 p-2.5"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary/12 text-primary">
+              <TrophyIcon className="size-3.5" aria-hidden />
+            </span>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-sidebar-foreground">
+                <T>Wrapped Recap</T>
+              </div>
+              <div className="text-2xs text-sidebar-muted-foreground tabular-nums">{year}</div>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Dismiss Wrapped recap`}
+            onClick={() => setDismissedYear(year)}
+          >
+            <XIcon className="size-3" aria-hidden />
+          </Button>
+        </div>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => openOpenBotWorkspaceModal("wrapped")}
+        >
+          <PlayIcon className="size-3" aria-hidden />
+          <T>View recap</T>
+        </Button>
+      </section>
+    </SidebarGroup>
   );
 }

@@ -105,6 +105,7 @@ export interface OpenBotDesktopNotificationsBridge {
 }
 
 export interface OpenBotDesktopBridge {
+  readonly relaunch?: () => Promise<void>;
   readonly getKeepRunningInBackground: () => Promise<boolean>;
   readonly setKeepRunningInBackground: (enabled: boolean) => Promise<boolean>;
   readonly onKeepRunningInBackgroundChange: (listener: (enabled: boolean) => void) => () => void;

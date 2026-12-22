@@ -644,7 +644,7 @@ function DockSurface({
                 )}
                 aria-pressed={chat == seat}
                 onClick={() => open(seat)}
-                draggable={saved.includes(seat.key)}
+                draggable
                 onDragStart={(event) => {
                   dragging.current = seat.key;
                   event.dataTransfer.effectAllowed = "move";
@@ -653,15 +653,19 @@ function DockSurface({
                   dragging.current = null;
                 }}
                 onDragOver={(event) => {
-                  if (dragging.current && saved.includes(seat.key)) event.preventDefault();
+                  if (dragging.current && dragging.current !== seat.key) event.preventDefault();
                 }}
                 onDrop={(event) => {
                   event.preventDefault();
                   const key = dragging.current;
-                  const to = saved.indexOf(seat.key);
-                  if (!key || to < 0 || !saved.includes(key)) return;
+                  if (!key || key === seat.key) return;
                   const reordered = saved.filter((entry) => entry != key);
-                  reordered.splice(to, 0, key);
+                  const to = reordered.indexOf(seat.key);
+                  if (to < 0) {
+                    reordered.push(key);
+                  } else {
+                    reordered.splice(to, 0, key);
+                  }
                   save(reordered);
                 }}
                 onContextMenu={(event) => {

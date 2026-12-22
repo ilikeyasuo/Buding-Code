@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { OpenBotBot } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { part, plural, T, useGT, useLocale, Var } from "gt-react";
 import {
   BotIcon,
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -109,24 +110,31 @@ function resolveProfile(input: {
 }
 
 function useEnvironmentRoutineTotals(environments: readonly OpenBotEnvironment[]) {
-  const firstEnvId = environments[0]?.environmentId;
   const [range] = useState(() => {
     const to = new Date();
     // Server enforces INPUT_LIMITS.routineCalendarDays = 44; stay within window.
     const from = new Date(to.getTime() - 42 * 86_400_000);
     return { from: from.toISOString(), to: to.toISOString() };
   });
-  const calendarResult = useAtomValue(
-    serverEnvironment.openbotRoutineCalendar({
-      environmentId: firstEnvId!,
-      input: range,
-    }),
-  );
-  const data = AsyncResult.getOrElse(calendarResult, () => null);
-  return {
-    routineCount: data?.routines.length ?? 0,
-    routineRuns: data?.runs.length ?? 0,
-  };
+  const totalsAtom = Atom.make((get) => {
+    let routineCount = 0;
+    let routineRuns = 0;
+    for (const env of environments) {
+      const calendarResult = get(
+        serverEnvironment.openbotRoutineCalendar({
+          environmentId: env.environmentId,
+          input: range,
+        }),
+      );
+      const data = AsyncResult.getOrElse(calendarResult, () => null);
+      if (data) {
+        routineCount += data.routines.length;
+        routineRuns += data.runs.length;
+      }
+    }
+    return { routineCount, routineRuns };
+  });
+  return useAtomValue(totalsAtom);
 }
 
 function buildWrappedSummary(
@@ -330,6 +338,7 @@ export default function WrappedDialog({
 }) {
   const gt = useGT();
   const locale = useLocale();
+  const ownerWindow = useOwnerWindow();
   const threads = useQuietThreadShells();
   const routineTotals = useEnvironmentRoutineTotals(environments);
   const summary = buildWrappedSummary(environments, threads, routineTotals, locale, gt);
@@ -368,18 +377,18 @@ export default function WrappedDialog({
         setPlaying((current) => !current);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [totalSlides]);
+    ownerWindow.addEventListener("keydown", onKeyDown);
+    return () => ownerWindow.removeEventListener("keydown", onKeyDown);
+  }, [ownerWindow, totalSlides]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Advance Wrapped story timer when playback is active and not on the final share slide.
   useEffect(() => {
     if (!playing || slideIndex >= totalSlides - 1) return;
-    const timer = window.setTimeout(() => {
+    const timer = ownerWindow.setTimeout(() => {
       setSlideIndex((current) => Math.min(totalSlides - 1, current + 1));
     }, SLIDE_DURATION_MS);
-    return () => window.clearTimeout(timer);
-  }, [playing, slideIndex, totalSlides]);
+    return () => ownerWindow.clearTimeout(timer);
+  }, [ownerWindow, playing, slideIndex, totalSlides]);
 
   const peakHourText = new Intl.DateTimeFormat(locale, {
     hour: "numeric",

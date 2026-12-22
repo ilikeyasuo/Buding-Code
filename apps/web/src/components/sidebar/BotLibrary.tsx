@@ -115,6 +115,7 @@ import {
 } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { toastManager } from "../ui/toast";
 import { useBotDirectMessages } from "./botDirectMessages";
 import { BotSpreadsheetEditorPanel } from "./BotSpreadsheetEditor";
@@ -698,6 +699,7 @@ function LibraryImageLightbox({
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, images.length - 1)));
   const [scale, setScale] = useState(1);
   const [loadedId, setLoadedId] = useState<string | null>(null);
@@ -743,9 +745,9 @@ function LibraryImageLightbox({
         setScale(1);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [adjustZoom, stepImage]);
+    ownerWindow.addEventListener("keydown", onKeyDown);
+    return () => ownerWindow.removeEventListener("keydown", onKeyDown);
+  }, [adjustZoom, ownerWindow, stepImage]);
 
   if (!current) return null;
 
@@ -2269,6 +2271,7 @@ function BotLibraryPanel({
   onOpenFile,
 }: BotLibraryPanelProps) {
   const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const codeLabel = gt`Code`;
 
   const [sectionTab, setSectionTab] = useState<LibrarySectionTab>("files");
@@ -2420,9 +2423,9 @@ function BotLibraryPanel({
         clearSelection();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [batchWorking, clearSelection, lightboxState, pillStep.kind, selecting]);
+    ownerWindow.addEventListener("keydown", onKeyDown);
+    return () => ownerWindow.removeEventListener("keydown", onKeyDown);
+  }, [batchWorking, clearSelection, lightboxState, ownerWindow, pillStep.kind, selecting]);
 
   const toggleFileSelected = (item: BotLibraryItem, event?: MouseEvent) => {
     if (batchWorking) return;

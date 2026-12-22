@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
+import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -56,6 +57,10 @@ interface MacSystemPermissionState {
   readonly accessibility: boolean;
 }
 
+interface DesktopBridgeWithRelaunch {
+  readonly relaunch?: () => Promise<void>;
+}
+
 function MacSystemPermissionsSection() {
   const gt = useGT();
   const bridge = window.desktopBridge;
@@ -63,6 +68,7 @@ function MacSystemPermissionsSection() {
 
   const [permissions, setPermissions] = useState<MacSystemPermissionState | null>(null);
   const [checking, setChecking] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [openingKind, setOpeningKind] = useState<MacSystemPermissionKind | null>(null);
   const [attempted, setAttempted] = useState<ReadonlySet<MacSystemPermissionKind>>(() => new Set());
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -73,8 +79,16 @@ function MacSystemPermissionsSection() {
     permissions !== null &&
     !permissions.screenRecording;
 
-  const handleRestartToEnable = () => {
-    if (!canQueryDesktopMac || !bridge) return;
+  const handleRestartToEnable = async () => {
+    if (!canQueryDesktopMac || !bridge || restarting) return;
+    const relaunch =
+      (bridge as DesktopBridgeWithRelaunch).relaunch ?? readOpenBotDesktopBridge()?.relaunch;
+    if (relaunch) {
+      setRestarting(true);
+      const outcome = await settlePromise(() => relaunch());
+      setRestarting(false);
+      if (outcome._tag === "Success") return;
+    }
     toastManager.add({
       type: "info",
       title: gt`Quit and reopen the app to apply Screen Recording permission`,
@@ -234,7 +248,12 @@ function MacSystemPermissionsSection() {
               </p>
             </div>
           </div>
-          <Button size="xs" variant="outline" onClick={handleRestartToEnable}>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={restarting}
+            onClick={() => void handleRestartToEnable()}
+          >
             <RefreshCwIcon className="size-3" aria-hidden />
             <T>Restart to enable</T>
           </Button>

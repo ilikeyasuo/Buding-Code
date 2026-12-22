@@ -40,6 +40,7 @@ import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPrompt
 import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
+import { OpenBotActionSoundsCoordinator } from "../components/OpenBotActionSoundsCoordinator";
 import { OpenBotDesktopMenuBridge } from "../components/desktop/OpenBotDesktopMenuBridge";
 import { OpenBotNavigationShortcuts } from "../components/sidebar/OpenBotNavigationShortcuts";
 import { OpenBotShareCardHost } from "../components/sidebar/OpenBotShareCard";
@@ -216,6 +217,7 @@ function RootRouteBranch() {
       {isElectron ? <RunningThreadKeepAlive /> : null}
       {isElectron ? <OpenBotDesktopMenuBridge /> : null}
       <OpenBotNavigationShortcuts />
+      <OpenBotActionSoundsCoordinator />
       <RelayClientInstallDialog />
       <ConnectOnboardingDialog />
       <SshPasswordPromptDialog />

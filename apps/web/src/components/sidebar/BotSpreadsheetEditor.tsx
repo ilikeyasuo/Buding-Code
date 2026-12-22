@@ -30,6 +30,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -217,6 +218,7 @@ export function BotSpreadsheetEditorPanel({
   const [colPage, setColPage] = useState(0);
   const gridContainerRef = useRef<HTMLDivElement>(null);
   const draggingSelectionRef = useRef(false);
+  const ownerWindow = useOwnerWindow();
 
   const effectiveAgentId = selectedAgentId || bots[0]?.id || "";
   const dirtyList = Object.values(dirtyEdits);
@@ -234,13 +236,13 @@ export function BotSpreadsheetEditorPanel({
     const onPointerUp = () => {
       draggingSelectionRef.current = false;
     };
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    ownerWindow.addEventListener("pointerup", onPointerUp);
+    ownerWindow.addEventListener("pointercancel", onPointerUp);
     return () => {
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      ownerWindow.removeEventListener("pointerup", onPointerUp);
+      ownerWindow.removeEventListener("pointercancel", onPointerUp);
     };
-  }, []);
+  }, [ownerWindow]);
 
   const confirmDiscardDirty = async (): Promise<boolean> => {
     if (dirtyCount === 0) return true;
@@ -1119,7 +1121,7 @@ export function BotSpreadsheetEditorPanel({
                   if (canManage) {
                     beginInlineEdit(selectedCell);
                   } else if (selectedHyperlink) {
-                    window.open(selectedHyperlink.url, "_blank", "noopener,noreferrer");
+                    ownerWindow.open(selectedHyperlink.url, "_blank", "noopener,noreferrer");
                   }
                 }
                 return;
@@ -1332,7 +1334,7 @@ export function BotSpreadsheetEditorPanel({
                                 if (canManage && !busy) {
                                   beginInlineEdit({ row: rowIndex, col: colIndex });
                                 } else if (cellLink) {
-                                  window.open(cellLink.url, "_blank", "noopener,noreferrer");
+                                  ownerWindow.open(cellLink.url, "_blank", "noopener,noreferrer");
                                 }
                               }}
                               className={`border-e border-b border-border p-0 ${

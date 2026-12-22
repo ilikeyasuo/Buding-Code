@@ -45,14 +45,22 @@ export function BotNearSignCard({
     ? wallet.pendingRequests.filter((request) => request.status === "pending")
     : [];
   const agentIdSet = agentIds != null ? new Set(agentIds) : null;
-  const pending = allPending.filter((request) => {
-    if (agentId) return !request.botId || request.botId === agentId;
-    if (agentIdSet) {
-      return request.botId ? agentIdSet.has(request.botId) : agentIdSet.size > 0;
-    }
+  const isScoped = Boolean(agentId) || agentIdSet !== null;
+  const matchesScope = (request: OpenBotNearSignRequest): boolean => {
+    if (agentId) return request.botId === agentId;
+    if (agentIdSet) return Boolean(request.botId && agentIdSet.has(request.botId));
     return true;
-  });
-  const hasPasskeySigning = Boolean(wallet?.signing || wallet?.signingPageUrl);
+  };
+  const pending = allPending.filter(matchesScope);
+  const rawPasskeySigning = Boolean(wallet?.signing || wallet?.signingPageUrl);
+  const signingRequestId = wallet?.signing?.requestId ?? null;
+  const signingRequest =
+    signingRequestId !== null
+      ? (wallet?.pendingRequests.find((request) => request.id === signingRequestId) ?? null)
+      : null;
+  const hasPasskeySigning =
+    rawPasskeySigning &&
+    (!isScoped || (signingRequest !== null ? matchesScope(signingRequest) : pending.length > 0));
 
   if (pending.length === 0 && !hasPasskeySigning) return null;
 

@@ -16,7 +16,6 @@ import { useState } from "react";
 
 import {
   type ActionSoundChoice,
-  type ActionSoundTheme,
   botMuteKey,
   channelMuteKey,
   isTimedMuteActive,
@@ -25,6 +24,7 @@ import {
   resolveBotIsOtherMember,
   useBotNotificationMatrixStore,
 } from "../../botNotificationMatrixStore";
+import { playActionSound } from "../../lib/actionSounds";
 import { readOpenBotDesktopNotificationsBridge } from "../../openbotDesktopBridge";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
@@ -549,13 +549,7 @@ export function NotificationAdvancedRows() {
 
   const playActionSoundPreview = (choice: ActionSoundChoice) => {
     if (choice === "off") return;
-    const presetMap: Record<ActionSoundTheme, NotificationSoundPreset> = {
-      default: "subtle",
-      mech: "ping",
-      bubble: "chime",
-      press: "default",
-    };
-    playSoundPresetPreview(presetMap[choice]);
+    playActionSound("success", { theme: choice, force: true });
   };
 
   const handleTestNotification = async () => {
@@ -710,6 +704,7 @@ export function NotificationAdvancedRows() {
               value={actionSoundValue}
               onValueChange={(value) => {
                 if (value === "off") {
+                  if (soundFeedback) playActionSound("close", { force: true });
                   setSoundFeedback(false);
                   return;
                 }

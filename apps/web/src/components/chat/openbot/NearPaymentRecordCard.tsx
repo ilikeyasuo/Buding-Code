@@ -1,6 +1,7 @@
 import { T, useGT, Var } from "gt-react";
 import { AlertCircleIcon, ExternalLinkIcon, WalletIcon } from "lucide-react";
 
+import { useOwnerWindow } from "../../../lib/ownerWindow";
 import { readOpenBotDesktopBridge } from "../../../openbotDesktopBridge";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -36,6 +37,7 @@ export interface NearPaymentRecordCardProps {
 
 export function NearPaymentRecordCard({ data, onOpenLink }: NearPaymentRecordCardProps) {
   const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const formattedAmount = `${data.amount} ${data.symbol}`.trim();
   const txUrl =
     data.state === "paid" && data.transactionHash ? nearTransactionUrl(data.transactionHash) : null;
@@ -55,7 +57,7 @@ export function NearPaymentRecordCard({ data, onOpenLink }: NearPaymentRecordCar
       void window.desktopBridge.openExternal(txUrl).catch(() => undefined);
       return;
     }
-    window.open(txUrl, "_blank", "noopener,noreferrer");
+    ownerWindow.open(txUrl, "_blank", "noopener,noreferrer");
   };
 
   const title =
