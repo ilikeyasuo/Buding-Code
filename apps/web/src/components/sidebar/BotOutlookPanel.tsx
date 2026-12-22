@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_OUTLOOK_APPS,
   type EnvironmentId,
   type OpenBotOutlookAccount,
@@ -8,12 +9,14 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
+  BotIcon,
   CalendarIcon,
   CheckCircle2Icon,
   CheckIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
   MailIcon,
+  PlusIcon,
   RefreshCwIcon,
   SaveIcon,
   SendIcon,
@@ -30,12 +33,18 @@ import { formatDateTimeTimestamp } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 
 const OUTLOOK_APP_LABELS: Readonly<Record<OpenBotOutlookApp, string>> = {
   mail: msg("Outlook Mail"),
   calendar: msg("Outlook Calendar"),
+};
+
+const OUTLOOK_MCP_SERVER_IDS: Readonly<Record<OpenBotOutlookApp, string>> = {
+  mail: "outlook-mail",
+  calendar: "outlook-calendar",
 };
 
 function outlookAppIcon(app: OpenBotOutlookApp) {
@@ -65,10 +74,18 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotOutlook({ environmentId, input: {} }),
   );
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const mcpAccessResult = useAtomValue(
+    serverEnvironment.openbotMcpAccess({ environmentId, input: {} }),
+  );
   const canManage = useAtomValue(
     serverEnvironment.openbotOutlookAction.permissionAtom(environmentId),
   );
+  const canManageMcp = useAtomValue(
+    serverEnvironment.openbotMcpAccessAction.permissionAtom(environmentId),
+  );
   const runAction = useAtomCommand(serverEnvironment.openbotOutlookAction);
+  const runMcpAction = useAtomCommand(serverEnvironment.openbotMcpAccessAction);
 
   const [busy, setBusy] = useState(false);
   const [selectedApps, setSelectedApps] = useState<readonly OpenBotOutlookApp[]>([
@@ -111,6 +128,9 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
   }
 
   const snapshot = snapshotResult.value;
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  const mcpState = AsyncResult.getOrElse(mcpAccessResult, () => null);
+  const serverAccess = mcpState?.serverAccess ?? null;
   const effectiveClientId = oauthClientId ?? snapshot.oauthConfig.clientId ?? "";
   const effectiveRedirectUri = oauthRedirectUri ?? snapshot.oauthConfig.redirectUri ?? "";
   const effectiveTenantId = oauthTenantId ?? snapshot.oauthConfig.tenantId ?? "common";
@@ -147,13 +167,14 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
     }
   };
 
-  const handleStartOAuth = async () => {
+  const handleStartOAuth = async (appsOverride?: readonly OpenBotOutlookApp[]) => {
+    const appsToRequest = appsOverride && appsOverride.length > 0 ? appsOverride : selectedApps;
     setBusy(true);
     const result = await runAction({
       environmentId,
       input: {
         _tag: "startOAuth",
-        apps: [...selectedApps],
+        apps: [...appsToRequest],
         ...(effectiveRedirectUri.trim() ? { redirectUri: effectiveRedirectUri.trim() } : {}),
       },
     });
@@ -165,7 +186,12 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
         redirectUri: result.value.redirectUri,
       });
       openExternal(result.value.authUrl);
-      toastManager.add({ type: "info", title: gt`Microsoft authorization opened in browser` });
+      toastManager.add({
+        type: "info",
+        title: appsOverride
+          ? gt`Approve updated Microsoft scopes in browser`
+          : gt`Microsoft authorization opened in browser`,
+      });
     }
   };
 
@@ -261,6 +287,55 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
       });
     }
   };
+
+  const getAppAccessRule = (app: OpenBotOutlookApp) => {
+    const mcpServerId = OUTLOOK_MCP_SERVER_IDS[app];
+    return serverAccess?.servers?.[mcpServerId] ?? DEFAULT_OPENBOT_MCP_SERVER_ACCESS;
+  };
+
+  const handleUpdateBotAccess = async (
+    app: OpenBotOutlookApp,
+    nextAgents: readonly string[] | null,
+  ) => {
+    if (!canManageMcp || busy) return;
+    const mcpServerId = OUTLOOK_MCP_SERVER_IDS[app];
+    const current = getAppAccessRule(app);
+    setBusy(true);
+    const result = await runMcpAction({
+      environmentId,
+      input: {
+        _tag: "setServerAccess",
+        mcpServerId,
+        revision: serverAccess?.revision ?? 0,
+        access: {
+          agents: nextAgents ? [...nextAgents] : null,
+          everyone: current.everyone,
+          roles: { ...current.roles },
+        },
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Updated bot access for ${{ app: messages(OUTLOOK_APP_LABELS[app]) }}`,
+      });
+    }
+  };
+
+  const handleToggleBotForApp = async (app: OpenBotOutlookApp, botId: string, enabled: boolean) => {
+    const current = getAppAccessRule(app);
+    const currentAllowed = current.agents ?? bots.map((bot) => bot.id);
+    const nextList = enabled
+      ? Array.from(new Set([...currentAllowed, botId]))
+      : currentAllowed.filter((id) => id !== botId);
+    const allSelected = bots.length > 0 && bots.every((bot) => nextList.includes(bot.id));
+    await handleUpdateBotAccess(app, allSelected ? null : nextList);
+  };
+
+  const connectedApps = OPENBOT_OUTLOOK_APPS.filter((app) =>
+    snapshot.accounts.some((account) => account.apps.includes(app)),
+  );
 
   return (
     <div className="space-y-4">
@@ -358,77 +433,175 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
           </p>
         ) : (
           <div className="divide-y rounded-md border">
-            {snapshot.accounts.map((account) => (
-              <div
-                key={account.id}
-                className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <CheckCircle2Icon className="size-3.5 text-success" aria-hidden />
-                    <span className="font-medium text-foreground">{account.email}</span>
-                    {account.displayName ? (
-                      <span className="text-muted-foreground">({account.displayName})</span>
-                    ) : null}
-                    <Badge size="sm" variant={accountStatusVariant(account.status)}>
-                      {account.status === "connected" ? (
-                        <T>Connected</T>
-                      ) : account.status === "expired" ? (
-                        <T>Expired</T>
-                      ) : (
-                        <T>Error</T>
-                      )}
-                    </Badge>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-                    {account.apps.map((app) => (
-                      <Badge key={app} size="sm" variant="outline">
-                        {outlookAppIcon(app)}
-                        {messages(OUTLOOK_APP_LABELS[app])}
+            {snapshot.accounts.map((account) => {
+              const missingApps = OPENBOT_OUTLOOK_APPS.filter((app) => !account.apps.includes(app));
+              return (
+                <div
+                  key={account.id}
+                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <CheckCircle2Icon className="size-3.5 text-success" aria-hidden />
+                      <span className="font-medium text-foreground">{account.email}</span>
+                      {account.displayName ? (
+                        <span className="text-muted-foreground">({account.displayName})</span>
+                      ) : null}
+                      <Badge size="sm" variant={accountStatusVariant(account.status)}>
+                        {account.status === "connected" ? (
+                          <T>Connected</T>
+                        ) : account.status === "expired" ? (
+                          <T>Expired</T>
+                        ) : (
+                          <T>Error</T>
+                        )}
                       </Badge>
-                    ))}
-                    {account.expiresAt ? (
-                      <span>
-                        <T>
-                          Expires:{" "}
-                          <Var>{formatDateTimeTimestamp(account.expiresAt, timestampFormat)}</Var>
-                        </T>
-                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+                      {account.apps.map((app) => (
+                        <Badge key={app} size="sm" variant="outline">
+                          {outlookAppIcon(app)}
+                          {messages(OUTLOOK_APP_LABELS[app])}
+                        </Badge>
+                      ))}
+                      {canManage
+                        ? missingApps.map((app) => (
+                            <Button
+                              key={app}
+                              size="xs"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => void handleStartOAuth([...account.apps, app])}
+                            >
+                              <PlusIcon className="size-3" aria-hidden />
+                              <T>
+                                Add <Var>{messages(OUTLOOK_APP_LABELS[app])}</Var>
+                              </T>
+                            </Button>
+                          ))
+                        : null}
+                      {account.expiresAt ? (
+                        <span>
+                          <T>
+                            Expires:{" "}
+                            <Var>{formatDateTimeTimestamp(account.expiresAt, timestampFormat)}</Var>
+                          </T>
+                        </span>
+                      ) : null}
+                    </div>
+                    {account.lastError ? (
+                      <p className="text-2xs text-destructive">{account.lastError}</p>
                     ) : null}
                   </div>
-                  {account.lastError ? (
-                    <p className="text-2xs text-destructive">{account.lastError}</p>
-                  ) : null}
-                </div>
 
-                {canManage ? (
-                  <div className="flex items-center gap-1.5">
-                    {account.hasRefreshToken ? (
+                  {canManage ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         size="xs"
                         variant="outline"
                         disabled={busy}
-                        onClick={() => void handleRefreshToken(account)}
+                        onClick={() => void handleStartOAuth(OPENBOT_OUTLOOK_APPS)}
                       >
-                        <RefreshCwIcon className="size-3" aria-hidden />
-                        <T>Refresh</T>
+                        <ExternalLinkIcon className="size-3" aria-hidden />
+                        <T>Update scopes</T>
                       </Button>
-                    ) : null}
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void handleDisconnectAccount(account)}
-                    >
-                      <Trash2Icon className="size-3" aria-hidden />
-                      <T>Disconnect</T>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            ))}
+                      {account.hasRefreshToken ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void handleRefreshToken(account)}
+                        >
+                          <RefreshCwIcon className="size-3" aria-hidden />
+                          <T>Refresh</T>
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void handleDisconnectAccount(account)}
+                      >
+                        <Trash2Icon className="size-3" aria-hidden />
+                        <T>Disconnect</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         )}
+
+        {snapshot.accounts.length > 0 && bots.length > 0 ? (
+          <div className="space-y-2.5 border-t border-border/60 pt-3 text-xs">
+            <div>
+              <div className="font-medium text-foreground">
+                <T>Bot access</T>
+              </div>
+              <p className="text-2xs text-muted-foreground">
+                <T>Choose which bots can use Outlook Mail and Calendar tools.</T>
+              </p>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {(connectedApps.length > 0 ? connectedApps : OPENBOT_OUTLOOK_APPS).map((app) => {
+                const accessRule = getAppAccessRule(app);
+                const allBotsAllowed = accessRule.agents === null;
+                return (
+                  <div key={app} className="space-y-2 rounded-md border border-border/60 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-medium text-foreground">
+                        {outlookAppIcon(app)}
+                        {messages(OUTLOOK_APP_LABELS[app])}
+                      </span>
+                      <label className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                        <T>All bots</T>
+                        <Switch
+                          checked={allBotsAllowed}
+                          disabled={!canManageMcp || busy}
+                          onCheckedChange={(checked) =>
+                            void handleUpdateBotAccess(
+                              app,
+                              checked ? null : bots.map((bot) => bot.id),
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                    <div className="space-y-1.5">
+                      {bots.map((bot) => {
+                        const allowed =
+                          accessRule.agents === null || accessRule.agents.includes(bot.id);
+                        return (
+                          <div
+                            key={bot.id}
+                            className="flex items-center justify-between gap-2 rounded bg-muted/20 px-2 py-1"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
+                              <BotIcon
+                                className="size-3 shrink-0 text-muted-foreground"
+                                aria-hidden
+                              />
+                              <span className="truncate">{bot.name}</span>
+                            </span>
+                            <Switch
+                              checked={allowed}
+                              disabled={!canManageMcp || busy}
+                              aria-label={gt`Allow ${{ bot: bot.name }} to use ${{ app: messages(OUTLOOK_APP_LABELS[app]) }}`}
+                              onCheckedChange={(checked) =>
+                                void handleToggleBotForApp(app, bot.id, checked)
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         {canManage ? (
           <div className="space-y-3 border-t border-border/60 pt-3 text-xs">
@@ -451,11 +624,7 @@ export function BotOutlookPanel({ environmentId }: { readonly environmentId: Env
                   </Button>
                 );
               })}
-              <Button
-                size="xs"
-                disabled={busy || !snapshot.oauthConfig.clientId}
-                onClick={() => void handleStartOAuth()}
-              >
+              <Button size="xs" disabled={busy} onClick={() => void handleStartOAuth()}>
                 <ExternalLinkIcon className="size-3" aria-hidden />
                 <T>Sign in with Microsoft</T>
               </Button>

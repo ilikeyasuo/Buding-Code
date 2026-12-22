@@ -518,6 +518,8 @@ describe("BotsSidebar", () => {
       "edit",
       "memories",
       "duplicate",
+      "publish",
+      "copy-id",
       "copy-path",
       "settings",
       "hide",

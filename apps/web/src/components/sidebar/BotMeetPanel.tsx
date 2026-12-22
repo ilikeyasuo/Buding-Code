@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -9,19 +10,28 @@ import type {
   OpenBotMeetCall,
   OpenBotMeetCallStatus,
   OpenBotMeetModelSettings,
+  OpenBotMeetTranscriptEntry,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   BotIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CloudIcon,
+  CopyIcon,
+  CpuIcon,
   ExternalLinkIcon,
   MessageSquarePlusIcon,
   PhoneOffIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
+  SplitIcon,
   VideoIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
@@ -39,7 +49,16 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import {
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { toastManager } from "../ui/toast";
 
 const CALL_STATUS_LABELS: Readonly<Record<OpenBotMeetCallStatus, string>> = {
@@ -50,6 +69,45 @@ const CALL_STATUS_LABELS: Readonly<Record<OpenBotMeetCallStatus, string>> = {
   declined: msg("Declined"),
   failed: msg("Failed"),
 };
+
+interface MeetModelOption {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "local" | "cloud";
+}
+
+function classifyMeetModelKind(modelId: string): "local" | "cloud" {
+  const normalized = modelId.trim().toLowerCase();
+  if (
+    normalized.startsWith("whisper") ||
+    normalized.startsWith("parakeet") ||
+    normalized.startsWith("cohere-transcribe") ||
+    normalized.startsWith("bark-") ||
+    normalized.includes("local")
+  ) {
+    return "local";
+  }
+  return "cloud";
+}
+
+function buildMeetModelOptions(
+  modelSettings: OpenBotMeetModelSettings | null,
+): readonly MeetModelOption[] {
+  const available = modelSettings?.available ?? [];
+  return available.map((id) => {
+    const kind = classifyMeetModelKind(id);
+    const name =
+      id === "server-default" && modelSettings?.serverModelName
+        ? modelSettings.serverModelName
+        : id;
+    return { id, name, kind };
+  });
+}
+
+function isInterruptedEntry(entry: OpenBotMeetTranscriptEntry): boolean {
+  if (!entry.isAgent) return false;
+  return /\b(interrupted|cancelled|canceled|timed out|failed to complete)\b/iu.test(entry.text);
+}
 
 function callStatusVariant(status: OpenBotMeetCallStatus) {
   switch (status) {
@@ -71,36 +129,137 @@ function isCallActive(status: OpenBotMeetCallStatus): boolean {
   return status === "joining" || status === "waiting-admit" || status === "joined";
 }
 
+function formatTranscriptClock(at: string): string {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return at;
+  return date.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+function MeetGroupedModelSelect({
+  value,
+  options,
+  defaultModelId,
+  disabled,
+  ariaLabel,
+  showDefaultSuffix = false,
+  onValueChange,
+}: {
+  readonly value: string;
+  readonly options: readonly MeetModelOption[];
+  readonly defaultModelId?: string | null | undefined;
+  readonly disabled: boolean;
+  readonly ariaLabel: string;
+  readonly showDefaultSuffix?: boolean;
+  readonly onValueChange: (modelId: string) => void;
+}) {
+  const gt = useGT();
+  const localOptions = options.filter((option) => option.kind === "local");
+  const cloudOptions = options.filter((option) => option.kind === "cloud");
+  const optionNameById = new Map(options.map((option) => [option.id, option.name]));
+  const selectedOption = options.find((option) => option.id === value);
+
+  const renderLabel = (option: MeetModelOption) =>
+    showDefaultSuffix && defaultModelId && option.id === defaultModelId
+      ? gt`${{ name: option.name }} (default)`
+      : option.name;
+
+  return (
+    <Select
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        if (typeof next === "string" && next.length > 0) onValueChange(next);
+      }}
+    >
+      <SelectTrigger size="xs" aria-label={ariaLabel}>
+        <SelectValue>
+          {(current: string) => (
+            <span className="inline-flex items-center gap-1.5 truncate">
+              {selectedOption?.kind === "cloud" ? (
+                <CloudIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+              ) : (
+                <CpuIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+              )}
+              <span className="truncate">{optionNameById.get(current) ?? current}</span>
+            </span>
+          )}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectPopup>
+        {localOptions.length > 0 ? (
+          <SelectGroup>
+            <SelectGroupLabel>
+              <T>Local models</T>
+            </SelectGroupLabel>
+            {localOptions.map((option) => (
+              <SelectItem key={option.id} value={option.id}>
+                {renderLabel(option)}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ) : null}
+        {localOptions.length > 0 && cloudOptions.length > 0 ? <SelectSeparator /> : null}
+        {cloudOptions.length > 0 ? (
+          <SelectGroup>
+            <SelectGroupLabel>
+              <T>Cloud models</T>
+            </SelectGroupLabel>
+            {cloudOptions.map((option) => (
+              <SelectItem key={option.id} value={option.id}>
+                {renderLabel(option)}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ) : null}
+      </SelectPopup>
+    </Select>
+  );
+}
+
 export function BotMeetPanel({
   environmentId,
   label = null,
   initialCallId = null,
+  onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly label?: string | null;
   readonly initialCallId?: string | null;
+  readonly onClose?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const navigate = useNavigate();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const meetLiveResult = useAtomValue(serverEnvironment.openbotMeet({ environmentId, input: {} }));
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const canManage = useAtomValue(serverEnvironment.openbotMeetAction.permissionAtom(environmentId));
   const runAction = useAtomCommand(serverEnvironment.openbotMeetAction, {
     reportFailure: false,
   });
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    onCopy: () => toastManager.add({ type: "success", title: gt`Transcript copied` }),
+  });
 
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const botNameById = new Map(bots.map((bot) => [bot.id, bot.name]));
+  const liveSnapshot = AsyncResult.getOrElse(meetLiveResult, () => null);
 
-  const [calls, setCalls] = useState<readonly OpenBotMeetCall[]>([]);
-  const [modelSettings, setModelSettings] = useState<OpenBotMeetModelSettings | null>(null);
+  const [manualSnapshot, setManualSnapshot] = useState<{
+    readonly calls: readonly OpenBotMeetCall[];
+    readonly modelSettings: OpenBotMeetModelSettings;
+  } | null>(null);
   const [selectedCallId, setSelectedCallId] = useState<string | null>(initialCallId);
   const [seenInitialCallId, setSeenInitialCallId] = useState<string | null>(initialCallId);
   if (seenInitialCallId !== initialCallId) {
     setSeenInitialCallId(initialCallId);
     if (initialCallId) setSelectedCallId(initialCallId);
   }
-  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -114,8 +273,17 @@ export function BotMeetPanel({
   const [noteSpeaker, setNoteSpeaker] = useState("");
   const [noteText, setNoteText] = useState("");
 
+  const calls = liveSnapshot?.calls ?? manualSnapshot?.calls ?? [];
+  const modelSettings = liveSnapshot?.modelSettings ?? manualSnapshot?.modelSettings ?? null;
+  const loading =
+    !AsyncResult.isSuccess(meetLiveResult) &&
+    !AsyncResult.isFailure(meetLiveResult) &&
+    manualSnapshot === null;
+
   const effectiveJoinAgentId = joinAgentId || bots[0]?.id || "";
   const selectedCall = calls.find((call) => call.id === selectedCallId) ?? calls[0] ?? null;
+  const availableModels = modelSettings?.available ?? [];
+  const modelOptions = buildMeetModelOptions(modelSettings);
 
   const refreshCalls = async () => {
     setBusy(true);
@@ -125,10 +293,11 @@ export function BotMeetPanel({
       input: { _tag: "listCalls", includeEnded: true },
     });
     setBusy(false);
-    setLoading(false);
     if (result._tag === "Success" && result.value._tag === "calls") {
-      setCalls(result.value.calls);
-      setModelSettings(result.value.modelSettings);
+      setManualSnapshot({
+        calls: result.value.calls,
+        modelSettings: result.value.modelSettings,
+      });
       return;
     }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -140,33 +309,6 @@ export function BotMeetPanel({
       );
     }
   };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch initial Google Meet calls and model settings from the server when the panel mounts or environment changes.
-  useEffect(() => {
-    let cancelled = false;
-    void runAction({
-      environmentId,
-      input: { _tag: "listCalls", includeEnded: true },
-    }).then((result) => {
-      if (cancelled) return;
-      setLoading(false);
-      if (result._tag === "Success" && result.value._tag === "calls") {
-        setCalls(result.value.calls);
-        setModelSettings(result.value.modelSettings);
-        setErrorMessage(null);
-      } else if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        setErrorMessage(
-          error instanceof Error
-            ? (thrownErrorMessage(error, messages) ?? error.message)
-            : gt`Could not load Google Meet calls.`,
-        );
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, gt, messages, runAction]);
 
   const handleJoin = async () => {
     if (!effectiveJoinAgentId || !joinCodeOrUrl.trim()) return;
@@ -187,7 +329,6 @@ export function BotMeetPanel({
       setJoinCodeOrUrl("");
       setJoinGuestName("");
       setSelectedCallId(joinedCall.id);
-      setCalls((prev) => [joinedCall, ...prev.filter((entry) => entry.id !== joinedCall.id)]);
       toastManager.add({ type: "success", title: gt`Bot joining Google Meet` });
       return;
     }
@@ -204,6 +345,38 @@ export function BotMeetPanel({
     }
   };
 
+  const handleReconnect = async (call: OpenBotMeetCall) => {
+    setBusy(true);
+    const result = await runAction({
+      environmentId,
+      input: {
+        _tag: "join",
+        agentId: call.agentId,
+        codeOrUrl: call.url || call.code,
+        ...(call.threadId ? { threadId: call.threadId } : {}),
+        ...(call.guestName ? { guestName: call.guestName } : {}),
+        ...(call.modelId ? { modelId: call.modelId } : {}),
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Success" && result.value._tag === "call") {
+      setSelectedCallId(result.value.call.id);
+      toastManager.add({ type: "success", title: gt`Reconnecting to Google Meet` });
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not reconnect to Google Meet`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
+    }
+  };
+
   const handleLeave = async (call: OpenBotMeetCall) => {
     setBusy(true);
     const result = await runAction({
@@ -212,8 +385,6 @@ export function BotMeetPanel({
     });
     setBusy(false);
     if (result._tag === "Success" && result.value._tag === "call") {
-      const updated = result.value.call;
-      setCalls((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       toastManager.add({ type: "info", title: gt`Left Google Meet call` });
       return;
     }
@@ -238,11 +409,7 @@ export function BotMeetPanel({
     });
     setBusy(false);
     if (result._tag === "Success" && result.value._tag === "modelSettings") {
-      setModelSettings(result.value.settings);
       toastManager.add({ type: "success", title: gt`Meet model updated` });
-      if (callId !== null) {
-        await refreshCalls();
-      }
       return;
     }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -273,8 +440,6 @@ export function BotMeetPanel({
     });
     setBusy(false);
     if (result._tag === "Success" && result.value._tag === "call") {
-      const updated = result.value.call;
-      setCalls((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       setNoteText("");
       return;
     }
@@ -291,7 +456,69 @@ export function BotMeetPanel({
     }
   };
 
-  const availableModels = modelSettings?.available ?? [];
+  const handleRetryInterrupted = async (
+    call: OpenBotMeetCall,
+    entry: OpenBotMeetTranscriptEntry,
+  ) => {
+    setBusy(true);
+    const result = await runAction({
+      environmentId,
+      input: {
+        _tag: "appendTranscript",
+        callId: call.id,
+        speaker: gt`Retry request`,
+        text: gt`Retry: ${{ text: entry.text }}`,
+        isAgent: false,
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "info", title: gt`Retry requested in call` });
+      return;
+    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not retry request`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : undefined,
+      });
+    }
+  };
+
+  const handleOpenLinkedThread = (threadId: string) => {
+    onClose?.();
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId },
+    });
+  };
+
+  const selectedCallTranscriptText = selectedCall
+    ? selectedCall.transcript
+        .map((entry) => `[${formatTranscriptClock(entry.at)}] ${entry.speaker}: ${entry.text}`)
+        .join("\n")
+    : "";
+
+  const selectedCallInterrupted = selectedCall
+    ? selectedCall.transcript.filter(isInterruptedEntry)
+    : [];
+
+  const selectedCallMissingModel =
+    selectedCall !== null &&
+    availableModels.length > 0 &&
+    !availableModels.includes(selectedCall.modelId);
+
+  const selectedCallUsingFallback =
+    selectedCall !== null &&
+    isCallActive(selectedCall.status) &&
+    (selectedCallMissingModel ||
+      (selectedCall.modelId === "server-default" &&
+        modelSettings !== null &&
+        modelSettings.defaultModelId !== "server-default"));
 
   return (
     <div className="space-y-4 text-xs">
@@ -364,26 +591,16 @@ export function BotMeetPanel({
               onChange={(event) => setJoinGuestName(event.target.value)}
             />
           </div>
-          {availableModels.length > 0 ? (
-            <div className="w-52">
-              <Select
+          {modelOptions.length > 0 ? (
+            <div className="w-56">
+              <MeetGroupedModelSelect
                 value={joinModelId || modelSettings?.modelId || availableModels[0] || ""}
+                options={modelOptions}
+                defaultModelId={modelSettings?.defaultModelId}
                 disabled={!canManage || busy}
-                onValueChange={(value) => {
-                  if (typeof value === "string") setJoinModelId(value);
-                }}
-              >
-                <SelectTrigger size="xs" aria-label={gt`Call transcription model`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {availableModels.map((modelId) => (
-                    <SelectItem key={modelId} value={modelId}>
-                      {modelId}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
+                ariaLabel={gt`Call transcription model`}
+                onValueChange={(value) => setJoinModelId(value)}
+              />
             </div>
           ) : null}
           <Button
@@ -415,28 +632,20 @@ export function BotMeetPanel({
                 )}
               </p>
             </div>
-            {availableModels.length > 0 && canManage ? (
+            {modelOptions.length > 0 && canManage ? (
               <div className="w-56">
-                <Select
+                <MeetGroupedModelSelect
                   value={modelSettings.modelId}
+                  options={modelOptions}
+                  defaultModelId={modelSettings.defaultModelId}
                   disabled={busy}
+                  ariaLabel={gt`Default Meet model`}
                   onValueChange={(value) => {
-                    if (typeof value === "string" && value !== modelSettings.modelId) {
+                    if (value !== modelSettings.modelId) {
                       void handleSetModel(null, value);
                     }
                   }}
-                >
-                  <SelectTrigger size="xs" aria-label={gt`Default Meet model`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {availableModels.map((modelId) => (
-                      <SelectItem key={modelId} value={modelId}>
-                        {modelId}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
+                />
               </div>
             ) : null}
           </div>
@@ -534,11 +743,57 @@ export function BotMeetPanel({
                     </a>
                   </div>
                   {selectedCall.error ? (
-                    <p className="text-2xs text-destructive">{selectedCall.error}</p>
+                    <p role="alert" className="text-2xs text-destructive">
+                      {selectedCall.error}
+                    </p>
                   ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {modelOptions.length > 0 && canManage ? (
+                    <div className="w-44">
+                      <MeetGroupedModelSelect
+                        value={selectedCall.modelId}
+                        options={modelOptions}
+                        defaultModelId={modelSettings?.defaultModelId}
+                        showDefaultSuffix
+                        disabled={busy}
+                        ariaLabel={gt`Model for this call`}
+                        onValueChange={(value) => {
+                          if (value !== selectedCall.modelId) {
+                            void handleSetModel(selectedCall.id, value);
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={selectedCall.transcript.length === 0}
+                    aria-label={gt`Copy transcript`}
+                    title={gt`Copy transcript`}
+                    onClick={() => copyToClipboard(selectedCallTranscriptText, undefined)}
+                  >
+                    {isCopied ? (
+                      <CheckIcon className="size-3" aria-hidden />
+                    ) : (
+                      <CopyIcon className="size-3" aria-hidden />
+                    )}
+                    <T>Copy</T>
+                  </Button>
+                  {canManage &&
+                  (selectedCall.status === "joined" || !isCallActive(selectedCall.status)) ? (
+                    <Button
+                      size="xs"
+                      variant={selectedCall.status === "joined" ? "ghost" : "outline"}
+                      disabled={busy}
+                      onClick={() => void handleReconnect(selectedCall)}
+                    >
+                      <RefreshCwIcon className="size-3" aria-hidden />
+                      <T>Reconnect</T>
+                    </Button>
+                  ) : null}
                   {canManage && isCallActive(selectedCall.status) ? (
                     <Button
                       size="xs"
@@ -547,11 +802,69 @@ export function BotMeetPanel({
                       onClick={() => void handleLeave(selectedCall)}
                     >
                       <PhoneOffIcon className="size-3" aria-hidden />
-                      <T>Leave call</T>
+                      {selectedCall.status === "joining" ? <T>Cancel</T> : <T>Leave call</T>}
                     </Button>
                   ) : null}
                 </div>
               </div>
+
+              {selectedCallUsingFallback ? (
+                <div
+                  role="status"
+                  className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-2xs text-foreground"
+                >
+                  <T>
+                    Using server fallback transcription model because the preferred model is not
+                    available for this call.
+                  </T>
+                </div>
+              ) : null}
+
+              {selectedCall.threadId ||
+              (canManage &&
+                isCallActive(selectedCall.status) &&
+                selectedCallInterrupted.length > 0) ? (
+                <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+                  {selectedCall.threadId ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => handleOpenLinkedThread(selectedCall.threadId!)}
+                    >
+                      <SplitIcon className="size-3" aria-hidden />
+                      <T>Open linked thread</T>
+                      <ChevronRightIcon className="size-3" aria-hidden />
+                    </Button>
+                  ) : null}
+                  {canManage &&
+                  isCallActive(selectedCall.status) &&
+                  selectedCallInterrupted.length > 0 ? (
+                    <div className="space-y-1">
+                      {selectedCallInterrupted.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/30 bg-background px-2 py-1.5 text-2xs"
+                        >
+                          <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                            <T>
+                              Interrupted: <Var>{entry.text}</Var>
+                            </T>
+                          </span>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void handleRetryInterrupted(selectedCall, entry)}
+                          >
+                            <RotateCcwIcon className="size-3" aria-hidden />
+                            <T>Retry</T>
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="max-h-80 space-y-2 overflow-y-auto pe-1">
                 {selectedCall.transcript.length === 0 ? (
@@ -662,6 +975,7 @@ export default function BotMeet({
                 environmentId={environment.environmentId}
                 label={environments.length > 1 ? environment.label : null}
                 initialCallId={initialCallId}
+                onClose={close}
               />
             ))}
           </div>

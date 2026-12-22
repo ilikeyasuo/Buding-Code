@@ -7009,6 +7009,7 @@
   "95f2ad5ccacd4e9a": "The bot request failed.",
   "130ed540cf3bcd33": ["Remove ", ["bot"], "?"],
   "456da88cd8f4b923": "Its project, duties and threads stay, and you can restore it in Settings.",
+  "5abe2b44eb057780": "Bot removed",
   "4aca3ae55949bb77": "Could not generate profile",
   "13b240a0a8588527": ["Could not create ", ["bot"]],
   "461c3c34859623ad": ["Could not save ", ["bot"]],
@@ -10345,16 +10346,32 @@
   "ee82a8ce32cbeb02": "Could not load task messages.",
   "c5e2574879c83ce0": "Could not start task thread",
   "c3edd09ec4e0724a": "Task thread started",
+  "c5304f835420c869": "Could not reopen task thread",
   "68e0659cf15860dd": "Could not send message",
+  "a617aeb0b030d545": "Close active task?",
+  "167004154bc124b4": [
+    "\"",
+    ["title"],
+    "\" is still active. Closing it will stop the current run."
+  ],
   "543fd393e942e6ac": "Could not update task thread",
+  "47be8fd8388f77fa": "Could not rename task",
+  "cb7de5cc8fff07ac": "Task renamed",
+  "b2d555ace651129e": ["Delete task \"", ["title"], "\"?"],
+  "ca6c503614f649d6": "This permanently removes the task thread and its messages.",
+  "6ae5ca29f022cd56": "Could not delete task",
+  "eae18bdc8320daed": "Task deleted",
   "01502649c5f95f33": ["Branch: ", ["title"]],
   "351d040935690e36": "Could not branch task thread",
   "a72f9b29d790a33d": "Branched task thread created",
   "58aeec2880484b10": "Could not load archived tasks",
+  "8b050c111e864441": "Task title",
+  "fecc7af135f98998": "Save task name",
   "ad3f83429135bb77": "Send follow-up message",
+  "a84608d1db9738ad": "Send a message to reopen this task thread…",
   "bdc14e1a4dc26855": "Send a follow-up to this task thread…",
   "b02526f0f2dc8054": "Select a bot",
-  "dcea6c0a4a259261": "Short summary of the task",
+  "1cc36a1f64fc845f": "Optional short summary (auto-named if blank)",
   "d8580533dcf23543": "Describe the goal, constraints, and expected output…",
   "c8dfc5d479462749": "Could not load agent tasks.",
   "5fd3e9d8430ef53c": "In fila",
@@ -10367,12 +10384,15 @@
     " queued"
   ],
   "f01b01e00da2f12b": "Messaggi",
+  "328a95b9cc19a1c4": "Open in chat",
   "0be6b2546df12f66": "Interrompi",
   "182049c015041be2": "Riapri",
   "176a1ad35d18404b": "Task thread",
+  "9a06fd459ce858b9": "Live",
   "893bb44a7b9c9094": "Aggiorna",
   "dcd20525262ef28f": "Sto caricando i messaggi…",
   "aa0cafb15a8af211": "No messages yet.",
+  "10a8c5078d1f8e99": "Streaming",
   "8747248ce40d33be": "Branch",
   "653405e4ed498d9f": "Invia",
   "50772f24fbbd54f3": "Agent task threads",
@@ -10769,6 +10789,7 @@
   "94dc4dac6881e65d": "L’azione sul canale non è riuscita.",
   "80fadefb65d2df0a": "Eliminare questo messaggio?",
   "f16cb3ad6e902577": "This removes the message for everyone in this chat. Bots can still remember it.",
+  "e362a1f14e8f1a0b": "Could not delete message",
   "0fe1cfb96a11ca50": "Could not delete the message.",
   "22f83735edef37b5": "Annulla attività",
   "69c857cd8305d51b": "Non puoi riprendere le attività annullate.",
@@ -10835,7 +10856,28 @@
     },
     " stopped tasks"
   ],
+  "5955919fda151153": "Retry activity",
+  "143e64a28ae66357": [
+    "Retry activity (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "c88b24ebd467cb28": "Continua tutte",
+  "0fe359e06ae8d7c0": [
+    "Attempt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "4f1f93ad9ab6349d": [
     {
       "i": 1,
@@ -10922,6 +10964,7 @@
     }
   ],
   "bd53877ec7b77c03": "Modello di riserva",
+  "8894815722f18218": "Lead fallback",
   "5531ff44901256d6": "Guida del canale",
   "23f769dd2971059d": "Riprova ora",
   "b1156f9240a78dda": "Pause retry",
@@ -11219,6 +11262,8 @@
   "47b95313a848c1fc": "Browse workspace and bot files, folders, and storage",
   "ef8fd60f22ca4377": "Open marketplace",
   "964f902d2adc967b": "Browse public bots and skills or import by link",
+  "5c883d42546f1441": "Open Wrapped recap",
+  "09169aaf255f905e": "View workspace highlights, streaks, top bots, and export a share card",
   "255420b216e5d56e": "New channel…",
   "63942690eadf6c90": "New bot…",
   "8dc600b820d672ed": "Crea canale",
@@ -26096,8 +26141,9 @@
   "4207e6bfea08c0c7": "Only PNG, JPEG, and GIF images are supported.",
   "1fea51c05fa9a55e": "Image must be smaller than 700 KB.",
   "b8362cf9cfe5a44d": "Could not upload picture.",
-  "9af031a0d6e2324b": "Email deep link copied",
-  "628ba2a092ca3f5d": "Could not generate email deep link",
+  "8b2bb41d3be5c5c4": "Web link copied",
+  "3379dd2e2652dc33": "App link copied",
+  "25d80d34bab15620": "Could not generate email link",
   "dbb776db19291575": "Opened email deep link",
   "c19db0239022db56": "Could not resolve email deep link",
   "be1a081757c63ff2": "Create a bot first to save attachments to a workspace",
@@ -26106,6 +26152,9 @@
   "40f637199fc303cb": "Could not save attachment to workspace",
   "ca7e05c106cb3488": ["Thread spostato in ", ["folder"]],
   "ff0d00911e7d6f50": "Impossibile spostare il thread nella cartella.",
+  "f0bacf9e50bd7eea": "Moved thread to Trash",
+  "efb56c95b7e7d2ab": "Could not move thread to Trash.",
+  "c92f623763659e2a": "Could not preview PDF attachment.",
   "27c7d08c2a59a6f4": "Could not generate reply suggestions.",
   "8842a8fd3c6cc6d8": "This provider requires OAuth and does not accept password sign-in.",
   "4e1ae9bed1b7c058": ["App password required: ", ["_gt_1"]],
@@ -26140,12 +26189,22 @@
   "0c3ccf487688f1c6": "Optional instruction (e.g. politely decline)…",
   "d8aaf096a5b9d116": "Suggested reply",
   "66673ba251a6b2e3": "Delete draft",
-  "b47c4212923568ff": "Copy message deep link",
+  "52c0acdfc12a4fbf": "Copy web link",
+  "4c114c9196aec7ef": "Copy openbot:// app link",
   "a4537a794c0a7521": "Target bot workspace for attachments",
+  "4276cc06579f28cd": ["Preview PDF ", ["name"]],
   "2f3f5c2de4c69bfa": ["Save ", ["name"], " to bot workspace"],
+  "96253c6f21117812": "Close PDF preview",
   "0f53cc4187dc1b7e": "New tag name",
+  "3532f9d742578b92": "Tag name",
+  "4a2c995fff49c14d": "Move tag up",
+  "919cd440631ab58b": "Move tag down",
+  "a1a726aaf68cd8bd": "Rename tag",
   "ed88bb62b921040d": "Elimina tag",
+  "86fae2d3249c5ceb": ["Set color to ", ["color"]],
   "5a728ae17de77b38": "Sender email or @domain.com",
+  "516e396edfa53b73": "Target folder",
+  "7a4b533288a2ed37": "Select target folder…",
   "940a85e0061c2db2": "Target folder path",
   "4b1614cd5da17e44": "Delete rule",
   "cae9ab540a22e51c": "Delete domain rule",
@@ -26194,6 +26253,7 @@
   "9f174b73369abe15": "Bcc",
   "7cb1b3edf9d5f129": "Add Bcc recipients…",
   "2a1452701deecc97": "Write your message…",
+  "9d8657646dcc2849": "Custom AI rewrite instruction (e.g. make it concise and upbeat)…",
   "f2c1353fca23ff2e": "Remove attachment",
   "9fa095b1f95abbfb": "openbot://email/…",
   "6527715dda81daf9": "Email Center",
@@ -26213,10 +26273,19 @@
   "13b4ff4d2fd913ee": "No mailboxes connected yet. Add an IMAP/SMTP account to begin syncing.",
   "34ef403e58538506": "Da leggere",
   "cc8b314963696d13": "Speciali",
+  "e96af97b63efd960": "Drafts",
   "9cec8bd5eef74944": "Select a folder or click refresh to load messages.",
   "f45d648f3e244961": "Select a thread to read messages.",
   "8dd1af28f77c440a": "Risposta",
   "349f2501fd32b160": "Rispondi a tutti",
+  "814afffe981c99a3": "Manage tags…",
+  "6d1801dd9174a7b1": [
+    "All from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "1faae21610fd7618": "Generazione in corso…",
   "8f345c88f621f9b3": "Smart replies",
   "470e457cbd60b74f": [
@@ -26245,6 +26314,8 @@
   "ea8400d2aabeb21b": "Edit draft",
   "8162e7d684a2083e": "HTML",
   "334971cd66cc256e": "Save attachments to bot:",
+  "362a0921d89bb562": "Preview PDF",
+  "128440e4b1197988": "PDF preview unavailable in this browser.",
   "ace3cd04437b4266": "Stella",
   "c6e1d4f94545dc5a": "Archivia",
   "9303dd0054c3f50e": "Sender & Domain Rules",
@@ -26315,7 +26386,9 @@
   "73a32a25ab455e52": "Polishing…",
   "df34624f7130f525": "Polish with AI",
   "9cd78ac72e781339": "Undo AI",
+  "006decd1d64a45a0": "Rewrite",
   "813b4d74c5acb16b": "Nessuna firma",
+  "a74d449ad18de1e7": "Clear template",
   "e896a4499ae6a3ea": "Save draft",
   "8049cab9e21aa2fe": "Open email deep link",
   "25f90aa6b562675d": "Paste an openbot://email/… or web email link to jump straight to that message.",
@@ -26531,6 +26604,18 @@
   "e0c923ae93cca5ea": "GitHub connected",
   "ec8d704049bb4468": "GitHub account added",
   "17d43b9d93af81cd": ["Default GitHub account set to @", ["login"]],
+  "92897fc7db50cd13": [
+    "Disconnect all ",
+    ["count"],
+    " GitHub accounts? Bots will lose access to GitHub MCP tools and webhooks."
+  ],
+  "91d8dac01d4b31a2": [
+    "Disconnect GitHub account \"@",
+    ["login"],
+    "\"? Bots will lose access to GitHub MCP tools and webhooks."
+  ],
+  "93d7acbcf4a36bc0": "Disconnect GitHub? Bots will lose access to GitHub MCP tools and webhooks.",
+  "c1cd40c8f49937fe": "GitHub disconnected",
   "216ad091a2c6e558": ["Remove GitHub account \"@", ["login"], "\"?"],
   "fe0b1863394030e5": ["GitHub account @", ["login"], " removed"],
   "333283b50186c4d5": "GitHub device authorization started",
@@ -26558,7 +26643,8 @@
   "35e0bc89df88567e": "Update GitHub webhook secret",
   "200112a6ef935ef1": "Set GitHub webhook secret (X-Hub-Signature-256)",
   "171970a64bd28ab6": "Webhook secret updated",
-  "3a98fb7d709aef42": "Filter repositories…",
+  "9ac1b466dd86e107": ["Filter ", ["count"], " repositories…"],
+  "412939e6e192d969": "Accessible repositories",
   "4d8187ca5c827723": "OAuth App Client ID (optional)",
   "c6c647b91e4bd4b7": "GitHub token (ghp_… or github_pat_…)",
   "ea970d9fd35bef3b": "Webhook signing secret (optional)",
@@ -26575,6 +26661,7 @@
   "8187e764fab92385": "Phone number (with country code)",
   "4514acf730547a8e": "Label (optional)",
   "23442c4a4373dcba": "Remove sender",
+  "1157fa205301176c": "WhatsApp group added",
   "42d510867932cbdd": "Remove allowed role",
   "61ba4194f329e1dc": "Role ID",
   "8cd044eb4dc5bad2": "Role name (optional)",
@@ -26631,8 +26718,26 @@
   "0a59355a2d512a5a": "Copia URL",
   "c3ad2c7cdf39e60e": "This URL is not publicly reachable by GitHub. Expose this host via T3 Connect or a public HTTPS reverse proxy to receive webhooks.",
   "f52d85dc91ae72dd": "Save secret",
-  "155a855577c66beb": "Per-bot repository access",
+  "75601fc9a672129c": "Accessible repositories & per-bot access",
+  "a2ef9d6a3426ccd3": [
+    "Accessible repositories (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "d68a3a3a9734fc21": "Restrict which repositories each bot can access via GitHub MCP and CLI. Empty list means no repository restriction.",
+  "adef58048fa4ecf4": "Repositories currently available to this GitHub connection.",
+  "5d5f4a0ef2d94b89": [
+    "No repositories match “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”."
+  ],
+  "d65e8f7cd92684dc": "Private",
   "71b9193b58446f0f": "All repos",
   "9f4c884dc3743c2f": [
     {
@@ -26744,6 +26849,8 @@
   "956ca5d3267e7b5e": "Contatto",
   "43e6d5b948742ed5": "Gruppo",
   "6206051949ceccc9": "Discovered WhatsApp groups",
+  "19d4b890532a5103": "Added",
+  "eafbd3068441f8f8": "Add group",
   "74c9230c4d919d2f": "Discord role allowlist",
   "8492f47161c09329": "Load server roles",
   "de3fcde0ad42a28e": "All server members can trigger this bot (no role restrictions).",
@@ -26830,13 +26937,23 @@
   "d606fb0fa52bd72f": "Loading status texts…",
   "1730d6b8786f9dd9": "Reset to defaults",
   "cca8f32707933f44": "Save status texts",
+  "3aebe557ae208ade": "Previous image",
+  "41a0d055b46b80d8": "Next image",
+  "f411429bb0a41517": "Library images",
   "dc7e7202d7cd8e5d": "Could not create folder",
   "da254ded538b251b": "Could not rename folder",
   "67bacaf7b7d73362": "Could not move folder",
+  "b58b704a8ad7f789": ["Deleted folder \"", ["name"], "\""],
+  "02ec4ce39b58df0d": "Folder deleted",
+  "1f8a6db05a1ac483": "Could not restore folder",
   "bc64bd3741382456": "Could not delete folder",
+  "ca378b2112e3e7cf": ["Moved file to \"", ["name"], "\""],
+  "9c0cbd932412808d": "Removed file from folder",
+  "7af68b0235057108": "Could not restore file location",
   "82a7b6cd457a7fc7": "Could not move file",
   "54f7dace038a1165": ["Deleted ", ["name"]],
   "3e2e0cb43ee07a70": ["Removed ", ["name"], " from library"],
+  "798e3885b0f3a690": "Could not restore file",
   "2657b2c97dbaf9d6": "Could not remove file",
   "fd8e04bfa3df7bd7": ["Downloaded first 1 MB of ", ["name"]],
   "de05a45a9c730bf8": "Could not refresh storage usage",
@@ -26844,53 +26961,234 @@
   "78eb600eb4d153a7": "Could not preview file",
   "42f0a9e4d9778497": "Could not load library files.",
   "8c4b656f4b276ee9": "truncated",
-  "1f3739ea87f9ea4a": [
-    "Permanently delete ",
-    ["count"],
-    " selected files from disk? This cannot be undone."
-  ],
-  "8be249071001a5ba": [
-    "Remove ",
-    ["count"],
-    " selected files from the library? Files will remain on disk."
+  "509a461bc24d0107": "Attachments",
+  "4364e1ed046abcb5": "Generated",
+  "f4077ce92eebaac4": [
+    "Downloaded ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ]
   ],
   "7f00cd00e5979ee5": ["Delete folder \"", ["name"], "\"? Files inside remain in the library."],
   "818c7edb6c447e93": ["Permanently delete \"", ["name"], "\" from disk? This cannot be undone."],
   "473db6fd4b25eaf1": ["Remove \"", ["name"], "\" from the library? The file will remain on disk."],
   "263a68303cccdf1c": ["Actions for ", ["name"]],
+  "02662c444962cc78": "All files",
+  "ac29b0467dc525e8": "Recent",
+  "11e920c70cbad84e": "Starred",
+  "1ff03d557c26c9d4": "Unsorted",
   "843967fbfa9b87cf": "Save folder name",
   "6e981fbe3388f56a": "Cancel rename",
+  "510eb94333c400ab": "Rename task",
+  "a7c4adbccd99b157": "Delete task",
+  "dda0b75fc5854fda": "Delete",
   "50feb45961cf155f": "Rinomina la cartella",
   "9186397f59cdbe73": "Move folder",
   "84fcf963ae9e83d0": "Elimina cartella",
   "0674144adf13a38d": "Nuovo nome della cartella",
   "943f2ee95b7c965d": "Folder owner",
+  "52aee04288dccb76": "Library location",
+  "c7889cb277d83538": "Library view",
+  "6edf37561e77956b": "Mosaic view",
   "799475e838d0bb42": "Search files by name, path, owner, or folder…",
+  "df53d06f99cf4778": "Sort files",
+  "9776e14ab8575007": "Largest",
+  "523822fbb49e4a72": "File type",
   "15f5f03f58a86ce7": "List view",
   "be7aa6291684e216": "Grid view",
   "4188ef53a7b02ef1": "Immagini",
+  "533b27f5ab2096d2": "Spreadsheets",
+  "481c4287ed5320ed": "Yesterday",
+  "6df1ea6bc820ea5f": "Earlier",
+  "112e982023432264": "Library sections",
   "98aa6e7833e2835c": ["Select ", ["name"]],
   "22fc2b67b12c6618": "Unstar file",
   "01d648548b124a86": "Star file",
+  "d87571d842b1bb69": "Selected files actions",
   "f0a2a0087131784b": "Refresh storage usage",
+  "4c59137c1cec6727": "Image preview unavailable.",
   "3a8def2399fbc3bb": "Binary preview is not supported for this file type.",
   "7f37f660ec65db1f": "Interactive spreadsheet viewer and cell editor.",
   "1d829f40405b2c18": "Libreria",
-  "c212ab9af552297c": "Browse workspace and bot files, organize them into folders, star favorites, and track storage usage per owner.",
+  "28364417207dbc6f": "Browse workspace and bot files, organize folders, inspect storage usage, and monitor machine resources.",
+  "1d3ee41e71d808d3": "Show in chat",
   "d60ab2dd85ae1943": "Open source chat",
   "c32a7994cdee32de": "Sposta in cartella",
   "b8671f4a71614009": "Rimuovi dalla cartella",
+  "18e987ab69dbe38c": [
+    "Permanently delete",
+    " ",
+    {
+      "t": "Plural",
+      "i": 1,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C2",
+            "i": 2,
+            "c": [
+              {
+                "i": 3,
+                "v": "v"
+              },
+              " file"
+            ]
+          },
+          "other": [
+            {
+              "i": 2,
+              "v": "v"
+            },
+            " files"
+          ]
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "from disk?"
+  ],
+  "c453fab642c65184": [
+    "Remove",
+    " ",
+    {
+      "t": "Plural",
+      "i": 1,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C2",
+            "i": 2,
+            "c": [
+              {
+                "i": 3,
+                "v": "v"
+              },
+              " file"
+            ]
+          },
+          "other": [
+            {
+              "i": 2,
+              "v": "v"
+            },
+            " files"
+          ]
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "from library?"
+  ],
+  "0473dd4b2ee255c6": [
+    "Downloading ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
+  "7859e781a6ca201a": [
+    "Moving ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
+  "f316fc719daa6508": [
+    "Removing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
+  "43186f0107c0caeb": [
+    "Deleting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
   "b8ca11e7b07d2563": "Remove from library",
   "8fa30ae82d0a2600": "Delete from disk",
+  "e96fc29799b9474a": "Storage & resources",
+  "cc00afad74cbb7f4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C3",
+            "i": 3,
+            "c": [
+              {
+                "i": 4,
+                "v": "v"
+              },
+              " file"
+            ]
+          },
+          "other": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " files"
+          ]
+        },
+        "t": "p"
+      }
+    }
+  ],
   "75fe26f0ae06559e": "Tutti i file",
   "f37660dfd4c451ec": "Move folder to",
   "2c0d725bdf1939b7": "Livello principale",
   "052cfecdebf6081d": "Nuova cartella",
   "3cfc045e1f3f9e3c": "Deseleziona tutto",
-  "027bcf9a4997b7de": "Move selected",
-  "89d35f96068fbc93": "Annulla selezione",
+  "bbfcc1d161e9b2ad": "Select",
+  "6780df75f1caf63b": "Newest",
+  "24cf20f8c50113fc": "Largest",
   "f7a49be890fb7d05": "No files match your filters.",
   "03efa8ac320d7ac1": "No starred files yet.",
+  "86d6319d577e4bd0": "No files updated in the last 7 days.",
+  "06fc130f43dc2350": "All files are organized into folders.",
   "2257dfe26873e24f": "No files in this folder yet.",
   "45ff5da3edbbf30d": {
     "t": "Plural",
@@ -26920,37 +27218,35 @@
     }
   },
   "88717643c113e401": "Storage usage by owner",
-  "0db8de7eb3d6d424": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " files"
-  ],
   "3193808810f8b986": "No stored files yet.",
   "91d0cfe150477c09": "Joining",
   "0f45f0febd5ba68c": "Waiting for admit",
   "f86a4937b2777591": "Joined",
+  "bfcd8edc458d040b": [["name"], " (default)"],
   "335842fe7be3370a": "Could not load Google Meet calls.",
   "1bf0f13ad76adc33": "Bot joining Google Meet",
   "c039dcd0b0c0fb05": "Could not join Google Meet",
+  "a42e15b4f30d99f8": "Reconnecting to Google Meet",
+  "7e3ca0649cd74785": "Could not reconnect to Google Meet",
   "3898b75cff466b29": "Left Google Meet call",
   "06de2479593f81a6": "Could not leave Google Meet",
   "1b8b02c4b5969a9a": "Meet model updated",
   "e0691733576fe1e7": "Could not update Meet model",
   "1bd8cfdf17ac32f6": "Could not add transcript note",
+  "28fc4d2166dda09d": "Retry request",
+  "a17edf7336ba114a": ["Retry: ", ["text"]],
+  "922570be6a4820f1": "Retry requested in call",
+  "43fd6c2abb773161": "Could not retry request",
   "051b8a136b96d7c1": "Meet URL or code (e.g. abc-defg-hij)",
   "713f762891322351": "Bot joining call",
   "7fe7f4cec5180644": "Guest display name (optional)",
   "39bd0a3ae7d37d6f": "Call transcription model",
   "82635d8e0f5c3f07": "Default Meet model",
+  "eb070e4e01661b27": "Model for this call",
   "c1b6407c43948b9d": "Speaker",
   "9e4dfc48494666d1": "Add transcript note…",
+  "726382b711782173": "Local models",
+  "79fb4fa66afff5a7": "Cloud models",
   "ea827840c73f7a44": "Join Google Meet",
   "d84fdaa09c7bae72": "Send a bot into a Google Meet call to transcribe the conversation and take notes.",
   "f6e0cf7cd61839b2": "Join call",
@@ -27002,6 +27298,15 @@
   ],
   "947df8384386e664": "Open Meet",
   "334ee53855b5aabb": "Leave call",
+  "20037a46c2199dc7": "Using server fallback transcription model because the preferred model is not available for this call.",
+  "dd1552b972dd6522": "Open linked thread",
+  "3f84f5c4b12e2770": [
+    "Interrupted: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "367f372051efb02a": "No transcript entries yet.",
   "1819302a801cbfc5": "Append",
   "3d56d1333a99cfc4": "Google Meet & Live Transcription",
@@ -27047,6 +27352,7 @@
   "62c0e0e392bfc71a": "Outlook Mail",
   "be1dad4f2a303cb0": "Outlook Calendar",
   "c165419f9d5d4e08": "Outlook OAuth configuration saved",
+  "7accd7c52611f385": "Approve updated Microsoft scopes in browser",
   "7e8f012aef4697d2": "Microsoft authorization opened in browser",
   "ae9a457536e8078b": "Outlook account connected",
   "f202522b2e80a5be": "Outlook token refreshed",
@@ -27054,6 +27360,8 @@
   "e5253c94ef18da8f": "Outlook account disconnected",
   "3527dcdc2807843f": "Outlook draft approved and sent",
   "2213fc442a0779fc": "Outlook send cancelled",
+  "de050502e69ca149": ["Updated bot access for ", ["app"]],
+  "645b680a24e86eb5": ["Allow ", ["bot"], " to use ", ["app"]],
   "d3458b8ce3972c1c": "Authorization code",
   "a6b4c548cc749c60": "Azure Application (client) ID",
   "fdbd6a9f32c233ca": "Client secret configured (enter to replace)",
@@ -27074,6 +27382,13 @@
   "58aa12ee61505c4c": "Connected Outlook accounts",
   "b3b13f55c3465c21": "Connect Microsoft 365 or Outlook.com accounts for built-in Mail and Calendar MCP tools.",
   "0bfbe42bcabe8fa5": "No Outlook accounts connected yet.",
+  "a618e5a51b11adb5": [
+    "Add ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "c79eb9a301b9c9ec": [
     "Expires:",
     " ",
@@ -27082,6 +27397,9 @@
       "v": "v"
     }
   ],
+  "e7b10c52259cdfc4": "Update scopes",
+  "1bfe948a82225c1f": "Bot access",
+  "84e0299b155118c1": "Choose which bots can use Outlook Mail and Calendar tools.",
   "29c28a0dbbf00b39": "Scopes:",
   "278a1c5f2de39b05": "Sign in with Microsoft",
   "24baad70a40123cd": "Complete Microsoft OAuth",
@@ -27090,8 +27408,89 @@
   "12c8491025dbecc9": "Microsoft Azure OAuth configuration",
   "febac3052e47498d": "Or connect with an access token",
   "d51739e2b915b26e": "Discard unsaved workflow changes?",
+  "e319176249df9062": "New routine",
+  "fe153fb8ceadd2f9": "Morning brief",
+  "a38fc214c0467cb1": "What should this bot do on each run?",
+  "7769ba33f9b4969e": "Updated time zone with some warnings",
+  "a8a2d6cd5485eebf": ["Target time zone: ", ["zone"]],
+  "12e67472b30af691": ["Time zone updated to ", ["zone"]],
+  "583ddc63309da4f1": ["Retried ", ["name"]],
+  "07e3da7b290727f2": "Dismiss time zone notice",
+  "4f9bd5c5135b2365": ["Add routine at ", ["time"]],
   "5d1d588012e70b8d": "Flusso di lavoro",
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
+  "96d185e086a70faf": "Enter a routine name.",
+  "40fc073912ab957b": "Cadence",
+  "24efd29064579bb4": "Enter an instruction.",
+  "18c2c6838119073d": "More schedule options…",
+  "11da7928c6e56743": [
+    "Your local time zone is ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", while",
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C3",
+            "i": 3,
+            "c": [
+              {
+                "i": 4,
+                "v": "v"
+              },
+              " routine is"
+            ]
+          },
+          "other": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " routines are"
+          ]
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "scheduled in ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "."
+  ],
+  "d9b702d00eb93f8f": "Update to local time zone",
+  "43e0e0925b31efda": [
+    "Keep ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "02cb7d87412eb9b0": "No scheduled routines yet",
+  "1d1981ac2ccf4224": "Put recurring briefs, checks, and follow-ups on a calendar so your bots run them on schedule.",
+  "322469a33ac4643c": "Create a bot first to schedule routines.",
+  "e3bc317079915c45": "Add routine",
+  "62137a147bab3019": [
+    "New at ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e88e2fd92a3824a0": "Quick create…",
+  "91b129027a2704a4": [
+    "You have ",
+    ["count"],
+    " unsaved spreadsheet edits. Discard unsaved changes?"
+  ],
   "1d302469ce479ad6": "Could not open spreadsheet.",
   "4f438540520bd78e": ["Saved ", ["count"], " cells"],
   "8b60f1dc28e59f05": "Riga inserita",
@@ -27105,18 +27504,27 @@
   "4e04e6132aaa6ccd": ["Eliminare la colonna ", ["col"], " da \"", ["sheet"], "\"?"],
   "49f42a95fc8220e5": ["Colonna ", ["col"], " eliminata"],
   "512d362a442e3fe1": "Impossibile eliminare la colonna",
+  "0595d8fe13735b45": ["Copied ", ["range"]],
   "5f35ba1b9cea221a": "Bot workspace",
   "ded19836e94fd193": "Relative path to .xlsx file (e.g. reports/budget.xlsx)",
   "8a417426ab26d6c9": ["Formula or value for cell ", ["cell"]],
   "98e9769cfa79ae03": "Enter value or formula (=SUM(A1:A5))",
+  "1b09847cba6ce80f": "Select all cells",
+  "7dd8a49fade4bb4d": ["Select column ", ["col"]],
   "8686243f33e714e3": ["Inserisci colonna prima di ", ["col"]],
   "2b8e1a70c32d1f22": ["Elimina colonna ", ["col"]],
+  "ac3d848d99c712f3": ["Select row ", ["row"]],
   "4dca34c5ee5dd509": ["Cell ", ["cell"]],
   "b5a7a2b996ae35c9": ["Delete row ", ["row"]],
   "673e78e2b66c5068": "Pagina righe precedente",
   "4eca7d71e03c795d": "Pagina righe successiva",
   "b065c9ee1b8b97f6": "Pagina colonne precedente",
   "8b7e3e911b74dba3": "Pagina colonne successiva",
+  "7c3be3bfe002cfa1": [
+    "You have ",
+    ["count"],
+    " unsaved spreadsheet edits. Discard unsaved changes and close?"
+  ],
   "9a782225e88ecace": "Shared files",
   "6b352672101e3ba5": "Bot workspace",
   "4b2265bc2be466a0": "Enter the relative path to an .xlsx workbook in shared storage or a bot workspace, or open one directly from the File Library.",
@@ -27183,8 +27591,11 @@
   ],
   "d94a5663cab43db9": "Spreadsheet Editor (XLSX)",
   "f34468e637bed199": "View and edit Excel workbooks stored in shared files or bot workspaces with inline cell editing and formula support.",
+  "734d4da3db369068": ["Reassign \"", ["title"], "\" from ", ["name"]],
+  "b55b338e12e3b06b": "Dismiss task notice",
   "6269cdf2f73dbccf": "Could not dispatch task",
-  "4c87612ee2783160": ["Task dispatched to ", ["target"]],
+  "11694584e7d33f1c": "The selected bot or channel is no longer available.",
+  "f94974185b53bc36": "Could not open a thread for this bot.",
   "1be49189e6fea3ca": "Cancel task?",
   "a38658ac69f74ec8": "Could not update task",
   "6d236a5ebcf1bb36": "Target bot or channel",
@@ -27198,6 +27609,25 @@
   "8a2e151cb9d41617": "Needs input",
   "496f4b9a48eba645": "Concluso",
   "671ef13d4a629883": "Canceled",
+  "a03b36d5e00b04de": [
+    "took “",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "”"
+  ],
+  "d8727716e7ff2103": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "s"
+  ],
   "10532bd9ae315675": "Live & channel tasks",
   "32d892b6a3dacad8": "Dispatch a new task",
   "2a78298ac8602fd6": "Dispatching…",
@@ -27207,6 +27637,7 @@
   "b4e46cda404236bf": "No tasks match this filter",
   "b3329714bf6acc14": "Dispatch a task above or message any bot or channel to see live activity here.",
   "3e18bdf71f112092": "Try clearing your search or switching status filters.",
+  "b588f528da67a953": "Sending shortly…",
   "cc67efc981ecdf8b": "Direct message",
   "05198e3c4f761f40": [
     "Retry ",
@@ -27233,6 +27664,9 @@
   "a0c580de55281718": "Saved to Vault",
   "230b1a58ea1aef96": ["Delete \"", ["name"], "\" from the Vault?"],
   "f93da03652b8fe10": "Copied to clipboard",
+  "0ef2fd4b4731ad36": "Disconnect Bitwarden? Bots will no longer be able to read logins from Bitwarden.",
+  "4fe8b5dae1a911c3": "Disconnect 1Password? Bots will no longer be able to read logins from 1Password.",
+  "7472e0c1c0ab5fb5": "Disconnect Proton Pass? Bots will no longer be able to read logins from Proton Pass.",
   "786e6a4b75402041": ["Imported ", ["imported"], " logins (", ["skipped"], " skipped)"],
   "a13c9a5deadc89e3": "Reset the Vault? This permanently deletes every saved login, card, contact, and API key on this host.",
   "279899230f1a996d": "Installed 1Password CLI",
@@ -27247,7 +27681,19 @@
   "022b9d371a3db6ad": "Schede",
   "0a9da88de55937b9": "API keys",
   "c371539e57bd917d": "Search logins, cards, contacts, or API keys…",
-  "5ec3c2be46fee1ba": "Copia il segreto",
+  "67094e17cce8fed2": "Copy username",
+  "eabc340718513d1b": "Copied username",
+  "a016490e59a294e5": "Copy variable name",
+  "3f2a52d821dd48d3": "Copied variable name",
+  "2a3479b72fc91c34": "Copied address",
+  "8493b2c8c5adc8fe": "Copy CVV",
+  "16aeb3eba3269654": "Copied CVV",
+  "e44cf507e291253e": "Copy card number",
+  "352bc378e8a2a29d": "Copy password",
+  "dab72d9d30e05a35": "Copy key",
+  "530f349b1fba96c2": "Copied card number",
+  "c494445e730b7953": "Copied password",
+  "f447afd1816e6e98": "Copied key",
   "85be04e47bca6e19": "Edit item",
   "3b87611fd0930906": "Delete item",
   "c3c8cb9e75b43da3": ["Connected (", ["server"], ")"],
@@ -27279,10 +27725,17 @@
   "d21abdbe9c28e2dd": "Leave blank to keep existing password",
   "05bb093548214db0": "Replace 2FA authenticator key or otpauth:// URL (optional)",
   "8f8c5fda854bfb6d": "2FA authenticator key or otpauth:// URL (optional)",
+  "ab28228f46c7592a": "2FA authenticator setup QR code",
   "59ddfc613cff9245": "Card label (e.g. Work Visa)",
   "bf6add1bedbd502b": "Name on card",
   "9ba70b4fc059f2a3": "Leave blank to keep existing number",
   "fe6c29f0a1fb04ab": "Card number",
+  "e7e1d315fa98704f": "Show card number",
+  "72e88f0fd25bfce5": "Hide card number",
+  "9819cc33b095b2b9": "Leave blank to keep existing CVV",
+  "627d70ea9316d44e": "Security code (CVV)",
+  "bdcd2c58d89530a8": "Show security code",
+  "9e6b40571bbd6123": "Hide security code",
   "f2a4a6392fa604b9": "Billing contact",
   "5180588f1ea71374": "No billing contact",
   "22e4dd631769819f": ["Revoke autofill for ", ["site"]],
@@ -27292,7 +27745,8 @@
   "5972f0e9c46a7acb": "Città",
   "5ea28deb0d26ddc6": "State / Region",
   "fe50fbfbc6fcc662": "CAP",
-  "199f87fcb472d9bc": "Country (2-letter code, e.g. US)",
+  "6b74b7dd0aba97f2": "Country",
+  "761869ebe5cffbcd": "Select country",
   "9a8936901e32e81d": "Vault",
   "42639c37896ffa6d": "External channels & connectors",
   "b809f0a711c296fe": "Store encrypted logins, payment cards, contacts, and API keys for your bots, or sync password managers (1Password, Bitwarden, Proton Pass). Secrets stay outside workspaces and are only disclosed when authorized.",
@@ -27317,6 +27771,9 @@
     " agents"
   ],
   "0ddb0c3a6ad4684b": "Approved sites:",
+  "f66773e8f8474143": "User",
+  "ffb2a28e9d801f35": "Var",
+  "0c9f4a4beee7a542": "CVV",
   "8d1913010b570f2c": "Bitwarden",
   "7905c35e9f78a62d": "CLI session key",
   "b03790a1db181893": "Connect Bitwarden CLI",
@@ -27346,6 +27803,8 @@
   "d5f2bcad6ccd37ae": "Two-step verification enabled",
   "3b974c7716efd167": "Keep 2FA",
   "77718f592870634b": "Remove 2FA",
+  "40c988fdc6c87a30": "2FA QR code ready",
+  "c39d2f3c2612d9f5": "Scan this QR code with an authenticator app to back up your two-step verification key before saving.",
   "b1daa7872c26c611": "Sites approved for card fill",
   "5a261e01462af8b2": "Agents can autofill this card on these domains without asking. Remove a site to require approval again.",
   "42fbfc1edbb0c168": "Agent access scope",
@@ -27384,6 +27843,11 @@
   "230aa2480586048b": ["Remove recipient ", ["address"]],
   "0339578b6769f187": ["Bridged to ", ["platform"], " (", ["status"], "). Open connectors"],
   "08ab66c39fe23872": [["count"], " more bridged channels"],
+  "140bb79265049f1a": "Could not read host metrics.",
+  "2a6bc8a2f4e05c87": "Disk",
+  "5012b466dbfe99d9": "Disk alert",
+  "667183ee37f59122": "Memory alert",
+  "e522c13f5b85693a": "CPU alert",
   "3acec40f17c49540": ["Switched to ", ["environment"]],
   "ba4071720a160b77": ["Arrestati ", ["count"], " agenti in esecuzione"],
   "9949fa749ef51141": "Segnale di arresto inviato a tutti gli agenti attivi",
@@ -27413,6 +27877,7 @@
   "c8d211d43840e700": "Export a clean summary card to share with your team without exposing private prompts or instructions.",
   "eaed43a6432d2420": "Copy summary",
   "7bd0b4e85c75c8ae": "Copy image",
+  "b7531c77d08dfbee": "Open",
   "49d29fd5095c1bc6": "Download PNG",
   "3f6a1f9946cdd3ae": "Shared tables",
   "0a3d479e381400cc": "Inspect and manage shared SQLite tables accessible across bots.",
@@ -27443,6 +27908,7 @@
   "c45f2f8634fb58ba": "Filtra chat",
   "86645ef182873065": "Nuovo",
   "03325836a6d68773": "Barra area di lavoro",
+  "3fa2b6765371c474": "Chat filter",
   "5d951bbad16901a1": "Fissato",
   "48a609efbe81e9ed": ["Folder actions for ", ["folder"]],
   "cf416bf2aeaff8cd": "Bot hidden",
@@ -27452,6 +27918,7 @@
   "8474d6f0b6f612d6": "Edit bot…",
   "94735a5edc768378": "Memories…",
   "2825025fd378b479": "Duplicate bot",
+  "80a0b60f682fc160": "Publish agent…",
   "18cbbfcdac8c0c40": "Bot settings",
   "275d98708c83be5d": "Show bot",
   "e8e635a8bb70ba95": "Hide bot",
@@ -27461,6 +27928,7 @@
   "33db9717f03232b4": "Da leggere",
   "973e98349b22b93c": ["New message to ", ["bot"]],
   "3dbdbf12048dbc7e": ["Threads with ", ["bot"]],
+  "db54c53b467c8bd7": "Delete thread",
   "859ff35fb0e11546": "Codice",
   "8a97ac04d5f46969": "Needs attention:",
   "2e0c24176dd3442d": "Unread:",
@@ -27472,6 +27940,7 @@
   "effdcd633af15789": "Email",
   "d078c1ffc2f0e313": "Connettori",
   "1b483159a62f8f71": "Marketplace",
+  "e43aa62f3c78bf22": "Wrapped recap",
   "ef8d6a1902b911ad": "Fissa barra di cambio area di lavoro",
   "31edf9c889f50068": "Tutte le chat",
   "a370673cd43f16c7": "Ordinamento",
@@ -27497,6 +27966,14 @@
       "v": "v"
     },
     ")"
+  ],
+  "ed473678a8e910d1": [
+    "+",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " earlier"
   ],
   "b543bb2c9d4234c2": "Ripristina canale",
   "1830bfecd6cb4f82": "Delete for good",
@@ -27546,10 +28023,152 @@
       }
     ]
   ],
+  "726c4dca9884457d": [["used"], " of ", ["total"], " · ", ["free"], " free"],
+  "37b3e3c4a9b6f2c8": [["used"], " of ", ["total"]],
+  "e25f5a9b6791cc48": ["Disk usage is above ", ["level"], "%"],
+  "34d8e336891cb4f6": ["Memory usage is above ", ["level"], "%"],
+  "72b7547982528e95": ["CPU usage is above ", ["level"], "%"],
+  "4500a74930e1bc4d": "Machine resources",
+  "1fc5c12fde92e039": "Refresh machine resources",
+  "c42b65076fff8028": "Machine resources",
+  "0f962f22fbc58c8a": "Updates live",
+  "4e54b1b95274c47f": "Alert thresholds",
+  "63a319f77ba44f76": "Host resource metrics are unavailable for this environment.",
+  "6f1b661d2c2cb538": "Unknown",
+  "cc4014a4b4f825da": [
+    "Mounted volumes (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "625efbf72f1a533b": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " heavy agent process detected on this host."
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " heavy agent processes detected on this host."
+        ]
+      },
+      "t": "p"
+    }
+  },
+  "7788c399a6e00c5c": "Threshold alert active for this host. Adjust thresholds below or free resources.",
+  "3831e254f13d33ea": "Reset defaults",
+  "437a7ca89e420149": [
+    "Above ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "%"
+  ],
+  "e6de3b68c01689d4": "Could not measure storage usage.",
+  "770fedf55911792d": "Measured just now",
+  "ca2fd908d59e8ad0": [
+    "Measured ",
+    [
+      "minutes",
+      "plural",
+      {
+        "one": [["minutes"], " minute ago"],
+        "other": [["minutes"], " minutes ago"]
+      }
+    ]
+  ],
+  "bc4ae63a2ef9dc51": [
+    "Measured ",
+    [
+      "hours",
+      "plural",
+      {
+        "one": [["hours"], " hour ago"],
+        "other": [["hours"], " hours ago"]
+      }
+    ]
+  ],
+  "1c514f8a85d282f0": ["Measured ", ["date"]],
+  "bb391172ccccbd41": "Could not open storage location",
+  "fcce1ad7a3c326e1": "Storage path copied",
+  "8f3654a6691d19c5": "Storage location",
+  "28d1279b55d14e0d": [
+    "Clear \"",
+    ["label"],
+    "\"? This will permanently remove ",
+    ["size"],
+    " of cached files from disk."
+  ],
+  "37526ca74af5837d": ["Cleared ", ["label"]],
+  "43b740ac91e5e97d": [
+    "Freed ",
+    ["size"],
+    " (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ],
+    ")"
+  ],
+  "10c912e1095b98c3": ["Could not clear ", ["label"]],
+  "23f3128b5cb173d7": "Measuring storage…",
+  "33613068936bce9f": "Storage summary",
+  "0bd7fb6a0ed9778b": "Storage by category",
+  "6df57b2f259d2c58": "Owners and locations",
+  "17206758a210ce53": ["Open location for ", ["label"]],
+  "94eb462ab95ef4e5": "Largest files",
+  "394a2baf84668394": ["Clear ", ["category"]],
+  "66a1e7b51758502c": [
+    "Storage on ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b21c18c7e6ef2a0d": "Storage overview",
+  "f63a19a2aa7cf988": "Measuring…",
+  "8762ae0e05027290": "Measure again",
+  "0deab18dd9a76f4d": "Could not measure storage",
+  "e8fb986dd986d6d0": "No stored files yet",
+  "39b5e248e3fa786d": "Workspace files, attachments, and generated media will appear here.",
+  "2bfa033893b5fcfb": "Breakdown by owner",
+  "50498663ef6cf19d": "Largest files",
+  "5fac7eae554d83e5": "Cleanup",
+  "711611bc31606f7c": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " can be cleared"
+  ],
+  "4fd8cc1421cb4c38": "Cached attachments and generated media. Removing frees disk space.",
+  "51d0afc86ccc5438": "Clearing…",
   "c49a17fe2c9e1346": "Dismiss notice",
   "4845d80ee1fe19a3": "Until it clears",
   "8ecce321b138f497": "Per 1 ora",
   "ade891d044b9530c": "Fino a domani",
+  "9322350663ff1535": "People",
+  "41cdef95ef07d7ac": "People",
   "7737f15cc36390b8": ", needs you",
   "47b0ec14afc8d78e": ", failed",
   "d65c42826207b5ea": ", done",
@@ -27825,28 +28444,213 @@
   "3d9a2f6b9c114039": "Provider",
   "f4baf8deafbb227d": "Ignorata",
   "f938bb483eb3d189": "restarts last",
-  "4c2b0b4dfa6bd0c8": "Could not update linked account",
+  "d627a67de90c752f": "Could not connect Link account.",
+  "d5000cb3a04d3476": "Could not connect Link",
+  "8858a671c7f57d80": "Stripe Link connected",
+  "ceb8c14d232a8e52": "Waiting for Stripe Link sign-in",
+  "1f108829743a63e6": "Could not cancel Stripe Link connection.",
+  "c780d5d017952c62": "Stripe Link sign-in cancelled",
+  "7e80b8f0cc7ebe82": [
+    "Disconnect Stripe Link account \"",
+    ["email"],
+    "\"? Agents will no longer use Link for checkout."
+  ],
+  "c49fd40c54561810": "Disconnect Stripe Link account? Agents will no longer use Link for checkout.",
+  "db6c24a88e340109": "Could not disconnect Link account.",
+  "9edbb47b761f3f8a": "Could not disconnect Link",
+  "6ac909e1ed0c2d32": "Stripe Link disconnected",
+  "812fc7ca3534cd6e": "Waiting for Stripe Link sign-in…",
+  "67856e4ac982d37e": "Your Stripe Link session expired. Reconnect to continue.",
+  "a593416d8c7bbf94": "Connect your Stripe Link account for faster saved checkout.",
+  "c7a2a9727f8e5da7": "Stripe Link email (optional)",
+  "2b621a0a701685e7": "Stripe Link email",
+  "1e990ad40ee9866e": "Stripe Link",
   "99f5238fb8f708e7": "NEAR wallet backup verified",
-  "452a104ca440cb82": "NEAR wallet linked",
-  "cb06dcad96de0a9b": "Linked Payment & Wallet Accounts",
-  "0ee44694148257bb": "Not linked",
-  "86aead2c2e14093a": [
-    "NEAR Wallet (",
+  "6e1e8624782bb9bb": "Custom daily limit (USD)",
+  "c069510120700969": "Daily budget updated",
+  "61468ebaa3ae7e77": "Agent payment permissions updated",
+  "5cb997fd307ec665": "Allowed recipients (comma-separated, optional)",
+  "49d91a0de6174f50": "Daily auto-pay limit",
+  "2d4bd992d4a5c563": "Add funds to NEAR Wallet",
+  "e3bb69be7da36eab": "Choose a coin and network to get a deposit address and QR code.",
+  "469d18ba9e4e548d": "No deposit assets available yet. Refresh wallet to load supported assets.",
+  "33910715ff498610": "Coin",
+  "87837f9114afce57": "Network",
+  "495d9c42fe625625": "Loading deposit address…",
+  "c149819541f67852": [
     {
       "i": 1,
       "v": "v"
     },
-    ") ·",
+    " address on",
     " ",
     {
       "i": 2,
       "v": "v"
     }
   ],
+  "e027891bb68e9f26": "Memo (required)",
+  "3999d04b28a4624d": [
+    "Only send ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " to this address."
+  ],
+  "8640007fb78d96cb": [
+    "Minimum: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "71c8aa44e0a63924": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " today"
+  ],
+  "cb06dcad96de0a9b": "Linked Payment & Wallet Accounts",
+  "b5bde33e076c1fe3": "Could not load deposit address.",
+  "3b700011fb252bc5": "Deposit coin",
+  "9f0d1d0f2b060cb6": "Deposit network",
+  "5895845caac9faf0": ["Deposit QR code for ", ["symbol"]],
+  "f4a4c59fe872b8ef": "Copy deposit address",
+  "a5673dd0ac557875": "Copy deposit memo",
+  "754470a23e9a199e": "Could not update NEAR Wallet",
+  "22715745b130a188": [
+    "Disconnect NEAR Wallet",
+    ["account"],
+    "? Agents will no longer be able to pay with this wallet."
+  ],
+  "678af27234d98cd5": "Auto-pay rule saved",
+  "4db4685dd8b00f7c": ["Remove auto-pay rule for \"", ["domain"], "\"?"],
+  "3c9ffdcf36d3f38b": "Auto-pay rule removed",
+  "eac30f72b5f7b39e": "All agents (including new ones)",
+  "c4ef3faec1702f42": "No agents allowed",
+  "669d0197c897799b": [["count"], " selected agents"],
+  "ae1f487abfb476f7": "NEAR wallet refreshed",
+  "474e836d76772561": "Signing cancelled",
+  "f459482c6f8bc932": "NEAR wallet setup started",
+  "c78480384beb661f": "Toggle NEAR Wallet payments",
+  "292534a37d66af58": "NEAR payments resumed",
+  "d356d5bbce20ab87": "NEAR payments paused",
+  "f1ce148746faca7d": ["Edit rule for ", ["domain"]],
+  "3d99982c8bde25b7": ["Remove rule for ", ["domain"]],
+  "ba6ddf381fda4939": "Grant renewal started",
+  "0ee44694148257bb": "Not linked",
+  "11a8c729b73dbaf5": "Connect Link",
   "0b74a688eb37dc97": "Link a managed NEAR wallet for passkey-backed payments and bot checkout.",
-  "230a0970a5a13afb": "Verify backup",
+  "f3c65898896af1c6": "Add funds",
+  "b98c20b1d8015a9d": "Hide details",
   "89d3192c6e17a14a": "Link NEAR wallet",
+  "083aabbb61b220ec": [
+    "Waiting for passkey signature in browser (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")…"
+  ],
+  "666b84fb2032bdd3": "Daily budget (USD):",
   "fc17b6a5e964b376": "Create & Link",
+  "d0e15d2b47ea38d4": "Agents can spend up to the daily budget and domain rules.",
+  "c0aea25ffd870c10": "All agent payments are paused until unfrozen.",
+  "8d503112d27d911b": "Balances",
+  "171df8916bb1e742": [
+    "Wallet balance: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " NEAR"
+  ],
+  "d4ebc2960bfdc92d": [
+    "Daily budget: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / day"
+  ],
+  "e9d9f9a1275b70a1": [
+    "Spent today: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d8acdc8a3f2eef5b": [
+    "Changes available at",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8536c096408c9e01": "Change",
+  "8ac537869f4c7d48": "Auto-pay domain rules",
+  "b894871d2cd41589": "No auto-pay domain rules configured yet.",
+  "09c60701f2b9db6d": "Grant expired",
+  "e4d82d9005d53882": [
+    "Grant valid until",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2c14218bc55bb973": "No active grant expiry timestamp.",
+  "d8e58726aa1073cc": "Renew grant",
+  "b10642c91230ef99": "Choose agents",
+  "4cfa6856b3908d70": "Verify passkey backup",
+  "53c550b4b79d566b": [
+    "Checked",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a2b14847f8134419": "Change daily spending budget",
+  "fd670591a33ddc42": "Save budget",
+  "286d7778be75d1ec": "Agents allowed to pay",
+  "2dd83dbfa8e66d57": "Allow all agents (including new ones)",
+  "4ade0f931df581c8": "Edit auto-pay rule",
+  "ae0345a2715fd89a": "Add auto-pay domain rule",
+  "d7e11acf6947268f": "Daily auto-pay limit",
   "c836aa2381994c62": "Integer",
   "c104183cb4f78436": "Yes / No",
   "fc805a025dc72377": "Scelta",
@@ -27860,10 +28664,13 @@
   "ebd0fc29a55b592b": "Aggiungi campo",
   "37afe9f8614dbc92": "Choose a PNG, JPEG, WebP, video or audio file.",
   "d943cf9bf2ee18ab": "Could not download this file.",
+  "61a3d1ef248832b0": ["Download ", ["name"]],
   "7ef62e45a6f3a917": "Workflow library",
   "1d804b33a12b4f39": "File unavailable",
   "0fb7d77d920191f9": "Carica",
   "37e8aca9f358a91f": "Recenti",
+  "eede950568cad6d0": "Unsorted",
+  "05e3d3872f1a69ac": "Owners",
   "46d8080d0925daca": "Immagini",
   "241937759962e490": [
     "+",
@@ -27924,10 +28731,12 @@
   "956adcc722552806": "Rimossa",
   "c1204652530701d4": "Workflow updated",
   "adfe9b74bd45fb14": "Workflow changes",
+  "049387f76a3f8b69": "Auto model",
   "782b638626445cb2": "No workflow update was returned. Try rephrasing your request.",
   "c2ba8c6d60ca3906": "Could not apply the generated workflow update because its structure was invalid. Your canvas was left unchanged.",
   "b3ffa3d8331e57b8": "No changes were needed.",
   "41439e3fc87b827e": "Updated the workflow on the canvas.",
+  "7884eb78e414e774": "Save or resolve your current workflow edits before running AI Builder.",
   "9f5745b09498a88e": "Could not apply workflow builder request.",
   "d1dd8c800beadb2f": "Workflow Builder",
   "a58048237ef83f38": "Could not reach the bot to update this workflow.",
@@ -27948,7 +28757,10 @@
   "9ba35cb4d1b1a37b": "Start new builder chat",
   "4677744520e45b53": "Close AI Builder",
   "f6e917b8c62fe11f": "Builder bot",
+  "d9b857b09327f9b7": "Builder model",
   "1a22d1b14911448c": ["Remove ", ["step"]],
+  "688137bacca8563f": ["Remove ", ["file"]],
+  "3f148cca2eb4f94c": "Attach file to AI Builder",
   "c4390fc330e96a94": "Ask AI to edit this workflow",
   "e63fa76b6b8a78b3": "Describe a workflow to create…",
   "980dd926cc52e385": "Describe changes to this workflow…",
@@ -27974,12 +28786,16 @@
     }
   ],
   "9a0cdc7e9c392b81": "Reference step",
+  "7aa2645d72fb454b": "Attach",
   "8ad6f8570be411d9": "Slate",
   "74a0be10c11e3bb7": "Amber",
+  "6fbe0780b2d1dc2e": "Teal",
   "5f4606866cf58b5f": "Viola",
+  "bafa61aa4a1ae84c": "Pink",
   "6b573d2e7f85073a": "Thin",
   "1385dbf1d12edecf": "Medio",
   "9a64a16a019cbf63": "Thick",
+  "e04f13145dc71ca0": "Steps",
   "64472bea824f0f8e": "Workflow canvas",
   "2be364bec60ff861": "Expand group",
   "51132ea7f7d6b719": "Collapse group",
@@ -27989,9 +28805,19 @@
   "6c577b72abed538d": [["count"], " collaborators viewing this step"],
   "0214dde5313db25e": ["Remove ", ["step"], " from AI prompt"],
   "991207e0c01f3e02": ["Reference ", ["step"], " in AI prompt"],
+  "a4d47eaaea7a229f": "Previous take",
+  "9a99b0293457b8d2": ["Take ", ["index"]],
+  "48283e6716bd6c7a": "Next take",
   "13287269f4881edd": "Connect yes branch",
   "fbf68a19aea15d6f": "Connect no branch",
   "0f037f786023d68a": "Connect step",
+  "a89b2fa5cd820b45": "Active collaborators",
+  "0893247da4393b45": ["Stop following ", ["peer"]],
+  "28cf2b79a6fb87bd": ["Follow ", ["peer"]],
+  "353a675473f1dd3e": "Add connected step",
+  "7ce1028b22b72d72": "Search compatible steps",
+  "a8e106f45e42190e": "Add connected step…",
+  "53bfdcbf62dc66d0": "Close step menu",
   "4f51130320beea14": "Add a step to start your workflow.",
   "faee6e9f27092b85": "Trova nodo workflow",
   "abdebabf209cf697": "Vai al nodo…",
@@ -28010,6 +28836,23 @@
   "c6aff872c8582d8c": "Delete selected steps",
   "4941155566a0ed44": "Rimuovi connessione",
   "ae85091cc4d7fa3c": "Select a destination or cancel",
+  "c1b5675644251c02": [
+    "Viewing #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "af3266e01b951464": "Back to latest",
+  "84e3afe64fd53ccc": [
+    "Following ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d780b85ff6492735": "No compatible steps match.",
+  "8e1cb80a219e1a17": ["Peer ", ["index"]],
   "6a13f12d1dc430ed": "Deleted step",
   "b8a568fba76fdfe3": ["Deleted ", ["count"], " steps"],
   "0b6c9b2d2bf8cea3": "Copied step",
@@ -28070,12 +28913,24 @@
   "b95462284f381862": "Qualsiasi testo",
   "5fbc7524c99b4df7": "Username or agent",
   "32eb4273c43a5e00": "Choose…",
+  "337822a73636a04e": "Video mode",
+  "b9e9049ec5d45045": "Text to video",
+  "afc172b900be41ca": "Image to video",
+  "6e2faf81e3c8667c": "Reference to video",
+  "3a6c4bf69bb877f3": "Takes",
+  "58a9c3eb3f33c2f0": [["count"], " video takes"],
+  "eb2fba150c86995f": [["count"], " image takes"],
+  "6e35f9ef9bf19209": "Reference",
+  "60d66a0f6cf9c358": "First frame",
+  "46f6b37dc1a232be": "Last frame",
   "de6c193f19ba9644": "Rotate secret",
   "bb48496da2509424": "Generate webhook URL",
   "4a8305ed2a31c04a": "Webhook secret",
   "0a6f427aad5fdb26": "Copy webhook secret",
   "02e6292ea6e27f24": "Webhook URL with secret",
   "ad58aae194132a99": "Copy webhook URL with secret",
+  "71530086647094cb": "First & last",
+  "c534fdea335a3e5e": "Clip",
   "1576ca9943828f5c": "Sì",
   "8d237c21512045de": "No",
   "c692c133fd042255": "Disconnetti",
@@ -28087,6 +28942,14 @@
   "b7917ea1be8ebe18": "Crediti",
   "d237dd3dc9f4df3e": "Available credits",
   "faba83198d65dfe9": "Solo quando",
+  "a10b30890e450f41": "Mode",
+  "4c6c2f115d02d775": "Takes",
+  "c92e000fc6d82f82": "Video input ports",
+  "3f05559d309ca4f2": "Text prompt",
+  "236d9ada9ab2db2a": "First frame",
+  "1fa1e46c11db3110": "Last frame",
+  "190479679e1d965d": "Reference image",
+  "8e1b80ab1c4aac82": "Video / audio clips",
   "9c698dff7a6e5c43": [
     "Labels in ",
     {
@@ -28115,6 +28978,10 @@
   "1d6098fc733a4d3f": "Torna alle esecuzioni",
   "06c6b1d387bffe35": "Mentre un'esecuzione è aperta",
   "7f6fb4ed6f9d9c8c": ["While a run is open: ", ["rule"], ". Open settings"],
+  "1519dcd526ea2606": "Search runs",
+  "edc821e35c73cec9": "Filter runs…",
+  "6462bf7ae2e4dd59": "Clear run search",
+  "ba0fa25616159a3b": "Filter by status",
   "2c1b72057929c0eb": ["Remove ", ["item"]],
   "a9ecfde063161fd8": "Restore this version of the workflow?",
   "a9131507926660c3": "Stop step",
@@ -28173,6 +29040,22 @@
   ],
   "30bedcbb2c8f9f13": "Stop all runs",
   "35d6b9e9edbebf84": "Workflow in pausa",
+  "cd787adbdba89c1c": [
+    "Needs approval (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b0607fd0ea1a44fd": [
+    "Failed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "b75df25fd78e23e3": [
     "Clear ",
     {
@@ -28197,6 +29080,9 @@
     " left"
   ],
   "31637410c24b5bac": "Individual steps",
+  "46aed879f994b082": "No runs match the current filter.",
+  "a0fdc198c9f8778d": "Viewing on canvas",
+  "f68cf3a5aefaf427": "View on canvas",
   "7e47bac34bc3263b": "Stop run",
   "8ef5e7e74475fde2": "Load older runs",
   "99f7040672bbcd7d": [
@@ -28234,6 +29120,27 @@
   "156e211925e576eb": "Read-only connection",
   "8710e5c4f1599154": "This paired client does not have host admin permissions for this workspace tool. Ask the host owner to grant access or manage it directly from the host machine.",
   "14c174f7e71dc725": "Could not load workspace data.",
+  "4b90a2b3187a97a6": "The Automator",
+  "dc6966837cf6ca51": "Dynamic Duo",
+  "ee11ebc4f52ecc50": "Team Captain",
+  "3d64c0d0d873ab15": "Night Owl",
+  "c10135774247a3fc": "Early Bird",
+  "08de6cb59b361f09": "Weekend Builder",
+  "2b1c2701f28207ac": "Steady Builder",
+  "28aad3d0796f0f2d": "Your routines keep work moving even when you step away.",
+  "cc9e7fd4c8af20dd": "You found a go-to bot and built real momentum together.",
+  "0deb4f5e373d6a44": "You coordinate a whole roster of bots across channels and tasks.",
+  "13bd7986bfa76162": "Your sharpest sessions kick in after everyone else signs off.",
+  "ebfca999bd7b7081": "You start early and ship before the day heats up.",
+  "85a21f13ea5fa679": "Weekends are when your best ideas come to life.",
+  "cc4a127270e69445": "Consistent daily sessions keep your workspace moving forward.",
+  "6d2537bcb225589c": "Conversations",
+  "9064e4d7d19a2d66": "Active days",
+  "48030b6fcc6c490d": "Longest streak",
+  "891e8f277ee11d1c": "Peak hour",
+  "b4accda257d16fd1": "Top bot",
+  "b55e48ef6a30268c": "Recap summary copied",
+  "430317a21ae3d67c": "Recap slides",
   "94cbe8133dc9c235": "update Bud Code on that machine",
   "4a537961b4c9ed6d": "not connected",
   "b65827a0bb2842d9": "needs a manual update",
@@ -28567,6 +29474,36 @@
   "fc41173bcd7495a4": "Condividi",
   "b4ae29a86f8a6ade": "Token",
   "0cadd55f11530680": "Estimated cost",
+  "2e36464361aa3519": [
+    "Reserved:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7d6e91cbe2c9a87c": [
+    "Unpriced calls: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "37f440fb3ab3ac7d": [
+    "Resets:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ac323d3ea432b42f": [
+    "Pending checks: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "aa4ddce366a1f6d9": "Active proactive offers",
   "cc513762a19e679f": "Add offer",
   "73df363e82bcdf72": "Reset assistance",
@@ -28575,25 +29512,91 @@
   "bf24d9bcc6aa5d96": "Proactive assistance settings",
   "b2da46f9015ba095": "Frequency",
   "55de78b2c0dbf68f": "Model choice",
+  "1e451090be98e909": [
+    "Quota remaining: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "%"
+  ],
   "e039c95d43fb7e02": "Daily budget limit (cents)",
   "c9abf32989c26d9e": "Quota reserve (%)",
+  "0733808963aef707": "The selected model is unpriced. Clear the daily budget limit or choose a priced model.",
   "a91794821733cffd": "Allow proactive contact",
   "6bf110b19d2bb000": "Allow unpriced models",
+  "5ec9cb5ec04ad1c6": "Shared account daily limit",
+  "ad53b61f3991281e": [
+    "Spent today:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Reserved:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "89b900d5ca14b19b": "Save limit",
+  "9ad9b9e5f0543447": [
+    "Current:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "75aa0aadb693895c": "Independent routines",
+  "3b0f1d76acbc0733": "Scheduled routines on this bot run independently of proactive check-ins.",
+  "d30118987c447c09": "Offer preferences & quieted kinds",
+  "0083115d5662d788": "Restore defaults",
+  "8f0a4593d935ae6b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Marked useful"
+  ],
+  "bd262ef276d64960": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Stopped"
+  ],
+  "453651bfb6df3b95": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Fewer alerts until",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "d69d618e97747933": "Include this workspace in follow-up scans",
   "9244f2eb4eb6643a": "When enabled, this host participates in automatic follow-up detection.",
   "6d2b9ce7edcc8065": "Host follow-up settings",
   "5c80d8ae1b6f47be": "Follow-ups enabled",
   "6a59388b87c8dc0f": "Send alerts",
   "816082c49429ce44": "Monitor GitHub PRs",
+  "4cd41e2ee12b7789": "Bot chats included in scope",
+  "0af4a2203624e502": "No bots available on this host.",
+  "364b1d5b60e4d607": "Select at least one bot, or enable All bots.",
   "51e286479e294a18": "Tracked topics",
+  "d1e8c92eafe5a7a0": "Select at least one follow-up topic.",
   "f152b5cb1155577c": "Timezone",
-  "2754e8daa78dc0d0": "Active window start (0–23h)",
-  "75df64d1dae35420": "Active window end (1–24h)",
   "fbc79b6d09351b23": "Email mailbox to monitor",
   "c480afa9855a547b": "Bot handling mail follow-ups",
   "713d19ba61bc9906": "Focus guidance",
+  "f3df849cf210d3f1": "Review recent messages after saving",
   "04d4dd86179c60d9": "Personal preferences override",
-  "7aaa106c5ca50955": "Customize your own active hours, topics, and alert preference.",
+  "421305c8e6940a01": "Customize your own timezone, active hours, topics, and alert preference.",
   "9230c2f18cec12a6": "Save preferences",
   "ac537c2750ffe24e": "Alerts",
   "9109f615489f02dc": "Forget all follow-ups",
@@ -30153,6 +31156,80 @@
     " annotations"
   ],
   "b10c32722fb81062": ["Slide ", ["number"]],
+  "6062f8264b130e55": "Pause recap",
+  "9b6e369e15bd4986": "Play recap",
+  "3aa3c54ca2dbdbe7": "Close recap",
+  "994985765c9d39a5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " chat"],
+        "other": [["count"], " chats"]
+      }
+    ]
+  ],
+  "9ff731691cdd0dcd": [["count"], " workspaces"],
+  "56a3e6d694022790": "Wrapped Recap",
+  "253c793efb8d9502": "Workspace highlights",
+  "18cc228cc50b9e7c": "Your OpenBot Wrapped is ready.",
+  "a2b7e3caa72edc9a": [
+    "A snapshot of how you and your bots worked together across",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " bots, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "channels, and ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " conversations."
+  ],
+  "39d8d12b8fc6218e": "Momentum & streak",
+  "ff31b8b586635648": "Active days",
+  "eee0e51fbb8ceff7": "Longest streak",
+  "fc13de92225b3a08": [
+    "Your busiest day was ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " with",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " active conversations."
+  ],
+  "d10bc0daa4bbd5f2": "Top bots",
+  "a5943cc09045da0d": "Start chatting with a bot to build your roster highlights.",
+  "267a3aadea197af8": "Routines & automation",
+  "bfd4c8c957ad5cbe": "Scheduled routines",
+  "391960125c6e2f01": "Runs in last 90 days",
+  "800b16717e221ac0": "Your scheduled routines handled recurring work automatically.",
+  "adb9ced463743974": "Schedule a bot routine to automate recurring briefs and checks.",
+  "c0cd7a340f76bcb6": "Daily rhythm",
+  "01c1bdbdb4425461": "Peak hour",
+  "f1a81a35d2b8779f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% of activity happened on weekends"
+  ],
+  "ec5896027826a0c4": "Your builder profile",
+  "b438bb1f5bcee614": "Download card (PNG)",
+  "8dd9d6a52f3dd876": "Replay",
+  "aa39c8d4b0caedfb": "Previous",
   "d27c0abf15356201": "This browser cannot draw slides.",
   "687612b219717474": "Preview limited to presentations with 1 to 500 slides.",
   "4a1d5f1d22d4ecb4": "Speaker notes",
@@ -30418,10 +31495,13 @@
   "64ad280361a632cb": "Domain",
   "f1d2b72d1dc0c45b": "Partita IVA",
   "85a52700c61c0ced": "Indirizzo",
+  "438dca9ddd7f08a8": "Stripe ID",
+  "c1792bc2cfdda8d8": "Last activity",
   "80a3842540be0dad": "Payment Method",
   "c0bc47ccd2127fc9": "Stripe Customer ID",
   "6e4a271b094b146c": "Owner Bot",
   "a9c744b211a180ea": "Tag",
+  "2fee5f234c9e2750": "Move to folder",
   "e1bbbcc7ee801fb6": "Active Plans",
   "4e8fbd6ebb96330f": "Valuta",
   "c8d83baa60c39bd8": "Total Paid",
@@ -30450,16 +31530,27 @@
   "55baf9bbecabc3cc": "Mailbox access issue for proactive assistance.",
   "300252784b554e17": "Quota reserve threshold reached.",
   "abee87ca39a89a1e": "Selected assistance model is unavailable.",
+  "afc362b8027c521d": "Enter a valid date and time.",
+  "7cfe3253c4b8e392": "Custom timezone…",
+  "ac320f8f2665167f": [["zone"], " (Local)"],
+  "f3cbacb26efe0f5f": "Custom IANA timezone",
+  "d6528e6eafe1d589": "e.g. America/New_York",
+  "6e31dae2d2437ba9": "12:00 AM (end of day)",
+  "1bf0bad7d32ce34b": "Active window start hour",
+  "d5d0aa1c988d1ad1": "Active window end hour",
+  "7a062d454d690b82": "Draft copied to clipboard",
+  "3398d1f71731ea38": "Could not copy draft",
   "3f37cc96afb00dab": "Follow-up title",
-  "83aed4a81e0d6896": "Due timestamp",
-  "3f768f55efb231af": "Due date/time (ISO, optional)",
   "cd493eea22d592d4": "Unpin follow-up",
   "36dc9f77aaa33e6a": "Pin follow-up",
   "d43c208e25b1cef3": "Snooze follow-up",
   "700242921296b107": "Edit follow-up",
   "e174b3fb90def03f": "Undo last update",
   "d4d1236b5a381f7f": "Delete follow-up",
-  "9cf4d316aabe946a": "ISO timestamp (e.g. 2026-12-22T09:00:00Z)",
+  "fe46ae1e955e1520": "Suggested draft",
+  "9b2d4057def966ad": "Custom snooze date and time",
+  "224f38aff977c0f0": "Suggested offer draft",
+  "c2d32485c1c868a3": "Bot chat is not available in this workspace",
   "c696a2abfdb6e2b9": "Follow-up review triggered",
   "941d0dc8d6d765ac": "Follow-up created",
   "bd8123884d92c0dd": "Follow-up snoozed",
@@ -30469,22 +31560,27 @@
   "90ac2ee9141f5220": "Stopped watching pull request",
   "a96397041a3fa31e": "Proactive offer created",
   "1ae0061fd2cb4944": "Proactive assistance settings saved",
+  "afcf7269235d069b": "Shared account daily limit saved",
   "3fce12fd0ebf5a40": "Reset proactive assistance state, stopped kinds, and active offers?",
   "1d2604f4ff82482c": "Proactive assistance reset",
+  "cd69528234368431": "Removing bots or sources from follow-up scope may stop tracking or drop existing follow-ups from those sources. Save these scope changes?",
   "e9f5f0b23b1237bc": "Follow-up settings saved",
   "690a1ca5000fa73f": "Personal preferences saved",
   "332d809bd59ad642": "Personal preferences reset",
   "a8e58582ffd3d2c1": "Forget all follow-up items and history on this host? This cannot be undone.",
   "e5338bca4cb8decc": "All follow-ups cleared",
+  "923e27bb7b057899": "Marked done",
+  "28dd3755d6ffa580": "Accepted draft",
+  "0308bab3285da649": "Snoozed",
   "6e2a4a5003ce6e3e": "Filter by topic",
   "447cd2be540e6bb4": "All topics",
+  "aca69a7f833c81b6": "Dismiss undo banner",
   "c541d5c04e929d05": "Select bot",
   "dbb51569c4288f48": "Topic",
   "180a160f89d51b43": "Source",
   "874f8a64bcc31137": "Reason or context",
   "4e96a54e9e8f687a": "Evidence snippet (optional)",
   "a3c9eed089ed650c": "Suggested reply draft (optional)",
-  "d184cf996268f00f": "Due ISO date (optional)",
   "2397bb67f038befd": "owner/repo",
   "523efe0002c1860b": "PR #",
   "e949abffa67c8c9a": "Pull request number",
@@ -30496,11 +31592,29 @@
   "950f2d1d5cb0a502": "Proactive assistance frequency",
   "977b153649e087ad": "Proactive assistance model",
   "cf3971d34abdaad6": "No daily cap",
+  "479f70d41f36e070": "Shared account daily limit in cents",
+  "fada35d4ac51f7cd": "No shared cap (cents)",
   "767d3107d2691bd3": "Include this workspace in follow-up scans",
+  "29c139454c29d38a": "Host follow-up timezone",
   "046811c029dac159": "Email mailbox",
   "ab9762625fd6abac": "Mail follow-up bot",
   "58c9e5725e1b8ddd": "Optional priorities or topics to pay extra attention to…",
+  "1f3a392190f8a843": "Personal follow-up timezone",
+  "57efbf92032caed3": "Include time",
+  "844c0a43699b2a18": "Use local",
+  "083f8b9d2bf0df54": "Enter a valid IANA timezone name (for example, UTC or America/New_York).",
+  "008a96e6991523f4": "Active window start",
+  "b39fd80450ce8f49": "Active window end",
   "4cb426422d244062": "Unsnooze",
+  "05d1f1eafb8b49fd": [
+    "Earlier context ·",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4a350d773085fe3e": "Earlier message",
   "bf565afb9a079ba8": "Suggested draft",
   "bb2fcfdf1ea68b4c": "Accept draft",
   "9da14e2e936b947a": [
@@ -30525,8 +31639,8 @@
     }
   ],
   "61db16cb495dbcf2": "1 hour",
-  "2af86de492faebe1": "4 hours",
-  "6c30701b85aaeb76": "Tomorrow 9:00",
+  "22302c4e2303df15": "Tomorrow",
+  "38196dae190806b6": "Next week",
   "b099271073929e53": [
     "Deferred until",
     " ",
@@ -30570,6 +31684,38 @@
   ],
   "4cfd01d21f8bf66d": "Reviewing…",
   "71d9508fc6ca1906": "Review now",
+  "f4db83a04334d069": [
+    "Today (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "44736400f9bc4033": [
+    "Upcoming (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "e846ee57fb94cfb1": [
+    "Following (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "78a456b973e04b4c": [
+    "History (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "d50b362a97efcfff": "New follow-up",
   "00d2e4270fb7acb3": [
     "Reviews today: ",
@@ -30602,7 +31748,13 @@
     }
   ],
   "025496b238e78276": "Create follow-up",
-  "fc769e1fb015f4e4": "No follow-up items match this filter.",
+  "7592ac923be91d97": "Due date (optional)",
+  "382b8e770b0d4d73": "All clear for today.",
+  "ed97b5cc7da47fd8": "No upcoming or snoozed follow-ups scheduled.",
+  "cbe5eb6307c0644e": "No completed or dismissed follow-ups yet.",
+  "59a4fc438f169b71": "No active follow-ups match this filter.",
+  "f761b89b52d2934f": "Watched pull requests",
+  "d4e7f1d0fb9fdd5f": "Watch again",
   "12b9a40d320c0079": "Watch PR",
   "c0b56be956235c6d": "No pull requests are currently watched for follow-ups.",
   "df5052971857c574": "Unwatch",
@@ -30615,6 +31767,7 @@
   "e99415bce01b1962": "Created",
   "4d31e9e61a25c97c": ["Exported ", ["count"], " customers to ", ["file"]],
   "1d9431e5869fe2a9": "Overdue",
+  "5c9de1cbb38bc0e1": "Last paid",
   "f520f5ea39ef52d4": "Due within 7 days",
   "8117dc03e9ca302b": "In regola",
   "eaec5706c72573e7": "Mai pagato",
@@ -30664,6 +31817,10 @@
   "b1c4e891811a693e": "Visibile ai bot autorizzati. Fai clic per contrassegnare come privato.",
   "cd27d8bf81f845b8": "Cliente",
   "05c188a7e1d23e17": "Pending bot proposal",
+  "4afb2eccc76bbd37": "This week",
+  "7a77b60d0d9822b5": "Leads",
+  "bef5d0a4ca7fd5ce": "Per month",
+  "e62978744db56158": "Sum",
   "231ed71cfabfd3df": "Acme Corp",
   "f27262fb2b5a1759": "Jane Doe",
   "452df868e9c83064": "Tax ID or VAT number",
@@ -30769,6 +31926,13 @@
       "v": "v"
     }
   ],
+  "3c30f5e23124d1e5": "All dates",
+  "1de9032a5496f9c2": "Last 7 days",
+  "41489e7d485c3042": "Last 30 days",
+  "f450f02df76a4cb0": "Last 90 days",
+  "ce9fc6f6047d41ab": "This month",
+  "d786ef7a84eebd05": "This year",
+  "a6fd0595bcaef333": "Custom range",
   "681930fe66f356fc": ["Marked ", ["count"], " payments paid"],
   "6a321adf1aff875f": ["Marked ", ["count"], " payments unpaid"],
   "c090e784e7f90755": "Fattura",
@@ -30782,6 +31946,8 @@
   "c9167f71236e0278": "Search payments by customer, invoice #, or description…",
   "329e2dd0f3c7404c": "All methods",
   "51bae56467d9a165": "No method",
+  "206ad8a11d31314c": "From date",
+  "19d0f426540fdc9d": "To date",
   "b149fb469599d6d0": "Annulla selezione",
   "26ac10d3d966c3e4": "Select all payments",
   "d929e9f27426f7c1": ["Select invoice #", ["number"]],
@@ -30794,6 +31960,13 @@
   ],
   "2cdbcedaa0093b19": "All methods",
   "31a6fbb669cc16eb": "No method",
+  "1e4154e319718f09": "All dates",
+  "db724a3f3f831f1b": "Last 7 days",
+  "0ee98438909e178b": "Last 30 days",
+  "03e19e1b2be272c4": "Last 90 days",
+  "9f47b4e24a3e8dd0": "This month",
+  "e2375bed4c732f2b": "This year",
+  "b0886445100f10ab": "Custom range",
   "3a466a3498dd3040": [
     "Mark ",
     {
@@ -30818,6 +31991,7 @@
   "158ec76168fe8231": "Metodo",
   "74a958107a8166e4": "In ritardo",
   "5024e9f2ff0fc403": "Apri cliente",
+  "a603b905ce668eaa": "Paid late",
   "1f3ec2ad4f42672a": "Filter proposals by bot, customer, or reason…",
   "199bdf100562a143": [
     "Delete status \"",
@@ -30914,6 +32088,7 @@
   "737b4db9442fe378": "Amounts",
   "1bd912ddac7e0471": "Dates",
   "8c1e9eab4726fd83": "Piani",
+  "f321cdcf8976ca5f": "Next due",
   "0ff824fc7ea177f7": "Metodo di pagamento",
   "a2537a807d2e91ba": "Owner bot",
   "4db593714737dd86": "The Stripe API key was rejected. Disconnect and reconnect with a valid key.",

@@ -38,7 +38,8 @@ export type OpenBotWorkspaceModal =
   | "tables"
   | "routineFeed"
   | "marketplace"
-  | "library";
+  | "library"
+  | "wrapped";
 
 const VALID_WORKSPACE_MODALS = new Set<OpenBotWorkspaceModal>([
   "dashboard",
@@ -58,6 +59,7 @@ const VALID_WORKSPACE_MODALS = new Set<OpenBotWorkspaceModal>([
   "routineFeed",
   "marketplace",
   "library",
+  "wrapped",
 ]);
 
 const WORKSPACE_TOOL_QUERY_PARAM = "tool";
@@ -144,6 +146,7 @@ const BotRoutineFeed = lazy(() =>
   import("../settings/BotRoutineFeed.tsx").then((mod) => ({ default: mod.BotRoutineFeed })),
 );
 const BotLibrary = lazy(() => import("./BotLibrary.tsx"));
+const WrappedDialog = lazy(() => import("./WrappedDialog.tsx"));
 
 function SharedTablesModal({
   environments,
@@ -477,6 +480,12 @@ export function OpenBotWorkspaceModalsHost() {
         />
       ) : modal === "library" ? (
         <BotLibrary key={session} environments={environments} close={closeOpenBotWorkspaceModal} />
+      ) : modal === "wrapped" ? (
+        <WrappedDialog
+          key={session}
+          environments={environments}
+          close={closeOpenBotWorkspaceModal}
+        />
       ) : (
         <MarketplaceModal
           key={session}

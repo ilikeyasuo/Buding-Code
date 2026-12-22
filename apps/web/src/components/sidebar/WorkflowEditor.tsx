@@ -25,6 +25,7 @@ import {
   type WorkflowGraph,
   type WorkflowNode,
   type WorkflowNodeKind,
+  type WorkflowPoint,
 } from "@t3tools/shared/openbotWorkflows";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
@@ -39,8 +40,18 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 import type { LocalWorkflow } from "./BotWorkflows";
 import { WorkflowBuilderPanel } from "./WorkflowBuilderPanel";
-import { WorkflowCanvas, type Wire } from "./WorkflowCanvas";
+import { WorkflowCanvas, type CanvasPeerSpot, type Wire } from "./WorkflowCanvas";
 import { WorkflowFileMenu } from "./WorkflowFiles";
+
+const PEER_COLORS = ["#3b82f6", "#22c55e", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4"] as const;
+
+function peerColorForId(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) {
+    hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  return PEER_COLORS[hash % PEER_COLORS.length] ?? PEER_COLORS[0];
+}
 import { WorkflowInspector } from "./WorkflowInspector";
 import { WorkflowRuns, WorkflowVersions } from "./WorkflowRuns";
 
@@ -113,6 +124,7 @@ export function WorkflowEditor({
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<number | null>(null);
   const [panel, setPanel] = useState<Panel>("runs");
+  const [viewedRun, setViewedRun] = useState<OpenBotWorkflowRuns["runs"][number] | null>(null);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [builderMounted, setBuilderMounted] = useState(false);
   const [referencedStepIds, setReferencedStepIds] = useState<string[]>([]);
@@ -120,6 +132,7 @@ export function WorkflowEditor({
   const [fitVersion, setFitVersion] = useState(0);
   const [spotClientId] = useState(() => randomUUID());
   const lastSyncedSpotRef = useRef<string | null>(null);
+  const lastCursorSentAtRef = useRef(0);
   const latestDraftRef = useRef<WorkflowDraft | null>(null);
   const syncSpot = useAtomCommand(serverEnvironment.openbotWorkflowAction, {
     reportFailure: false,
@@ -143,7 +156,11 @@ export function WorkflowEditor({
       : workflowDraft(detail);
   const graph = draft.graph;
   const newer = dirty && (detail.revision > draft.baseRevision || conflict != null);
-  const current = page.runs[0];
+  const activeViewedRun = viewedRun
+    ? (page.runs.find((entry) => entry.run.number === viewedRun.run.number) ?? viewedRun)
+    : null;
+  const current = activeViewedRun ?? page.runs[0];
+  const allSteps = [...page.soloSteps, ...page.runs.flatMap((entry) => entry.steps)];
   const node = graph.nodes.find((n) => n.id == selected);
   const nodeIds = new Set(graph.nodes.map((n) => n.id));
   const activeSelectedIds = selectedIds.filter((id) => nodeIds.has(id));
@@ -159,6 +176,34 @@ export function WorkflowEditor({
       if (clientId === spotClientId || !nodeIds.has(nodeId)) continue;
       collaboratorSpots.set(nodeId, (collaboratorSpots.get(nodeId) ?? 0) + 1);
     }
+  }
+  const peerSpots: CanvasPeerSpot[] = (detail.spotDetails ?? [])
+    .filter((spot) => spot.clientId !== spotClientId)
+    .map((spot, index) => ({
+      clientId: spot.clientId,
+      label: spot.memberId ? spot.memberId.slice(0, 12) : gt`Peer ${{ index: index + 1 }}`,
+      color: peerColorForId(spot.memberId ?? spot.clientId),
+      nodeId: spot.nodeId,
+      ...(spot.x !== undefined ? { x: spot.x } : {}),
+      ...(spot.y !== undefined ? { y: spot.y } : {}),
+    }));
+
+  function publishPointerSpot(world: WorkflowPoint) {
+    if (!canEdit) return;
+    const now = Date.now();
+    if (now - lastCursorSentAtRef.current < 150) return;
+    lastCursorSentAtRef.current = now;
+    void syncSpot({
+      environmentId,
+      input: {
+        _tag: "setSpot",
+        workflowId,
+        nodeId: selected,
+        clientId: spotClientId,
+        x: world.x,
+        y: world.y,
+      },
+    });
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep latest workflow draft ref synced for delete-undo toast closures.
   useEffect(() => {
@@ -474,6 +519,31 @@ export function WorkflowEditor({
     change({ ...graph, nodes: [...graph.nodes, next] });
     select(next.id);
   }
+  function dropAddNode(
+    fromId: string,
+    branch: WorkflowBranch | undefined,
+    key: WorkflowNodeKind | "video",
+    at: WorkflowPoint,
+  ) {
+    if (busy) return;
+    const source = graph.nodes.find((n) => n.id === fromId);
+    if (!source || source.locked) return;
+    const created = newWorkflowNode(key, randomUUID(), {
+      x: Math.round(at.x),
+      y: Math.round(at.y - 49),
+    });
+    const withNode: WorkflowGraph = {
+      ...graph,
+      nodes: [...graph.nodes, created],
+    };
+    const connected = connectWorkflowStep(withNode, source, created, randomUUID(), branch);
+    if (!connected) {
+      setError(gt`These steps cannot be connected.`);
+      return;
+    }
+    change(connected);
+    select(created.id);
+  }
   function link(to: string, branch?: WorkflowBranch, fromId?: string) {
     const source = fromId
       ? graph.nodes.find((n) => n.id == fromId)
@@ -658,6 +728,7 @@ export function WorkflowEditor({
         )}
       >
         <WorkflowCanvas
+          environmentId={environmentId}
           workflowId={workflowId}
           fitVersion={fitVersion}
           graph={graph}
@@ -669,6 +740,7 @@ export function WorkflowEditor({
           setWire={setWire}
           change={change}
           link={link}
+          onDropAddNode={dropAddNode}
           onDeleteNodes={deleteSelection}
           onCopySelection={copySelection}
           onPasteSelection={pasteSelection}
@@ -677,11 +749,16 @@ export function WorkflowEditor({
           onUpdateGroup={updateGroup}
           locked={busy}
           steps={current?.steps ?? page.soloSteps}
+          allSteps={allSteps}
+          viewingRunNumber={activeViewedRun?.run.number ?? null}
+          onExitViewRun={() => setViewedRun(null)}
           names={new Map(bots.map((b) => [b.id, b.name]))}
           emailAccounts={emailAccountNames}
           highlightedNodeIds={activeHighlightedNodeIds}
           referencedNodeIds={activeReferencedSet}
           collaboratorSpots={collaboratorSpots}
+          peerSpots={peerSpots}
+          {...(canEdit ? { onPointerWorldMove: publishPointerSpot } : {})}
           {...(builderOpen && canEdit ? { onReferenceNode: toggleReferencedStep } : {})}
         />
         <div className={cn("flex min-h-0 min-w-0 flex-col gap-3", builderOpen && "hidden xl:flex")}>
@@ -710,6 +787,7 @@ export function WorkflowEditor({
           <div className="min-h-0 overflow-y-auto px-1 pb-2">
             {panel == "runs" ? (
               <WorkflowRuns
+                environmentId={environmentId}
                 workflowId={workflowId}
                 concurrency={summary.concurrency}
                 paused={summary.paused === true}
@@ -717,6 +795,8 @@ export function WorkflowEditor({
                 graph={graph}
                 act={act}
                 select={select}
+                viewingRunNumber={activeViewedRun?.run.number ?? null}
+                onViewRun={setViewedRun}
               />
             ) : panel == "versions" ? (
               <WorkflowVersions detail={detail} act={act} dirty={dirty} />
@@ -752,6 +832,8 @@ export function WorkflowEditor({
               workflowId={workflowId}
               workflowTitle={summary.title}
               graph={graph}
+              revision={detail.revision}
+              dirty={dirty}
               bots={bots}
               channels={channels}
               emailAccounts={emailAccounts}
@@ -760,10 +842,11 @@ export function WorkflowEditor({
               onRemoveReferencedStep={removeReferencedStep}
               onClearReferencedSteps={() => setReferencedStepIds([])}
               onApplyGraph={applyBuilderGraph}
+              onHighlightNodes={setHighlightedNodeIds}
+              onBeforeServerSend={() => save()}
               onServerRevisionApplied={() => {
-                if (!dirty) {
-                  update(null);
-                }
+                setConflict(null);
+                update(null);
               }}
               onSelectNode={(id) => {
                 select(id);

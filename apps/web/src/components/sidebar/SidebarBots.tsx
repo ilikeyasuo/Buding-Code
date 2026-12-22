@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -42,6 +43,8 @@ import {
   SearchIcon,
   StoreIcon,
   TableIcon,
+  Trash2Icon,
+  TrophyIcon,
   UsersIcon,
   VideoIcon,
   WorkflowIcon,
@@ -57,7 +60,9 @@ import { type MouseEvent, useContext, useEffect, useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useThreadActions } from "../../hooks/useThreadActions";
 import { useBotDirectMessages } from "./botDirectMessages";
+import { SidebarPeopleSection } from "./SidebarPeopleSection";
 import { SidebarPinSync } from "./SidebarPinSync";
 import { sidebarDropIndicator, useOpenBotSidebarDrag } from "./useOpenBotSidebarDrag";
 import { useBotLayoutMenu } from "./useBotLayoutMenu";
@@ -973,6 +978,41 @@ export function BotsSidebar() {
       collapsedKeys.includes(folderKey(host.environment, parent)),
     );
   });
+  // Compute recursive chat & unread counts so collapsed parent folders summarize all nested children.
+  const folderRecursiveStats = new Map<
+    string,
+    { readonly count: number; readonly unread: number }
+  >();
+  for (const folder of folders) {
+    const direct = grouped.get(folder.id) ?? [];
+    const directUnread = direct.filter((entry) =>
+      "bot" in entry
+        ? entry.unread || entry.needsAttention !== null
+        : openBotChannelIsUnread(entry.channel) || unreadKeys.includes(entry.itemKey),
+    ).length;
+    folderRecursiveStats.set(folder.id, { count: direct.length, unread: directUnread });
+  }
+  for (const folder of folders) {
+    const host = folder.host;
+    if (!host) continue;
+    const own = folderRecursiveStats.get(folder.id);
+    if (!own || (own.count === 0 && own.unread === 0)) continue;
+    for (const ancestorId of host.section.ancestors) {
+      const ancestorKey = folderKey(host.environment, ancestorId);
+      const prev = folderRecursiveStats.get(ancestorKey);
+      if (prev) {
+        folderRecursiveStats.set(ancestorKey, {
+          count: prev.count + own.count,
+          unread: prev.unread + own.unread,
+        });
+      }
+    }
+  }
+  const waitingBots = !isFiltered
+    ? visibleBots.filter((entry) => entry.needsAttention !== null && !pinned.has(entry.itemKey))
+    : [];
+  const waitingKeys = new Set(waitingBots.map((entry) => entry.itemKey));
+  const remainingUnassignedBots = unassignedBots.filter((entry) => !waitingKeys.has(entry.itemKey));
   const noFilterMatches = isFiltered && visibleBots.length === 0 && visibleChannels.length === 0;
   const showBots = isFiltered || botsExpanded;
 
@@ -1103,6 +1143,10 @@ export function BotsSidebar() {
                     <MenuItem onClick={() => openOpenBotWorkspaceModal("marketplace")}>
                       <StoreIcon aria-hidden />
                       <T>Marketplace</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("wrapped")}>
+                      <TrophyIcon aria-hidden />
+                      <T>Wrapped recap</T>
                     </MenuItem>
                   </MenuGroup>
                   <MenuSeparator />
@@ -1380,6 +1424,60 @@ export function BotsSidebar() {
             })}
           </nav>
         ) : null}
+        {shown.length > 0 ? (
+          <div
+            role="tablist"
+            aria-label={gt`Chat filter`}
+            className="flex items-center gap-1 overflow-x-auto"
+          >
+            {(
+              [
+                {
+                  id: "all",
+                  label: gt`All`,
+                  active: listFilter.show === "all" && !listFilter.unread,
+                },
+                {
+                  id: "bots",
+                  label: gt`Bots`,
+                  active: listFilter.show === "bots" && !listFilter.unread,
+                },
+                {
+                  id: "channels",
+                  label: gt`Channels`,
+                  active: listFilter.show === "channels" && !listFilter.unread,
+                },
+                { id: "unread", label: gt`Unread`, active: listFilter.unread },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={tab.active}
+                onClick={() => {
+                  if (tab.id === "all") {
+                    setListFilter((prev) => ({ ...prev, show: "all", unread: false }));
+                  } else if (tab.id === "bots") {
+                    setListFilter((prev) => ({ ...prev, show: "bots", unread: false }));
+                  } else if (tab.id === "channels") {
+                    setListFilter((prev) => ({ ...prev, show: "channels", unread: false }));
+                  } else {
+                    setListFilter((prev) => ({ ...prev, unread: !prev.unread }));
+                  }
+                }}
+                className={cn(
+                  "rounded-md px-2 py-0.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  tab.active
+                    ? "bg-sidebar-row-selected text-sidebar-foreground"
+                    : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         {environments.length > 1 ? (
           <div className="flex flex-wrap gap-1.5">
             <Button
@@ -1464,17 +1562,38 @@ export function BotsSidebar() {
                 </ul>
               </SidebarGroup>
             ) : null}
+            {waitingBots.length > 0 ? (
+              <SidebarGroup>
+                <div className="flex h-8 items-center gap-2 px-2 text-sm text-sidebar-muted-foreground">
+                  <BellIcon aria-hidden className="size-3.5 text-warning" />
+                  <span className="min-w-0 flex-1 truncate">
+                    <T>Waiting</T>
+                  </span>
+                  <span className="text-xs tabular-nums">{waitingBots.length}</span>
+                </div>
+                <ul className="flex flex-col gap-0.5" aria-label={gt`Waiting`}>
+                  {waitingBots.map((entry) => renderChat(entry))}
+                </ul>
+              </SidebarGroup>
+            ) : null}
             {visibleFolders.map((folder) => {
               const host = folder.host;
               const rank = host ? ranks.get(host.environment)! : null;
               const hasChildren = parents.has(folder.id);
-              const folderChats = (grouped.get(folder.id) ?? []).sort((left, right) => {
-                const byPin =
-                  Number(folderPinnedKeys.includes(right.itemKey)) -
-                  Number(folderPinnedKeys.includes(left.itemKey));
-                return byPin || (rank ? rank(chatId(left)) - rank(chatId(right)) : 0);
-              });
+              const folderChats = (grouped.get(folder.id) ?? [])
+                .filter((entry) => !waitingKeys.has(entry.itemKey))
+                .sort((left, right) => {
+                  const byPin =
+                    Number(folderPinnedKeys.includes(right.itemKey)) -
+                    Number(folderPinnedKeys.includes(left.itemKey));
+                  return byPin || (rank ? rank(chatId(left)) - rank(chatId(right)) : 0);
+                });
               const count = folderChats.length;
+              const recursiveStats = folderRecursiveStats.get(folder.id);
+              const displayCount =
+                !isFiltered && folder.collapsed && recursiveStats ? recursiveStats.count : count;
+              const collapsedUnread =
+                !isFiltered && folder.collapsed && (recursiveStats?.unread ?? 0) > 0;
               const pinnedIds = folderChats
                 .filter((entry) => folderPinnedKeys.includes(entry.itemKey))
                 .map(chatId);
@@ -1513,7 +1632,13 @@ export function BotsSidebar() {
                       {host && shown.length > 1 ? (
                         <span className="max-w-24 truncate text-xs">{host.environment.label}</span>
                       ) : null}
-                      <span className="text-xs tabular-nums">{count}</span>
+                      {collapsedUnread ? (
+                        <span
+                          aria-label={gt`Unread`}
+                          className="size-1.5 shrink-0 rounded-full bg-primary"
+                        />
+                      ) : null}
+                      <span className="text-xs tabular-nums">{displayCount}</span>
                     </button>
                     {!host || host.environment.canEditLayout ? (
                       <Button
@@ -1565,7 +1690,7 @@ export function BotsSidebar() {
                   <span className="min-w-0 flex-1 truncate text-left">
                     <T>Bots</T>
                   </span>
-                  <span className="text-xs tabular-nums">{unassignedBots.length}</span>
+                  <span className="text-xs tabular-nums">{remainingUnassignedBots.length}</span>
                 </button>
                 {showBots ? (
                   <>
@@ -1577,7 +1702,7 @@ export function BotsSidebar() {
                         {environment.label}: {message}
                       </p>
                     ))}
-                    {unassignedBots.length === 0 && botFailures.length === 0 ? (
+                    {remainingUnassignedBots.length === 0 && botFailures.length === 0 ? (
                       botsLoading ? (
                         <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
                           <T>Loading bots…</T>
@@ -1609,7 +1734,7 @@ export function BotsSidebar() {
                       )
                     ) : (
                       <ul className="mt-1 flex flex-col gap-0.5">
-                        {unassignedBots.map((entry) => renderChat(entry, entry.siblings))}
+                        {remainingUnassignedBots.map((entry) => renderChat(entry, entry.siblings))}
                       </ul>
                     )}
                   </>
@@ -1629,6 +1754,10 @@ export function BotsSidebar() {
                 loading={channelsLoading}
                 createIn={createIn}
               />
+            ) : null}
+
+            {!isFiltered || listFilter.show !== "bots" ? (
+              <SidebarPeopleSection environments={shown} searchQuery={searchQuery} />
             ) : null}
 
             {!isFiltered && hiddenBots.length > 0 ? (
@@ -1693,6 +1822,8 @@ function BotCard(props: {
   const environmentId: EnvironmentId = environment.environmentId;
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<boolean | null>(null);
+  const [showAllDms, setShowAllDms] = useState(false);
+  const { archiveThread, deleteThread } = useThreadActions();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const routeTarget = useThreadRouteTarget();
   const activeThreadId =
@@ -1777,6 +1908,8 @@ function BotCard(props: {
       { id: "edit", label: gt`Edit bot…`, icon: "pencil", separatorBefore: true },
       { id: "memories", label: gt`Memories…`, icon: "book-open" },
       { id: "duplicate", label: gt`Duplicate bot`, icon: "copy" },
+      { id: "publish", label: gt`Publish agent…`, icon: "upload" },
+      { id: "copy-id", label: gt`Copy ID`, icon: "copy" },
       { id: "copy-path", label: gt`Copy path`, icon: "copy" },
       { id: "settings", label: gt`Bot settings`, icon: "settings" },
       ...(canHide || (hidden && bot.hiddenAt === undefined)
@@ -1825,6 +1958,11 @@ function BotCard(props: {
         return openBotMemoriesDialog({ environmentId, bot });
       case "duplicate":
         return void props.onDuplicate(environmentId, bot, props.allBotNames);
+      case "publish":
+        openBotDialog({ kind: "edit", environmentId, bot });
+        return;
+      case "copy-id":
+        return copyToClipboard(bot.id);
       case "copy-path":
         return copyToClipboard(bot.workspacePath);
       case "settings":
@@ -1997,8 +2135,8 @@ function BotCard(props: {
       </span>
       {showThreads && dms.length > 0 ? (
         <ul className="ms-7 mt-0.5 mb-1 flex flex-col gap-0.5 border-s border-sidebar-border ps-2">
-          {dms.map((thread) => (
-            <li key={thread.id}>
+          {(showAllDms ? dms : dms.slice(0, 5)).map((thread) => (
+            <li key={thread.id} className="group/dm flex items-center gap-0.5">
               <Link
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId: thread.id }}
@@ -2008,7 +2146,7 @@ function BotCard(props: {
                 }}
                 aria-current={thread.id === activeThreadId ? "page" : undefined}
                 className={cn(
-                  "flex h-7 items-center rounded-md px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "flex h-7 min-w-0 flex-1 items-center rounded-md px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   thread.id === activeThreadId
                     ? "bg-sidebar-row-selected text-sidebar-foreground"
                     : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
@@ -2026,8 +2164,51 @@ function BotCard(props: {
                   {formatRelativeTime(thread.updatedAt)?.value}
                 </span>
               </Link>
+              <span className="flex shrink-0 items-center opacity-0 group-hover/dm:opacity-100 focus-within:opacity-100">
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost"
+                  aria-label={gt`Archive thread`}
+                  onClick={() => {
+                    void archiveThread(scopeThreadRef(environmentId, thread.id));
+                  }}
+                >
+                  <ArchiveIcon className="size-3" aria-hidden />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost"
+                  aria-label={gt`Delete thread`}
+                  onClick={async () => {
+                    const confirmed = await requestConfirmDialog(
+                      gt`Delete "${{ title: thread.title }}"?`,
+                      { variant: "destructive" },
+                    );
+                    if (confirmed) {
+                      void deleteThread(scopeThreadRef(environmentId, thread.id));
+                    }
+                  }}
+                >
+                  <Trash2Icon className="size-3" aria-hidden />
+                </Button>
+              </span>
             </li>
           ))}
+          {!showAllDms && dms.length > 5 ? (
+            <li>
+              <button
+                type="button"
+                onClick={() => setShowAllDms(true)}
+                className="flex h-6 w-full items-center rounded-md px-2 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                <T>
+                  +<Var>{dms.length - 5}</Var> earlier
+                </T>
+              </button>
+            </li>
+          ) : null}
         </ul>
       ) : null}
     </li>

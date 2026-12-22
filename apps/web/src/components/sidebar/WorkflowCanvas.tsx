@@ -1,17 +1,19 @@
-import type { OpenBotWorkflowRuns } from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotWorkflowRuns } from "@t3tools/contracts";
 import {
   WORKFLOW_PORTS,
   isWorkflowStepKind,
   workflowLoopEdges,
+  workflowNodeLabels,
   workflowStatus,
   workflowStepName,
   type WorkflowBranch,
   type WorkflowGraph,
   type WorkflowNode,
+  type WorkflowNodeKind,
   type WorkflowPoint,
   type WorkflowStroke,
 } from "@t3tools/shared/openbotWorkflows";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AtSignIcon,
   BellIcon,
@@ -21,14 +23,18 @@ import {
   CalendarClockIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ChevronUpIcon,
   CircleCheckIcon,
   CircleDotIcon,
   ClipboardPasteIcon,
   CopyIcon,
   EraserIcon,
+  EyeIcon,
   FileImageIcon,
   FileTextIcon,
+  FilmIcon,
   GitBranchIcon,
   GroupIcon,
   HandIcon,
@@ -58,8 +64,10 @@ import {
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { WorkflowMediaPreview } from "./WorkflowAssets";
 import { buildSmoothInkPath, WorkflowMinimap, type CanvasBox } from "./WorkflowMinimap";
 
 const CARD_WIDTH = 202;
@@ -86,8 +94,70 @@ const INK_WIDTHS = [
   { width: 8, label: msg("Thick") },
 ] as const;
 
-const width = (node: WorkflowNode) => Math.max(146, node.size?.width ?? CARD_WIDTH);
-const height = (node: WorkflowNode) => Math.max(78, node.size?.height ?? CARD_HEIGHT);
+const width = (node: WorkflowNode) => {
+  if (node.size?.width !== undefined) return Math.max(146, node.size.width);
+  if (node.kind === "image") return 236;
+  if (node.kind === "asset" && typeof node.fields.fileId === "string" && node.fields.fileId) {
+    return 224;
+  }
+  return CARD_WIDTH;
+};
+
+const height = (node: WorkflowNode) => {
+  if (node.size?.height !== undefined) return Math.max(78, node.size.height);
+  if (node.kind === "image") return 224;
+  if (node.kind === "asset" && typeof node.fields.fileId === "string" && node.fields.fileId) {
+    return 210;
+  }
+  return CARD_HEIGHT;
+};
+
+const DROP_NODE_GROUPS = [
+  {
+    label: msg("Steps"),
+    keys: ["llm", "agent", "image", "video"] as const,
+  },
+  {
+    label: msg("Flow"),
+    keys: ["condition", "approval", "output"] as const,
+  },
+] as const;
+
+type DropAddKey = "llm" | "agent" | "image" | "video" | "condition" | "approval" | "output";
+
+function dropCandidateKind(key: DropAddKey): WorkflowNodeKind {
+  return key === "video" ? "image" : key;
+}
+
+function sourceOutputPorts(node: WorkflowNode): readonly ("text" | "image" | "file")[] {
+  if (node.kind === "image" && node.fields.media === "video") return ["file"];
+  if (node.kind === "asset" && (node.fields.media === "video" || node.fields.media === "audio")) {
+    return ["file"];
+  }
+  return WORKFLOW_PORTS[node.kind].out;
+}
+
+function isDropKeyCompatible(source: WorkflowNode, key: DropAddKey): boolean {
+  const outPorts = sourceOutputPorts(source);
+  const targetKind = dropCandidateKind(key);
+  const inPorts = WORKFLOW_PORTS[targetKind].in;
+  if (key === "video") {
+    return outPorts.some((port) => port === "text" || port === "image" || port === "file");
+  }
+  return outPorts.some((port) => inPorts.includes(port));
+}
+
+function isMediaAttachmentId(value: string | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 256 && !/\s/u.test(trimmed);
+}
+
+function assetMediaKind(node: WorkflowNode): "image" | "video" | "audio" {
+  if (node.fields.media === "video") return "video";
+  if (node.fields.media === "audio") return "audio";
+  return "image";
+}
 
 const icons = {
   text: TypeIcon,
@@ -148,8 +218,25 @@ function nodeIcon(node: WorkflowNode) {
         return CircleCheckIcon;
     }
   }
+  if (node.kind == "image" && node.fields.media == "video") return FilmIcon;
   return icons[node.kind];
 }
+
+export interface CanvasPeerSpot {
+  readonly clientId: string;
+  readonly label: string;
+  readonly color: string;
+  readonly nodeId: string | null;
+  readonly x?: number;
+  readonly y?: number;
+}
+
+type DropMenuState = {
+  readonly fromId: string;
+  readonly branch?: WorkflowBranch;
+  readonly worldPos: WorkflowPoint;
+  readonly screenPos: WorkflowPoint;
+};
 
 type Offset = { x: number; y: number; zoom: number };
 type InkTool = "off" | "select" | "pen" | "marker" | "eraser";
@@ -178,6 +265,7 @@ type Gesture = { start: WorkflowPoint; offset: Offset } & (
 );
 export type Wire = { from: string; branch?: WorkflowBranch };
 type Props = {
+  environmentId?: EnvironmentId;
   workflowId?: string;
   fitVersion?: number;
   graph: WorkflowGraph;
@@ -189,6 +277,12 @@ type Props = {
   setWire: (wire: Wire | null) => void;
   link: (to: string, branch?: WorkflowBranch, fromId?: string) => void;
   change: (graph: WorkflowGraph) => void;
+  onDropAddNode?: (
+    fromId: string,
+    branch: WorkflowBranch | undefined,
+    key: WorkflowNodeKind | "video",
+    at: WorkflowPoint,
+  ) => void;
   onDeleteNodes?: (ids: readonly string[]) => void;
   onCopySelection?: () => void;
   onPasteSelection?: () => void;
@@ -197,11 +291,16 @@ type Props = {
   onUpdateGroup?: (groupId: string, patch: { name?: string; folded?: boolean }) => void;
   locked: boolean;
   steps: OpenBotWorkflowRuns["soloSteps"];
+  allSteps?: OpenBotWorkflowRuns["soloSteps"];
+  viewingRunNumber?: number | null;
+  onExitViewRun?: () => void;
   names: Map<string, string>;
   emailAccounts?: ReadonlyMap<string, string>;
   highlightedNodeIds?: ReadonlySet<string>;
   referencedNodeIds?: ReadonlySet<string>;
   collaboratorSpots?: ReadonlyMap<string, number>;
+  peerSpots?: readonly CanvasPeerSpot[];
+  onPointerWorldMove?: (world: WorkflowPoint) => void;
   onReferenceNode?: (nodeId: string) => void;
 };
 
@@ -583,6 +682,7 @@ function tidyWorkflowGraph(graph: WorkflowGraph): WorkflowGraph {
 }
 
 export function WorkflowCanvas({
+  environmentId,
   workflowId,
   fitVersion,
   graph,
@@ -594,6 +694,7 @@ export function WorkflowCanvas({
   setWire,
   link,
   change,
+  onDropAddNode,
   onDeleteNodes,
   onCopySelection,
   onPasteSelection,
@@ -602,11 +703,16 @@ export function WorkflowCanvas({
   onUpdateGroup,
   locked,
   steps,
+  allSteps,
+  viewingRunNumber = null,
+  onExitViewRun,
   names,
   emailAccounts,
   highlightedNodeIds,
   referencedNodeIds,
   collaboratorSpots,
+  peerSpots = [],
+  onPointerWorldMove,
   onReferenceNode,
 }: Props) {
   const gt = useGT();
@@ -616,6 +722,10 @@ export function WorkflowCanvas({
   const [view, setView] = useState<Offset>({ x: 26, y: 32, zoom: 1 });
   const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
   const [nodeSearchQuery, setNodeSearchQuery] = useState("");
+  const [dropMenu, setDropMenu] = useState<DropMenuState | null>(null);
+  const [dropMenuQuery, setDropMenuQuery] = useState("");
+  const [pickedTakeByNode, setPickedTakeByNode] = useState<Readonly<Record<string, string>>>({});
+  const [followingPeerId, setFollowingPeerId] = useState<string | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
     width: 640,
     height: 420,
@@ -643,6 +753,51 @@ export function WorkflowCanvas({
   const visibleNodes = shown.nodes.filter((n) => !foldedGroupByNodeId.has(n.id));
   const loops = workflowLoopEdges(graph.nodes, graph.edges);
   const statuses = new Map(steps.map((step) => [step.nodeId, step.status]));
+  const mediaTakesByNode = new Map<
+    string,
+    Array<{ readonly stepId: string; readonly attachmentId: string; readonly attempt: number }>
+  >();
+  const seenTakeIds = new Set<string>();
+  const takePool = viewingRunNumber !== null ? steps : (allSteps ?? steps);
+  for (const step of takePool) {
+    if (step.status !== "done" || !isMediaAttachmentId(step.output) || seenTakeIds.has(step.id)) {
+      continue;
+    }
+    seenTakeIds.add(step.id);
+    const list = mediaTakesByNode.get(step.nodeId) ?? [];
+    list.push({
+      stepId: step.id,
+      attachmentId: step.output.trim(),
+      attempt: step.attempt,
+    });
+    mediaTakesByNode.set(step.nodeId, list);
+  }
+  const activeFollowedPeer = followingPeerId
+    ? (peerSpots.find((peer) => peer.clientId === followingPeerId) ?? null)
+    : null;
+  const followedTarget = (() => {
+    if (!activeFollowedPeer) return null;
+    if (activeFollowedPeer.x !== undefined && activeFollowedPeer.y !== undefined) {
+      return { x: activeFollowedPeer.x, y: activeFollowedPeer.y };
+    }
+    if (activeFollowedPeer.nodeId) {
+      const targetNode = graph.nodes.find((item) => item.id === activeFollowedPeer.nodeId);
+      if (targetNode) {
+        return {
+          x: targetNode.at.x + width(targetNode) / 2,
+          y: targetNode.at.y + height(targetNode) / 2,
+        };
+      }
+    }
+    return null;
+  })();
+  const activeView: Offset = followedTarget
+    ? {
+        zoom: view.zoom,
+        x: canvasSize.width / 2 - followedTarget.x * view.zoom,
+        y: canvasSize.height / 2 - followedTarget.y * view.zoom,
+      }
+    : view;
   const fitKey = `${workflowId ?? "__mounted__"}:${fitVersion ?? 0}`;
   const framedKey = useRef<string | null>(null);
 
@@ -755,6 +910,8 @@ export function WorkflowCanvas({
   }
   function begin(e: PointerEvent<HTMLDivElement>) {
     if (!e.isPrimary || e.button != 0) return;
+    setDropMenu(null);
+    setDropMenuQuery("");
     const target = e.target;
     if (!(target instanceof Element)) return;
     const portEl = target.closest<HTMLElement>("[data-port-from]");
@@ -883,10 +1040,17 @@ export function WorkflowCanvas({
       };
       setMarquee({ x: start.x, y: start.y, width: 0, height: 0 });
     } else {
-      gesture.current = { start, offset: view, mode: "pan" };
+      gesture.current = { start, offset: activeView, mode: "pan" };
+      if (followingPeerId) {
+        setView(activeView);
+        setFollowingPeerId(null);
+      }
     }
   }
   function move(e: PointerEvent<HTMLDivElement>) {
+    if (onPointerWorldMove) {
+      onPointerWorldMove(point(e, view, e.currentTarget));
+    }
     const down = gesture.current;
     if (!down || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
     const pos = point(e, down.offset, e.currentTarget);
@@ -994,6 +1158,20 @@ export function WorkflowCanvas({
           const hovered = findNodeAtWorldPoint(endPos, down.fromId);
           if (hovered) {
             link(hovered.id, down.branch, down.fromId);
+          } else if (onDropAddNode) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const rawX = e.clientX - rect.left;
+            const rawY = e.clientY - rect.top;
+            setDropMenuQuery("");
+            setDropMenu({
+              fromId: down.fromId,
+              ...(down.branch ? { branch: down.branch } : {}),
+              worldPos: endPos,
+              screenPos: {
+                x: Math.max(8, Math.min(rawX, Math.max(8, canvasSize.width - 236))),
+                y: Math.max(8, Math.min(rawY, Math.max(8, canvasSize.height - 260))),
+              },
+            });
           }
         } else {
           setWire({ from: down.fromId, ...(down.branch ? { branch: down.branch } : {}) });
@@ -1088,8 +1266,8 @@ export function WorkflowCanvas({
         )}
         style={{
           backgroundImage: "radial-gradient(var(--border) 1px,transparent 1px)",
-          backgroundPosition: `${view.x}px ${view.y}px`,
-          backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`,
+          backgroundPosition: `${activeView.x}px ${activeView.y}px`,
+          backgroundSize: `${24 * activeView.zoom}px ${24 * activeView.zoom}px`,
         }}
         onKeyDown={(e) => {
           if (
@@ -1117,6 +1295,8 @@ export function WorkflowCanvas({
             setSelectedEdge(null);
             setWire(null);
             setDragWire(null);
+            setDropMenu(null);
+            setDropMenuQuery("");
             setMarquee(null);
             setInkTool("off");
           }
@@ -1128,7 +1308,9 @@ export function WorkflowCanvas({
       >
         <div
           className="absolute origin-top-left"
-          style={{ transform: `translate(${view.x}px,${view.y}px) scale(${view.zoom})` }}
+          style={{
+            transform: `translate(${activeView.x}px,${activeView.y}px) scale(${activeView.zoom})`,
+          }}
         >
           {groups.map((group) => {
             const allMembersSelected = group.members.every((member) =>
@@ -1420,9 +1602,155 @@ export function WorkflowCanvas({
                     </button>
                   ) : null}
                 </div>
-                <div className="flex-1 overflow-hidden text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere">
-                  {summary}
-                </div>
+                {node.kind === "asset" &&
+                environmentId &&
+                typeof node.fields.fileId === "string" &&
+                node.fields.fileId ? (
+                  <div className="min-h-0 flex-1 overflow-hidden">
+                    <WorkflowMediaPreview
+                      environmentId={environmentId}
+                      attachmentId={node.fields.fileId}
+                      name={
+                        typeof node.fields.file === "string" && node.fields.file
+                          ? node.fields.file
+                          : title
+                      }
+                      media={assetMediaKind(node)}
+                      compact
+                    />
+                  </div>
+                ) : node.kind === "image" ? (
+                  (() => {
+                    const isVideo = node.fields.media === "video";
+                    const takes = mediaTakesByNode.get(node.id) ?? [];
+                    const pickedId = pickedTakeByNode[node.id];
+                    const activeTakeIndex = Math.max(
+                      0,
+                      takes.findIndex((entry) => entry.stepId === pickedId),
+                    );
+                    const activeTake = takes[activeTakeIndex] ?? null;
+                    const batchCount =
+                      typeof node.fields.batch === "number" && node.fields.batch > 1
+                        ? node.fields.batch
+                        : null;
+                    const specChips = [
+                      typeof node.fields.aspect === "string" ? node.fields.aspect : null,
+                      isVideo && typeof node.fields.duration === "number"
+                        ? `${node.fields.duration}s`
+                        : null,
+                      typeof node.fields.resolution === "string" ? node.fields.resolution : null,
+                      batchCount ? `×${batchCount}` : null,
+                    ].filter((chip): chip is string => Boolean(chip));
+                    return (
+                      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden">
+                        {activeTake && environmentId ? (
+                          <WorkflowMediaPreview
+                            environmentId={environmentId}
+                            attachmentId={activeTake.attachmentId}
+                            name={isVideo ? "video.mp4" : "image.png"}
+                            media={isVideo ? "video" : "image"}
+                            compact
+                            gallery={takes.map((take, idx) => ({
+                              attachmentId: take.attachmentId,
+                              name: isVideo ? `video-${idx + 1}.mp4` : `image-${idx + 1}.png`,
+                              media: isVideo ? ("video" as const) : ("image" as const),
+                            }))}
+                          />
+                        ) : (
+                          <div className="flex-1 overflow-hidden text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+                            {summary}
+                          </div>
+                        )}
+                        {takes.length > 1 ? (
+                          <div
+                            className="flex items-center justify-between gap-1 rounded-md border bg-muted/40 px-1 py-0.5 text-2xs"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <Button
+                              type="button"
+                              size="icon-micro"
+                              variant="ghost"
+                              aria-label={gt`Previous take`}
+                              onClick={() => {
+                                const nextIdx = (activeTakeIndex - 1 + takes.length) % takes.length;
+                                const nextTake = takes[nextIdx];
+                                if (nextTake) {
+                                  setPickedTakeByNode((prev) => ({
+                                    ...prev,
+                                    [node.id]: nextTake.stepId,
+                                  }));
+                                }
+                              }}
+                            >
+                              <ChevronLeftIcon className="size-3" aria-hidden />
+                            </Button>
+                            <div className="flex items-center gap-0.5">
+                              {takes.slice(0, 5).map((take, idx) => (
+                                <button
+                                  key={take.stepId}
+                                  type="button"
+                                  aria-label={gt`Take ${{ index: idx + 1 }}`}
+                                  aria-pressed={idx === activeTakeIndex}
+                                  onClick={() =>
+                                    setPickedTakeByNode((prev) => ({
+                                      ...prev,
+                                      [node.id]: take.stepId,
+                                    }))
+                                  }
+                                  className={cn(
+                                    "rounded px-1 py-0.5 text-2xs tabular-nums transition-colors",
+                                    idx === activeTakeIndex
+                                      ? "bg-primary text-primary-foreground"
+                                      : "text-muted-foreground hover:bg-accent",
+                                  )}
+                                >
+                                  {idx + 1}
+                                </button>
+                              ))}
+                              {takes.length > 5 ? (
+                                <span className="px-0.5 text-2xs text-muted-foreground tabular-nums">
+                                  /{takes.length}
+                                </span>
+                              ) : null}
+                            </div>
+                            <Button
+                              type="button"
+                              size="icon-micro"
+                              variant="ghost"
+                              aria-label={gt`Next take`}
+                              onClick={() => {
+                                const nextIdx = (activeTakeIndex + 1) % takes.length;
+                                const nextTake = takes[nextIdx];
+                                if (nextTake) {
+                                  setPickedTakeByNode((prev) => ({
+                                    ...prev,
+                                    [node.id]: nextTake.stepId,
+                                  }));
+                                }
+                              }}
+                            >
+                              <ChevronRightIcon className="size-3" aria-hidden />
+                            </Button>
+                          </div>
+                        ) : null}
+                        {specChips.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {specChips.map((chip) => (
+                              <Badge key={chip} size="sm" variant="outline">
+                                {chip}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div className="flex-1 overflow-hidden text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+                    {summary}
+                  </div>
+                )}
                 {state ? (
                   <div
                     className={cn(
@@ -1498,8 +1826,214 @@ export function WorkflowCanvas({
               }}
             />
           ) : null}
+          {peerSpots.map((peer) =>
+            peer.x !== undefined && peer.y !== undefined ? (
+              <div
+                key={peer.clientId}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-0 z-30 transition-transform duration-100"
+                style={{ transform: `translate(${peer.x}px, ${peer.y}px)` }}
+              >
+                <svg
+                  className="size-4 text-background drop-shadow-xs"
+                  viewBox="0 0 19 20"
+                  aria-hidden="true"
+                >
+                  <path
+                    fill={peer.color}
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    d="M3.41 2.75 15.59 9.25Q17 10 15.45 10.39L9.78 11.81Q9 12 8.6 12.69L6.31 16.62Q5.5 18 5.16 16.44L2.34 3.56Q2 2 3.41 2.75Z"
+                  />
+                </svg>
+                <span
+                  className="ml-3 -mt-1 inline-block rounded-full px-1.5 py-0.5 text-2xs font-medium text-white shadow-xs"
+                  style={{ backgroundColor: peer.color }}
+                >
+                  {peer.label}
+                </span>
+              </div>
+            ) : null,
+          )}
         </div>
       </div>
+      {viewingRunNumber !== null ? (
+        <div
+          className="absolute top-3 left-3 z-20 flex items-center gap-2 rounded-lg border border-primary/50 bg-background/95 px-2.5 py-1 text-xs shadow-sm backdrop-blur-xs"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <EyeIcon className="size-3.5 text-primary" aria-hidden />
+          <span className="font-medium">
+            <T>
+              Viewing #<Var>{viewingRunNumber}</Var>
+            </T>
+          </span>
+          {onExitViewRun ? (
+            <Button size="xs" variant="ghost" onClick={onExitViewRun}>
+              <T>Back to latest</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {peerSpots.length > 0 && !nodeSearchOpen ? (
+        <div
+          role="toolbar"
+          aria-label={gt`Active collaborators`}
+          className="absolute top-3 right-3 z-20 flex items-center gap-1 rounded-lg border bg-background/95 p-1 text-xs shadow-sm backdrop-blur-xs"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {peerSpots.map((peer) => {
+            const isFollowing = followingPeerId === peer.clientId;
+            return (
+              <Button
+                key={peer.clientId}
+                type="button"
+                size="xs"
+                variant={isFollowing ? "secondary" : "ghost"}
+                aria-pressed={isFollowing}
+                aria-label={
+                  isFollowing
+                    ? gt`Stop following ${{ peer: peer.label }}`
+                    : gt`Follow ${{ peer: peer.label }}`
+                }
+                onClick={() => setFollowingPeerId(isFollowing ? null : peer.clientId)}
+              >
+                <span
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: peer.color }}
+                  aria-hidden
+                />
+                {isFollowing ? (
+                  <T>
+                    Following <Var>{peer.label}</Var>
+                  </T>
+                ) : (
+                  peer.label
+                )}
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
+      {dropMenu && onDropAddNode
+        ? (() => {
+            const source = nodes.get(dropMenu.fromId);
+            if (!source) return null;
+            const needle = dropMenuQuery.trim().toLowerCase();
+            const filteredGroups = DROP_NODE_GROUPS.map((group) => ({
+              label: m(group.label),
+              items: group.keys
+                .filter((key) => isDropKeyCompatible(source, key))
+                .map((key) => ({
+                  key,
+                  label: m(workflowNodeLabels[key]),
+                  kind: dropCandidateKind(key),
+                }))
+                .filter((item) => !needle || item.label.toLowerCase().includes(needle)),
+            })).filter((group) => group.items.length > 0);
+            const flatItems = filteredGroups.flatMap((group) => group.items);
+            const pickDropItem = (key: DropAddKey) => {
+              const currentMenu = dropMenu;
+              setDropMenu(null);
+              setDropMenuQuery("");
+              onDropAddNode(currentMenu.fromId, currentMenu.branch, key, currentMenu.worldPos);
+            };
+            return (
+              <div
+                role="dialog"
+                aria-label={gt`Add connected step`}
+                className="absolute z-30 w-56 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
+                style={{ left: dropMenu.screenPos.x, top: dropMenu.screenPos.y }}
+                onPointerDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setDropMenu(null);
+                    setDropMenuQuery("");
+                    return;
+                  }
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  const focusables = [
+                    ...event.currentTarget.querySelectorAll<HTMLElement>(
+                      "input, [data-drop-option]",
+                    ),
+                  ];
+                  const activeIndex =
+                    document.activeElement instanceof HTMLElement
+                      ? focusables.indexOf(document.activeElement)
+                      : -1;
+                  const nextIndex = Math.min(
+                    Math.max(activeIndex + (event.key === "ArrowDown" ? 1 : -1), 0),
+                    focusables.length - 1,
+                  );
+                  event.preventDefault();
+                  focusables[nextIndex]?.focus();
+                }}
+              >
+                <div className="flex items-center gap-1.5">
+                  <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  <Input
+                    size="sm"
+                    autoFocus
+                    value={dropMenuQuery}
+                    aria-label={gt`Search compatible steps`}
+                    placeholder={gt`Add connected step…`}
+                    onChange={(event) => setDropMenuQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      const first = flatItems[0];
+                      if (event.key === "Enter" && first) {
+                        event.preventDefault();
+                        pickDropItem(first.key);
+                      }
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={gt`Close step menu`}
+                    onClick={() => {
+                      setDropMenu(null);
+                      setDropMenuQuery("");
+                    }}
+                  >
+                    <XIcon className="size-3.5" aria-hidden />
+                  </Button>
+                </div>
+                {flatItems.length === 0 ? (
+                  <p className="py-2 text-center text-xs text-muted-foreground">
+                    <T>No compatible steps match.</T>
+                  </p>
+                ) : (
+                  <div className="mt-1.5 grid max-h-56 gap-1.5 overflow-y-auto">
+                    {filteredGroups.map((group) => (
+                      <div key={group.label} className="grid gap-0.5">
+                        <span className="px-1.5 text-2xs font-medium text-muted-foreground">
+                          {group.label}
+                        </span>
+                        {group.items.map((item) => {
+                          const ItemIcon = item.key === "video" ? FilmIcon : icons[item.kind];
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              data-drop-option=""
+                              onClick={() => pickDropItem(item.key)}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                            >
+                              <ItemIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+                              <span className="truncate">{item.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()
+        : null}
       {!shown.nodes.length ? (
         <div className="pointer-events-none absolute inset-0 grid place-content-center px-6 text-center text-sm text-muted-foreground">{gt`Add a step to start your workflow.`}</div>
       ) : null}
@@ -1523,10 +2057,10 @@ export function WorkflowCanvas({
         ]}
         strokes={shown.strokes}
         viewport={{
-          x: -view.x / view.zoom,
-          y: -view.y / view.zoom,
-          width: canvasSize.width / view.zoom,
-          height: canvasSize.height / view.zoom,
+          x: -activeView.x / activeView.zoom,
+          y: -activeView.y / activeView.zoom,
+          width: canvasSize.width / activeView.zoom,
+          height: canvasSize.height / activeView.zoom,
         }}
         onPanToWorld={(world) => {
           setView((prev) => ({

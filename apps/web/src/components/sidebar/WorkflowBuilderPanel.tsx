@@ -20,6 +20,7 @@ import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   BotIcon,
+  PaperclipIcon,
   PlusIcon,
   Redo2Icon,
   RotateCcwIcon,
@@ -41,6 +42,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Textarea } from "../ui/textarea";
+import { useWorkflowFiles } from "./WorkflowAssets";
 import { WorkflowSelect } from "./WorkflowInspector";
 import {
   buildWorkflowBuilderPrompt,
@@ -49,8 +51,112 @@ import {
   patchGraph,
   workflowFieldLabel,
   type BuilderChangeItem,
+  type ModifiedWorkflowNode,
   type WorkflowGraphDiff,
 } from "./workflowBuilderChanges";
+
+const sameGraphValue = (left: unknown, right: unknown): boolean =>
+  JSON.stringify(left) === JSON.stringify(right);
+
+function customStepNameText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function diffServerWorkflowGraphs(before: WorkflowGraph, after: WorkflowGraph): WorkflowGraphDiff {
+  const beforeNodes = new Map(before.nodes.map((node) => [node.id, node]));
+  const afterNodes = new Map(after.nodes.map((node) => [node.id, node]));
+  const addedNodes: WorkflowGraph["nodes"][number][] = [];
+  const modifiedNodes: ModifiedWorkflowNode[] = [];
+  const removedNodes: WorkflowGraph["nodes"][number][] = [];
+  const items: BuilderChangeItem[] = [];
+
+  for (const node of after.nodes) {
+    const prev = beforeNodes.get(node.id);
+    if (!prev) {
+      addedNodes.push(node);
+      items.push({
+        id: node.id,
+        kind: node.kind,
+        name: customStepNameText(node.fields.stepName),
+        change: "added",
+        changedFields: [],
+      });
+      continue;
+    }
+    const changedFields: string[] = [];
+    if (prev.kind !== node.kind) changedFields.push("kind");
+    if (!sameGraphValue(prev.schedule, node.schedule)) changedFields.push("schedule");
+    if (Boolean(prev.locked) !== Boolean(node.locked)) changedFields.push("locked");
+    const keys = new Set([...Object.keys(prev.fields), ...Object.keys(node.fields)]);
+    for (const key of keys) {
+      if (!sameGraphValue(prev.fields[key], node.fields[key])) changedFields.push(key);
+    }
+    if (changedFields.length > 0) {
+      modifiedNodes.push({ id: node.id, before: prev, after: node, changedFields });
+      items.push({
+        id: node.id,
+        kind: node.kind,
+        name: customStepNameText(node.fields.stepName),
+        change: "changed",
+        changedFields,
+      });
+    }
+  }
+
+  for (const node of before.nodes) {
+    if (!afterNodes.has(node.id)) {
+      removedNodes.push(node);
+      items.push({
+        id: node.id,
+        kind: node.kind,
+        name: customStepNameText(node.fields.stepName),
+        change: "removed",
+        changedFields: [],
+      });
+    }
+  }
+
+  const edgeSig = (edge: WorkflowGraph["edges"][number]) =>
+    `${edge.from}\u0000${edge.to}\u0000${edge.branch ?? ""}\u0000${edge.type}`;
+  const beforeEdgeSigs = new Set(before.edges.map(edgeSig));
+  const afterEdgeSigs = new Set(after.edges.map(edgeSig));
+  const addedEdges = after.edges.filter((edge) => !beforeEdgeSigs.has(edgeSig(edge)));
+  const removedEdges = before.edges.filter((edge) => !afterEdgeSigs.has(edgeSig(edge)));
+
+  const listed = new Set(items.map((item) => item.id));
+  for (const edge of [...addedEdges, ...removedEdges]) {
+    const node = afterNodes.get(edge.to) ?? afterNodes.get(edge.from);
+    if (!node || listed.has(node.id)) continue;
+    listed.add(node.id);
+    items.push({
+      id: node.id,
+      kind: node.kind,
+      name: customStepNameText(node.fields.stepName),
+      change: "linked",
+      changedFields: [],
+    });
+  }
+
+  const touchedNodeIds = items.filter((item) => item.change !== "removed").map((item) => item.id);
+
+  return {
+    addedNodes,
+    modifiedNodes,
+    removedNodes,
+    addedEdges,
+    removedEdges,
+    items,
+    touchedNodeIds,
+    hasChanges:
+      addedNodes.length > 0 ||
+      modifiedNodes.length > 0 ||
+      removedNodes.length > 0 ||
+      addedEdges.length > 0 ||
+      removedEdges.length > 0,
+  };
+}
 
 interface StepChip {
   readonly id: string;
@@ -88,6 +194,8 @@ export interface WorkflowBuilderPanelProps {
   readonly workflowId?: string;
   readonly workflowTitle: string;
   readonly graph: WorkflowGraph;
+  readonly revision?: number;
+  readonly dirty?: boolean;
   readonly bots: readonly OpenBotBot[];
   readonly channels: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly emailAccounts: ReadonlyArray<{ readonly id: string; readonly address: string }>;
@@ -96,6 +204,8 @@ export interface WorkflowBuilderPanelProps {
   readonly onRemoveReferencedStep: (nodeId: string) => void;
   readonly onClearReferencedSteps: () => void;
   readonly onApplyGraph: (nextGraph: WorkflowGraph, highlightedNodeIds: readonly string[]) => void;
+  readonly onHighlightNodes?: (nodeIds: readonly string[]) => void;
+  readonly onBeforeServerSend?: () => Promise<boolean>;
   readonly onServerRevisionApplied?: (revision: number) => void;
   readonly onSelectNode: (nodeId: string) => void;
   readonly onClose: () => void;
@@ -295,6 +405,8 @@ export function WorkflowBuilderPanel({
   workflowId,
   workflowTitle,
   graph,
+  revision,
+  dirty = false,
   bots,
   channels,
   emailAccounts,
@@ -303,6 +415,8 @@ export function WorkflowBuilderPanel({
   onRemoveReferencedStep,
   onClearReferencedSteps,
   onApplyGraph,
+  onHighlightNodes,
+  onBeforeServerSend,
   onServerRevisionApplied,
   onSelectNode,
   onClose,
@@ -315,6 +429,7 @@ export function WorkflowBuilderPanel({
   const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const { allowed: canAttachFiles, upload: uploadBuilderFile } = useWorkflowFiles(environmentId);
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const interruptTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
@@ -323,6 +438,10 @@ export function WorkflowBuilderPanel({
   const [pickedBotId, setPickedBotId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [entries, setEntries] = useState<BuilderEntry[]>([]);
+  const [attachments, setAttachments] = useState<
+    ReadonlyArray<{ readonly id: string; readonly name: string }>
+  >([]);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [activeTurn, setActiveTurn] = useState<{
     readonly threadId: ThreadId;
     readonly assistantEntryId: string;
@@ -333,10 +452,23 @@ export function WorkflowBuilderPanel({
   } | null>(null);
   const [serverBusy, setServerBusy] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [serverRuntime, setServerRuntime] = useState<{
+    readonly provider: string | null;
+    readonly model: string | null;
+    readonly reasoningEffort: string | null;
+  } | null>(null);
 
   const subscriptionRef = useRef<(() => void) | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const lastServerRevisionRef = useRef<number | null>(null);
+  const serverTurnSeqRef = useRef(0);
+  const serverThreadIdRef = useRef<string | null>(null);
+  const pendingServerDiffRef = useRef<{
+    readonly messageId: string;
+    readonly beforeGraph: WorkflowGraph;
+    readonly appliedRevision: number;
+  } | null>(null);
 
   const resolvedBotId =
     pickedBotId && bots.some((bot) => bot.id === pickedBotId)
@@ -350,32 +482,100 @@ export function WorkflowBuilderPanel({
 
   const working = activeTurn !== null || serverBusy;
 
+  const runtimeOptions: Array<{
+    readonly value: string;
+    readonly label: string;
+    readonly provider: string;
+    readonly model: string;
+  }> = [];
+  const seenRuntimeKeys = new Set<string>();
+  for (const provider of providers) {
+    for (const model of provider.models) {
+      const value = `${provider.driver}::${model.slug}`;
+      if (seenRuntimeKeys.has(value)) continue;
+      seenRuntimeKeys.add(value);
+      runtimeOptions.push({
+        value,
+        label: model.name || model.slug,
+        provider: provider.driver,
+        model: model.slug,
+      });
+    }
+  }
+  const activeRuntimeKey =
+    serverRuntime?.provider && serverRuntime.model
+      ? `${serverRuntime.provider}::${serverRuntime.model}`
+      : "";
+  const runtimeSelectOptions = [
+    { value: "", label: gt`Auto model` },
+    ...runtimeOptions.map((option) => ({ value: option.value, label: option.label })),
+    ...(activeRuntimeKey && !seenRuntimeKeys.has(activeRuntimeKey)
+      ? [{ value: activeRuntimeKey, label: serverRuntime?.model ?? activeRuntimeKey }]
+      : []),
+  ];
+
   const applyServerBuilderState = useStableCallback(
-    (state: {
-      readonly messages: ReadonlyArray<{
-        readonly id: string;
-        readonly role: "user" | "assistant";
-        readonly text: string;
-        readonly appliedRevision: number | null;
-      }>;
-      readonly running: boolean;
-      readonly error: string | null;
-    }) => {
+    (
+      state: {
+        readonly messages: ReadonlyArray<{
+          readonly id: string;
+          readonly role: "user" | "assistant";
+          readonly text: string;
+          readonly appliedRevision: number | null;
+        }>;
+        readonly running: boolean;
+        readonly error: string | null;
+        readonly threadId?: string | null;
+        readonly runtime?: {
+          readonly provider: string | null;
+          readonly model: string | null;
+          readonly reasoningEffort: string | null;
+        };
+      },
+      beforeContext?: {
+        readonly beforeGraph: WorkflowGraph;
+        readonly steps: readonly StepChip[];
+      },
+    ) => {
       setServerBusy(state.running);
       setServerError(state.error);
-      setEntries(
-        state.messages.map((item) =>
-          item.role === "user"
-            ? { id: item.id, role: "user", text: item.text, steps: [] }
-            : {
-                id: item.id,
-                role: "assistant",
-                text: item.text,
-                streaming: false,
-                appliedRevision: item.appliedRevision,
-              },
-        ),
-      );
+      if (state.threadId !== undefined) {
+        serverThreadIdRef.current = state.threadId;
+      }
+      if (state.runtime) {
+        setServerRuntime(state.runtime);
+      }
+
+      const lastUserMessage = [...state.messages].reverse().find((item) => item.role === "user");
+      const lastAssistantMessage = [...state.messages]
+        .reverse()
+        .find((item) => item.role === "assistant");
+
+      setEntries((previous) => {
+        const previousById = new Map(previous.map((entry) => [entry.id, entry]));
+        return state.messages.map((item) => {
+          const prior = previousById.get(item.id);
+          if (item.role === "user") {
+            const steps =
+              prior?.role === "user" && prior.steps.length > 0
+                ? prior.steps
+                : beforeContext && lastUserMessage?.id === item.id
+                  ? beforeContext.steps
+                  : [];
+            return { id: item.id, role: "user", text: item.text, steps };
+          }
+          const existingCard = prior?.role === "assistant" ? prior.changeCard : undefined;
+          return {
+            id: item.id,
+            role: "assistant",
+            text: item.text,
+            streaming: false,
+            appliedRevision: item.appliedRevision,
+            ...(existingCard ? { changeCard: existingCard } : {}),
+          };
+        });
+      });
+
       const latestRevision = state.messages.reduce<number | null>(
         (max, item) =>
           item.appliedRevision !== null
@@ -385,12 +585,56 @@ export function WorkflowBuilderPanel({
             : max,
         null,
       );
+      if (
+        beforeContext &&
+        lastAssistantMessage &&
+        lastAssistantMessage.appliedRevision !== null &&
+        lastAssistantMessage.appliedRevision !== lastServerRevisionRef.current
+      ) {
+        pendingServerDiffRef.current = {
+          messageId: lastAssistantMessage.id,
+          beforeGraph: beforeContext.beforeGraph,
+          appliedRevision: lastAssistantMessage.appliedRevision,
+        };
+      }
       if (latestRevision !== null && latestRevision !== lastServerRevisionRef.current) {
         lastServerRevisionRef.current = latestRevision;
         onServerRevisionApplied?.(latestRevision);
       }
     },
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Populate per-turn ChangeSummaryCard and highlight modified canvas nodes once the refreshed server graph arrives after a builder turn.
+  useEffect(() => {
+    const pending = pendingServerDiffRef.current;
+    if (!pending) return;
+    if (revision !== undefined && revision < pending.appliedRevision) return;
+    const diff = diffServerWorkflowGraphs(pending.beforeGraph, graph);
+    if (!diff.hasChanges) {
+      if (revision !== undefined && revision >= pending.appliedRevision) {
+        pendingServerDiffRef.current = null;
+      }
+      return;
+    }
+    pendingServerDiffRef.current = null;
+    const card: BuilderChangeCard = {
+      id: randomUUID(),
+      before: pending.beforeGraph,
+      after: graph,
+      diff,
+      undone: false,
+    };
+    setEntries((current) =>
+      current.map((entry) =>
+        entry.id === pending.messageId && entry.role === "assistant"
+          ? { ...entry, changeCard: card }
+          : entry,
+      ),
+    );
+    if (diff.touchedNodeIds.length > 0) {
+      onHighlightNodes?.(diff.touchedNodeIds);
+    }
+  }, [graph, onHighlightNodes, revision]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hydrate server-backed AI Builder session state whenever the builder drawer opens for a workflow.
   useEffect(() => {
@@ -530,23 +774,77 @@ export function WorkflowBuilderPanel({
   const canSend =
     !disabled &&
     !working &&
+    !uploadingFile &&
     draft.trim().length > 0 &&
     (hasServerBuilder || (canOperate && selectedBot !== null && modelSelection !== null));
 
+  async function pickRuntimeModel(value: string) {
+    if (!workflowId || !act || working) return;
+    if (!value) {
+      const result = await act({
+        _tag: "builderRuntime",
+        workflowId,
+        model: "",
+      });
+      if (result && result._tag === "builderState") {
+        applyServerBuilderState(result);
+      }
+      return;
+    }
+    const chosen = runtimeOptions.find((option) => option.value === value);
+    if (!chosen) return;
+    const result = await act({
+      _tag: "builderRuntime",
+      workflowId,
+      provider: chosen.provider,
+      model: chosen.model,
+    });
+    if (result && result._tag === "builderState") {
+      applyServerBuilderState(result);
+    }
+  }
+
+  async function handleAttachFile(file: File) {
+    if (uploadingFile || working || disabled) return;
+    setUploadingFile(true);
+    const uploaded = await uploadBuilderFile(file);
+    setUploadingFile(false);
+    if (uploaded) {
+      setAttachments((current) =>
+        current.some((item) => item.id === uploaded.id)
+          ? current
+          : [...current, { id: uploaded.id, name: uploaded.name }],
+      );
+    }
+  }
+
   async function sendPrompt(overrideText?: string) {
     const text = (overrideText ?? draft).trim();
-    if (!text || disabled || working) return;
+    if (!text || disabled || working || uploadingFile) return;
 
     if (workflowId && act) {
+      setServerError(null);
+      if (dirty && onBeforeServerSend) {
+        const synced = await onBeforeServerSend();
+        if (!synced) {
+          setServerError(
+            gt`Save or resolve your current workflow edits before running AI Builder.`,
+          );
+          return;
+        }
+      }
+      const beforeGraph = graph;
       const attachedSteps = referencedSteps;
+      const attachedDraftIds = attachments.map((item) => item.id);
       const stepContext =
         attachedSteps.length > 0
           ? `[Steps: ${attachedSteps.map((step) => `${step.name} (${step.id})`).join(", ")}]\n${text}`
           : text;
       if (overrideText === undefined) setDraft("");
       onClearReferencedSteps();
-      setServerError(null);
+      setAttachments([]);
       setServerBusy(true);
+      const requestSeq = ++serverTurnSeqRef.current;
       const userEntryId = randomUUID();
       const assistantEntryId = randomUUID();
       setEntries((current) => [
@@ -559,10 +857,14 @@ export function WorkflowBuilderPanel({
         workflowId,
         text: stepContext,
         ...(selectedBot ? { agentId: selectedBot.id } : {}),
+        ...(attachedDraftIds.length > 0 ? { attachmentDraftIds: attachedDraftIds } : {}),
       });
+      if (serverTurnSeqRef.current !== requestSeq) {
+        return;
+      }
       setServerBusy(false);
       if (result && result._tag === "builderState") {
-        applyServerBuilderState(result);
+        applyServerBuilderState(result, { beforeGraph, steps: attachedSteps });
         return;
       }
       setEntries((current) =>
@@ -679,6 +981,27 @@ export function WorkflowBuilderPanel({
   }
 
   async function stopTurn() {
+    if (serverBusy) {
+      serverTurnSeqRef.current += 1;
+      pendingServerDiffRef.current = null;
+      setServerBusy(false);
+      setEntries((current) =>
+        current.map((entry) =>
+          entry.role === "assistant" && entry.streaming
+            ? {
+                ...entry,
+                streaming: false,
+                text: entry.text || gt`Stopped.`,
+              }
+            : entry,
+        ),
+      );
+      const threadId = serverThreadIdRef.current;
+      if (threadId && canOperate) {
+        await interruptTurn({ environmentId, input: { threadId: threadId as ThreadId } });
+      }
+      return;
+    }
     if (!activeTurn) return;
     const { threadId, assistantEntryId } = activeTurn;
     subscriptionRef.current?.();
@@ -817,32 +1140,51 @@ export function WorkflowBuilderPanel({
         </Button>
       </header>
 
-      <div className="flex items-center gap-2 border-b bg-muted/25 px-3 py-2">
-        <BotIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="text-xs text-muted-foreground">
-          <T>Bot</T>
-        </span>
-        <div className="min-w-0 flex-1">
-          {bots.length > 0 ? (
-            <fieldset disabled={working || disabled} className="min-w-0">
-              <WorkflowSelect
-                label={gt`Builder bot`}
-                value={resolvedBotId ?? ""}
-                options={bots.map((bot) => ({ value: bot.id, label: bot.name }))}
-                change={(nextBotId) => {
-                  setPickedBotId(nextBotId);
-                  if (sessionThread && sessionThread.botId !== nextBotId) {
-                    setSessionThread(null);
-                  }
-                }}
-              />
-            </fieldset>
-          ) : (
-            <span className="text-xs text-muted-foreground">
-              <T>No bots available</T>
-            </span>
-          )}
+      <div className="grid gap-1.5 border-b bg-muted/25 px-3 py-2">
+        <div className="flex items-center gap-2">
+          <BotIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="text-xs text-muted-foreground">
+            <T>Bot</T>
+          </span>
+          <div className="min-w-0 flex-1">
+            {bots.length > 0 ? (
+              <fieldset disabled={working || disabled} className="min-w-0">
+                <WorkflowSelect
+                  label={gt`Builder bot`}
+                  value={resolvedBotId ?? ""}
+                  options={bots.map((bot) => ({ value: bot.id, label: bot.name }))}
+                  change={(nextBotId) => {
+                    setPickedBotId(nextBotId);
+                    if (sessionThread && sessionThread.botId !== nextBotId) {
+                      setSessionThread(null);
+                    }
+                  }}
+                />
+              </fieldset>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                <T>No bots available</T>
+              </span>
+            )}
+          </div>
         </div>
+        {hasServerBuilder && runtimeOptions.length > 0 ? (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">
+              <T>Model</T>
+            </span>
+            <div className="min-w-0 flex-1">
+              <fieldset disabled={working || disabled} className="min-w-0">
+                <WorkflowSelect
+                  label={gt`Builder model`}
+                  value={activeRuntimeKey}
+                  options={runtimeSelectOptions}
+                  change={(nextValue) => void pickRuntimeModel(nextValue)}
+                />
+              </fieldset>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div
@@ -1013,6 +1355,25 @@ export function WorkflowBuilderPanel({
               </button>
             </span>
           ))}
+          {attachments.map((file) => (
+            <span
+              key={file.id}
+              className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/50 px-1.5 py-0.5 text-xs"
+            >
+              <PaperclipIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+              <span className="max-w-32 truncate">{file.name}</span>
+              <button
+                type="button"
+                aria-label={gt`Remove ${{ file: file.name }}`}
+                onClick={() =>
+                  setAttachments((current) => current.filter((item) => item.id !== file.id))
+                }
+                className="rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <XIcon aria-hidden className="size-3" />
+              </button>
+            </span>
+          ))}
           {unreferencedNodes.length > 0 ? (
             <Menu>
               <MenuTrigger
@@ -1037,6 +1398,31 @@ export function WorkflowBuilderPanel({
               </MenuPopup>
             </Menu>
           ) : null}
+          {hasServerBuilder && canAttachFiles ? (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                hidden
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (file) void handleAttachFile(file);
+                }}
+              />
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={working || disabled || uploadingFile}
+                aria-label={gt`Attach file to AI Builder`}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <PaperclipIcon aria-hidden />
+                <T>Attach</T>
+              </Button>
+            </>
+          ) : null}
         </div>
 
         <div className="flex items-end gap-1.5">
@@ -1050,7 +1436,9 @@ export function WorkflowBuilderPanel({
                   ? gt`Describe a workflow to create…`
                   : gt`Describe changes to this workflow…`
               }
-              disabled={disabled || !canOperate || !selectedBot || !modelSelection}
+              disabled={
+                disabled || (!hasServerBuilder && (!canOperate || !selectedBot || !modelSelection))
+              }
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {

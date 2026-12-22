@@ -39,33 +39,54 @@ import {
   toneToBadgeVariant,
   totalsByCurrency,
 } from "./crmHelpers";
-import { resolveMethodLabel, resolvePlanPrice, resolveStatusLabel } from "./crmLabels";
+import {
+  resolveDueLabel,
+  resolveMethodLabel,
+  resolvePlanPrice,
+  resolveStatusLabel,
+} from "./crmLabels";
 
 type CustomerSortKey =
   | "name"
   | "contact"
   | "status"
   | "plan"
+  | "nextDue"
   | "owner"
   | "paid"
   | "open"
-  | "updated"
+  | "late"
+  | "lastPaid"
+  | "method"
+  | "tags"
+  | "domain"
   | "phone"
   | "billingEmail"
   | "taxId"
-  | "notes";
+  | "address"
+  | "stripeCustomerId"
+  | "notes"
+  | "updated";
 
 type CustomerColumnId =
   | "name"
   | "contact"
   | "status"
   | "plan"
+  | "nextDue"
   | "owner"
   | "paid"
   | "open"
+  | "late"
+  | "lastPaid"
+  | "method"
+  | "tags"
+  | "domain"
   | "phone"
   | "billingEmail"
   | "taxId"
+  | "address"
+  | "stripeCustomerId"
   | "notes"
   | "updated";
 
@@ -79,9 +100,11 @@ const DEFAULT_VISIBLE_COLUMNS: ReadonlyArray<CustomerColumnId> = [
   "contact",
   "status",
   "plan",
+  "nextDue",
   "owner",
   "paid",
   "open",
+  "lastPaid",
   "updated",
 ];
 
@@ -94,16 +117,24 @@ const ALL_COLUMNS: ReadonlyArray<{
 }> = [
   { id: "name", defaultWidth: 210, locked: true },
   { id: "contact", defaultWidth: 185, privateField: "contactEmail" },
-  { id: "status", defaultWidth: 115 },
-  { id: "plan", defaultWidth: 175, privateField: "plans" },
-  { id: "owner", defaultWidth: 120 },
+  { id: "status", defaultWidth: 115, privateField: "status" },
+  { id: "plan", defaultWidth: 185, privateField: "plans" },
+  { id: "nextDue", defaultWidth: 135, privateField: "dates" },
+  { id: "owner", defaultWidth: 120, privateField: "owner" },
   { id: "paid", defaultWidth: 105, align: "right", privateField: "amounts" },
   { id: "open", defaultWidth: 105, align: "right", privateField: "amounts" },
+  { id: "late", defaultWidth: 105, align: "right", privateField: "amounts" },
+  { id: "lastPaid", defaultWidth: 115, privateField: "dates" },
+  { id: "method", defaultWidth: 120, privateField: "method" },
+  { id: "tags", defaultWidth: 170, privateField: "tags" },
+  { id: "domain", defaultWidth: 165, privateField: "domain" },
   { id: "phone", defaultWidth: 140, privateField: "phone" },
   { id: "billingEmail", defaultWidth: 185, privateField: "billingEmail" },
   { id: "taxId", defaultWidth: 130, privateField: "taxId" },
+  { id: "address", defaultWidth: 200, privateField: "address" },
+  { id: "stripeCustomerId", defaultWidth: 170, privateField: "stripeCustomerId" },
   { id: "notes", defaultWidth: 200, privateField: "notes" },
-  { id: "updated", defaultWidth: 110 },
+  { id: "updated", defaultWidth: 110, privateField: "dates" },
 ];
 
 interface CrmCustomersTableProps {
@@ -172,22 +203,38 @@ export function CrmCustomersTable({
         return gt`Status`;
       case "plan":
         return gt`Plans`;
+      case "nextDue":
+        return gt`Next due`;
       case "owner":
         return gt`Owner`;
       case "paid":
         return gt`Paid`;
       case "open":
         return gt`Open`;
+      case "late":
+        return gt`Overdue`;
+      case "lastPaid":
+        return gt`Last paid`;
+      case "method":
+        return gt`Method`;
+      case "tags":
+        return gt`Tags`;
+      case "domain":
+        return gt`Domain`;
       case "phone":
         return gt`Phone`;
       case "billingEmail":
         return gt`Billing email`;
       case "taxId":
         return gt`Tax ID`;
+      case "address":
+        return gt`Address`;
+      case "stripeCustomerId":
+        return gt`Stripe ID`;
       case "notes":
         return gt`Notes`;
       case "updated":
-        return gt`Updated`;
+        return gt`Last activity`;
     }
   };
 
@@ -243,7 +290,14 @@ export function CrmCustomersTable({
       setSortDesc((prev) => !prev);
     } else {
       setSortKey(key);
-      setSortDesc(key === "paid" || key === "open" || key === "plan" || key === "updated");
+      setSortDesc(
+        key === "paid" ||
+          key === "open" ||
+          key === "late" ||
+          key === "plan" ||
+          key === "lastPaid" ||
+          key === "updated",
+      );
     }
   };
 
@@ -270,6 +324,8 @@ export function CrmCustomersTable({
         return activePlans(customer, today)
           .map((plan) => plan.name)
           .join(" ");
+      case "nextDue":
+        return customer.nextDueOn ?? "";
       case "owner":
         return botName(customer.ownerAgentId);
       case "paid":
@@ -280,12 +336,26 @@ export function CrmCustomersTable({
           : customer.openMinor > 0
             ? formatMoney(customer.openMinor, customer.currency)
             : "";
+      case "late":
+        return customer.lateMinor > 0 ? formatMoney(customer.lateMinor, customer.currency) : "";
+      case "lastPaid":
+        return customer.lastPaidAt ? localDateOf(customer.lastPaidAt) : "";
+      case "method":
+        return resolveMethodLabel(messages, customer.method);
+      case "tags":
+        return customer.tagIds.map((id) => tagMap.get(id) ?? "").join(" ");
+      case "domain":
+        return customer.domain;
       case "phone":
         return customer.phone;
       case "billingEmail":
         return customer.billingEmail;
       case "taxId":
         return customer.taxId;
+      case "address":
+        return customer.address;
+      case "stripeCustomerId":
+        return customer.stripeCustomerId;
       case "notes":
         return customer.notes;
       case "updated":
@@ -368,18 +438,42 @@ export function CrmCustomersTable({
         );
       case "plan":
         return sign * (planMrr(a) - planMrr(b));
+      case "nextDue":
+        return sign * (a.nextDueOn ?? "9999-12-31").localeCompare(b.nextDueOn ?? "9999-12-31");
       case "owner":
         return sign * botName(a.ownerAgentId).localeCompare(botName(b.ownerAgentId));
       case "paid":
         return sign * (a.paidMinor - b.paidMinor);
       case "open":
         return sign * (a.lateMinor - b.lateMinor || a.openMinor - b.openMinor);
+      case "late":
+        return sign * (a.lateMinor - b.lateMinor);
+      case "lastPaid":
+        return sign * (a.lastPaidAt ?? "").localeCompare(b.lastPaidAt ?? "");
+      case "method":
+        return (
+          sign *
+          resolveMethodLabel(messages, a.method).localeCompare(
+            resolveMethodLabel(messages, b.method),
+          )
+        );
+      case "tags": {
+        const aTag = a.tagIds.map((id) => tagMap.get(id) ?? "").join(" ");
+        const bTag = b.tagIds.map((id) => tagMap.get(id) ?? "").join(" ");
+        return sign * aTag.localeCompare(bTag);
+      }
+      case "domain":
+        return sign * a.domain.localeCompare(b.domain);
       case "phone":
         return sign * a.phone.localeCompare(b.phone);
       case "billingEmail":
         return sign * a.billingEmail.localeCompare(b.billingEmail);
       case "taxId":
         return sign * a.taxId.localeCompare(b.taxId);
+      case "address":
+        return sign * a.address.localeCompare(b.address);
+      case "stripeCustomerId":
+        return sign * a.stripeCustomerId.localeCompare(b.stripeCustomerId);
       case "notes":
         return sign * a.notes.localeCompare(b.notes);
       case "updated":
@@ -428,6 +522,13 @@ export function CrmCustomersTable({
     (customer) => customer.lateMinor,
     (customer) => customer.currency,
   );
+  const dueThisWeekCount = sortedCustomers.filter((customer) => {
+    if (!customer.nextDueOn) return false;
+    const diff = daysBetween(today, customer.nextDueOn);
+    return diff >= 0 && diff <= 7;
+  }).length;
+  const leadCount = sortedCustomers.filter((customer) => customer.statusId === "lead").length;
+  const lateCustomerCount = sortedCustomers.filter((customer) => customer.lateMinor > 0).length;
 
   const handleExportCsv = () => {
     const headers = [
@@ -979,6 +1080,32 @@ export function CrmCustomersTable({
                           </TableCell>
                         );
                       }
+                      if (col.id === "nextDue") {
+                        const isOverdue =
+                          customer.nextDueOn !== null && daysBetween(today, customer.nextDueOn) < 0;
+                        return (
+                          <TableCell key={col.id}>
+                            {customer.nextDueOn ? (
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <span
+                                      className={
+                                        isOverdue
+                                          ? "font-medium text-destructive tabular-nums"
+                                          : "text-muted-foreground tabular-nums"
+                                      }
+                                    >
+                                      {resolveDueLabel(messages, customer.nextDueOn, today)}
+                                    </span>
+                                  }
+                                />
+                                <TooltipPopup>{formatShortDate(customer.nextDueOn)}</TooltipPopup>
+                              </Tooltip>
+                            ) : null}
+                          </TableCell>
+                        );
+                      }
                       if (col.id === "owner") {
                         return (
                           <TableCell key={col.id}>
@@ -1014,6 +1141,59 @@ export function CrmCustomersTable({
                           </TableCell>
                         );
                       }
+                      if (col.id === "late") {
+                        return (
+                          <TableCell key={col.id} className="text-right">
+                            {customer.lateMinor > 0 ? (
+                              <span className="font-medium text-destructive tabular-nums">
+                                {formatMoney(customer.lateMinor, customer.currency)}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "lastPaid") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="text-muted-foreground tabular-nums">
+                              {customer.lastPaidAt
+                                ? formatShortDate(localDateOf(customer.lastPaidAt))
+                                : ""}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "method") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="text-muted-foreground">
+                              {customer.method ? resolveMethodLabel(messages, customer.method) : ""}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "tags") {
+                        return (
+                          <TableCell key={col.id}>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {visibleTags.map((tagLabel) => (
+                                <Badge key={tagLabel} variant="secondary" size="sm">
+                                  {tagLabel}
+                                </Badge>
+                              ))}
+                            </div>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "domain") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="truncate text-muted-foreground">
+                              {customer.domain}
+                            </span>
+                          </TableCell>
+                        );
+                      }
                       if (col.id === "phone") {
                         return (
                           <TableCell key={col.id}>
@@ -1035,6 +1215,24 @@ export function CrmCustomersTable({
                           <TableCell key={col.id}>
                             <span className="font-mono text-xs text-muted-foreground">
                               {customer.taxId}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "address") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="max-w-52 truncate text-muted-foreground">
+                              {customer.address}
+                            </span>
+                          </TableCell>
+                        );
+                      }
+                      if (col.id === "stripeCustomerId") {
+                        return (
+                          <TableCell key={col.id}>
+                            <span className="font-mono text-xs text-muted-foreground">
+                              {customer.stripeCustomerId}
                             </span>
                           </TableCell>
                         );
@@ -1084,6 +1282,100 @@ export function CrmCustomersTable({
                 );
               })}
             </TableBody>
+            <tfoot className="border-t bg-muted/35 font-medium">
+              <TableRow>
+                {shownColumns.map((col) => {
+                  if (col.id === "name") {
+                    return (
+                      <TableCell key={col.id}>
+                        <span className="tabular-nums">
+                          <span className="text-2xs uppercase text-muted-foreground">
+                            <T>Count</T>
+                          </span>{" "}
+                          <span>{sortedCustomers.length}</span>
+                        </span>
+                      </TableCell>
+                    );
+                  }
+                  if (col.id === "nextDue") {
+                    return (
+                      <TableCell key={col.id}>
+                        <span className="tabular-nums">
+                          <span className="text-2xs uppercase text-muted-foreground">
+                            <T>This week</T>
+                          </span>{" "}
+                          <span>{dueThisWeekCount}</span>
+                        </span>
+                      </TableCell>
+                    );
+                  }
+                  if (col.id === "status") {
+                    return (
+                      <TableCell key={col.id}>
+                        <span className="tabular-nums">
+                          <span className="text-2xs uppercase text-muted-foreground">
+                            <T>Leads</T>
+                          </span>{" "}
+                          <span>{leadCount}</span>
+                        </span>
+                      </TableCell>
+                    );
+                  }
+                  if (col.id === "plan") {
+                    return (
+                      <TableCell key={col.id}>
+                        <span className="tabular-nums">
+                          <span className="text-2xs uppercase text-muted-foreground">
+                            <T>Per month</T>
+                          </span>{" "}
+                          <span>{formatCurrencyTotals(mrrTotals)}</span>
+                        </span>
+                      </TableCell>
+                    );
+                  }
+                  if (col.id === "paid") {
+                    return (
+                      <TableCell key={col.id} className="text-right">
+                        <span className="tabular-nums">
+                          <span className="text-2xs uppercase text-muted-foreground">
+                            <T>Sum</T>
+                          </span>{" "}
+                          <span>{formatCurrencyTotals(paidTotals)}</span>
+                        </span>
+                      </TableCell>
+                    );
+                  }
+                  if (col.id === "open") {
+                    return (
+                      <TableCell key={col.id} className="text-right">
+                        <span className="tabular-nums">
+                          <span className="text-2xs uppercase text-muted-foreground">
+                            <T>Sum</T>
+                          </span>{" "}
+                          <span>{formatCurrencyTotals(openTotals)}</span>
+                        </span>
+                      </TableCell>
+                    );
+                  }
+                  if (col.id === "late") {
+                    return (
+                      <TableCell key={col.id} className="text-right">
+                        <span className="tabular-nums">
+                          <span className="text-2xs uppercase text-muted-foreground">
+                            <T>Late</T>
+                          </span>{" "}
+                          <span className={lateCustomerCount > 0 ? "text-destructive" : ""}>
+                            {lateCustomerCount}
+                          </span>
+                        </span>
+                      </TableCell>
+                    );
+                  }
+                  return <TableCell key={col.id} />;
+                })}
+                <TableCell />
+              </TableRow>
+            </tfoot>
           </Table>
         </div>
       )}

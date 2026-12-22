@@ -11,6 +11,7 @@ import type {
   OpenBotEmailSecurity,
   OpenBotEmailSignatureCard,
   OpenBotEmailSuggestedReply,
+  OpenBotEmailTag,
   OpenBotEmailTemplate,
   OpenBotEmailTemplatePicture,
   OpenBotEmailTemplateStyle,
@@ -19,6 +20,7 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
+  AppWindowIcon,
   ArchiveIcon,
   ArrowDownIcon,
   ArrowUpIcon,
@@ -26,10 +28,14 @@ import {
   BotIcon,
   CheckIcon,
   CodeIcon,
+  EyeIcon,
+  FilePenIcon,
   FileTextIcon,
   FolderDownIcon,
+  FolderInputIcon,
   FolderPlusIcon,
   ImageIcon,
+  InboxIcon,
   Link2Icon,
   MailIcon,
   MailOpenIcon,
@@ -78,6 +84,14 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
@@ -111,6 +125,78 @@ const REWRITE_STYLES = [
   { id: "friendlier", label: msg("Friendlier") },
   { id: "formal", label: msg("Formal") },
 ] as const;
+
+const EMAIL_TAG_COLORS = [
+  { hue: 0, label: msg("Red") },
+  { hue: 28, label: msg("Orange") },
+  { hue: 48, label: msg("Amber") },
+  { hue: 140, label: msg("Green") },
+  { hue: 185, label: msg("Teal") },
+  { hue: 215, label: msg("Blue") },
+  { hue: 265, label: msg("Purple") },
+  { hue: 325, label: msg("Pink") },
+] as const;
+
+const SYSTEM_FOLDER_ROLES = new Set(["inbox", "sent", "drafts", "archive", "trash", "junk", "all"]);
+
+interface NestedFolderEntry {
+  readonly folder: OpenBotEmailFolder;
+  readonly depth: number;
+}
+
+function buildNestedFolderTree(
+  folders: readonly OpenBotEmailFolder[],
+): readonly NestedFolderEntry[] {
+  const byPath = new Map(folders.map((folder) => [folder.path, folder]));
+  const childrenByParent = new Map<string | null, OpenBotEmailFolder[]>();
+  for (const folder of folders) {
+    const parent =
+      folder.parentPath && byPath.has(folder.parentPath) && folder.parentPath !== folder.path
+        ? folder.parentPath
+        : null;
+    const list = childrenByParent.get(parent) ?? [];
+    list.push(folder);
+    childrenByParent.set(parent, list);
+  }
+  const result: NestedFolderEntry[] = [];
+  const visited = new Set<string>();
+  const visit = (parent: string | null, depth: number) => {
+    const children = childrenByParent.get(parent) ?? [];
+    for (const folder of children) {
+      if (visited.has(folder.path)) continue;
+      visited.add(folder.path);
+      result.push({ folder, depth });
+      visit(folder.path, depth + 1);
+    }
+  };
+  visit(null, 0);
+  for (const folder of folders) {
+    if (!visited.has(folder.path)) {
+      result.push({ folder, depth: 0 });
+    }
+  }
+  return result;
+}
+
+function sortTagsByOrder(
+  tags: readonly OpenBotEmailTag[],
+  orderIds: readonly string[] | undefined,
+): readonly OpenBotEmailTag[] {
+  if (!orderIds || orderIds.length === 0) return tags;
+  const rank = new Map(orderIds.map((id, idx) => [id, idx]));
+  return [...tags].toSorted((left, right) => {
+    const rl = rank.get(left.id);
+    const rr = rank.get(right.id);
+    if (rl !== undefined && rr !== undefined) return rl - rr;
+    if (rl !== undefined) return -1;
+    if (rr !== undefined) return 1;
+    return left.name.localeCompare(right.name);
+  });
+}
+
+function isPdfAttachment(name: string, type: string): boolean {
+  return type.toLowerCase().includes("pdf") || name.toLowerCase().endsWith(".pdf");
+}
 
 let nextLocalId = 0;
 function nextClientId(): string {
@@ -602,7 +688,18 @@ export function BotEmailPanel({
   const [composeAttachments, setComposeAttachments] = useState<readonly ComposeAttachmentItem[]>(
     [],
   );
+  const [composeCustomRewrite, setComposeCustomRewrite] = useState("");
   const [aiPolishing, setAiPolishing] = useState(false);
+  const [moveAllFromSender, setMoveAllFromSender] = useState(false);
+  const [pdfPreview, setPdfPreview] = useState<{
+    readonly key: string;
+    readonly name: string;
+    readonly dataUrl: string;
+  } | null>(null);
+  const [editingTagId, setEditingTagId] = useState<string | null>(null);
+  const [editingTagName, setEditingTagName] = useState("");
+  const [newTagHue, setNewTagHue] = useState<number>(215);
+  const autoLoadedAccountRef = useRef<string | null>(null);
   const composeTextRef = useRef<HTMLTextAreaElement | null>(null);
   const composeSpeech = useTextFieldSpeech({
     environmentId,
@@ -669,6 +766,20 @@ export function BotEmailPanel({
           snapshot?.overview.order?.folders,
         )
       : [];
+
+  const customAccountFolders = accountFolders.filter(
+    (folder) =>
+      folder.path !== "INBOX" && (folder.role === null || !SYSTEM_FOLDER_ROLES.has(folder.role)),
+  );
+  const nestedCustomFolders = buildNestedFolderTree(customAccountFolders);
+  const orderedTags = sortTagsByOrder(
+    snapshot?.overview.tags ?? [],
+    snapshot?.overview.order?.tags,
+  );
+  const tagsById = new Map(orderedTags.map((tag) => [tag.id, tag]));
+  const draftsFolder = accountFolders.find((folder) => folder.role === "drafts") ?? null;
+  const sentFolder = accountFolders.find((folder) => folder.role === "sent") ?? null;
+  const archiveFolder = accountFolders.find((folder) => folder.role === "archive") ?? null;
 
   const signatureCardsById = new Map(
     (snapshot?.signatureCards ?? []).map((entry) => [entry.signatureId, entry.card]),
@@ -892,7 +1003,11 @@ export function BotEmailPanel({
 
   const effectiveSaveBotId = saveTargetBotId || bots[0]?.id || "";
 
-  const copyMessageLink = async (accountId: string, ref: OpenBotEmailMessageRef) => {
+  const copyMessageLink = async (
+    accountId: string,
+    ref: OpenBotEmailMessageRef,
+    kind: "web" | "app" = "app",
+  ) => {
     setBusy(true);
     const res = await runAction({
       environmentId,
@@ -905,12 +1020,15 @@ export function BotEmailPanel({
     });
     setBusy(false);
     if (res._tag === "Success" && res.value._tag === "messageLink" && res.value.ok) {
-      const targetUrl = res.value.openbotUrl ?? res.value.webUrl ?? "";
+      const targetUrl =
+        kind === "web"
+          ? (res.value.webUrl ?? res.value.openbotUrl ?? "")
+          : (res.value.openbotUrl ?? res.value.webUrl ?? "");
       if (targetUrl) {
         void navigator.clipboard.writeText(targetUrl);
         toastManager.add({
           type: "success",
-          title: gt`Email deep link copied`,
+          title: kind === "web" ? gt`Web link copied` : gt`App link copied`,
           description: targetUrl,
         });
         return;
@@ -918,7 +1036,7 @@ export function BotEmailPanel({
     }
     toastManager.add({
       type: "error",
-      title: gt`Could not generate email deep link`,
+      title: gt`Could not generate email link`,
     });
   };
 
@@ -995,6 +1113,23 @@ export function BotEmailPanel({
       handleIncomingEmailDeepLink(entry.url);
     });
   }, []);
+
+  const autoLoadInboxForAccount = useEffectEvent((targetKey: string) => {
+    if (autoLoadedAccountRef.current === targetKey) return;
+    autoLoadedAccountRef.current = targetKey;
+    setFilterFlag(undefined);
+    setFilterTagId(undefined);
+    setSelectedFolder("INBOX");
+    void loadCurrentMailbox("INBOX");
+  });
+
+  const activeMailboxKey = isAllInboxes ? ALL_INBOXES_ACCOUNT_ID : (activeAccount?.id ?? "");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Automatically load the Inbox when Email Center mounts or switches accounts.
+  useEffect(() => {
+    if (!activeMailboxKey || tab !== "mail") return;
+    autoLoadInboxForAccount(activeMailboxKey);
+  }, [activeMailboxKey, tab]);
 
   const saveAttachmentToWorkspace = async (
     accountId: string,
@@ -1269,8 +1404,157 @@ export function BotEmailPanel({
     });
   };
 
+  const trashSelectedThread = async () => {
+    if (!selectedThread) return;
+    const target = selectedThread;
+    const currentIndex = threads.findIndex(
+      (entry) => entry.id === target.id && entry.accountId === target.accountId,
+    );
+    const remaining = threads.filter(
+      (entry) => !(entry.id === target.id && entry.accountId === target.accountId),
+    );
+    setThreads(remaining);
+    const nextThread =
+      remaining.length === 0
+        ? null
+        : (remaining[Math.min(Math.max(currentIndex, 0), remaining.length - 1)] ?? null);
+    if (nextThread) {
+      void openThread(nextThread);
+    } else {
+      setSelectedThread(null);
+      setThreadMessages([]);
+      setSuggestions([]);
+    }
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "trash",
+          accountId: target.accountId,
+          refs: [...target.refs],
+        },
+      },
+    });
+    if (res._tag === "Success" && res.value._tag === "applied" && res.value.ok) {
+      toastManager.add({ type: "info", title: gt`Moved thread to Trash` });
+      return;
+    }
+    toastManager.add({ type: "error", title: gt`Could not move thread to Trash.` });
+    void loadCurrentMailbox(selectedFolder, {
+      query: searchQuery.trim() || undefined,
+      flag: filterFlag,
+      tagId: filterTagId,
+    });
+  };
+
+  const toggleThreadTag = async (thread: OpenBotEmailThreadSummary, tagId: string) => {
+    if (!canManage || thread.refs.length === 0) return;
+    const hasTag = thread.tagIds.includes(tagId);
+    const nextTagIds = hasTag
+      ? thread.tagIds.filter((id) => id !== tagId)
+      : [...thread.tagIds, tagId];
+    setThreads((prev) =>
+      prev.map((entry) =>
+        entry.id === thread.id && entry.accountId === thread.accountId
+          ? { ...entry, tagIds: nextTagIds }
+          : entry,
+      ),
+    );
+    setSelectedThread((prev) =>
+      prev && prev.id === thread.id && prev.accountId === thread.accountId
+        ? { ...prev, tagIds: nextTagIds }
+        : prev,
+    );
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "tags",
+          accountId: thread.accountId,
+          refs: [...thread.refs],
+          add: hasTag ? [] : [tagId],
+          remove: hasTag ? [tagId] : [],
+        },
+      },
+    });
+  };
+
+  const moveOrRuleThreadToFolder = async (
+    thread: OpenBotEmailThreadSummary,
+    targetFolderPath: string,
+    createSenderRule: boolean,
+  ) => {
+    if (createSenderRule && thread.from.address) {
+      const ruleTarget = targetFolderPath === "INBOX" ? null : targetFolderPath;
+      await runAction({
+        environmentId,
+        input: {
+          _tag: "apply",
+          change: {
+            kind: "rule-set",
+            accountId: thread.accountId,
+            address: thread.from.address.toLowerCase(),
+            folderPath: ruleTarget,
+          },
+        },
+      });
+    }
+    await moveThreadToFolder(thread, targetFolderPath);
+  };
+
+  const reorderTag = async (tagId: string, direction: -1 | 1) => {
+    const ids = orderedTags.map((tag) => tag.id);
+    const idx = ids.indexOf(tagId);
+    const swap = idx + direction;
+    if (idx < 0 || swap < 0 || swap >= ids.length) return;
+    const next = [...ids];
+    const currentId = next[idx]!;
+    next[idx] = next[swap]!;
+    next[swap] = currentId;
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: { kind: "tag-order", tagIds: next },
+      },
+    });
+  };
+
+  const previewPdfAttachment = async (
+    accountId: string,
+    ref: OpenBotEmailMessageRef,
+    part: string,
+    name: string,
+  ) => {
+    const key = `${accountId}:${ref.folderPath}:${ref.uid}:${part}`;
+    if (pdfPreview?.key === key) {
+      setPdfPreview(null);
+      return;
+    }
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "attachment", accountId, ref, part },
+    });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "attachment") {
+      setPdfPreview({
+        key,
+        name: res.value.name || name,
+        dataUrl: `data:${res.value.type || "application/pdf"};base64,${res.value.dataBase64}`,
+      });
+    } else {
+      toastManager.add({ type: "error", title: gt`Could not preview PDF attachment.` });
+    }
+  };
+
   const loadReplySuggestions = async (instruction = "") => {
-    if (!selectedThread || !activeAccount) return;
+    if (!selectedThread) return;
+    const threadAccount =
+      accounts.find((account) => account.id === selectedThread.accountId) ?? activeAccount;
+    if (!threadAccount) return;
     setSuggesting(true);
     const res = await runAction({
       environmentId,
@@ -1278,7 +1562,7 @@ export function BotEmailPanel({
         _tag: "suggest",
         accountId: selectedThread.accountId,
         refs: [...selectedThread.refs],
-        from: activeAccount.address,
+        from: threadAccount.address,
         instruction: instruction.trim(),
         draft: "",
         rewrite: null,
@@ -1491,7 +1775,9 @@ export function BotEmailPanel({
       cc: draft
         ? createRecipientValue(draft.cc.map((p) => p.address))
         : createRecipientValue(replyTo && opts?.replyAll ? replyCandidates : []),
-      bcc: createRecipientValue(),
+      bcc: draft
+        ? createRecipientValue((draft.bcc ?? []).map((p) => p.address))
+        : createRecipientValue(),
       subject: draft
         ? draft.subject
         : replyTo
@@ -1608,17 +1894,20 @@ export function BotEmailPanel({
     }
   };
 
-  const rewriteComposeWithAi = async (style: Exclude<OpenBotEmailRewrite, "custom">) => {
-    if (!activeAccount || composeReplyRefs.length === 0 || !composeText.trim()) return;
+  const rewriteComposeWithAi = async (style: OpenBotEmailRewrite, customInstruction = "") => {
+    const targetAccount = composeAccount;
+    if (!targetAccount || !composeText.trim()) return;
+    if (style === "custom" && !customInstruction.trim()) return;
+    if (composeReplyRefs.length === 0 && style !== "custom") return;
     setAiPolishing(true);
     const res = await runAction({
       environmentId,
       input: {
         _tag: "suggest",
-        accountId: activeAccount.id,
+        accountId: targetAccount.id,
         refs: [...composeReplyRefs],
-        from: composeFrom || activeAccount.address,
-        instruction: "",
+        from: composeFrom || targetAccount.address,
+        instruction: style === "custom" ? customInstruction.trim() : "",
         draft: composeText,
         rewrite: style,
       },
@@ -1627,6 +1916,7 @@ export function BotEmailPanel({
     if (res._tag === "Success" && res.value._tag === "suggested" && res.value.replies[0]) {
       setComposeUndoText(composeText);
       setComposeText(res.value.replies[0].text);
+      if (style === "custom") setComposeCustomRewrite("");
     } else if (res._tag === "Failure") {
       toastManager.add({ type: "error", title: gt`Could not rewrite draft with AI.` });
     }
@@ -1638,11 +1928,6 @@ export function BotEmailPanel({
     const to = recipientsOf(composeTo);
     const cc = recipientsOf(composeCc);
     const bcc = recipientsOf(composeBcc);
-    const selectedSig = snapshot?.templates.signatures.find((s) => s.id === composeSignature);
-    const textWithSignature =
-      !asDraft && selectedSig && !composeText.includes(selectedSig.text)
-        ? `${composeText.trimEnd()}\n\n--\n${selectedSig.text}`
-        : composeText;
     setBusy(true);
     const res = await runAction({
       environmentId,
@@ -1667,7 +1952,7 @@ export function BotEmailPanel({
             cc,
             ...(bcc.length > 0 ? { bcc } : {}),
             subject: composeSubject,
-            text: textWithSignature,
+            text: composeText,
             replyTo: composeReplyTo,
             ...(composeTemplate ? { template: composeTemplate } : {}),
             ...(composeSignature ? { signature: composeSignature } : {}),
@@ -1686,9 +1971,19 @@ export function BotEmailPanel({
     setBusy(false);
     if (res._tag === "Success") {
       if ((res.value._tag === "sent" || res.value._tag === "draft") && res.value.ok) {
+        if (!asDraft && activeDraftSlotId) {
+          const remaining = draftSlots.filter((slot) => slot.id !== activeDraftSlotId);
+          setDraftSlots(remaining);
+          if (remaining.length > 0) {
+            applyDraftSlot(remaining[0]!);
+          } else {
+            setActiveDraftSlotId(null);
+          }
+        }
         setComposing(false);
         setComposeDraftRef(null);
         setComposeAttachments([]);
+        setComposeTemplate(undefined);
         toastManager.add({
           type: "success",
           title: asDraft ? gt`Draft saved` : gt`Email sent`,
@@ -2237,97 +2532,170 @@ export function BotEmailPanel({
                           void loadCurrentMailbox("INBOX", { flag: "starred" });
                         }}
                       >
+                        <StarIcon className="size-3" aria-hidden />
                         <T>Starred</T>
                       </Button>
-                      {accountFolders
-                        .filter((f) => f.path !== "INBOX")
-                        .map((folder) => (
-                          <div
-                            key={folder.path}
-                            className={`group flex items-center gap-0.5 rounded-md ${
-                              dropFolderPath === folder.path
-                                ? "bg-primary/15 ring-2 ring-primary"
-                                : ""
-                            }`}
-                            onDragOver={(event) => {
-                              if (!draggingThread || isAllInboxes) return;
-                              event.preventDefault();
-                              setDropFolderPath(folder.path);
-                            }}
-                            onDragLeave={() => {
-                              if (dropFolderPath === folder.path) setDropFolderPath(null);
-                            }}
-                            onDrop={(event) => {
-                              if (!draggingThread || isAllInboxes) return;
-                              event.preventDefault();
-                              const moved = draggingThread;
-                              setDraggingThread(null);
-                              setDropFolderPath(null);
-                              void moveThreadToFolder(moved, folder.path);
-                            }}
-                          >
+                      {!isAllInboxes && activeAccount ? (
+                        <>
+                          {draftsFolder ? (
                             <Button
                               size="xs"
                               variant={
-                                !filterFlag && !filterTagId && selectedFolder === folder.path
+                                !filterFlag && !filterTagId && selectedFolder === draftsFolder.path
                                   ? "secondary"
                                   : "ghost"
                               }
-                              className="min-w-0 flex-1 justify-between"
+                              className="w-full justify-between"
                               onClick={() => {
                                 setFilterFlag(undefined);
                                 setFilterTagId(undefined);
-                                setSelectedFolder(folder.path);
-                                void loadFolder(activeAccount.id, folder.path);
+                                setSelectedFolder(draftsFolder.path);
+                                void loadFolder(activeAccount.id, draftsFolder.path);
                               }}
                             >
-                              <span className="truncate">
-                                {folder.icon ? `${folder.icon} ${folder.name}` : folder.name}
+                              <span className="inline-flex items-center gap-1.5 truncate">
+                                <FilePenIcon className="size-3" aria-hidden />
+                                <T>Drafts</T>
                               </span>
-                              {folder.unread > 0 ? (
+                              {draftsFolder.total > 0 ? (
                                 <span className="text-3xs text-muted-foreground">
-                                  {folder.unread}
+                                  {draftsFolder.total}
                                 </span>
                               ) : null}
                             </Button>
-                            {canManage ? (
-                              <div className="flex shrink-0 items-center">
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={gt`Move folder up`}
-                                  onClick={() => void reorderFolder(folder.path, -1)}
-                                >
-                                  <ArrowUpIcon className="size-3" />
-                                </Button>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={gt`Move folder down`}
-                                  onClick={() => void reorderFolder(folder.path, 1)}
-                                >
-                                  <ArrowDownIcon className="size-3" />
-                                </Button>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={gt`Edit folder`}
-                                  onClick={() => {
-                                    setEditingFolder(folder);
-                                    setFolderRenameValue(folder.name);
-                                    setFolderIconValue(folder.icon ?? "");
-                                  }}
-                                >
-                                  <SmileIcon className="size-3" />
-                                </Button>
-                              </div>
+                          ) : null}
+                          {sentFolder ? (
+                            <Button
+                              size="xs"
+                              variant={
+                                !filterFlag && !filterTagId && selectedFolder === sentFolder.path
+                                  ? "secondary"
+                                  : "ghost"
+                              }
+                              className="w-full justify-start"
+                              onClick={() => {
+                                setFilterFlag(undefined);
+                                setFilterTagId(undefined);
+                                setSelectedFolder(sentFolder.path);
+                                void loadFolder(activeAccount.id, sentFolder.path);
+                              }}
+                            >
+                              <SendIcon className="size-3" aria-hidden />
+                              <T>Sent</T>
+                            </Button>
+                          ) : null}
+                          {archiveFolder ? (
+                            <Button
+                              size="xs"
+                              variant={
+                                !filterFlag && !filterTagId && selectedFolder === archiveFolder.path
+                                  ? "secondary"
+                                  : "ghost"
+                              }
+                              className="w-full justify-start"
+                              onClick={() => {
+                                setFilterFlag(undefined);
+                                setFilterTagId(undefined);
+                                setSelectedFolder(archiveFolder.path);
+                                void loadFolder(activeAccount.id, archiveFolder.path);
+                              }}
+                            >
+                              <ArchiveIcon className="size-3" aria-hidden />
+                              <T>Archive</T>
+                            </Button>
+                          ) : null}
+                        </>
+                      ) : null}
+                      {nestedCustomFolders.map(({ folder, depth }) => (
+                        <div
+                          key={folder.path}
+                          style={
+                            depth > 0 ? { paddingLeft: `${Math.min(depth, 4) * 10}px` } : undefined
+                          }
+                          className={`group flex items-center gap-0.5 rounded-md ${
+                            dropFolderPath === folder.path
+                              ? "bg-primary/15 ring-2 ring-primary"
+                              : ""
+                          }`}
+                          onDragOver={(event) => {
+                            if (!draggingThread || isAllInboxes) return;
+                            event.preventDefault();
+                            setDropFolderPath(folder.path);
+                          }}
+                          onDragLeave={() => {
+                            if (dropFolderPath === folder.path) setDropFolderPath(null);
+                          }}
+                          onDrop={(event) => {
+                            if (!draggingThread || isAllInboxes) return;
+                            event.preventDefault();
+                            const moved = draggingThread;
+                            setDraggingThread(null);
+                            setDropFolderPath(null);
+                            void moveThreadToFolder(moved, folder.path);
+                          }}
+                        >
+                          <Button
+                            size="xs"
+                            variant={
+                              !filterFlag && !filterTagId && selectedFolder === folder.path
+                                ? "secondary"
+                                : "ghost"
+                            }
+                            className="min-w-0 flex-1 justify-between"
+                            onClick={() => {
+                              setFilterFlag(undefined);
+                              setFilterTagId(undefined);
+                              setSelectedFolder(folder.path);
+                              void loadFolder(activeAccount.id, folder.path);
+                            }}
+                          >
+                            <span className="truncate">
+                              {folder.icon ? `${folder.icon} ${folder.name}` : folder.name}
+                            </span>
+                            {folder.unread > 0 ? (
+                              <span className="text-3xs text-muted-foreground">
+                                {folder.unread}
+                              </span>
                             ) : null}
-                          </div>
-                        ))}
+                          </Button>
+                          {canManage ? (
+                            <div className="flex shrink-0 items-center">
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Move folder up`}
+                                onClick={() => void reorderFolder(folder.path, -1)}
+                              >
+                                <ArrowUpIcon className="size-3" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Move folder down`}
+                                onClick={() => void reorderFolder(folder.path, 1)}
+                              >
+                                <ArrowDownIcon className="size-3" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Edit folder`}
+                                onClick={() => {
+                                  setEditingFolder(folder);
+                                  setFolderRenameValue(folder.name);
+                                  setFolderIconValue(folder.icon ?? "");
+                                }}
+                              >
+                                <SmileIcon className="size-3" />
+                              </Button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
                     </div>
-                    {snapshot.overview.tags.length > 0 ? (
+                    {orderedTags.length > 0 ? (
                       <div className="space-y-0.5 border-t border-border pt-2">
-                        {snapshot.overview.tags.map((tag) => (
+                        {orderedTags.map((tag) => (
                           <Button
                             key={tag.id}
                             size="xs"
@@ -2339,7 +2707,11 @@ export function BotEmailPanel({
                               void loadCurrentMailbox("INBOX", { tagId: tag.id });
                             }}
                           >
-                            <TagIcon className="size-3" />
+                            <span
+                              className="inline-block size-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: `hsl(${tag.hue} 70% 50%)` }}
+                              aria-hidden
+                            />
                             <span className="truncate">{tag.name}</span>
                           </Button>
                         ))}
@@ -2506,10 +2878,39 @@ export function BotEmailPanel({
                       </p>
                     ) : (
                       <>
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-                          <h4 className="text-sm font-semibold">
-                            {selectedThread.subject || gt`(No subject)`}
-                          </h4>
+                        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-2">
+                          <div className="min-w-0 space-y-1">
+                            <h4 className="text-sm font-semibold">
+                              {selectedThread.subject || gt`(No subject)`}
+                            </h4>
+                            {selectedThread.tagIds.length > 0 ? (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {selectedThread.tagIds.map((tagId) => {
+                                  const tag = tagsById.get(tagId);
+                                  if (!tag) return null;
+                                  return (
+                                    <Button
+                                      key={tag.id}
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() => {
+                                        setFilterFlag(undefined);
+                                        setFilterTagId(tag.id);
+                                        void loadCurrentMailbox("INBOX", { tagId: tag.id });
+                                      }}
+                                    >
+                                      <span
+                                        className="inline-block size-2 rounded-full"
+                                        style={{ backgroundColor: `hsl(${tag.hue} 70% 50%)` }}
+                                        aria-hidden
+                                      />
+                                      <span>{tag.name}</span>
+                                    </Button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </div>
                           {canManage ? (
                             <div className="flex flex-wrap items-center gap-1">
                               <Button
@@ -2528,6 +2929,144 @@ export function BotEmailPanel({
                                 <ReplyAllIcon className="size-3.5" />
                                 <T>Reply all</T>
                               </Button>
+                              {/* TagMenu */}
+                              <Menu>
+                                <MenuTrigger
+                                  render={
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={gt`Tags`}
+                                      title={gt`Tags`}
+                                    />
+                                  }
+                                >
+                                  <TagIcon className="size-3.5" />
+                                </MenuTrigger>
+                                <MenuPopup align="end">
+                                  {orderedTags.map((tag) => (
+                                    <MenuCheckboxItem
+                                      key={tag.id}
+                                      checked={selectedThread.tagIds.includes(tag.id)}
+                                      onCheckedChange={() =>
+                                        void toggleThreadTag(selectedThread, tag.id)
+                                      }
+                                    >
+                                      <span
+                                        className="inline-block size-2 shrink-0 rounded-full"
+                                        style={{ backgroundColor: `hsl(${tag.hue} 70% 50%)` }}
+                                        aria-hidden
+                                      />
+                                      <span>{tag.name}</span>
+                                    </MenuCheckboxItem>
+                                  ))}
+                                  {orderedTags.length > 0 ? <MenuSeparator /> : null}
+                                  <MenuItem onClick={() => setTab("rules")}>
+                                    <PlusIcon className="size-3.5" />
+                                    <T>Manage tags…</T>
+                                  </MenuItem>
+                                </MenuPopup>
+                              </Menu>
+                              {/* MoveMenu */}
+                              {(() => {
+                                const threadFolders = buildNestedFolderTree(
+                                  sortFoldersForAccount(
+                                    snapshot.overview.folders,
+                                    selectedThread.accountId,
+                                    snapshot.overview.order?.folders,
+                                  ).filter((folder) => folder.path !== "INBOX"),
+                                );
+                                const senderAddr = selectedThread.from.address.toLowerCase();
+                                const hasSenderRule = snapshot.overview.rules.some(
+                                  (rule) =>
+                                    rule.accountId === selectedThread.accountId &&
+                                    rule.address.toLowerCase() === senderAddr,
+                                );
+                                const senderLabel =
+                                  selectedThread.from.name || selectedThread.from.address;
+                                return (
+                                  <Menu
+                                    onOpenChange={(open) => {
+                                      if (open) setMoveAllFromSender(hasSenderRule);
+                                    }}
+                                  >
+                                    <MenuTrigger
+                                      render={
+                                        <Button
+                                          size="icon-xs"
+                                          variant="ghost"
+                                          aria-label={gt`Move to folder`}
+                                          title={gt`Move to folder`}
+                                        />
+                                      }
+                                    >
+                                      <FolderInputIcon className="size-3.5" />
+                                    </MenuTrigger>
+                                    <MenuPopup align="end">
+                                      {selectedThread.from.address ? (
+                                        <>
+                                          <MenuCheckboxItem
+                                            checked={moveAllFromSender}
+                                            onCheckedChange={(checked) =>
+                                              setMoveAllFromSender(checked === true)
+                                            }
+                                          >
+                                            <T>
+                                              All from <Var>{senderLabel}</Var>
+                                            </T>
+                                          </MenuCheckboxItem>
+                                          <MenuSeparator />
+                                        </>
+                                      ) : null}
+                                      <MenuItem
+                                        disabled={
+                                          !moveAllFromSender &&
+                                          selectedThread.folderPath === "INBOX"
+                                        }
+                                        onClick={() =>
+                                          void moveOrRuleThreadToFolder(
+                                            selectedThread,
+                                            "INBOX",
+                                            moveAllFromSender,
+                                          )
+                                        }
+                                      >
+                                        <InboxIcon className="size-3.5" />
+                                        <T>Inbox</T>
+                                      </MenuItem>
+                                      {threadFolders.length > 0 ? <MenuSeparator /> : null}
+                                      {threadFolders.map(({ folder, depth }) => (
+                                        <MenuItem
+                                          key={folder.path}
+                                          disabled={
+                                            !moveAllFromSender &&
+                                            selectedThread.folderPath === folder.path
+                                          }
+                                          onClick={() =>
+                                            void moveOrRuleThreadToFolder(
+                                              selectedThread,
+                                              folder.path,
+                                              moveAllFromSender,
+                                            )
+                                          }
+                                        >
+                                          <span
+                                            style={
+                                              depth > 0
+                                                ? { paddingLeft: `${Math.min(depth, 4) * 12}px` }
+                                                : undefined
+                                            }
+                                          >
+                                            {folder.icon
+                                              ? `${folder.icon} ${folder.name}`
+                                              : folder.name}
+                                          </span>
+                                        </MenuItem>
+                                      ))}
+                                    </MenuPopup>
+                                  </Menu>
+                                );
+                              })()}
                               <Button
                                 size="icon-xs"
                                 variant="ghost"
@@ -2556,19 +3095,7 @@ export function BotEmailPanel({
                                 size="icon-xs"
                                 variant="ghost"
                                 aria-label={gt`Move to trash`}
-                                onClick={() =>
-                                  void runAction({
-                                    environmentId,
-                                    input: {
-                                      _tag: "apply",
-                                      change: {
-                                        kind: "trash",
-                                        accountId: selectedThread.accountId,
-                                        refs: [...selectedThread.refs],
-                                      },
-                                    },
-                                  })
-                                }
+                                onClick={() => void trashSelectedThread()}
                               >
                                 <Trash2Icon className="size-3.5" />
                               </Button>
@@ -2735,13 +3262,34 @@ export function BotEmailPanel({
                                     <Button
                                       size="icon-xs"
                                       variant="ghost"
-                                      aria-label={gt`Copy message deep link`}
+                                      aria-label={gt`Copy web link`}
+                                      title={gt`Copy web link`}
                                       disabled={busy}
                                       onClick={() =>
-                                        void copyMessageLink(selectedThread.accountId, entry.ref)
+                                        void copyMessageLink(
+                                          selectedThread.accountId,
+                                          entry.ref,
+                                          "web",
+                                        )
                                       }
                                     >
                                       <Link2Icon className="size-3" />
+                                    </Button>
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={gt`Copy openbot:// app link`}
+                                      title={gt`Copy openbot:// app link`}
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void copyMessageLink(
+                                          selectedThread.accountId,
+                                          entry.ref,
+                                          "app",
+                                        )
+                                      }
+                                    >
+                                      <AppWindowIcon className="size-3" />
                                     </Button>
                                   </div>
                                 </div>
@@ -2819,6 +3367,27 @@ export function BotEmailPanel({
                                               {att.name} ({formatBytes(att.size)})
                                             </span>
                                           </Button>
+                                          {att.part && isPdfAttachment(att.name, att.type) ? (
+                                            <Button
+                                              size="xs"
+                                              variant="ghost"
+                                              disabled={busy}
+                                              aria-label={gt`Preview PDF ${{ name: att.name }}`}
+                                              onClick={() => {
+                                                if (att.part) {
+                                                  void previewPdfAttachment(
+                                                    selectedThread.accountId,
+                                                    entry.ref,
+                                                    att.part,
+                                                    att.name,
+                                                  );
+                                                }
+                                              }}
+                                            >
+                                              <EyeIcon className="size-3" />
+                                              <T>Preview PDF</T>
+                                            </Button>
+                                          ) : null}
                                           {canManage && att.part && bots.length > 0 ? (
                                             <Button
                                               size="xs"
@@ -2862,6 +3431,36 @@ export function BotEmailPanel({
                                         </Button>
                                       ))}
                                     </div>
+                                    {pdfPreview &&
+                                    pdfPreview.key.startsWith(
+                                      `${selectedThread.accountId}:${entry.ref.folderPath}:${entry.ref.uid}:`,
+                                    ) ? (
+                                      <div className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="truncate font-medium text-foreground">
+                                            {pdfPreview.name}
+                                          </span>
+                                          <Button
+                                            size="icon-xs"
+                                            variant="ghost"
+                                            aria-label={gt`Close PDF preview`}
+                                            onClick={() => setPdfPreview(null)}
+                                          >
+                                            <XIcon className="size-3" />
+                                          </Button>
+                                        </div>
+                                        <object
+                                          aria-label={pdfPreview.name}
+                                          data={pdfPreview.dataUrl}
+                                          type="application/pdf"
+                                          className="h-96 w-full rounded border border-border bg-white"
+                                        >
+                                          <p className="p-3 text-xs text-muted-foreground">
+                                            <T>PDF preview unavailable in this browser.</T>
+                                          </p>
+                                        </object>
+                                      </div>
+                                    ) : null}
                                   </div>
                                 ) : null}
                               </div>
@@ -2916,53 +3515,181 @@ export function BotEmailPanel({
                   <T>Tags</T>
                 </h4>
                 {canManage ? (
-                  <div className="flex gap-1.5">
-                    <Input
-                      value={newTagName}
-                      onChange={(e) => setNewTagName(e.target.value)}
-                      placeholder={gt`New tag name`}
-                    />
-                    <Button
-                      size="xs"
-                      disabled={!newTagName.trim()}
-                      onClick={async () => {
-                        await runAction({
-                          environmentId,
-                          input: {
-                            _tag: "apply",
-                            change: { kind: "tag-create", name: newTagName.trim(), hue: 210 },
-                          },
-                        });
-                        setNewTagName("");
-                      }}
-                    >
-                      <T>Add</T>
-                    </Button>
-                  </div>
-                ) : null}
-                {snapshot.overview.tags.map((tag) => (
-                  <div
-                    key={tag.id}
-                    className="flex items-center justify-between rounded border border-border/60 px-2.5 py-1.5 text-xs"
-                  >
-                    <span>{tag.name}</span>
-                    {canManage ? (
+                  <div className="space-y-1.5">
+                    <div className="flex gap-1.5">
+                      <Input
+                        value={newTagName}
+                        onChange={(e) => setNewTagName(e.target.value)}
+                        placeholder={gt`New tag name`}
+                      />
                       <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={gt`Delete tag`}
-                        onClick={() =>
-                          void runAction({
+                        size="xs"
+                        disabled={!newTagName.trim()}
+                        onClick={async () => {
+                          await runAction({
                             environmentId,
                             input: {
                               _tag: "apply",
-                              change: { kind: "tag-delete", tagId: tag.id },
+                              change: {
+                                kind: "tag-create",
+                                name: newTagName.trim(),
+                                hue: newTagHue,
+                              },
                             },
-                          })
-                        }
+                          });
+                          setNewTagName("");
+                        }}
                       >
-                        <Trash2Icon className="size-3.5" />
+                        <T>Add</T>
                       </Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {EMAIL_TAG_COLORS.map((color) => (
+                        <Button
+                          key={color.hue}
+                          size="xs"
+                          variant={newTagHue === color.hue ? "secondary" : "ghost"}
+                          aria-label={messages(color.label)}
+                          onClick={() => setNewTagHue(color.hue)}
+                        >
+                          <span
+                            className="inline-block size-2.5 rounded-full"
+                            style={{ backgroundColor: `hsl(${color.hue} 70% 50%)` }}
+                            aria-hidden
+                          />
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {orderedTags.map((tag, index) => (
+                  <div
+                    key={tag.id}
+                    className="space-y-1.5 rounded border border-border/60 px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {editingTagId === tag.id ? (
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <Input
+                            size="sm"
+                            value={editingTagName}
+                            onChange={(e) => setEditingTagName(e.target.value)}
+                            placeholder={gt`Tag name`}
+                          />
+                          <Button
+                            size="xs"
+                            disabled={!editingTagName.trim()}
+                            onClick={async () => {
+                              await runAction({
+                                environmentId,
+                                input: {
+                                  _tag: "apply",
+                                  change: {
+                                    kind: "tag-update",
+                                    tagId: tag.id,
+                                    name: editingTagName.trim(),
+                                  },
+                                },
+                              });
+                              setEditingTagId(null);
+                            }}
+                          >
+                            <T>Save</T>
+                          </Button>
+                          <Button size="xs" variant="ghost" onClick={() => setEditingTagId(null)}>
+                            <T>Cancel</T>
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="flex items-center gap-1.5 font-medium">
+                          <span
+                            className="inline-block size-2.5 rounded-full"
+                            style={{ backgroundColor: `hsl(${tag.hue} 70% 50%)` }}
+                            aria-hidden
+                          />
+                          <span>{tag.name}</span>
+                        </span>
+                      )}
+                      {canManage ? (
+                        <div className="flex items-center gap-0.5">
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            disabled={index === 0}
+                            aria-label={gt`Move tag up`}
+                            onClick={() => void reorderTag(tag.id, -1)}
+                          >
+                            <ArrowUpIcon className="size-3" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            disabled={index === orderedTags.length - 1}
+                            aria-label={gt`Move tag down`}
+                            onClick={() => void reorderTag(tag.id, 1)}
+                          >
+                            <ArrowDownIcon className="size-3" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Rename tag`}
+                            onClick={() => {
+                              setEditingTagId(tag.id);
+                              setEditingTagName(tag.name);
+                            }}
+                          >
+                            <PencilIcon className="size-3" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Delete tag`}
+                            onClick={() =>
+                              void runAction({
+                                environmentId,
+                                input: {
+                                  _tag: "apply",
+                                  change: { kind: "tag-delete", tagId: tag.id },
+                                },
+                              })
+                            }
+                          >
+                            <Trash2Icon className="size-3.5" />
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                    {canManage ? (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {EMAIL_TAG_COLORS.map((color) => (
+                          <Button
+                            key={color.hue}
+                            size="icon-xs"
+                            variant={tag.hue === color.hue ? "secondary" : "ghost"}
+                            aria-label={gt`Set color to ${{ color: messages(color.label) }}`}
+                            onClick={() =>
+                              void runAction({
+                                environmentId,
+                                input: {
+                                  _tag: "apply",
+                                  change: {
+                                    kind: "tag-update",
+                                    tagId: tag.id,
+                                    hue: color.hue,
+                                  },
+                                },
+                              })
+                            }
+                          >
+                            <span
+                              className="inline-block size-2 rounded-full"
+                              style={{ backgroundColor: `hsl(${color.hue} 70% 50%)` }}
+                              aria-hidden
+                            />
+                          </Button>
+                        ))}
+                      </div>
                     ) : null}
                   </div>
                 ))}
@@ -2978,12 +3705,44 @@ export function BotEmailPanel({
                       onChange={(e) => setNewRuleAddress(e.target.value)}
                       placeholder={gt`Sender email or @domain.com`}
                     />
-                    <div className="flex gap-1.5">
-                      <Input
-                        value={newRuleFolder}
-                        onChange={(e) => setNewRuleFolder(e.target.value)}
-                        placeholder={gt`Target folder path`}
-                      />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="min-w-40 flex-1">
+                        {accountFolders.length > 0 ? (
+                          <Select
+                            value={newRuleFolder}
+                            onValueChange={(value) => {
+                              if (typeof value === "string") setNewRuleFolder(value);
+                            }}
+                          >
+                            <SelectTrigger size="xs" aria-label={gt`Target folder`}>
+                              <SelectValue>
+                                {(value: string) => {
+                                  if (!value) return gt`Select target folder…`;
+                                  const match = accountFolders.find((f) => f.path === value);
+                                  return match
+                                    ? match.icon
+                                      ? `${match.icon} ${match.name}`
+                                      : match.name
+                                    : value;
+                                }}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {buildNestedFolderTree(accountFolders).map(({ folder, depth }) => (
+                                <SelectItem key={folder.path} value={folder.path}>
+                                  {`${"  ".repeat(Math.min(depth, 4))}${folder.icon ? `${folder.icon} ` : ""}${folder.name}`}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        ) : (
+                          <Input
+                            value={newRuleFolder}
+                            onChange={(e) => setNewRuleFolder(e.target.value)}
+                            placeholder={gt`Target folder path`}
+                          />
+                        )}
+                      </div>
                       <Button
                         size="xs"
                         disabled={!newRuleAddress.trim() || !newRuleFolder.trim()}
@@ -4249,6 +5008,34 @@ export function BotEmailPanel({
                     </Button>
                   ) : null}
                 </div>
+                {composeText.trim() ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="min-w-44 flex-1">
+                      <Input
+                        size="sm"
+                        value={composeCustomRewrite}
+                        disabled={aiPolishing}
+                        placeholder={gt`Custom AI rewrite instruction (e.g. make it concise and upbeat)…`}
+                        onChange={(e) => setComposeCustomRewrite(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && composeCustomRewrite.trim()) {
+                            e.preventDefault();
+                            void rewriteComposeWithAi("custom", composeCustomRewrite);
+                          }
+                        }}
+                      />
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={aiPolishing || !composeCustomRewrite.trim()}
+                      onClick={() => void rewriteComposeWithAi("custom", composeCustomRewrite)}
+                    >
+                      <Wand2Icon className="size-3" />
+                      <T>Rewrite</T>
+                    </Button>
+                  </div>
+                ) : null}
 
                 {/* Attachments picker */}
                 <div className="space-y-1.5">
@@ -4322,27 +5109,44 @@ export function BotEmailPanel({
                   ) : null}
                 </div>
 
-                {snapshot.templates.templates.length > 0 ? (
+                {snapshot.templates.templates.length > 0 || composeTemplate ? (
                   <div className="flex flex-wrap items-center gap-1">
-                    {snapshot.templates.templates.map((tpl) => (
+                    {composeTemplate ? (
                       <Button
-                        key={tpl.id}
                         size="xs"
-                        variant="outline"
-                        onClick={() => {
-                          if (!composeSubject) setComposeSubject(tpl.subject);
-                          setComposeText(tpl.text);
-                          setComposeTemplate({
-                            design: tpl.design,
-                            color: tpl.color,
-                            logo: tpl.logo,
-                            picture: tpl.picture,
-                          });
-                        }}
+                        variant="secondary"
+                        onClick={() => setComposeTemplate(undefined)}
                       >
-                        {tpl.name}
+                        <XIcon className="size-3" aria-hidden />
+                        <T>Clear template</T>
                       </Button>
-                    ))}
+                    ) : null}
+                    {snapshot.templates.templates.map((tpl) => {
+                      const isActiveTemplate =
+                        composeTemplate?.design === tpl.design &&
+                        composeTemplate?.color === tpl.color &&
+                        composeTemplate?.logo?.id === tpl.logo?.id &&
+                        composeTemplate?.picture?.id === tpl.picture?.id;
+                      return (
+                        <Button
+                          key={tpl.id}
+                          size="xs"
+                          variant={isActiveTemplate ? "secondary" : "outline"}
+                          onClick={() => {
+                            if (!composeSubject) setComposeSubject(tpl.subject);
+                            setComposeText(tpl.text);
+                            setComposeTemplate({
+                              design: tpl.design,
+                              color: tpl.color,
+                              logo: tpl.logo,
+                              picture: tpl.picture,
+                            });
+                          }}
+                        >
+                          {tpl.name}
+                        </Button>
+                      );
+                    })}
                   </div>
                 ) : null}
               </div>

@@ -591,6 +591,30 @@ export function BotIntegrationsPanel({
       .finally(() => setBusy(false));
   };
 
+  const handleDisconnectAllGitHub = (accountCount: number, login: string | null) => {
+    const prompt =
+      accountCount > 1
+        ? gt`Disconnect all ${{ count: accountCount }} GitHub accounts? Bots will lose access to GitHub MCP tools and webhooks.`
+        : login
+          ? gt`Disconnect GitHub account "@${{ login }}"? Bots will lose access to GitHub MCP tools and webhooks.`
+          : gt`Disconnect GitHub? Bots will lose access to GitHub MCP tools and webhooks.`;
+    void Promise.resolve(
+      requestConfirmDialog(prompt, {
+        variant: "destructive",
+      }),
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      setBusy(true);
+      void runGitHub({ environmentId, input: { _tag: "disconnect" } })
+        .then((res) => {
+          if (res._tag === "Success") {
+            toastManager.add({ type: "info", title: gt`GitHub disconnected` });
+          }
+        })
+        .finally(() => setBusy(false));
+    });
+  };
+
   const handleRemoveGitHubAccount = (login: string) => {
     void Promise.resolve(
       requestConfirmDialog(gt`Remove GitHub account "@${{ login }}"?`, {
@@ -1423,7 +1447,10 @@ export function BotIntegrationsPanel({
                       variant="ghost"
                       disabled={!canManageGitHub || busy}
                       onClick={() =>
-                        void runGitHub({ environmentId, input: { _tag: "disconnect" } })
+                        handleDisconnectAllGitHub(
+                          githubResult.value.accounts?.length ?? 1,
+                          githubResult.value.login,
+                        )
                       }
                     >
                       <T>Disconnect all</T>
@@ -1644,99 +1671,152 @@ export function BotIntegrationsPanel({
                   </Button>
                 </div>
 
-                {bots.length > 0 && githubResult.value.repositories.length > 0 ? (
+                {githubResult.value.repositories.length > 0 ? (
                   <div className="space-y-2.5 border-t border-border/60 pt-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-medium">
-                          <T>Per-bot repository access</T>
+                          {bots.length > 0 ? (
+                            <T>Accessible repositories &amp; per-bot access</T>
+                          ) : (
+                            <T>
+                              Accessible repositories (
+                              <Var>{githubResult.value.repositories.length}</Var>)
+                            </T>
+                          )}
                         </div>
                         <p className="text-2xs text-muted-foreground">
-                          <T>
-                            Restrict which repositories each bot can access via GitHub MCP and CLI.
-                            Empty list means no repository restriction.
-                          </T>
+                          {bots.length > 0 ? (
+                            <T>
+                              Restrict which repositories each bot can access via GitHub MCP and
+                              CLI. Empty list means no repository restriction.
+                            </T>
+                          ) : (
+                            <T>Repositories currently available to this GitHub connection.</T>
+                          )}
                         </p>
                       </div>
                       <Input
                         size="sm"
                         value={ghRepoFilter}
                         onChange={(event) => setGhRepoFilter(event.target.value)}
-                        placeholder={gt`Filter repositories…`}
+                        placeholder={gt`Filter ${{ count: githubResult.value.repositories.length }} repositories…`}
                       />
                     </div>
-                    <div className="space-y-2">
-                      {bots.map((bot) => {
-                        const allowed = githubResult.value.botRepos?.[bot.id] ?? [];
-                        const needle = ghRepoFilter.trim().toLowerCase();
-                        const filteredRepos = needle
-                          ? githubResult.value.repositories.filter((repo) =>
-                              repo.fullName.toLowerCase().includes(needle),
-                            )
-                          : githubResult.value.repositories.slice(0, 24);
+                    {(() => {
+                      const needle = ghRepoFilter.trim().toLowerCase();
+                      const filteredRepos = needle
+                        ? githubResult.value.repositories.filter((repo) =>
+                            repo.fullName.toLowerCase().includes(needle),
+                          )
+                        : githubResult.value.repositories;
+                      if (filteredRepos.length === 0) {
                         return (
-                          <div
-                            key={bot.id}
-                            className="space-y-2 rounded-md border border-border/70 p-2.5 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 font-medium">
-                                <BotIcon className="size-3.5 text-muted-foreground" aria-hidden />
-                                <span>{bot.name}</span>
-                                <Badge size="sm" variant="secondary">
-                                  {allowed.length === 0 ? (
-                                    <T>All repos</T>
-                                  ) : (
-                                    <T>
-                                      <Var>{allowed.length}</Var> selected
-                                    </T>
-                                  )}
-                                </Badge>
-                              </div>
-                              {allowed.length > 0 ? (
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  disabled={!canManageGitHub || busy}
-                                  onClick={() => {
-                                    setBusy(true);
-                                    void runGitHub({
-                                      environmentId,
-                                      input: {
-                                        _tag: "setAgentRepos",
-                                        agentId: bot.id,
-                                        repositories: [],
-                                      },
-                                    }).finally(() => setBusy(false));
-                                  }}
-                                >
-                                  <T>Clear restrictions</T>
-                                </Button>
-                              ) : null}
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {filteredRepos.map((repo) => {
-                                const selected = allowed.includes(repo.fullName);
-                                return (
-                                  <Button
-                                    key={repo.fullName}
-                                    size="xs"
-                                    variant={selected ? "secondary" : "outline"}
-                                    disabled={!canManageGitHub || busy}
-                                    onClick={() =>
-                                      handleToggleBotGitHubRepo(bot.id, allowed, repo.fullName)
-                                    }
-                                  >
-                                    {selected ? <CheckIcon className="size-3" aria-hidden /> : null}
-                                    <span className="font-mono">{repo.fullName}</span>
-                                  </Button>
-                                );
-                              })}
-                            </div>
-                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            <T>
+                              No repositories match &ldquo;<Var>{ghRepoFilter.trim()}</Var>&rdquo;.
+                            </T>
+                          </p>
                         );
-                      })}
-                    </div>
+                      }
+                      if (bots.length === 0) {
+                        return (
+                          <ul
+                            className="max-h-60 divide-y overflow-y-auto rounded-md border text-xs"
+                            aria-label={gt`Accessible repositories`}
+                          >
+                            {filteredRepos.map((repo) => (
+                              <li
+                                key={repo.fullName}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                              >
+                                <span className="truncate font-mono text-foreground">
+                                  {repo.fullName}
+                                </span>
+                                {repo.private ? (
+                                  <Badge size="sm" variant="secondary">
+                                    <T>Private</T>
+                                  </Badge>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        );
+                      }
+                      return (
+                        <div className="space-y-2">
+                          {bots.map((bot) => {
+                            const allowed = githubResult.value.botRepos?.[bot.id] ?? [];
+                            return (
+                              <div
+                                key={bot.id}
+                                className="space-y-2 rounded-md border border-border/70 p-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 font-medium">
+                                    <BotIcon
+                                      className="size-3.5 text-muted-foreground"
+                                      aria-hidden
+                                    />
+                                    <span>{bot.name}</span>
+                                    <Badge size="sm" variant="secondary">
+                                      {allowed.length === 0 ? (
+                                        <T>All repos</T>
+                                      ) : (
+                                        <T>
+                                          <Var>{allowed.length}</Var> selected
+                                        </T>
+                                      )}
+                                    </Badge>
+                                  </div>
+                                  {allowed.length > 0 ? (
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      disabled={!canManageGitHub || busy}
+                                      onClick={() => {
+                                        setBusy(true);
+                                        void runGitHub({
+                                          environmentId,
+                                          input: {
+                                            _tag: "setAgentRepos",
+                                            agentId: bot.id,
+                                            repositories: [],
+                                          },
+                                        }).finally(() => setBusy(false));
+                                      }}
+                                    >
+                                      <T>Clear restrictions</T>
+                                    </Button>
+                                  ) : null}
+                                </div>
+                                <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto">
+                                  {filteredRepos.map((repo) => {
+                                    const selected = allowed.includes(repo.fullName);
+                                    return (
+                                      <Button
+                                        key={repo.fullName}
+                                        size="xs"
+                                        variant={selected ? "secondary" : "outline"}
+                                        disabled={!canManageGitHub || busy}
+                                        onClick={() =>
+                                          handleToggleBotGitHubRepo(bot.id, allowed, repo.fullName)
+                                        }
+                                      >
+                                        {selected ? (
+                                          <CheckIcon className="size-3" aria-hidden />
+                                        ) : null}
+                                        <span className="font-mono">{repo.fullName}</span>
+                                      </Button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : null}
               </>
@@ -2495,24 +2575,64 @@ export function BotIntegrationsPanel({
                                         </span>
                                       </div>
                                       <div className="flex items-center gap-2">
-                                        <span className="text-muted-foreground">
-                                          <T>Every message</T>
-                                        </span>
-                                        <Switch
-                                          checked={Boolean(allowed?.everyMessage)}
-                                          disabled={!canManageMessaging || busy}
-                                          onCheckedChange={(everyMessage) =>
-                                            void runMessaging({
-                                              environmentId,
-                                              input: {
-                                                _tag: "whatsappSetGroupEveryMessage",
-                                                connectionId: conn.id,
-                                                groupId: group.id,
-                                                everyMessage,
-                                              },
-                                            })
-                                          }
-                                        />
+                                        {allowed ? (
+                                          <>
+                                            <Badge size="sm" variant="secondary">
+                                              <T>Added</T>
+                                            </Badge>
+                                            <span className="text-muted-foreground">
+                                              <T>Every message</T>
+                                            </span>
+                                            <Switch
+                                              checked={Boolean(allowed.everyMessage)}
+                                              disabled={!canManageMessaging || busy}
+                                              onCheckedChange={(everyMessage) =>
+                                                void runMessaging({
+                                                  environmentId,
+                                                  input: {
+                                                    _tag: "whatsappSetGroupEveryMessage",
+                                                    connectionId: conn.id,
+                                                    groupId: group.id,
+                                                    everyMessage,
+                                                  },
+                                                })
+                                              }
+                                            />
+                                          </>
+                                        ) : (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            disabled={!canManageMessaging || busy}
+                                            onClick={() => {
+                                              setBusy(true);
+                                              void runMessaging({
+                                                environmentId,
+                                                input: {
+                                                  _tag: "whatsappAddSender",
+                                                  connectionId: conn.id,
+                                                  sender: {
+                                                    kind: "group",
+                                                    id: group.id,
+                                                    name: group.name,
+                                                  },
+                                                },
+                                              })
+                                                .then((res) => {
+                                                  if (res._tag === "Success") {
+                                                    toastManager.add({
+                                                      type: "success",
+                                                      title: gt`WhatsApp group added`,
+                                                    });
+                                                  }
+                                                })
+                                                .finally(() => setBusy(false));
+                                            }}
+                                          >
+                                            <PlusIcon className="size-3" aria-hidden />
+                                            <T>Add group</T>
+                                          </Button>
+                                        )}
                                       </div>
                                     </div>
                                   );

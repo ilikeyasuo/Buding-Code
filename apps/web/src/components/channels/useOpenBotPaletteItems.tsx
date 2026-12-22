@@ -26,6 +26,7 @@ import {
   ServerIcon,
   StoreIcon,
   Table2Icon,
+  TrophyIcon,
   UsersIcon,
   VideoIcon,
   WorkflowIcon,
@@ -579,6 +580,26 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
       icon: <StoreIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openOpenBotWorkspaceModal("marketplace");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:wrapped",
+      searchTerms: [
+        "wrapped",
+        "recap",
+        "summary",
+        "highlights",
+        "stats",
+        "year in review",
+        "openbot",
+        "bots",
+      ],
+      title: gt`Open Wrapped recap`,
+      description: gt`View workspace highlights, streaks, top bots, and export a share card`,
+      icon: <TrophyIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("wrapped");
       },
     },
   );

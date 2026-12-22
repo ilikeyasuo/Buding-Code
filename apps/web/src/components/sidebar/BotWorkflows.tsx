@@ -259,6 +259,16 @@ function Host(props: HostProps) {
       </p>
     );
   const act: WorkflowCommand = async (input) => {
+    const isNonBlocking =
+      input._tag === "builderOpen" ||
+      input._tag === "builderSend" ||
+      input._tag === "builderRuntime" ||
+      input._tag === "builderReset" ||
+      input._tag === "setSpot";
+    if (isNonBlocking) {
+      const result = await command({ environmentId, input });
+      return result._tag == "Success" ? result.value : null;
+    }
     if (busy) return null;
     setBusy(true);
     const result = await command({ environmentId, input });

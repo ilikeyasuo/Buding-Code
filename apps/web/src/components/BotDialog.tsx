@@ -90,12 +90,26 @@ export function reportBotFailure(title: string, result: AtomCommandResult<unknow
 export function useRemoveBot() {
   const gt = useGT();
   const removeBot = useAtomCommand(serverEnvironment.removeOpenBotBot);
+  const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
   return async (environmentId: EnvironmentId, bot: OpenBotBot) => {
     const message = `${gt`Remove ${{ bot: bot.name }}?`}\n${gt`Its project, duties and threads stay, and you can restore it in Settings.`}`;
     const confirmed =
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (!confirmed) return;
-    await removeBot({ environmentId, input: { botId: bot.id } });
+    const result = await removeBot({ environmentId, input: { botId: bot.id } });
+    if (result._tag !== "Success") return;
+    const toastId = toastManager.add({
+      type: "info",
+      title: gt`Bot removed`,
+      description: bot.name,
+      actionProps: {
+        children: gt`Undo`,
+        onClick: () => {
+          toastManager.close(toastId);
+          void restoreBot({ environmentId, input: { botId: bot.id } });
+        },
+      },
+    });
   };
 }
 

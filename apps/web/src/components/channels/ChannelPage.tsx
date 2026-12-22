@@ -34,6 +34,7 @@ import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
   FolderInputIcon,
+  HistoryIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
   SearchIcon,
@@ -58,6 +59,7 @@ import { useEnvironments } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -392,6 +394,7 @@ function ChannelView(props: {
   const [unreadBannerDismissed, setUnreadBannerDismissed] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
   const [continuingAll, setContinuingAll] = useState(false);
+  const [showRetryHistory, setShowRetryHistory] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [readOnView] = useState(trackOpenBotChannelRead);
   const [pageVisibleAndFocused, setPageVisibleAndFocused] = useState(
@@ -1301,6 +1304,15 @@ function ChannelView(props: {
   };
 
   const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
+  const stoppedIds = new Set(stopped.map((task) => task.id));
+  const retryHistory = channel.archived
+    ? []
+    : page.tasks.filter(
+        (task) =>
+          !stoppedIds.has(task.id) &&
+          task.retry !== undefined &&
+          (task.state === "completed" || task.state === "failed" || task.state === "cancelled"),
+      );
   const continuableStopped = stopped.filter(
     (task) => task.ownerAgentId === null || memberIds.includes(task.ownerAgentId),
   );
@@ -1735,22 +1747,87 @@ function ChannelView(props: {
               {note}
             </p>
           ))}
-          {canOperateTasks && continuableStopped.length > 1 ? (
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          {(canOperateTasks && continuableStopped.length > 1) || retryHistory.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
-                <T>
-                  <Var>{stopped.length}</Var> stopped tasks
-                </T>
+                {stopped.length > 0 ? (
+                  <T>
+                    <Var>{stopped.length}</Var> stopped tasks
+                  </T>
+                ) : (
+                  <T>Retry activity</T>
+                )}
               </span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={continuingAll}
-                onClick={() => void continueAllStopped()}
-              >
-                <T>Continue all</T>
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {retryHistory.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={showRetryHistory ? "secondary" : "ghost"}
+                    aria-pressed={showRetryHistory}
+                    onClick={() => setShowRetryHistory((value) => !value)}
+                  >
+                    <HistoryIcon className="size-3" aria-hidden />
+                    <T>
+                      Retry activity (<Var>{retryHistory.length}</Var>)
+                    </T>
+                  </Button>
+                ) : null}
+                {canOperateTasks && continuableStopped.length > 1 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={continuingAll}
+                    onClick={() => void continueAllStopped()}
+                  >
+                    <T>Continue all</T>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {showRetryHistory && retryHistory.length > 0 ? (
+            <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/20 p-2.5 text-xs">
+              {retryHistory.map((task) => {
+                const ownerName = nameOf(task.ownerAgentId);
+                return (
+                  <div key={task.id} className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{ownerName}</span>
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                      {channelTaskInlineInstruction(task.instruction, task.ownerAgentId, ownerName)}
+                    </span>
+                    {task.retry ? (
+                      <Badge size="sm" variant="outline">
+                        <T>
+                          Attempt <Var>{task.retry.attempt}</Var>/<Var>{task.retry.limit}</Var>
+                        </T>
+                      </Badge>
+                    ) : null}
+                    {task.retry?.fallback ? (
+                      <Badge size="sm" variant="secondary">
+                        {task.retry.fallback === "backup" ? (
+                          <T>Backup model</T>
+                        ) : (
+                          <T>Lead fallback</T>
+                        )}
+                      </Badge>
+                    ) : null}
+                    <Badge
+                      size="sm"
+                      variant={
+                        task.state === "completed"
+                          ? "success"
+                          : task.state === "failed"
+                            ? "error"
+                            : "outline"
+                      }
+                    >
+                      {task.state}
+                    </Badge>
+                  </div>
+                );
+              })}
             </div>
           ) : null}
           {stopped.map((task) => {
@@ -1772,10 +1849,28 @@ function ChannelView(props: {
                 className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2"
               >
                 <div className="min-w-0 flex-1 text-xs">
-                  <p className="truncate">
-                    <span className="font-semibold">{ownerName}</span>
-                    {instructionText ? ` ${instructionText}` : null}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="min-w-0 truncate">
+                      <span className="font-semibold">{ownerName}</span>
+                      {instructionText ? ` ${instructionText}` : null}
+                    </p>
+                    {task.retry ? (
+                      <Badge size="sm" variant="outline">
+                        <T>
+                          Attempt <Var>{task.retry.attempt}</Var>/<Var>{task.retry.limit}</Var>
+                        </T>
+                      </Badge>
+                    ) : null}
+                    {task.retry?.fallback ? (
+                      <Badge size="sm" variant="secondary">
+                        {task.retry.fallback === "backup" ? (
+                          <T>Backup model</T>
+                        ) : (
+                          <T>Lead fallback</T>
+                        )}
+                      </Badge>
+                    ) : null}
+                  </div>
                   {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
                     <p className="text-muted-foreground">
                       {owners.size > 1 ? (
