@@ -1716,6 +1716,13 @@ function ThreadDetailBody(
     composerEditorRef.current?.focus();
   });
 
+  const handleSendCardReply = useStableCallback(async (replyText: string): Promise<boolean> => {
+    const trimmed = replyText.trim();
+    if (!trimmed) return false;
+    const messageId = await props.onSendCommand(trimmed);
+    return messageId !== null;
+  });
+
   const handleUseArtifactTemplate = useStableCallback((template: CodexArtifactTemplate) => {
     const draftMessage =
       props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
@@ -1869,6 +1876,13 @@ function ThreadDetailBody(
     onIsAtEndChange: setIsAtEnd,
     skills: selectedProviderSkills,
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
+    onSendCardReply:
+      props.canOperateThread &&
+      !isProviderSubagent &&
+      !composerSlotHidden &&
+      !props.draftMode?.interactionLocked
+        ? handleSendCardReply
+        : undefined,
     onAttachPreviewFile:
       props.canOperateThread &&
       !isProviderSubagent &&

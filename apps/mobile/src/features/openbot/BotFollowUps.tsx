@@ -1603,6 +1603,34 @@ export function BotFollowUps({ environmentId }: { readonly environmentId: Enviro
               ) : null}
             </View>
           </SettingsSection>
+
+          {assistance.routines.length > 0 ? (
+            <SettingsSection title={m(msg("Independent routines"))}>
+              <View className="gap-2.5 px-4 py-3">
+                <Text className="text-xs text-foreground-muted">
+                  {m(
+                    msg("Scheduled routines on this bot run independently of proactive check-ins."),
+                  )}
+                </Text>
+                {assistance.routines.map((routine) => (
+                  <View
+                    key={routine.id}
+                    className="gap-1 rounded-xl border border-border bg-card p-3"
+                  >
+                    <Text className="text-sm font-medium text-foreground">{routine.name}</Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {routine.expression
+                        ? `${routine.id} · ${routine.expression} · ${routine.timezone}`
+                        : `${routine.id} · ${routine.timezone}`}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {m(msg`Next run: ${{ date: formatShortTime(routine.nextRunAt) }}`)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </SettingsSection>
+          ) : null}
         </>
       ) : null}
     </View>

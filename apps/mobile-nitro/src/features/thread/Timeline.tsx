@@ -2,6 +2,7 @@ import { parseOpenBotMessageCards } from "@t3tools/shared/openbotChatCards";
 import {
   BotMessageActions,
   BotRoutineCards,
+  useActiveBotId,
   useIsBotMessageDeleted,
 } from "../openbot/BotMessageActions.tsx";
 import { OpenBotChatCardList } from "../openbot/OpenBotChatCards.tsx";
@@ -143,6 +144,7 @@ export interface TimelineActions {
   readonly workspaceRoot: string | null;
   readonly canQuote: boolean;
   readonly onQuote: (citation: AssistantCitation) => void;
+  readonly onSendCardReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
   readonly copyWorkRow: (
     request: Omit<WorkRowCopyRequest, "fetchTurnItem">,
     onCopied?: (rowId: string) => void,
@@ -867,7 +869,8 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   readonly showMeta: boolean;
 }) {
   const theme = useTheme();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
+  const activeBotId = useActiveBotId();
+  const { threadRef, workspaceRoot, canQuote, onQuote, onSendCardReply } = useActions();
   const { message } = props.entry;
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
@@ -900,7 +903,12 @@ const AssistantMessage = memo(function AssistantMessage(props: {
         />
       ) : null}
       {hasCards ? (
-        <OpenBotChatCardList environmentId={threadRef.environmentId} cards={parsedCards.cards} />
+        <OpenBotChatCardList
+          environmentId={threadRef.environmentId}
+          cards={parsedCards.cards}
+          botId={activeBotId}
+          onReply={onSendCardReply}
+        />
       ) : null}
       {attachments.map((attachment) =>
         isImageAttachment(attachment) ? (

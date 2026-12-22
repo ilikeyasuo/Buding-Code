@@ -125,6 +125,38 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
           />
         </View>
 
+        {snapshot?.restartRequired || snapshot?.status === "restart-required" ? (
+          <View className="gap-1 rounded-lg border border-warning/50 bg-warning/10 p-3">
+            <Text className="text-sm font-semibold text-foreground">
+              {m(msg("Restart required"))}
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              {snapshot.statusMessage ??
+                m(
+                  msg(
+                    "Permissions were updated on the host. Restart the T3 Code host app or server for Computer Use changes to take effect.",
+                  ),
+                )}
+            </Text>
+          </View>
+        ) : null}
+
+        {snapshot?.waylandInputRefused ? (
+          <View className="gap-1 rounded-lg border border-warning/50 bg-warning/10 p-3">
+            <Text className="text-sm font-semibold text-foreground">
+              {m(msg("Wayland input control refused"))}
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              {snapshot.statusMessage ??
+                m(
+                  msg(
+                    "The Wayland compositor refused synthetic mouse/keyboard input. Switch to an X11 session or enable compositor remote-desktop portal access.",
+                  ),
+                )}
+            </Text>
+          </View>
+        ) : null}
+
         {snapshot?.emergencyStopped ? (
           <View className="gap-2 rounded-lg border border-danger/50 bg-danger/10 p-3">
             <Text className="text-sm font-semibold text-danger">
@@ -235,6 +267,28 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
                     allowScreenCapture: snapshot.allowScreenCapture,
                     allowInputControl,
                   });
+                }}
+              />
+            </View>
+
+            <View className="flex-row items-center justify-between gap-3">
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text className="text-xs font-medium">
+                  {m(msg("Use signed-in browser profiles"))}
+                </Text>
+                <Text className="text-xs text-foreground-muted">
+                  {m(
+                    msg(
+                      "Allow Computer Use browser sessions to reuse your existing signed-in browser profiles.",
+                    ),
+                  )}
+                </Text>
+              </View>
+              <Switch
+                value={snapshot.browserProfileAccess}
+                disabled={!canManage || busy}
+                onValueChange={(enabled) => {
+                  void dispatch({ _tag: "setBrowserProfileAccess", enabled });
                 }}
               />
             </View>

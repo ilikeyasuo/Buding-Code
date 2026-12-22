@@ -90,6 +90,22 @@ function resolveOpenBotDeepLinkPath(rawPath: string): string | null {
     }
     return `settings/bots?openbot=${encodeURIComponent(`openbot://${rawPath.replace(/^\/+/, "")}`)}`;
   }
+  if (head === "invite") {
+    const pairingUrl = query.get("pairingUrl")?.trim() || query.get("url")?.trim();
+    if (pairingUrl) {
+      return `connections/new?pairingUrl=${encodeURIComponent(pairingUrl)}`;
+    }
+    const token = segments[1]?.trim() || query.get("token")?.trim() || "";
+    if (!token) return null;
+    return `settings/bots?openbot=${encodeURIComponent(`openbot://${rawPath.replace(/^\/+/, "")}`)}`;
+  }
+  if (head === "near-signature") {
+    const nonce = query.get("nonce")?.trim() ?? "";
+    const data = query.get("data")?.trim() ?? "";
+    if (!nonce || !data) return null;
+    const envId = query.get("environmentId")?.trim() || "default";
+    return `settings/bots/section/${encodeURIComponent(envId)}/extensions?openbot=${encodeURIComponent(`openbot://${rawPath.replace(/^\/+/, "")}`)}`;
+  }
   if (head === "plugins" && segments.length >= 2) {
     const envId = query.get("environmentId")?.trim() || "default";
     const pluginPath = segments.slice(1).join("/");
@@ -130,7 +146,7 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
     !route.includes("://expo-sharing") &&
     // The OIDC sign-in's redirect, which the auth session consumes on Android.
     !route.includes("://oauth/callback") &&
-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
+    !/^(?:budcode|t3code)(?:-dev|-preview)?:\/*$/.test(url) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
 }
@@ -187,7 +203,7 @@ export function takeCachedAndroidNotificationPath(
   const url = linking.getLinkingURL();
   if (!url || (receivedURL !== undefined && receivedURL !== url)) return undefined;
   const matched =
-    /^t3code(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+|settings\/bots\/(?:channel|bot)\/[^/?#]+\/[^/?#]+|settings\/bots\/section\/[^/?#]+\/[^/?#]+)(\?[^#]+)?$/.exec(
+    /^(?:budcode|t3code)(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+|settings\/bots\/(?:channel|bot)\/[^/?#]+\/[^/?#]+|settings\/bots\/section\/[^/?#]+\/[^/?#]+)(\?[^#]+)?$/.exec(
       url,
     );
   const path = matched?.[1];

@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import type { MessageResolver } from "../i18n/messages";
+import { appScheme } from "../lib/appScheme";
 import { tryOpenExternalUrl } from "../lib/openExternalUrl";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentPresentations } from "../state/presentation";
@@ -230,12 +231,18 @@ export async function recordHomeWidgetCounterStep(
 
 function handleWidgetInteractionTarget(target: string): void {
   if (!target) return;
+  const scheme = appScheme();
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(target) as Record<string, unknown>;
   } catch {
-    if (target.startsWith("/") || /^https?:\/\//i.test(target) || /^t3code:\/\//i.test(target)) {
-      void tryOpenExternalUrl(target.startsWith("/") ? `t3code://${target.slice(1)}` : target);
+    if (
+      target.startsWith("/") ||
+      /^https?:\/\//i.test(target) ||
+      /^(?:budcode|t3code)(?:-dev|-preview)?:\/\//i.test(target) ||
+      target.startsWith(`${scheme}://`)
+    ) {
+      void tryOpenExternalUrl(target.startsWith("/") ? `${scheme}://${target.slice(1)}` : target);
     }
     return;
   }
@@ -273,7 +280,7 @@ function handleWidgetInteractionTarget(target: string): void {
     return;
   }
   if (type === "link" && typeof parsed.link === "string") {
-    const link = parsed.link.startsWith("/") ? `t3code://${parsed.link.slice(1)}` : parsed.link;
+    const link = parsed.link.startsWith("/") ? `${scheme}://${parsed.link.slice(1)}` : parsed.link;
     void tryOpenExternalUrl(link);
   }
 }

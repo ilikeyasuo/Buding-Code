@@ -58,8 +58,7 @@ export interface ClientBrowserScriptStep {
     | "press_key"
     | "scroll"
     | "wait_for"
-    | "snapshot"
-    | "evaluate";
+    | "snapshot";
   readonly url?: string;
   readonly direction?: "back" | "forward" | "reload";
   readonly target?: ClientBrowserTarget;
@@ -69,7 +68,6 @@ export interface ClientBrowserScriptStep {
   readonly deltaX?: number;
   readonly deltaY?: number;
   readonly ms?: number;
-  readonly expression?: string;
 }
 
 export type ClientBrowserCommand =
@@ -103,7 +101,6 @@ export type ClientBrowserCommand =
   | { readonly kind: "wait_for"; readonly tabId: string; readonly text: string }
   | { readonly kind: "wait_for"; readonly tabId: string; readonly ms: number }
   | { readonly kind: "close_tab"; readonly tabId: string }
-  | { readonly kind: "evaluate"; readonly tabId: string; readonly expression: string }
   | {
       readonly kind: "run_script";
       readonly tabId: string;
@@ -307,14 +304,6 @@ export function decodeCommand(value: unknown): ClientBrowserCommand {
         ms: boundedNumber(value.ms, CLIENT_BROWSER_LIMITS.waitMs, 0),
       };
     }
-    case "evaluate": {
-      const expr = value.expression ?? value.script;
-      return {
-        kind: "evaluate",
-        tabId: validTabId(value.tabId),
-        expression: boundedText(expr, CLIENT_BROWSER_LIMITS.typeText, 1),
-      };
-    }
     case "run_script": {
       const tabId = validTabId(value.tabId);
       if (!Array.isArray(value.steps) || value.steps.length === 0 || value.steps.length > 200) {
@@ -370,15 +359,6 @@ export function decodeCommand(value: unknown): ClientBrowserCommand {
             };
           case "snapshot":
             return { action: "snapshot" };
-          case "evaluate":
-            return {
-              action: "evaluate",
-              expression: boundedText(
-                raw.expression ?? raw.script,
-                CLIENT_BROWSER_LIMITS.typeText,
-                1,
-              ),
-            };
           default:
             invalid(`Unsupported run_script step action: ${raw.action}`);
         }

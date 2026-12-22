@@ -289,6 +289,16 @@ object T3AndroidRemoteViewerProxy {
     }
     val request = ProxyRequest(requestLine[0], requestLine[1], headers)
     if (token.isEmpty() || !request.target.startsWith("/$token/")) throw ProxyHttpFailure(404)
+    val relativeTarget = request.target.substring(token.length + 1)
+    if (
+      !relativeTarget.startsWith("/") ||
+      relativeTarget.startsWith("//") ||
+      relativeTarget.startsWith("/\\") ||
+      relativeTarget.startsWith("\\") ||
+      relativeTarget.any { it == '\\' || it.code < 0x20 || it.code == 0x7f }
+    ) {
+      throw ProxyHttpFailure(403)
+    }
     if (request.method !in PROXY_METHODS) throw ProxyHttpFailure(405)
     if (headers.containsKey("transfer-encoding")) throw ProxyHttpFailure(411)
     return request

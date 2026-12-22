@@ -67,7 +67,7 @@ const VALID_ACTIONS = new Set<string>([
   "scroll",
   "wait_for",
   "close_tab",
-  "evaluate",
+  "run_script",
 ]);
 
 const VALID_ASK_KINDS = new Set<string>(ASK_KINDS);

@@ -951,9 +951,6 @@ export async function runCommand(
         }
         await context.allow("site", url, "");
         return await waitForText(id, command.text);
-      case "evaluate":
-        await context.allow("site", url, command.expression.slice(0, 120));
-        return await evaluateExpression(id, command.expression);
       case "run_script": {
         const stopOnError = command.stopOnError !== false;
         const stepResults: Array<{ index: number; action: string; ok: boolean; error?: string }> =
@@ -1039,13 +1036,6 @@ export async function runCommand(
                 const snap = await snapshot(id);
                 mustLookAgain.delete(id);
                 lastSnapshotText = snap.text ?? null;
-                break;
-              }
-              case "evaluate": {
-                const expr = step.expression ?? "";
-                await context.allow("site", stepUrl, expr.slice(0, 120));
-                await evaluateExpression(id, expr);
-                lastSnapshotText = null;
                 break;
               }
             }
@@ -1146,36 +1136,6 @@ async function navigate(
     else await chrome.tabs.reload(id);
   });
   return makeResult(`The tab is at ${tab.url ?? ""}. Title: ${tab.title ?? ""}`, tab);
-}
-
-async function evaluateExpression(
-  id: number,
-  expression: string,
-): Promise<ClientBrowserResultData> {
-  await attach(id);
-  agentControls(id);
-  const answer = await send(id, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (isDynamicRecord(answer.exceptionDetails)) {
-    const detail = isString(answer.exceptionDetails.text) ? answer.exceptionDetails.text : "";
-    throw new BrowserCommandError("failed", `Evaluation failed: ${detail}`.trim());
-  }
-  const res = isDynamicRecord(answer.result) ? answer.result : {};
-  let serialized: string;
-  if ("value" in res) {
-    serialized =
-      typeof res.value === "string"
-        ? res.value
-        : (JSON.stringify(res.value, null, 2) ?? String(res.value));
-  } else if (isString(res.description)) {
-    serialized = res.description;
-  } else {
-    serialized = "undefined";
-  }
-  return makeResult(serialized, await chrome.tabs.get(id));
 }
 
 async function listFrames(tabId: number): Promise<Map<string, Frame>> {

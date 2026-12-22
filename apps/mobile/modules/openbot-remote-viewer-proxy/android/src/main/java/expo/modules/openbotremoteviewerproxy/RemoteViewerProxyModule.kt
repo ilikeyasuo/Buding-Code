@@ -293,6 +293,16 @@ internal class RemoteViewerServer(private val emit: (String, Map<String, Any?>) 
     }
     val request = Request(requestLine[0], requestLine[1], headers)
     if (token.isEmpty() || !request.target.startsWith("/$token/")) throw HttpFailure(404)
+    val relativeTarget = request.target.substring(token.length + 1)
+    if (
+      !relativeTarget.startsWith("/") ||
+      relativeTarget.startsWith("//") ||
+      relativeTarget.startsWith("/\\") ||
+      relativeTarget.startsWith("\\") ||
+      relativeTarget.any { it == '\\' || it.code < 0x20 || it.code == 0x7f }
+    ) {
+      throw HttpFailure(403)
+    }
     if (request.method !in METHODS) throw HttpFailure(405)
     if (headers.containsKey("transfer-encoding")) throw HttpFailure(411)
     return request

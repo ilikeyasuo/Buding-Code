@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  isOpenBotSettingLinkId,
+  OPENBOT_SETTING_LINK_ROUTES,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import type {
   OpenBotBrowserSecretCardData,
   OpenBotChartCardData,
@@ -28,6 +32,7 @@ import { WebView } from "react-native-webview";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { appScheme } from "../../lib/appScheme";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -66,42 +71,65 @@ const OPENBOT_HUB_SECTIONS = new Set([
 const MARKETPLACE_AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,127}$/u;
 const MARKETPLACE_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 
-function resolveSettingTargetUrl(
+export function resolveSettingTargetUrl(
   environmentId: EnvironmentId,
   card: OpenBotSettingLinkCardData,
 ): string {
   const env = encodeURIComponent(environmentId);
+  const scheme = appScheme();
   if (card.agentId) {
     return `openbot://bots/${env}/${encodeURIComponent(card.agentId)}`;
   }
-  const route = card.route?.trim() ?? "";
-  if (/^(?:openbot|https?):\/\//iu.test(route)) {
-    return route;
+  const explicitRoute = card.route?.trim() ?? "";
+  if (/^(?:openbot|https?):\/\//iu.test(explicitRoute)) {
+    return explicitRoute;
   }
   const settingId = card.settingId.trim();
   if (OPENBOT_HUB_SECTIONS.has(settingId)) {
     return `openbot://sections/${env}/${encodeURIComponent(settingId)}`;
   }
   const lower = settingId.toLowerCase();
-  const routePath = route.split("#")[0]?.toLowerCase() ?? "";
-  if (lower.includes("browser") || routePath === "/settings/browser") {
-    return `openbot://sections/${env}/browserProfiles`;
-  }
-  if (lower.includes("computer-use") || routePath === "/settings/remote-control") {
-    return `openbot://sections/${env}/remoteDesktop`;
+  const canonicalRoute = isOpenBotSettingLinkId(lower) ? OPENBOT_SETTING_LINK_ROUTES[lower] : "";
+  const effectiveRoute = explicitRoute || canonicalRoute;
+  const routePath = effectiveRoute.split("#")[0]?.toLowerCase() ?? "";
+
+  if (lower === "appearance.language" || routePath === "/settings/language") {
+    return `${scheme}://settings/language`;
   }
   if (
+    lower.startsWith("notifications.") ||
+    lower === "agent.notification-level" ||
+    lower.includes("notification")
+  ) {
+    return `openbot://sections/${env}/notifications`;
+  }
+  if (lower === "proactivity.enabled") {
+    return `openbot://sections/${env}/followUps`;
+  }
+  if (lower === "computer-use.permissions" || lower === "agent.computer-use") {
+    return `openbot://sections/${env}/computerUse`;
+  }
+  if (lower === "app.fast-server-connection") {
+    return `openbot://sections/${env}/remoteDesktop`;
+  }
+  if (lower === "credits.explainer" || routePath === "/settings/providers") {
+    return `${scheme}://settings/provider-accounts`;
+  }
+  if (routePath === "/settings/browser" || lower.includes("browser")) {
+    return `openbot://sections/${env}/browserProfiles`;
+  }
+  if (routePath === "/settings/remote-control" || lower.includes("computer-use")) {
+    return `openbot://sections/${env}/computerUse`;
+  }
+  if (
+    routePath === "/settings/scheduled-tasks" ||
     lower.includes("routine") ||
-    lower.startsWith("proactivity.") ||
-    routePath === "/settings/scheduled-tasks"
+    lower.startsWith("proactivity.")
   ) {
     return `openbot://sections/${env}/schedule`;
   }
-  if (lower.includes("skill") || routePath === "/settings/skills") {
+  if (routePath === "/settings/skills" || lower.includes("skill")) {
     return `openbot://sections/${env}/marketplace`;
-  }
-  if (lower.includes("notification")) {
-    return `openbot://sections/${env}/notifications`;
   }
   if (routePath === "/settings/secrets" || lower.includes("vault")) {
     return `openbot://sections/${env}/vault`;
@@ -114,6 +142,42 @@ function resolveSettingTargetUrl(
   }
   if (routePath === "/settings/dashboard" || lower.includes("dashboard")) {
     return `openbot://sections/${env}/dashboard`;
+  }
+  if (
+    routePath === "/settings/appearance" ||
+    lower.startsWith("appearance.") ||
+    lower.startsWith("island.") ||
+    lower.startsWith("dock.")
+  ) {
+    return `${scheme}://settings/appearance`;
+  }
+  if (routePath === "/settings/voice" || lower.startsWith("voice.")) {
+    return `${scheme}://settings/voice`;
+  }
+  if (routePath === "/settings/chat") {
+    return `${scheme}://settings/follow-ups`;
+  }
+  if (routePath === "/settings/general" || lower.startsWith("general.")) {
+    return `${scheme}://settings/organization`;
+  }
+  if (routePath === "/settings/maintenance") {
+    return `${scheme}://settings/maintenance`;
+  }
+  if (routePath === "/settings/about" || lower.startsWith("updates.")) {
+    return `${scheme}://settings/about`;
+  }
+  if (routePath === "/settings/devices" || lower.startsWith("phones.")) {
+    return `${scheme}://settings/environments`;
+  }
+  if (
+    routePath === "/settings/bots" ||
+    routePath === "/settings/channels" ||
+    lower.startsWith("agent.")
+  ) {
+    return `${scheme}://settings/bots`;
+  }
+  if (routePath === "/settings/platform") {
+    return `openbot://sections/${env}/policies`;
   }
   if (lower.includes("workflow")) {
     return `openbot://sections/${env}/workflows`;

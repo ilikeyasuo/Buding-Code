@@ -78,6 +78,10 @@ export function useIsBotMessageDeleted(id: string | null): boolean {
   if (!chat || id === null) return false;
   return chat.deletedMessageIds.has(MessageId.make(id));
 }
+
+export function useActiveBotId(): string | null {
+  return use(BotActions)?.botId ?? null;
+}
 type Props = {
   onUnread: (id: MessageId) => void;
   thread: ScopedThreadRef | null;

@@ -3,6 +3,9 @@ import * as Result from "effect/Result";
 import { requireOptionalNativeModule, type NativeModule } from "expo";
 import * as Crypto from "expo-crypto";
 
+import { resolveProxyUpstreamUrl } from "./remoteViewerProxyUrl";
+export { resolveProxyUpstreamUrl };
+
 const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const MAX_PENDING_WS_FRAMES = 64;
 const MAX_PENDING_WS_BYTES = 2 * 1024 * 1024;
@@ -71,13 +74,6 @@ function generateProxyToken(length = 32): string {
   return out;
 }
 
-function stripTokenPrefix(target: string, token: string): string {
-  const prefix = `/${token}`;
-  if (target.startsWith(`${prefix}/`)) return target.slice(prefix.length);
-  if (target === prefix) return "/";
-  return target;
-}
-
 export function isLoopbackViewerProxyAvailable(): boolean {
   return nativeProxy !== null;
 }
@@ -115,8 +111,13 @@ export async function startLoopbackViewerProxy(
 
   const handleHttpRequest = async (payload: ProxyRequestEvent) => {
     if (stopped || !payload.requestId || !payload.target) return;
-    const relativeTarget = stripTokenPrefix(payload.target, token);
-    const targetUrl = new URL(relativeTarget, origin).toString();
+    const targetUrl = resolveProxyUpstreamUrl(payload.target, token, origin, "http");
+    if (targetUrl === null) {
+      if (!stopped) {
+        await nativeProxy.respond(payload.requestId, 403, {}, "").catch(() => undefined);
+      }
+      return;
+    }
     const method = payload.method || "GET";
     const forwardHeaders: Record<string, string> = {};
     for (const [key, value] of Object.entries(payload.headers ?? {})) {
@@ -166,11 +167,13 @@ export async function startLoopbackViewerProxy(
   const handleSocketOpen = (payload: ProxySocketOpenEvent) => {
     if (stopped || !payload.socketId || !payload.target) return;
     const socketId = payload.socketId;
-    const relativeTarget = stripTokenPrefix(payload.target, token);
-    const wsUrl = new URL(relativeTarget, origin);
-    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+    const wsTargetUrl = resolveProxyUpstreamUrl(payload.target, token, origin, "ws");
+    if (wsTargetUrl === null) {
+      void nativeProxy.socketClose(socketId, 1008, "Forbidden target").catch(() => undefined);
+      return;
+    }
     try {
-      const ws = new WebSocket(wsUrl.toString());
+      const ws = new WebSocket(wsTargetUrl);
       ws.binaryType = "arraybuffer";
       const entry = {
         ws,

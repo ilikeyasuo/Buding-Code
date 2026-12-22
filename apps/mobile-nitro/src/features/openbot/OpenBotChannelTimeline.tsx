@@ -61,6 +61,7 @@ export interface ChannelTimelineActions {
   readonly onTogglePin?: (entry: OpenBotChannelMessage) => void;
   readonly pinnedIds?: ReadonlySet<string>;
   readonly onJumpToMessage?: (messageId: string) => void;
+  readonly onSendCardReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
 }
 
 export function useRunStatusLabel() {
@@ -808,7 +809,12 @@ function MessageRow(props: {
             </View>
           ) : null}
           {parsedCards.cards.length > 0 ? (
-            <OpenBotChatCardList environmentId={environmentId} cards={parsedCards.cards} />
+            <OpenBotChatCardList
+              environmentId={environmentId}
+              cards={parsedCards.cards}
+              botId={entry.author.kind === "agent" ? entry.author.id : (bot?.id ?? null)}
+              onReply={props.archived ? undefined : props.actions.onSendCardReply}
+            />
           ) : null}
           {collapsible ? (
             <Pressable

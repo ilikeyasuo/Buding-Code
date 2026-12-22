@@ -182,6 +182,9 @@ const appLinking = {
   prefixes: [
     Linking.createURL("/"),
     `${appScheme()}://`,
+    "budcode://",
+    "budcode-dev://",
+    "budcode-preview://",
     "t3code://",
     "t3code-dev://",
     "t3code-preview://",

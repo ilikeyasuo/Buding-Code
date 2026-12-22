@@ -4,6 +4,7 @@ import { parseOpenBotMessageCards } from "@t3tools/shared/openbotChatCards";
 import {
   BotMessageActions,
   BotRoutineCards,
+  useActiveBotId,
   useDeletedBotMessageIds,
 } from "../openbot/BotMessageActions";
 import { OpenBotChatCardList } from "../openbot/OpenBotChatCards";
@@ -523,6 +524,7 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly onSendCardReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
 }
 
@@ -2128,6 +2130,7 @@ type AssistantMessageRowProps = {
   readonly renderMarkdownImage: MarkdownImageRenderer;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly onSendCardReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
@@ -2143,6 +2146,7 @@ type AssistantMessageRowProps = {
  */
 const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMessageRowProps) {
   const m = useMessages();
+  const activeBotId = useActiveBotId();
   const parentGallery = useContext(FilePreviewGallery);
   const { message, detailRef, attachments, showAssistantMeta, failedRun, iconSubtleColor } = props;
   const itemId = message.projectedItem?.item.id;
@@ -2192,7 +2196,9 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         <OpenBotChatCardList
           environmentId={props.environmentId}
           cards={parsedCards.cards}
+          botId={activeBotId}
           onOpenLink={props.markdownLinkHandlers.onLinkPress}
+          onReply={props.onSendCardReply}
         />
       ) : null}
       <MessageAttachmentList
@@ -2272,6 +2278,7 @@ function renderFeedEntry(
     | "onOpenAgents"
     | "onUseArtifactTemplate"
     | "onCiteAssistantText"
+    | "onSendCardReply"
     | "skills"
     | "dispatchingMessageId"
     | "onEditPendingMessage"
@@ -3087,6 +3094,7 @@ function renderFeedEntry(
         renderMarkdownImage={props.renderMarkdownImage}
         skills={props.skills}
         onCiteAssistantText={props.onCiteAssistantText}
+        onSendCardReply={props.onSendCardReply}
         onUseArtifactTemplate={props.onUseArtifactTemplate}
         onPressPreview={props.onPressPreview}
         onPlaybackStart={props.onPlaybackStart}
@@ -4390,6 +4398,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupDetailsOpen,
     disclosureLayout,
     onCiteAssistantText: props.onCiteAssistantText,
+    onSendCardReply: props.onSendCardReply,
     formatMessageTime,
     worktreeSetup: props.worktreeSetup,
     preparingWorktree: props.preparingWorktree,
@@ -5325,6 +5334,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onOpenAgents: props.onOpenAgents,
             onUseArtifactTemplate: props.onUseArtifactTemplate,
             onCiteAssistantText: props.onCiteAssistantText,
+            onSendCardReply: props.onSendCardReply,
             threadId: props.threadId,
             copiedRowId,
             expandedWorkRows,

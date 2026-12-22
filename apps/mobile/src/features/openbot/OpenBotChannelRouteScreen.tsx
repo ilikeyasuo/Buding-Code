@@ -804,6 +804,7 @@ function ChannelView(props: {
   const stableOnOpenLink = useStableCallback((href: string) => {
     void openLink(href);
   });
+  const stableOnSendCardReply = useStableCallback((replyText: string) => onSend(replyText, []));
   const handleLoadOlderPress = useStableCallback(() => {
     didInitialScrollRef.current = true;
     userScrolledAwayRef.current = true;
@@ -830,6 +831,7 @@ function ChannelView(props: {
     markdownTextStyle: markdownStyles.nativeTextStyle,
     formatTime,
     onOpenLink: stableOnOpenLink,
+    onSendCardReply: channel.archived ? undefined : stableOnSendCardReply,
   };
 
   const listExtraData = `${highlightedMessageId ?? ""}|${unreadFromId ?? ""}|${waitsKey}|${decisionRoutesKey}`;

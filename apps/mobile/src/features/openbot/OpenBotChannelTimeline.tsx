@@ -68,6 +68,7 @@ export interface ChannelTimelineContextValue {
   readonly markdownTextStyle: MarkdownNativeTextStyle;
   readonly formatTime: (iso: string) => string;
   readonly onOpenLink: (href: string) => void;
+  readonly onSendCardReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
 }
 
 const EMPTY_MESSAGES_BY_ID: ReadonlyMap<string, OpenBotChannelMessage> = new Map();
@@ -949,7 +950,9 @@ function MessageRow(props: {
           <OpenBotChatCardList
             environmentId={ctx.environmentId}
             cards={parsedCards.cards}
+            botId={entry.author.kind === "agent" ? entry.author.id : (bot?.id ?? null)}
             onOpenLink={ctx.onOpenLink}
+            onReply={ctx.archived ? undefined : ctx.onSendCardReply}
           />
         ) : null}
         {collapsible ? (
