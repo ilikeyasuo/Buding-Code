@@ -573,14 +573,19 @@ describe("OpenBot Extensions Platform", () => {
             _tag: "createRemoteSession",
             serverId: "workstation-1",
           });
-          expect(createdSession._tag).toBe("snapshot");
+          expect(createdSession._tag).toBe("remoteSessionCreated");
           let sessionId = "";
-          if (createdSession._tag === "snapshot") {
+          if (createdSession._tag === "remoteSessionCreated") {
+            expect(createdSession.session.viewerGrant).toBeTruthy();
             expect(createdSession.snapshot.remoteDesktop.sessions).toHaveLength(1);
+            // Broadcast snapshot must NEVER leak one-time viewerGrant.
+            expect(
+              createdSession.snapshot.remoteDesktop.sessions?.[0]?.viewerGrant,
+            ).toBeUndefined();
             expect(
               createdSession.snapshot.remoteDesktop.remoteDesktopCapabilities?.activeSessions,
             ).toBe(1);
-            sessionId = createdSession.snapshot.remoteDesktop.sessions?.[0]?.id ?? "";
+            sessionId = createdSession.session.id;
             expect(sessionId).toMatch(
               /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu,
             );
@@ -1348,12 +1353,19 @@ describe("OpenBot Extensions Platform", () => {
           // Enable remote desktop and create 4 sessions (slots 1..4), then verify 5th is refused
           yield* ext.configureRemoteDesktop({ enabled: true, provider: "screen-gateway" });
           const createdIds: string[] = [];
+          const createdGrants = new Map<string, string>();
           for (let i = 0; i < REMOTE_DESKTOP_MAX_SESSIONS; i += 1) {
             const snap = yield* ext.createRemoteSession("host-1");
-            const latest = snap.sessions?.[snap.sessions.length - 1];
+            const latest = snap.createdSession;
             expect(latest).toBeDefined();
-            createdIds.push(latest!.id);
+            expect(latest.viewerGrant).toBeTruthy();
+            createdIds.push(latest.id);
+            createdGrants.set(latest.id, latest.viewerGrant!);
           }
+          // Broadcast snapshots must never expose viewerGrant secrets.
+          expect(
+            ext.snapshot().remoteDesktop.sessions?.every((s) => s.viewerGrant === undefined),
+          ).toBe(true);
           expect(ext.snapshot().remoteDesktop.sessions?.map((s) => s.streamerSlot)).toEqual([
             1, 2, 3, 4,
           ]);
@@ -1363,15 +1375,16 @@ describe("OpenBot Extensions Platform", () => {
           // Closing slot 2 frees slot 2 for the next session
           yield* ext.closeRemoteSession(createdIds[1]!);
           const reused = yield* ext.createRemoteSession("host-1");
-          const reusedSession = reused.sessions?.find((s) => !createdIds.includes(s.id));
-          expect(reusedSession?.streamerSlot).toBe(2);
+          expect(reused.createdSession.streamerSlot).toBe(2);
 
-          // Inspect session 1 viewer URL, grant, and HTTP proxy security
+          // Inspect session 1 viewer URL, grant (from direct create response only), and HTTP proxy security
           const session1 = ext
             .snapshot()
             .remoteDesktop.sessions!.find((s) => s.id === createdIds[0])!;
+          const session1Grant = createdGrants.get(createdIds[0]!)!;
           expect(session1.viewerUrl).toMatch(/\/sessions\/[0-9a-f-]+\/viewer$/u);
-          expect(session1.viewerGrant).toBeTruthy();
+          expect(session1.viewerGrant).toBeUndefined();
+          expect(session1Grant).toBeTruthy();
           const viewerBase = session1.viewerUrl.replace(/\/viewer$/u, "");
 
           // Unauthenticated request to protected route must be 401
@@ -1396,7 +1409,7 @@ describe("OpenBot Extensions Platform", () => {
           const authRes = yield* localHttpRequest(`${viewerBase}/authorize`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ grant: session1.viewerGrant }),
+            body: JSON.stringify({ grant: session1Grant }),
           });
           expect(authRes.status).toBe(204);
           const rawSetCookie = authRes.headers["set-cookie"];
@@ -1411,7 +1424,7 @@ describe("OpenBot Extensions Platform", () => {
           const replayRes = yield* localHttpRequest(`${viewerBase}/authorize`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ grant: session1.viewerGrant }),
+            body: JSON.stringify({ grant: session1Grant }),
           });
           expect(replayRes.status).toBe(401);
 
@@ -1972,6 +1985,35 @@ describe("OpenBot Extensions Platform", () => {
             })
             .pipe(Effect.exit);
           expect(disabledCaller._tag).toBe("Failure");
+
+          // Host admin (actorRole: "owner" without an org.members row) can mutate even empty-member orgs
+          const emptyOrgRes = yield* reloaded.action({
+            _tag: "createOrg",
+            name: "Host Admin Org",
+          });
+          expect(emptyOrgRes._tag).toBe("snapshot");
+          const emptyOrg = reloaded.snapshot().orgs.find((o) => o.name === "Host Admin Org")!;
+          expect(emptyOrg.members).toHaveLength(0);
+          const hostAdminMutated = yield* reloaded.action({
+            _tag: "updateOrg",
+            id: emptyOrg.id,
+            name: "Host Admin Org Renamed",
+            actorRole: "owner",
+          });
+          expect(hostAdminMutated._tag).toBe("snapshot");
+          expect(reloaded.snapshot().orgs.find((o) => o.id === emptyOrg.id)?.name).toBe(
+            "Host Admin Org Renamed",
+          );
+          const nonMemberRejected = yield* reloaded
+            .action({
+              _tag: "updateOrg",
+              id: emptyOrg.id,
+              name: "Should Fail",
+              actorRole: "member",
+              actorMemberId: "member-unknown",
+            })
+            .pipe(Effect.exit);
+          expect(nonMemberRejected._tag).toBe("Failure");
         }),
       ).pipe(Effect.provide(makeTestLayer("t3-ext-orgs-parity-"))),
   );

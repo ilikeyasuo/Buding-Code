@@ -625,6 +625,10 @@ export const OpenBotExtensionsResult = Schema.Union([
     status: OpenBotRemoteDesktopTestStatus,
     snapshot: OpenBotExtensionsSnapshot,
   }),
+  Schema.TaggedStruct("remoteSessionCreated", {
+    session: OpenBotRemoteDesktopSession,
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
   Schema.TaggedStruct("orgs", {
     orgs: Schema.Array(OpenBotOrganizationSummary),
     relayConnected: Schema.Boolean,

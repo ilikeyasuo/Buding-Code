@@ -2185,6 +2185,7 @@ export interface BotExtensionsOptions {
   readonly screenLocked?: () => boolean;
   readonly wakeScreen?: () => void;
   readonly sessionDisconnected?: () => boolean;
+  readonly listAgents?: () => readonly BackgroundProcessAgentRef[];
 }
 
 export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
@@ -3430,6 +3431,16 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const grantExpiresAt = DateTime.formatIso(DateTime.makeUnsafe(grantExpiresAtMs));
     const sessionId = NodeCrypto.randomUUID();
     const viewerGrant = NodeCrypto.randomBytes(32).toString("base64url");
+    if (
+      !effectiveRdRuntimeState() &&
+      resolvedRemoteRuntime !== null &&
+      remoteDesktop.provider !== "vnc"
+    ) {
+      yield* ensureSunshineMoonlightRuntime(resolvedRemoteRuntime)
+        .start()
+        .pipe(Effect.mapError((cause) => new RemoteWorkflowError({ cause })));
+      remoteDesktopRunning = true;
+    }
     const runtimeState = effectiveRdRuntimeState();
     const displays =
       runtimeState && runtimeState.displays.length > 0
@@ -3701,13 +3712,23 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     primary: display.primary,
   });
 
-  const mapRemoteSession = (session: VendorRemoteDesktopSession): OpenBotRemoteDesktopSession => {
+  const mapRemoteSession = (
+    session: VendorRemoteDesktopSession,
+    includeGrant = false,
+  ): OpenBotRemoteDesktopSession => {
     const managed = managedRdSessions.get(session.id);
     return {
       id: session.id,
       serverId: session.serverId,
       viewerUrl: session.viewerUrl,
-      ...(managed ? { viewerGrant: managed.viewerGrant, streamerSlot: managed.streamerSlot } : {}),
+      ...(managed
+        ? {
+            ...(includeGrant && !managed.viewerGrantUsed
+              ? { viewerGrant: managed.viewerGrant }
+              : {}),
+            streamerSlot: managed.streamerSlot,
+          }
+        : {}),
       selectedDisplayId: session.selectedDisplayId,
       phase: session.phase,
       transport: session.transport,
@@ -3743,7 +3764,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         screenRecordingDenied,
         keyboardScriptReady,
       },
-      sessions: activeSessions.map(mapRemoteSession),
+      sessions: activeSessions.map((session) => mapRemoteSession(session)),
       displays: runtimeDisplays.map(mapRemoteDisplay),
       selectedDisplayId:
         sunshineMoonlightRuntime?.state?.selectedDisplayId ?? selectedRemoteDisplayId,
@@ -5867,7 +5888,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     }
     const targetServer = serverId?.trim() || REMOTE_DESKTOP_DEFAULT_SERVER_ID;
     pendingCreatePublicHttpBaseUrl = publicHttpBaseUrl;
-    yield* Effect.ensuring(
+    const created = yield* Effect.ensuring(
       createRemoteDesktopSessionOp(targetServer).pipe(
         Effect.mapError((error) => {
           const cause = (error as { cause?: unknown })?.cause;
@@ -5887,7 +5908,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     );
     remoteDesktopLastError = null;
     changed();
-    return remoteDesktopSnapshot();
+    return {
+      ...remoteDesktopSnapshot(),
+      createdSession: mapRemoteSession(created, true),
+    };
   });
 
   const closeRemoteSessionInternal = Effect.fn("OpenBot.extensionsCloseRemoteSession")(function* (
@@ -7250,8 +7274,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "createRemoteSession": {
-        yield* createRemoteSession(input.serverId, input.publicHttpBaseUrl);
-        return { _tag: "snapshot" as const, snapshot: snapshot() };
+        const created = yield* createRemoteSession(input.serverId, input.publicHttpBaseUrl);
+        return {
+          _tag: "remoteSessionCreated" as const,
+          session: created.createdSession,
+          snapshot: snapshot(),
+        };
       }
       case "closeRemoteSession": {
         yield* closeRemoteSession(input.sessionId);
@@ -7307,7 +7335,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "listOrphanedProcesses": {
-        const res = yield* listOrphanedProcesses();
+        const res = yield* listOrphanedProcesses(options?.listAgents?.());
         return { _tag: "orphanedProcesses" as const, ...res };
       }
       case "stopOrphanedProcess": {

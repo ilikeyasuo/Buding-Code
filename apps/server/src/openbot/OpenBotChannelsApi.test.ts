@@ -3256,6 +3256,58 @@ describe("OpenBotChannelsApi", () => {
             const rbacAudit = mcpAudit.entries.find((e) => e.action === "mcp-access.server-rbac");
             expect(rbacAudit?.actor).toBe("Alice Admin");
           }
+
+          // Host admin can mutate organizations even when viewer.id ("local" / paired id) is not in org.members.
+          const createdOrg = yield* api
+            .extensionsAction({ _tag: "createOrg", name: "Local Org" })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(createdOrg._tag).toBe("snapshot");
+          const orgId =
+            createdOrg._tag === "snapshot" ? (createdOrg.snapshot.orgs[0]?.id ?? "") : "";
+          expect(orgId).toBeTruthy();
+          const renamedOrg = yield* api
+            .extensionsAction({ _tag: "updateOrg", id: orgId, name: "Local Org Updated" })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(renamedOrg._tag).toBe("snapshot");
+          const nonAdminOrgErr = yield* api
+            .extensionsAction({ _tag: "updateOrg", id: orgId, name: "Hijacked" })
+            .pipe(Effect.provideService(ChannelViewer, viewMember), Effect.flip);
+          expect(nonAdminOrgErr.reason).toBe("refused");
+
+          // Non-admin without chat access to "code" is denied Gemini Live / screenAsk on "code".
+          const codeDeniedErr = yield* api
+            .agentExtrasAction({ _tag: "screenAsk", agentId: "code", prompt: "Inspect screen" })
+            .pipe(Effect.provideService(ChannelViewer, noneMember), Effect.flip);
+          expect(codeDeniedErr.reason).toBe("refused");
+
+          // Channel IDs resolve for Gemini Live & enforce channel member chat access for non-admins.
+          const channel = yield* api
+            .save({ draft })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          const channelDeniedErr = yield* api
+            .agentExtrasAction({
+              _tag: "screenAsk",
+              agentId: channel.id,
+              prompt: "Check channel",
+            })
+            .pipe(Effect.provideService(ChannelViewer, noneMember), Effect.flip);
+          expect(channelDeniedErr.reason).toBe("refused");
+          const channelAllowed = yield* api
+            .agentExtrasAction({
+              _tag: "screenAsk",
+              agentId: channel.id,
+              prompt: "Check channel",
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(channelAllowed._tag).toBe("screenAsk");
+          const channelGeminiErr = yield* api
+            .agentExtrasAction({
+              _tag: "geminiLiveSessionStart",
+              agentId: channel.id,
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer), Effect.flip);
+          // Channel resolved cleanly (error is missing API key, NOT "Unknown agent").
+          expect(channelGeminiErr.message).not.toContain("Unknown agent");
         }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

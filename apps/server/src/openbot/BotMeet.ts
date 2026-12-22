@@ -1826,7 +1826,7 @@ export const makeBotMeet = Effect.fn("OpenBot.meet")(function* (
     }
     if (Option.isSome(speechOpt)) {
       return yield* speechOpt.value
-        .transcribe(pcm16, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, "pcm16")
+        .transcribe(pcm16, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, "pcm16", modelId)
         .pipe(
           Effect.mapError((cause) =>
             failed(cause instanceof Error ? cause.message : String(cause)),

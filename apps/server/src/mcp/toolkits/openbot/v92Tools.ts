@@ -378,7 +378,14 @@ export const openBotV92Handlers = {
     Effect.gen(function* () {
       const { channels, callerId } = yield* resolveCallerContext();
       let targetCallId = input.callId;
-      if (!targetCallId) {
+      if (targetCallId) {
+        const fetched = yield* channels.meet
+          .action({ _tag: "getCall", callId: targetCallId })
+          .pipe(Effect.mapError((err) => failed(err.message)));
+        if (fetched._tag === "call" && fetched.call.agentId !== callerId) {
+          return yield* invalid("Cannot leave a Google Meet call owned by another agent.");
+        }
+      } else {
         const listed = yield* channels.meet
           .action({ _tag: "listCalls", agentId: callerId, includeEnded: false })
           .pipe(Effect.mapError((err) => failed(err.message)));

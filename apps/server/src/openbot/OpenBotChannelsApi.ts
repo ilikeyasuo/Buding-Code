@@ -1082,17 +1082,22 @@ const make = Effect.gen(function* () {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
-      const scopedInput =
+      const scopedInput: OpenBotExtensionsAction =
         input._tag === "updateOrg" ||
         input._tag === "addOrgMember" ||
         input._tag === "updateOrgMemberRole" ||
         input._tag === "updateOrgMemberDisabled" ||
         input._tag === "removeOrgMember"
-          ? {
-              ...input,
-              actorRole: viewer.admin ? ("owner" as const) : ("member" as const),
-              actorMemberId: viewer.id,
-            }
+          ? viewer.admin
+            ? (() => {
+                const { actorMemberId: _ignored, ...rest } = input;
+                return { ...rest, actorRole: "owner" as const };
+              })()
+            : {
+                ...input,
+                actorRole: "member" as const,
+                actorMemberId: viewer.id,
+              }
           : input;
       const result = yield* channels.extensions.action(scopedInput);
       if (input._tag === "removeOrgMember") {
@@ -1152,22 +1157,42 @@ const make = Effect.gen(function* () {
       yield* guardSafeMode("chat");
       if (
         (input._tag === "geminiLiveSessionStart" || input._tag === "screenAsk") &&
-        !viewer.admin &&
-        input.agentId !== "code" &&
-        channels.bots.get(input.agentId)
+        !viewer.admin
       ) {
-        const level = channels.agentAccess.levelForPerson(
-          viewer.id,
-          input.agentId,
-          "manage",
-          LOCAL_ACCESS_SERVER_ID,
-          "member",
-        );
-        if (agentAccessRank(level) < agentAccessRank("chat")) {
-          return yield* new OpenBotChannelError({
-            reason: "refused",
-            message: "You do not have chat access to this agent.",
-          });
+        if (input.agentId === "code" || channels.bots.get(input.agentId)) {
+          const level = channels.agentAccess.levelForPerson(
+            viewer.id,
+            input.agentId,
+            "manage",
+            LOCAL_ACCESS_SERVER_ID,
+            "member",
+          );
+          if (agentAccessRank(level) < agentAccessRank("chat")) {
+            return yield* new OpenBotChannelError({
+              reason: "refused",
+              message: "You do not have chat access to this agent.",
+            });
+          }
+        } else if (channels.service.store.exists(input.agentId)) {
+          const channel = channels.service.store.get(input.agentId);
+          const canChatChannel = channel.members.some(
+            (member) =>
+              agentAccessRank(
+                channels.agentAccess.levelForPerson(
+                  viewer.id,
+                  member.agentId,
+                  "manage",
+                  LOCAL_ACCESS_SERVER_ID,
+                  "member",
+                ),
+              ) >= agentAccessRank("chat"),
+          );
+          if (!canChatChannel) {
+            return yield* new OpenBotChannelError({
+              reason: "refused",
+              message: "You do not have chat access to this channel.",
+            });
+          }
         }
       }
       return yield* channels.agentExtras.action(input, viewer);

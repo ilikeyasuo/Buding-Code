@@ -1427,8 +1427,12 @@ const make = Effect.gen(function* () {
       onAudit: auditAdmin,
     },
   );
-  const extensions = yield* makeBotExtensions(config.stateDir, () =>
-    runSync(PubSub.publish(events, { type: "extensions" })),
+  const extensions = yield* makeBotExtensions(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "extensions" })),
+    {
+      listAgents: () => bots.all().map((bot) => ({ id: bot.id, workspacePath: bot.workspacePath })),
+    },
   );
   const dashboardPages = yield* makeBotDashboardPages({
     stateDir: config.stateDir,
@@ -1900,9 +1904,14 @@ const make = Effect.gen(function* () {
         return codeAgent;
       }
       const bot = bots.get(agentId);
-      if (!bot) return null;
-      const resolved = { id: bot.id, name: bot.name, workspacePath: bot.workspacePath };
-      return resolved;
+      if (bot) {
+        return { id: bot.id, name: bot.name, workspacePath: bot.workspacePath };
+      }
+      if (service.store.exists(agentId)) {
+        const channel = service.store.get(agentId);
+        return { id: channel.id, name: channel.name };
+      }
+      return null;
     },
     sendToAgent: Effect.fn("OpenBot.agentExtrasSendToAgent")(function* (input) {
       const prompt = input.text || input.request;
