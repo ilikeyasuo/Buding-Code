@@ -50,6 +50,7 @@ import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
 import { resolveEntryType } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
@@ -4745,12 +4746,35 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   Command.withHandler((input) => Effect.flatMap(resolveBuildOptions(input), buildDesktopArtifact)),
 );
 
-const cliRuntimeLayer = Layer.mergeAll(Logger.layer([Logger.consolePretty()]), NodeServices.layer);
+function resolveCliEnv(options?: {
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+  readonly repoRoot?: string;
+}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(loadRepoEnv(options))) {
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
+export function createCliRuntimeLayer(options?: {
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+  readonly repoRoot?: string;
+}) {
+  return Layer.mergeAll(
+    Logger.layer([Logger.consolePretty()]),
+    NodeServices.layer,
+    ConfigProvider.layer(ConfigProvider.fromEnv({ env: resolveCliEnv(options) })),
+  );
+}
 
 if (import.meta.main) {
+  Object.assign(process.env, resolveCliEnv());
   Command.run(buildDesktopArtifactCli, { version: "0.0.0" }).pipe(
     Effect.scoped,
-    Effect.provide(cliRuntimeLayer),
+    Effect.provide(createCliRuntimeLayer()),
     NodeRuntime.runMain,
   );
 }

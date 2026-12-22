@@ -5,11 +5,13 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { createPackageWithOptions, extractFile } from "@electron/asar";
 import { assert, it } from "@effect/vitest";
+import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as FileSystem from "effect/FileSystem";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -21,6 +23,7 @@ import {
   BuildCommandFailedError,
   readWorkspaceConfig,
   createBuildConfig,
+  createCliRuntimeLayer,
   DESKTOP_FILE_EXCLUSIONS,
   packWindowsServerAsar,
   pruneOnnxBindings,
@@ -1163,6 +1166,54 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "libonnxruntime.1.dylib",
           "onnxruntime_binding.node",
         ]);
+      }),
+    ),
+  );
+
+  it.effect("loads .env.local into the CLI config provider with shell env taking precedence", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const repoDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-env-" });
+        yield* fs.writeFileString(
+          path.join(repoDir, ".env.local"),
+          [
+            'T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY="Apple Development: test@example.com (TEAMID1234)"',
+            "T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR=true",
+          ].join("\n"),
+        );
+
+        const readSettings = Effect.all({
+          identity: Config.String("T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY").pipe(Config.option),
+          reuseResourceMonitor: Config.Boolean("T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR").pipe(
+            Config.withDefault(false),
+          ),
+        });
+
+        const fromDotEnvLocal = yield* readSettings.pipe(
+          Effect.provide(createCliRuntimeLayer({ baseEnv: {}, repoRoot: repoDir })),
+        );
+        assert.deepStrictEqual(fromDotEnvLocal, {
+          identity: Option.some("Apple Development: test@example.com (TEAMID1234)"),
+          reuseResourceMonitor: true,
+        });
+
+        const overridden = yield* readSettings.pipe(
+          Effect.provide(
+            createCliRuntimeLayer({
+              baseEnv: {
+                T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY: "",
+                T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "false",
+              },
+              repoRoot: repoDir,
+            }),
+          ),
+        );
+        assert.deepStrictEqual(overridden, {
+          identity: Option.none(),
+          reuseResourceMonitor: false,
+        });
       }),
     ),
   );
