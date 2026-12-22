@@ -313,6 +313,7 @@ export const OpenBotMessagingAction = Schema.Union([
     locale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
     statusTexts: Schema.optionalKey(OpenBotMessagingStatusTextsPatch),
     whatsappFailureNotices: Schema.optionalKey(OpenBotWhatsAppFailureNotices),
+    replaceWorkspaceId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
     botId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     channelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     defaultChatId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -345,6 +346,9 @@ export const OpenBotMessagingAction = Schema.Union([
     defaultChatId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
   Schema.TaggedStruct("disconnect", {
+    id: Id,
+  }),
+  Schema.TaggedStruct("reconnect", {
     id: Id,
   }),
   Schema.TaggedStruct("whatsappStartPairing", {

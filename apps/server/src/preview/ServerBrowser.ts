@@ -418,6 +418,670 @@ export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effe
 
 type BrowserTakeovers = Effect.Success<ReturnType<typeof makeBrowserTakeovers>>;
 
+export const BROWSER_CARD_FIELDS = [
+  "number",
+  "securityCode",
+  "expiry",
+  "expMonth",
+  "expYear",
+  "nameOnCard",
+] as const;
+export type BrowserCardField = (typeof BROWSER_CARD_FIELDS)[number];
+
+export type ServerBrowserFieldTarget =
+  | string
+  | { readonly ref: string; readonly frameUrl?: string }
+  | { readonly selector: string; readonly frameUrl?: string }
+  | { readonly css: string; readonly frameUrl?: string }
+  | { readonly locator: string; readonly frameUrl?: string }
+  | {
+      readonly kind: "ref";
+      readonly ref: string;
+      readonly revision?: number;
+      readonly frameUrl?: string;
+    }
+  | {
+      readonly kind: "css";
+      readonly selector: string;
+      readonly nth?: number;
+      readonly frameUrl?: string;
+    }
+  | {
+      readonly kind: "role";
+      readonly role: string;
+      readonly name?: string;
+      readonly exact?: boolean;
+      readonly nth?: number;
+      readonly frameUrl?: string;
+    }
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly exact?: boolean;
+      readonly nth?: number;
+      readonly frameUrl?: string;
+    };
+
+export type BrowserCardTargets = { readonly number: ServerBrowserFieldTarget } & {
+  readonly [Field in Exclude<BrowserCardField, "number">]?: ServerBrowserFieldTarget | undefined;
+};
+
+export interface ServerBrowserCardSecret {
+  readonly number: string;
+  readonly securityCode?: string;
+  readonly expMonth: number;
+  readonly expYear: number;
+  readonly nameOnCard?: string;
+}
+
+export interface BrowserCardFieldDescription {
+  readonly connected: boolean;
+  readonly secure: boolean;
+  readonly origin: string;
+  readonly tag: string;
+  readonly type: string;
+  readonly multiple: boolean;
+  readonly disabled: boolean;
+  readonly maxLength: number;
+  readonly placeholder: string;
+  readonly sendsGet: boolean;
+  readonly network: boolean;
+}
+
+export function parseCardFieldDescription(value: unknown): BrowserCardFieldDescription | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const {
+    connected,
+    secure,
+    origin,
+    tag,
+    type,
+    multiple,
+    disabled,
+    maxLength,
+    placeholder,
+    sendsGet,
+    network,
+  } = rec;
+  if (
+    typeof connected !== "boolean" ||
+    typeof secure !== "boolean" ||
+    typeof origin !== "string" ||
+    typeof tag !== "string" ||
+    typeof type !== "string" ||
+    typeof multiple !== "boolean" ||
+    typeof disabled !== "boolean" ||
+    typeof maxLength !== "number" ||
+    typeof placeholder !== "string" ||
+    typeof sendsGet !== "boolean" ||
+    typeof network !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    connected,
+    secure,
+    origin,
+    tag,
+    type,
+    multiple,
+    disabled,
+    maxLength,
+    placeholder,
+    sendsGet,
+    network,
+  };
+}
+
+export const LOADED_FROM_NETWORK =
+  "performance.getEntriesByType('navigation')[0]?.workerStart === 0";
+
+export const CARD_FIELD_DESCRIPTION_FUNCTION = `function() {
+  const form = this.form;
+  const sendsGet = (element) => element.hasAttribute('formmethod') && element.getAttribute('formmethod').trim().toLowerCase() === 'get';
+  return {
+    connected: this.isConnected && this.ownerDocument === document,
+    secure: location.protocol === 'https:' && window.isSecureContext,
+    origin: location.origin,
+    tag: this.localName,
+    type: typeof this.type === 'string' ? this.type : '',
+    multiple: this.multiple === true,
+    disabled: this.disabled === true || this.readOnly === true,
+    maxLength: typeof this.maxLength === 'number' ? this.maxLength : -1,
+    placeholder: this.getAttribute('placeholder') ?? '',
+    sendsGet: !!form && ((form.getAttribute('method') ?? '').trim().toLowerCase() === 'get' || [...form.elements].some(sendsGet)),
+    network: ${LOADED_FROM_NETWORK},
+  };
+}`;
+
+const CARD_FINGERPRINT_EXPR = `JSON.stringify([this.isConnected, location.origin, this.localName, this.type, this.id, this.name, this.getAttribute('autocomplete'), this.getAttribute('aria-label'), this.form?.action, this.form?.method])`;
+
+export const CARD_FIELD_FINGERPRINT_FUNCTION = `function() { return ${CARD_FINGERPRINT_EXPR}; }`;
+
+export const CARD_FIELD_SELECT_FUNCTION = `function(expected) {
+  if (${CARD_FINGERPRINT_EXPR} !== expected || this.disabled || this.readOnly) throw new Error('The card field changed. Take a fresh snapshot.');
+  this.focus({ preventScroll: true });
+  if (typeof this.select === 'function') this.select();
+}`;
+
+export const CARD_FIELD_CHECK_FUNCTION = `function(expected, digitsOnly) {
+  const value = String(this.value ?? '');
+  return digitsOnly ? value.replace(/[^0-9]/g, '') === expected.replace(/[^0-9]/g, '') : value.trim() === expected.trim();
+}`;
+
+export const CARD_SELECT_OPTION_FUNCTION = `function(kind, month, year, expected) {
+  if (${CARD_FINGERPRINT_EXPR} !== expected || this.localName !== 'select' || this.multiple || this.disabled) throw new Error('The card field changed. Take a fresh snapshot.');
+  const options = [...this.options];
+  const usable = (option) => !option.disabled && option.parentElement?.disabled !== true;
+  const clean = (text) => text.trim().toLowerCase().replace(/\\.$/, '');
+  const leadingNumber = (text) => { const match = /^0*([0-9]{1,2})(?![0-9])/.exec(text.trim()); return match ? Number(match[1]) : null; };
+  const names = new Set();
+  for (const locale of [document.documentElement.lang || undefined, 'en']) {
+    for (const style of ['long', 'short']) {
+      try { names.add(clean(new Intl.DateTimeFormat(locale, { month: style, timeZone: 'UTC' }).format(new Date(Date.UTC(2000, month - 1, 1))))); } catch {}
+    }
+  }
+  const fullYear = String(year);
+  const shortYear = fullYear.slice(-2);
+  const rules = kind === 'year'
+    ? [(o) => o.value.trim() === fullYear, (o) => o.text.trim() === fullYear, (o) => o.value.trim() === shortYear, (o) => o.text.trim() === shortYear]
+    : [(o) => /^[0-9]{1,2}$/.test(o.value.trim()) && leadingNumber(o.value) === month, (o) => leadingNumber(o.text) === month, (o) => names.has(clean(o.text)) || names.has(clean(o.value))];
+  for (const rule of rules) {
+    const found = options.filter((option) => usable(option) && rule(option));
+    if (found.length > 1) throw new Error('More than one ' + kind + ' option matches the card.');
+    if (found.length === 1) {
+      this.selectedIndex = found[0].index;
+      this.dispatchEvent(new Event('input', { bubbles: true }));
+      this.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+  }
+  throw new Error('No ' + kind + ' option matches the card.');
+}`;
+
+const CARD_TEXT_INPUT_TYPES = new Set(["", "text", "tel", "number", "password", "search"]);
+
+export function cardFieldAccepts(
+  field: BrowserCardField,
+  description: BrowserCardFieldDescription,
+): boolean {
+  if (description.tag === "select") {
+    return !description.multiple && (field === "expMonth" || field === "expYear");
+  }
+  return description.tag === "input" && CARD_TEXT_INPUT_TYPES.has(description.type);
+}
+
+function formatExpiryText(
+  month: string,
+  year: string,
+  description: BrowserCardFieldDescription,
+): string {
+  const short = year.slice(-2);
+  const placeholder = description.placeholder.trim();
+  const letters = /^mm(\s*[/\-.]?\s*)([a-z])\2(\2\2)?$/iu.exec(placeholder);
+  if (letters) return `${month}${letters[1] ?? ""}${letters[3] ? year : short}`;
+  const example = /^[0-9]{2}(\s*[/\-.]?\s*)[0-9]{2}([0-9]{2})?$/u.exec(placeholder);
+  if (example) return `${month}${example[1] ?? ""}${example[2] ? year : short}`;
+  switch (description.maxLength) {
+    case 4:
+      return `${month}${short}`;
+    case 6:
+      return `${month}${year}`;
+    case 7:
+      return `${month}/${year}`;
+    default:
+      return `${month}/${short}`;
+  }
+}
+
+export function cardFieldText(
+  field: BrowserCardField,
+  card: ServerBrowserCardSecret,
+  description: BrowserCardFieldDescription,
+): string | null {
+  const month = String(card.expMonth).padStart(2, "0");
+  const year = String(card.expYear);
+  switch (field) {
+    case "number":
+      return card.number.replace(/[^0-9]/gu, "") || null;
+    case "securityCode":
+      return card.securityCode || null;
+    case "nameOnCard":
+      return card.nameOnCard?.trim() || null;
+    case "expMonth":
+      return month;
+    case "expYear":
+      return description.maxLength === 2 ||
+        /^\s*(?:yy|aa|jj|\d\d)\s*$/iu.test(description.placeholder)
+        ? year.slice(-2)
+        : year;
+    case "expiry":
+      return formatExpiryText(month, year, description);
+  }
+}
+
+export interface ServerBrowserFillCardInput {
+  readonly threadId: string;
+  readonly tabId: string;
+  readonly card: ServerBrowserCardSecret;
+  readonly targets: BrowserCardTargets;
+  readonly checkOrigin?: (origin: string, servedByWorker: boolean) => void;
+  readonly allowFill?: (info: {
+    readonly pageOrigin: string;
+    readonly frameOrigins: ReadonlyArray<string>;
+    readonly servedByWorker: boolean;
+  }) =>
+    | Effect.Effect<boolean, ServerBrowserPage.ServerBrowserOperationError>
+    | Promise<boolean>
+    | boolean;
+  readonly timeoutMs?: number;
+}
+
+export interface ServerBrowserFillCardResult {
+  readonly filled: ReadonlyArray<BrowserCardField>;
+  readonly unconfirmed: ReadonlyArray<BrowserCardField>;
+  readonly pageOrigin: string;
+  readonly frameOrigins: ReadonlyArray<string>;
+  readonly servedByWorker: boolean;
+}
+
+export type ServerBrowserSecretMethod = "password" | "otp" | "authenticator";
+export type ServerBrowserSecretSubmission = "click" | "enter" | "on_input";
+
+export interface ServerBrowserSubmitSecretInput {
+  readonly threadId: string;
+  readonly tabId: string;
+  readonly method: ServerBrowserSecretMethod;
+  readonly targets: ReadonlyArray<ServerBrowserFieldTarget>;
+  readonly digits?: number;
+  readonly submission: ServerBrowserSecretSubmission;
+  readonly submitTarget?: ServerBrowserFieldTarget;
+  readonly secret: string;
+  readonly code?: string;
+  readonly fromVault?: boolean;
+  readonly timeoutMs?: number;
+}
+
+export interface ServerBrowserSubmitSecretResult {
+  readonly status: "submitted" | "takeover";
+  readonly origin: string;
+  readonly navigated: boolean;
+  readonly servedByWorker: boolean;
+  readonly filledCount: number;
+}
+
+export const SECRET_FILL_WORLD = "t3-openbot-secret-fill";
+
+const SECRET_FINGERPRINT_EXPR = `JSON.stringify([this.localName, this.type, this.id, this.name, this.getAttribute('autocomplete'), this.getAttribute('aria-label'), this.form?.action, this.form?.method, [...(this.form?.elements ?? [])].some((element) => element.hasAttribute('formmethod') && element.getAttribute('formmethod').trim().toLowerCase() !== 'post')])`;
+
+export const SECRET_FIELD_VALIDATE_FUNCTION = `function(isInput) {
+  const valid = this.isConnected && this.ownerDocument === document && (location.protocol === 'https:' || location.protocol === 'http:') && (!isInput || (this.localName === 'input' && !this.disabled && !this.readOnly && ['password', 'text', 'tel', 'number'].includes(this.type)));
+  return valid ? { origin: location.origin, network: ${LOADED_FROM_NETWORK}, fingerprint: ${SECRET_FINGERPRINT_EXPR} } : null;
+}`;
+
+export const SECRET_FIELD_SELECT_FUNCTION = `function(expected) {
+  if (${SECRET_FINGERPRINT_EXPR} !== expected || this.disabled || this.readOnly) throw new Error('The authentication field changed. Take a fresh snapshot.');
+  this.focus({ preventScroll: true });
+  if (typeof this.select === 'function') this.select();
+}`;
+
+export const SECRET_SUBMIT_CLICK_FUNCTION = `function(expected) {
+  if (${SECRET_FINGERPRINT_EXPR} !== expected || !this.isConnected) throw new Error('The submit button changed. Take a fresh snapshot.');
+  this.click();
+}`;
+
+export const CONSENT_WORLD_NAME = "t3-openbot-consent";
+const CONSENT_WATCH_MS = 15_000;
+
+export const CONSENT_REJECT_SELECTORS = [
+  "#onetrust-reject-all-handler",
+  "#CybotCookiebotDialogBodyButtonDecline",
+  "#didomi-notice-disagree-button",
+  ".cky-btn-reject",
+  ".cmplz-btn.cmplz-deny",
+  ".osano-cm-denyAll",
+  ".iubenda-cs-reject-btn",
+  "[data-testid='uc-deny-all-button']",
+] as const;
+
+export const CONSENT_REJECT_LABEL = new RegExp(
+  `^(?:${[
+    "(?:reject|decline|deny|refuse|disagree)(?: all)?(?: (?:optional |non essential |additional )?cookies)?",
+    "(?:i )?do not (?:accept|agree)",
+    "(?:use |allow |accept )?(?:strictly )?(?:necessary|essential|required) (?:cookies )?only",
+    "(?:use |allow |accept )?only (?:strictly )?(?:necessary|essential|required)(?: cookies)?",
+    "continue without (?:accepting|agreeing|consent)",
+    "(?:alle )?(?:cookies )?ablehnen",
+    "nur (?:notwendige|essenzielle|erforderliche)(?: cookies)?(?: (?:akzeptieren|zulassen|erlauben|verwenden))?",
+    "(?:tout )?refuser(?: tout)?",
+    "continuer sans accepter",
+    "rechazar(?: todo| todas)?(?: las cookies)?",
+    "rifiuta(?: tutto| tutti)?",
+    "odrzuć(?: wszystkie)?",
+    "(?:alles )?weigeren",
+    "rejeitar(?: tudo| todos)?",
+  ].join("|")})$`,
+  "u",
+);
+
+const CONSENT_COOKIE_TEXT = /cookie|ciasteczk/iu;
+const CONSENT_NAME_RE = /cookie|consent|gdpr|cmp/iu;
+
+export const CONSENT_SCRIPT = String.raw`(() => {
+  if (globalThis.__openbotConsent) return;
+  globalThis.__openbotConsent = true;
+  const selectors = ${JSON.stringify(CONSENT_REJECT_SELECTORS)};
+  const rejectLabel = new RegExp(${JSON.stringify(CONSENT_REJECT_LABEL.source)}, "u");
+  const cookieText = new RegExp(${JSON.stringify(CONSENT_COOKIE_TEXT.source)}, "iu");
+  const consentName = new RegExp(${JSON.stringify(CONSENT_NAME_RE.source)}, "iu");
+  const candidates = "button, [role=button], input[type=button], input[type=submit], a";
+  let done = false;
+  let timer = 0;
+  const watched = new WeakSet();
+
+  const roots = () => {
+    const found = [document];
+    for (let index = 0; index < found.length && index < 50; index++) {
+      for (const element of found[index].querySelectorAll("*")) if (element.shadowRoot) found.push(element.shadowRoot);
+    }
+    return found;
+  };
+  const visible = (element) => {
+    if (element.getClientRects().length === 0 || element.disabled) return false;
+    const style = getComputedStyle(element);
+    return style.visibility !== "hidden" && style.display !== "none";
+  };
+  const label = (element) =>
+    (element.getAttribute("aria-label") || element.innerText || element.value || "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const safeLink = (element) => {
+    if (element.tagName !== "A") return true;
+    const href = element.getAttribute("href");
+    return !href || href.startsWith("#") || href.startsWith("javascript:");
+  };
+  const deepText = (node, depth) => {
+    let content = node.nodeType === Node.ELEMENT_NODE ? node.innerText || "" : "";
+    if (node.nodeType !== Node.ELEMENT_NODE)
+      for (const child of node.children) if (child.tagName !== "STYLE" && child.tagName !== "SCRIPT") content += " " + (child.innerText || "");
+    if (depth >= 5) return content;
+    if (node.shadowRoot) content += " " + deepText(node.shadowRoot, depth + 1);
+    for (const element of node.querySelectorAll("*")) {
+      if (content.length >= 5000) break;
+      if (element.shadowRoot) content += " " + deepText(element.shadowRoot, depth + 1);
+    }
+    return content;
+  };
+  const inBanner = (element) => {
+    let text = false;
+    let container = false;
+    let node = element;
+    for (let depth = 0; node && node !== document.body && node !== document.documentElement && depth < 15; depth++) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const content = text ? "" : deepText(node, 0);
+        if (!text && content.length < 5000 && cookieText.test(content)) text = true;
+        const role = node.getAttribute("role");
+        const position = getComputedStyle(node).position;
+        if (
+          node.tagName === "DIALOG" ||
+          role === "dialog" ||
+          role === "alertdialog" ||
+          node.getAttribute("aria-modal") === "true" ||
+          position === "fixed" ||
+          position === "sticky" ||
+          consentName.test(node.id) ||
+          consentName.test(node.getAttribute("class") || "")
+        )
+          container = true;
+        if (text && container) return true;
+      }
+      node = node.parentElement || node.getRootNode().host;
+    }
+    return false;
+  };
+  const find = (all) => {
+    for (const root of all) {
+      for (const selector of selectors) {
+        const element = root.querySelector(selector);
+        if (element && visible(element)) return element;
+      }
+    }
+    for (const root of all) {
+      for (const element of root.querySelectorAll(candidates)) {
+        const text = label(element);
+        if (text.length > 0 && text.length <= 60 && rejectLabel.test(text) && safeLink(element) && visible(element) && inBanner(element))
+          return element;
+      }
+    }
+    return null;
+  };
+  const observer = new MutationObserver(() => {
+    if (!done && !timer) timer = setTimeout(scan, 250);
+  });
+  const options = {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["class", "style", "hidden", "aria-hidden", "open"],
+  };
+  const watch = (all) => {
+    for (const root of all) {
+      if (watched.has(root)) continue;
+      watched.add(root);
+      observer.observe(root === document ? document.documentElement : root, options);
+    }
+  };
+  const stop = () => {
+    done = true;
+    globalThis.__openbotConsent = "stopped";
+    clearTimeout(timer);
+    observer.disconnect();
+  };
+  globalThis.__openbotConsentStop = stop;
+  function scan() {
+    timer = 0;
+    if (done) return;
+    const all = roots();
+    watch(all);
+    const target = find(all);
+    if (!target) return;
+    stop();
+    target.click();
+  }
+  setTimeout(stop, ${CONSENT_WATCH_MS});
+  scan();
+})();`;
+
+export const SESSION_COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
+
+export function keptSessionCookieExpiration(nowMs: number): number {
+  return Math.floor(nowMs / 1000) + SESSION_COOKIE_LIFETIME_SECONDS;
+}
+
+function setCookieHasExpiry(attributes: readonly string[]): boolean {
+  return attributes.some((attribute) => {
+    const name = attribute.split("=", 1)[0]?.trim().toLowerCase();
+    return name === "expires" || name === "max-age";
+  });
+}
+
+function setCookieClearsValue(pair: string): boolean {
+  const separator = pair.indexOf("=");
+  return separator >= 0 && pair.slice(separator + 1).trim() === "";
+}
+
+export function withSessionCookieMaxAge(setCookie: string): string {
+  const [pair = "", ...attributes] = setCookie.split(";");
+  if (setCookieHasExpiry(attributes) || setCookieClearsValue(pair)) return setCookie;
+  return `${setCookie}; Max-Age=${SESSION_COOKIE_LIFETIME_SECONDS}`;
+}
+
+export function headersKeepingSessionCookies(
+  headers: Readonly<Record<string, readonly string[]>> | undefined,
+): Record<string, string[]> | null {
+  if (!headers) return null;
+  let changed = false;
+  const kept = Object.fromEntries(
+    Object.entries(headers).map(([name, values]) => {
+      if (name.toLowerCase() !== "set-cookie") return [name, [...values]];
+      const rewritten = values.map(withSessionCookieMaxAge);
+      if (rewritten.some((value, index) => value !== values[index])) changed = true;
+      return [name, rewritten];
+    }),
+  );
+  return changed ? kept : null;
+}
+
+export const BROWSER_ELEMENT_NOTE_LIMITS = {
+  notes: 20,
+  text: 2_000,
+  label: 120,
+  selector: 500,
+  html: 500,
+  elementText: 500,
+  source: 300,
+  url: 2_048,
+} as const;
+
+export interface ServerBrowserElementNote {
+  readonly id: string;
+  readonly text: string;
+  readonly label: string;
+  readonly selector: string;
+  readonly html: string;
+  readonly elementText: string;
+  readonly source: string;
+  readonly url: string;
+}
+
+export interface ServerBrowserElementPickerLabels {
+  readonly parent: string;
+  readonly remove: string;
+  readonly close: string;
+  readonly add: string;
+  readonly save: string;
+  readonly placeholder: string;
+  readonly openNote: string;
+}
+
+export type ServerBrowserElementNotesChange =
+  | {
+      readonly kind: "start";
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly labels: ServerBrowserElementPickerLabels;
+    }
+  | { readonly kind: "stop"; readonly threadId: string; readonly tabId: string }
+  | {
+      readonly kind: "remove";
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly noteId: string;
+    }
+  | {
+      readonly kind: "open";
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly noteId: string;
+    }
+  | {
+      readonly kind: "save";
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly note: Omit<ServerBrowserElementNote, "url">;
+    };
+
+export interface ServerBrowserElementPin {
+  readonly id: string;
+  readonly number: number;
+  readonly text: string;
+  readonly selector: string;
+}
+
+export const PICKER_WORLD_NAME = "t3-openbot-element-picker";
+const PICKER_GLOBAL = "__openbotPicker";
+const PICKER_CONCEAL_TIMEOUT_MS = 1_500;
+const PICKER_REVEAL_TIMEOUT_MS = 5_000;
+
+export const PICKER_NEXT_SCRIPT = `globalThis.${PICKER_GLOBAL}?.next()`;
+export const PICKER_STOP_SCRIPT = `globalThis.${PICKER_GLOBAL}?.stop()`;
+export const PICKER_CONCEAL_SCRIPT = `globalThis.${PICKER_GLOBAL}?.conceal(true)`;
+export const PICKER_REVEAL_SCRIPT = `globalThis.${PICKER_GLOBAL}?.conceal(false)`;
+
+export function pickerPinsScript(pins: readonly ServerBrowserElementPin[]): string {
+  return `globalThis.${PICKER_GLOBAL}?.setPins(${JSON.stringify(pins)})`;
+}
+
+export function pickerOpenScript(id: string): string {
+  return `globalThis.${PICKER_GLOBAL}?.open(${JSON.stringify(id)})`;
+}
+
+export function pickerScript(
+  labels: ServerBrowserElementPickerLabels,
+  pins: readonly ServerBrowserElementPin[],
+  startPicking: boolean,
+): string {
+  return `(() => {
+  const labels = ${JSON.stringify(labels)};
+  const initialPins = ${JSON.stringify(pins)};
+  const existing = globalThis.${PICKER_GLOBAL};
+  if (existing) {
+    existing.setPins(initialPins);
+    ${startPicking ? "existing.resume();" : "existing.pause();"}
+    return true;
+  }
+  const host = document.createElement("openbot-element-picker");
+  const root = host.attachShadow({ mode: "closed" });
+  const layer = document.createElement("div");
+  layer.className = "layer";
+  root.append(layer);
+  const mount = () => { if (!host.isConnected && document.documentElement) document.documentElement.append(host); };
+  mount();
+  let picking = ${startPicking};
+  let concealed = false;
+  let pins = initialPins;
+  const render = () => {
+    layer.hidden = concealed;
+    layer.replaceChildren();
+    if (concealed) return;
+    for (const pin of pins) {
+      let element = null;
+      try { element = document.querySelector(pin.selector); } catch {}
+      if (!element || !element.isConnected) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = String(pin.number);
+      button.title = pin.text;
+      button.setAttribute("aria-label", (labels.openNote || "Note") + " " + pin.number);
+      button.style.cssText = "position:fixed;z-index:2147483647;left:" + rect.left + "px;top:" + rect.top + "px;pointer-events:" + (picking ? "auto" : "none");
+      layer.append(button);
+    }
+  };
+  globalThis.${PICKER_GLOBAL} = {
+    setPins: (next) => { pins = Array.isArray(next) ? next : []; render(); },
+    open: (id) => pins.some((pin) => pin.id === id),
+    resume: () => { picking = true; mount(); render(); },
+    pause: () => { picking = false; mount(); render(); },
+    conceal: (on) => {
+      concealed = on === true;
+      layer.hidden = concealed;
+      return true;
+    },
+    stop: () => {
+      picking = false;
+      host.remove();
+      delete globalThis.${PICKER_GLOBAL};
+    },
+  };
+  render();
+  return true;
+})()`;
+}
+
 export class ServerBrowser extends Context.Service<
   ServerBrowser,
   {
@@ -458,6 +1122,54 @@ export class ServerBrowser extends Context.Service<
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
+
+    readonly fillCard?: (
+      input: ServerBrowserFillCardInput,
+    ) => Effect.Effect<
+      ServerBrowserFillCardResult,
+      | ServerBrowserTabNotFoundError
+      | ServerBrowserLaunchError
+      | ServerBrowserPage.ServerBrowserOperationError
+    >;
+
+    readonly submitSecret?: (
+      input: ServerBrowserSubmitSecretInput,
+    ) => Effect.Effect<
+      ServerBrowserSubmitSecretResult,
+      | ServerBrowserTabNotFoundError
+      | ServerBrowserLaunchError
+      | ServerBrowserPage.ServerBrowserOperationError
+    >;
+
+    readonly changeElementNotes?: (
+      input: ServerBrowserElementNotesChange,
+    ) => Effect.Effect<
+      void,
+      | ServerBrowserTabNotFoundError
+      | ServerBrowserLaunchError
+      | ServerBrowserPage.ServerBrowserOperationError
+    >;
+
+    readonly takeElementNotes?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<
+      ReadonlyArray<ServerBrowserElementNote>,
+      ServerBrowserTabNotFoundError | ServerBrowserLaunchError
+    >;
+
+    readonly getElementNotes?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<{
+      readonly picking: boolean;
+      readonly notes: ReadonlyArray<ServerBrowserElementNote>;
+    }>;
+
+    readonly isTabSecretLocked?: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<boolean>;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -614,6 +1326,19 @@ interface ServerTab {
   recordingStart: Promise<Recording> | null;
   captureLock: Promise<void>;
   capturing: number;
+  secretLocked: boolean;
+  filledCard: boolean;
+  secretDocument: boolean;
+  readonly secretScrubValues: Set<string>;
+  readonly snapshotRefs: Map<string, string>;
+  lastMainDocumentUrl: string;
+  elementNotes: {
+    picking: boolean;
+    labels: ServerBrowserElementPickerLabels | null;
+    notes: ServerBrowserElementNote[];
+    generation: number;
+    concealing: number;
+  } | null;
 }
 
 interface ServerDownload {
@@ -831,10 +1556,12 @@ const make = Effect.gen(function* () {
     )
       return null;
     const url = URL.parse(tab.page.url());
+    void stopCookieBanners(tab);
     return {
       origin: url && (url.protocol == "https:" || url.protocol == "http:") ? url.origin : null,
       release: async () => {
         ServerBrowserPage.invalidateRefs(tab.page);
+        tab.snapshotRefs.clear();
         const viewer = [...tab.viewers].find((candidate) => candidate.id == tab.control.controller);
         if (viewer) await viewer.releaseControl();
       },
@@ -1574,6 +2301,13 @@ const make = Effect.gen(function* () {
       abortedNavigation: null,
       captureLock: Promise.resolve(),
       capturing: 0,
+      secretLocked: false,
+      filledCard: false,
+      secretDocument: false,
+      secretScrubValues: new Set(),
+      snapshotRefs: new Map(),
+      lastMainDocumentUrl: documentUrlWithoutHash(page.url()),
+      elementNotes: null,
     };
     if (!desktop)
       cdp.on("Fetch.authRequired", (event) =>
@@ -1678,11 +2412,22 @@ const make = Effect.gen(function* () {
     page.on("load", () => {
       tab.pendingInitialRequestUrl = null;
       tab.loading = false;
+      tab.lastMainDocumentUrl = documentUrlWithoutHash(page.url());
       void reportLoaded(tab);
+      if (tab.control.agentId !== null && tab.control.controller === null && !tab.secretLocked) {
+        void refuseCookieBanners(tab);
+      }
+      void elementNotesPageLoaded(tab);
     });
     // frameNavigated is cross-document only; a select's handle dies with its document.
     cdp.on("Page.frameNavigated", ({ frame }) => {
-      if (!frame.parentId) for (const viewer of tab.viewers) withdrawSelectMenu(viewer);
+      if (!frame.parentId) {
+        clearSecretLockout(tab);
+        tab.snapshotRefs.clear();
+        tab.lastMainDocumentUrl = documentUrlWithoutHash(frame.url || page.url());
+        for (const viewer of tab.viewers) withdrawSelectMenu(viewer);
+        void elementNotesPageChanged(tab);
+      }
     });
     page.on("framenavigated", (frame) => {
       const open = tab.fileChooser;
@@ -1691,8 +2436,16 @@ const make = Effect.gen(function* () {
           if (!current && tab.fileChooser?.chooser === open.chooser) closeFileChooser(tab);
         });
       }
-      // Same-document navigations (SPA routes) fire no load event.
-      if (frame === page.mainFrame() && !tab.loading) void reportLoaded(tab);
+      if (frame === page.mainFrame()) {
+        const nextDocUrl = documentUrlWithoutHash(page.url());
+        if (nextDocUrl !== tab.lastMainDocumentUrl) {
+          tab.lastMainDocumentUrl = nextDocUrl;
+          clearSecretLockout(tab);
+          tab.snapshotRefs.clear();
+        }
+        if (!tab.loading) void reportLoaded(tab);
+        void elementNotesPageChanged(tab);
+      }
       if (!desktop) void recordFrameCopies(tab, frame);
     });
     // An adopted popup's frames may have loaded before the tab listened.
@@ -1745,6 +2498,9 @@ const make = Effect.gen(function* () {
         failed: false,
         timestamp: new Date().toISOString(),
       });
+      if (!desktop && !tab.isolatedContext && tab.profileId !== INCOGNITO_BROWSER_PROFILE_ID) {
+        void maybePersistSessionCookiesFromResponse(tab, response);
+      }
     });
     page.on("console", (message) => {
       pushBounded(tab.consoleEntries, {
@@ -3441,18 +4197,31 @@ const make = Effect.gen(function* () {
       }
       case "snapshot": {
         const snapshotInput = input as PreviewAutomationSnapshotInput | undefined;
+        if (tab.secretLocked && snapshotInput?.pixelsRequired !== false) {
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: "PreviewAutomationExecutionError",
+            message:
+              "Screenshot is unavailable while a page that received a secret is open. Use snapshots without pixels until it navigates.",
+          });
+        }
         const rendering = {
           ...tab,
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           fullScreenshot: snapshotInput?.fullScreenshot,
         } as const;
-        const snapshot = await withScreencastsPaused(tab, () =>
-          snapshotInput?.pixelsRequired === false
-            ? ServerBrowserPage.snapshotMetadata(rendering)
-            : ServerBrowserPage.snapshot(rendering),
+        const snapshot = await withoutPassivePins(tab, () =>
+          withScreencastsPaused(tab, () =>
+            snapshotInput?.pixelsRequired === false
+              ? ServerBrowserPage.snapshotMetadata(rendering)
+              : ServerBrowserPage.snapshot(rendering),
+          ),
         );
+        if (typeof snapshot.accessibilityTree === "string") {
+          recordSnapshotRefs(tab, snapshot.accessibilityTree);
+        }
+        const scrubbed = scrubSnapshotSecrets(tab, snapshot);
         const loadError = loadErrorOf(tab);
-        return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
+        return loadError ? { ...scrubbed, url: loadError.url, loadError } : scrubbed;
       }
       case "click": {
         // Time spent queued behind other work on this tab counts against the broker's deadline.
@@ -3502,6 +4271,13 @@ const make = Effect.gen(function* () {
           ServerBrowserPage.scroll(tab.page, input as PreviewAutomationScrollInput),
         );
       case "evaluate":
+        if (tab.secretLocked) {
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: "PreviewAutomationExecutionError",
+            message:
+              "evaluate is unavailable while a page that received a secret is open. Use snapshots and actions until it navigates.",
+          });
+        }
         return ServerBrowserPage.evaluate(
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
@@ -3510,6 +4286,13 @@ const make = Effect.gen(function* () {
       case "waitFor":
         return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
       case "recordingStart": {
+        if (tab.secretLocked) {
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: "PreviewAutomationExecutionError",
+            message:
+              "Recording is unavailable while a page that received a secret is open. Use snapshots until it navigates.",
+          });
+        }
         const recording = await startRecording(tab);
         return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };
       }
@@ -4303,6 +5086,7 @@ const make = Effect.gen(function* () {
               await viewer.releaseControl();
               viewer.push({ _tag: "teach", result: { status: "stopped", steps } });
             } else if (message.type === "takeControl") {
+              void stopCookieBanners(tab);
               const taking = tab.control.take(viewer.id);
               broadcastControl(tab);
               await taking;
@@ -4468,6 +5252,1113 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
+  const documentUrlWithoutHash = (rawUrl: string): string => {
+    const clean = ServerBrowserPage.withoutDataPayload(rawUrl);
+    const hash = clean.indexOf("#");
+    return (hash === -1 ? clean : clean.slice(0, hash)).slice(0, BROWSER_ELEMENT_NOTE_LIMITS.url);
+  };
+
+  const clearSecretLockout = (tab: ServerTab) => {
+    const wasLocked = tab.secretLocked;
+    tab.secretLocked = false;
+    tab.filledCard = false;
+    tab.secretDocument = false;
+    tab.secretScrubValues.clear();
+    if (wasLocked && tab.elementNotes?.picking === false) {
+      void showPassivePins(tab);
+    }
+  };
+
+  const recordSnapshotRefs = (tab: ServerTab, accessibilityTree: string) => {
+    tab.snapshotRefs.clear();
+    const refRe = /\[ref=(t3-[a-z0-9-]+-((?:f\d+)?e\d+))\]/gu;
+    for (const match of accessibilityTree.matchAll(refRe)) {
+      const fullRef = match[1];
+      const nativeRef = match[2];
+      if (fullRef && nativeRef) tab.snapshotRefs.set(fullRef, nativeRef);
+    }
+  };
+
+  const scrubSecretText = (tab: ServerTab, text: string): string => {
+    if (tab.secretScrubValues.size === 0 || text.length === 0) return text;
+    let out = text;
+    const values = [...tab.secretScrubValues]
+      .filter((value) => value.length > 0)
+      .toSorted((left, right) => right.length - left.length);
+    for (const value of values) {
+      if (value.length >= 4) {
+        out = out.replaceAll(value, "••••••••");
+      }
+    }
+    return out;
+  };
+
+  const scrubSnapshotSecrets = <
+    T extends { readonly visibleText: string; readonly accessibilityTree: unknown },
+  >(
+    tab: ServerTab,
+    snapshot: T,
+  ): T => {
+    if (tab.secretScrubValues.size === 0) return snapshot;
+    return {
+      ...snapshot,
+      visibleText: scrubSecretText(tab, snapshot.visibleText),
+      accessibilityTree:
+        typeof snapshot.accessibilityTree === "string"
+          ? scrubSecretText(tab, snapshot.accessibilityTree)
+          : snapshot.accessibilityTree,
+    };
+  };
+
+  const runInMainIsolatedWorld = async (
+    tab: ServerTab,
+    worldName: string,
+    expression: string,
+    timeoutMs?: number,
+  ): Promise<unknown> => {
+    if (tab.closing || tab.page.isClosed()) return undefined;
+    const exec = async () => {
+      const { frameTree } = await tab.cdp.send("Page.getFrameTree");
+      const { executionContextId } = await tab.cdp.send("Page.createIsolatedWorld", {
+        frameId: frameTree.frame.id,
+        worldName,
+      });
+      const { result } = await tab.cdp.send("Runtime.evaluate", {
+        contextId: executionContextId,
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      return result.value;
+    };
+    if (timeoutMs === undefined) return exec().catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      exec().catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+
+  const refuseCookieBanners = async (tab: ServerTab): Promise<void> => {
+    if (tab.closing || tab.secretLocked || tab.control.controller !== null) return;
+    const url = tab.page.url();
+    if (!url.startsWith("https://") && !url.startsWith("http://")) return;
+    await runInMainIsolatedWorld(tab, CONSENT_WORLD_NAME, CONSENT_SCRIPT);
+  };
+
+  const stopCookieBanners = async (tab: ServerTab): Promise<void> => {
+    if (tab.closing || tab.page.isClosed()) return;
+    await runInMainIsolatedWorld(tab, CONSENT_WORLD_NAME, "globalThis.__openbotConsentStop?.()");
+  };
+
+  const maybePersistSessionCookiesFromResponse = async (
+    tab: ServerTab,
+    response: { readonly headersArray?: () => Promise<Array<{ name: string; value: string }>> },
+  ): Promise<void> => {
+    if (typeof response.headersArray !== "function") return;
+    const rawHeaders = await response.headersArray().catch(() => []);
+    const setCookies = rawHeaders
+      .filter((header) => header.name.toLowerCase() === "set-cookie")
+      .map((header) => header.value);
+    if (setCookies.length === 0) return;
+    const rewritten = headersKeepingSessionCookies({ "set-cookie": setCookies });
+    if (rewritten === null) return;
+    const context = tab.page.context();
+    if (typeof context.cookies !== "function" || typeof context.addCookies !== "function") return;
+    const existing = await context.cookies().catch(() => []);
+    const sessionCookies = existing.filter((cookie) => cookie.expires === -1);
+    if (sessionCookies.length === 0) return;
+    const expires = keptSessionCookieExpiration(Date.now());
+    await context
+      .addCookies(sessionCookies.map((cookie) => ({ ...cookie, expires })))
+      .catch(constVoid);
+  };
+
+  const elementNotesPagePins = (tab: ServerTab): ServerBrowserElementPin[] => {
+    const url = documentUrlWithoutHash(tab.page.url());
+    return (tab.elementNotes?.notes ?? []).flatMap((note, index) =>
+      note.url === url
+        ? [{ id: note.id, number: index + 1, text: note.text, selector: note.selector }]
+        : [],
+    );
+  };
+
+  const showPassivePins = async (tab: ServerTab): Promise<void> => {
+    const state = tab.elementNotes;
+    if (!state) return;
+    const pins = elementNotesPagePins(tab);
+    if (!state.labels || pins.length === 0 || tab.secretLocked) {
+      await runInMainIsolatedWorld(tab, PICKER_WORLD_NAME, PICKER_STOP_SCRIPT);
+      return;
+    }
+    if (state.concealing > 0) return;
+    await runInMainIsolatedWorld(tab, PICKER_WORLD_NAME, pickerScript(state.labels, pins, false));
+  };
+
+  const elementNotesPageLoaded = async (tab: ServerTab): Promise<void> => {
+    const state = tab.elementNotes;
+    if (!state) return;
+    if (!state.picking) {
+      if (state.notes.length > 0) await showPassivePins(tab);
+      return;
+    }
+    if (tab.secretLocked) {
+      state.picking = false;
+      state.generation += 1;
+      await showPassivePins(tab);
+      return;
+    }
+    if (state.labels) {
+      await runInMainIsolatedWorld(
+        tab,
+        PICKER_WORLD_NAME,
+        pickerScript(state.labels, elementNotesPagePins(tab), true),
+      );
+    }
+  };
+
+  const elementNotesPageChanged = async (tab: ServerTab): Promise<void> => {
+    const state = tab.elementNotes;
+    if (!state || state.notes.length === 0) return;
+    if (state.picking) {
+      await runInMainIsolatedWorld(
+        tab,
+        PICKER_WORLD_NAME,
+        pickerPinsScript(elementNotesPagePins(tab)),
+      );
+    } else {
+      await showPassivePins(tab);
+    }
+  };
+
+  const withoutPassivePins = async <A>(tab: ServerTab, run: () => Promise<A>): Promise<A> => {
+    const state = tab.elementNotes;
+    if (!state || state.picking !== false || elementNotesPagePins(tab).length === 0) {
+      return run();
+    }
+    state.concealing += 1;
+    await runInMainIsolatedWorld(
+      tab,
+      PICKER_WORLD_NAME,
+      PICKER_CONCEAL_SCRIPT,
+      PICKER_CONCEAL_TIMEOUT_MS,
+    );
+    try {
+      return await run();
+    } finally {
+      state.concealing = Math.max(0, state.concealing - 1);
+      if (state.concealing === 0 && !tab.closing) {
+        if (state.picking === false) {
+          await showPassivePins(tab);
+        }
+        await runInMainIsolatedWorld(
+          tab,
+          PICKER_WORLD_NAME,
+          PICKER_REVEAL_SCRIPT,
+          PICKER_REVEAL_TIMEOUT_MS,
+        );
+      }
+    }
+  };
+
+  const changeElementNotes: NonNullable<ServerBrowser["Service"]["changeElementNotes"]> = Effect.fn(
+    "ServerBrowser.changeElementNotes",
+  )(function* (input) {
+    const tab = yield* findTab(input.threadId, input.tabId);
+    if ((input.kind === "start" || input.kind === "open") && tab.secretLocked) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Element notes are unavailable while a page that received a secret is open.",
+      });
+    }
+    const state = (tab.elementNotes ??= {
+      picking: false,
+      labels: null,
+      notes: [],
+      generation: 0,
+      concealing: 0,
+    });
+    switch (input.kind) {
+      case "start": {
+        state.labels = input.labels;
+        state.picking = true;
+        state.generation += 1;
+        yield* Effect.promise(() =>
+          runInMainIsolatedWorld(
+            tab,
+            PICKER_WORLD_NAME,
+            pickerScript(input.labels, elementNotesPagePins(tab), true),
+          ),
+        );
+        return;
+      }
+      case "stop": {
+        if (!state.picking) return;
+        state.picking = false;
+        state.generation += 1;
+        yield* Effect.promise(() => showPassivePins(tab));
+        return;
+      }
+      case "remove": {
+        if (!state.notes.some((note) => note.id === input.noteId)) return;
+        state.notes = state.notes.filter((note) => note.id !== input.noteId);
+        yield* Effect.promise(() =>
+          state.picking
+            ? runInMainIsolatedWorld(
+                tab,
+                PICKER_WORLD_NAME,
+                pickerPinsScript(elementNotesPagePins(tab)),
+              )
+            : showPassivePins(tab),
+        );
+        return;
+      }
+      case "open": {
+        const url = documentUrlWithoutHash(tab.page.url());
+        const note = state.notes.find((entry) => entry.id === input.noteId);
+        if (!note || note.url !== url) return;
+        if (!state.picking) {
+          if (!state.labels) return;
+          state.picking = true;
+          state.generation += 1;
+          yield* Effect.promise(() =>
+            runInMainIsolatedWorld(
+              tab,
+              PICKER_WORLD_NAME,
+              pickerScript(state.labels!, elementNotesPagePins(tab), true),
+            ),
+          );
+        }
+        yield* Effect.promise(() =>
+          runInMainIsolatedWorld(tab, PICKER_WORLD_NAME, pickerOpenScript(input.noteId)),
+        );
+        return;
+      }
+      case "save": {
+        const url = documentUrlWithoutHash(tab.page.url());
+        const nextNote: ServerBrowserElementNote = {
+          id: input.note.id,
+          text: scrubSecretText(tab, input.note.text)
+            .trim()
+            .slice(0, BROWSER_ELEMENT_NOTE_LIMITS.text),
+          label: scrubSecretText(tab, input.note.label).slice(0, BROWSER_ELEMENT_NOTE_LIMITS.label),
+          selector: scrubSecretText(tab, input.note.selector).slice(
+            0,
+            BROWSER_ELEMENT_NOTE_LIMITS.selector,
+          ),
+          html: scrubSecretText(tab, input.note.html).slice(0, BROWSER_ELEMENT_NOTE_LIMITS.html),
+          elementText: scrubSecretText(tab, input.note.elementText).slice(
+            0,
+            BROWSER_ELEMENT_NOTE_LIMITS.elementText,
+          ),
+          source: scrubSecretText(tab, input.note.source).slice(
+            0,
+            BROWSER_ELEMENT_NOTE_LIMITS.source,
+          ),
+          url,
+        };
+        const index = state.notes.findIndex((entry) => entry.id === nextNote.id);
+        if (index !== -1) {
+          state.notes = state.notes.map((entry) => (entry.id === nextNote.id ? nextNote : entry));
+        } else if (state.notes.length < BROWSER_ELEMENT_NOTE_LIMITS.notes) {
+          state.notes = [...state.notes, nextNote];
+        }
+        yield* Effect.promise(() =>
+          state.picking
+            ? runInMainIsolatedWorld(
+                tab,
+                PICKER_WORLD_NAME,
+                pickerPinsScript(elementNotesPagePins(tab)),
+              )
+            : showPassivePins(tab),
+        );
+        return;
+      }
+    }
+  });
+
+  const takeElementNotes: NonNullable<ServerBrowser["Service"]["takeElementNotes"]> = Effect.fn(
+    "ServerBrowser.takeElementNotes",
+  )(function* ({ threadId, tabId }) {
+    const tab = yield* findTab(threadId, tabId);
+    const state = tab.elementNotes;
+    if (!state) return [];
+    const notes = [...state.notes];
+    state.notes = [];
+    state.picking = false;
+    state.generation += 1;
+    yield* Effect.promise(() => runInMainIsolatedWorld(tab, PICKER_WORLD_NAME, PICKER_STOP_SCRIPT));
+    return notes;
+  });
+
+  const getElementNotes: NonNullable<ServerBrowser["Service"]["getElementNotes"]> = ({
+    threadId,
+    tabId,
+  }) =>
+    Effect.sync(() => {
+      const state = tabs.get(tabKey(threadId, tabId))?.elementNotes;
+      return {
+        picking: state?.picking ?? false,
+        notes: state ? [...state.notes] : [],
+      };
+    });
+
+  const isTabSecretLocked: NonNullable<ServerBrowser["Service"]["isTabSecretLocked"]> = ({
+    threadId,
+    tabId,
+  }) => Effect.sync(() => tabs.get(tabKey(threadId, tabId))?.secretLocked === true);
+
+  interface IsolatedResolvedElement {
+    readonly key: string;
+    readonly cdp: CDPSession;
+    readonly frame: Frame;
+    readonly contextId: number;
+    readonly objectId: string;
+    readonly backendNodeId: number | null;
+  }
+
+  const getFrameCdpSession = async (tab: ServerTab, frame: Frame): Promise<CDPSession> => {
+    if (frame === tab.page.mainFrame()) return tab.cdp;
+    const existing = tab.frameSessions.get(frame);
+    if (existing) return existing;
+    try {
+      const created = await tab.page.context().newCDPSession(frame);
+      if (tab.frameSessions.has(frame)) {
+        await created.detach().catch(constVoid);
+        return tab.frameSessions.get(frame)!;
+      }
+      tab.frameSessions.set(frame, created);
+      created.on("close", () => {
+        if (tab.frameSessions.get(frame) === created) tab.frameSessions.delete(frame);
+      });
+      return created;
+    } catch {
+      return tab.cdp;
+    }
+  };
+
+  const findFrameIdInTree = (
+    node: {
+      readonly frame: { readonly id: string; readonly url?: string };
+      readonly childFrames?: ReadonlyArray<unknown>;
+    },
+    targetUrl: string,
+  ): string | null => {
+    if (node.frame.url === targetUrl) return node.frame.id;
+    for (const child of node.childFrames ?? []) {
+      const found = findFrameIdInTree(
+        child as {
+          readonly frame: { readonly id: string; readonly url?: string };
+          readonly childFrames?: ReadonlyArray<unknown>;
+        },
+        targetUrl,
+      );
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const createFrameIsolatedWorld = async (
+    cdp: CDPSession,
+    frame: Frame,
+    mainFrame: Frame,
+  ): Promise<number> => {
+    const { frameTree } = await cdp.send("Page.getFrameTree");
+    const frameId =
+      frame === mainFrame
+        ? frameTree.frame.id
+        : (findFrameIdInTree(frameTree, frame.url()) ?? frameTree.frame.id);
+    const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
+      frameId,
+      worldName: SECRET_FILL_WORLD,
+    });
+    return executionContextId;
+  };
+
+  const normalizeFieldTarget = (
+    tab: ServerTab,
+    target: ServerBrowserFieldTarget,
+  ): {
+    readonly css?: string;
+    readonly locator?: string;
+    readonly nativeRef?: string;
+    readonly role?: { readonly role: string; readonly name?: string; readonly exact?: boolean };
+    readonly text?: { readonly text: string; readonly exact?: boolean };
+    readonly nth: number;
+    readonly frameUrl?: string;
+  } => {
+    const resolveRef = (rawRef: string): string => {
+      const stripped = rawRef.replace(/^\s*aria-ref\s*=\s*/u, "").trim();
+      if (stripped.startsWith("t3-")) {
+        const mapped = tab.snapshotRefs.get(stripped);
+        if (mapped === undefined) {
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: "PreviewAutomationInvalidSelectorError",
+            message:
+              "This element ref is stale or belongs to another tab. Take a fresh snapshot and use its locator.",
+            detail: { staleRef: true },
+          });
+        }
+        return mapped;
+      }
+      return stripped;
+    };
+
+    if (typeof target === "string") {
+      if (
+        /^\s*aria-ref\s*=/u.test(target) ||
+        /^t3-[a-z0-9-]+-(?:f\d+)?e\d+$/u.test(target.trim())
+      ) {
+        return { nativeRef: resolveRef(target), nth: 0 };
+      }
+      return { css: target, locator: target, nth: 0 };
+    }
+    if ("kind" in target) {
+      const frameUrl = target.frameUrl;
+      switch (target.kind) {
+        case "ref":
+          return {
+            nativeRef: resolveRef(target.ref),
+            nth: 0,
+            ...(frameUrl !== undefined ? { frameUrl } : {}),
+          };
+        case "css":
+          return {
+            css: target.selector,
+            locator: target.selector,
+            nth: target.nth ?? 0,
+            ...(frameUrl !== undefined ? { frameUrl } : {}),
+          };
+        case "role":
+          return {
+            role: {
+              role: target.role,
+              ...(target.name !== undefined ? { name: target.name } : {}),
+              ...(target.exact !== undefined ? { exact: target.exact } : {}),
+            },
+            nth: target.nth ?? 0,
+            ...(frameUrl !== undefined ? { frameUrl } : {}),
+          };
+        case "text":
+          return {
+            text: {
+              text: target.text,
+              ...(target.exact !== undefined ? { exact: target.exact } : {}),
+            },
+            nth: target.nth ?? 0,
+            ...(frameUrl !== undefined ? { frameUrl } : {}),
+          };
+      }
+    }
+    const frameUrl = target.frameUrl;
+    if ("ref" in target) {
+      return {
+        nativeRef: resolveRef(target.ref),
+        nth: 0,
+        ...(frameUrl !== undefined ? { frameUrl } : {}),
+      };
+    }
+    if ("css" in target) {
+      return {
+        css: target.css,
+        locator: target.css,
+        nth: 0,
+        ...(frameUrl !== undefined ? { frameUrl } : {}),
+      };
+    }
+    if ("selector" in target) {
+      return {
+        css: target.selector,
+        locator: target.selector,
+        nth: 0,
+        ...(frameUrl !== undefined ? { frameUrl } : {}),
+      };
+    }
+    if (/^\s*aria-ref\s*=/u.test(target.locator)) {
+      return {
+        nativeRef: resolveRef(target.locator),
+        nth: 0,
+        ...(frameUrl !== undefined ? { frameUrl } : {}),
+      };
+    }
+    return {
+      css: target.locator,
+      locator: target.locator,
+      nth: 0,
+      ...(frameUrl !== undefined ? { frameUrl } : {}),
+    };
+  };
+
+  const resolveIsolatedTarget = async (
+    tab: ServerTab,
+    rawTarget: ServerBrowserFieldTarget,
+    timeoutMs: number,
+  ): Promise<IsolatedResolvedElement> => {
+    const parsed = normalizeFieldTarget(tab, rawTarget);
+    const allFrames = tab.page.frames();
+    const candidateFrames = parsed.frameUrl
+      ? allFrames.filter((frame) => frame.url().startsWith(parsed.frameUrl!))
+      : allFrames;
+
+    // 1. Direct CSS resolution inside each candidate frame's isolated world (zero DOM mutation, supports cross-origin iframes).
+    if (parsed.css !== undefined) {
+      for (const frame of candidateFrames) {
+        const cdp = await getFrameCdpSession(tab, frame);
+        const contextId = await createFrameIsolatedWorld(cdp, frame, tab.page.mainFrame()).catch(
+          () => null,
+        );
+        if (contextId === null) continue;
+        const evalRes = await cdp
+          .send("Runtime.evaluate", {
+            contextId,
+            expression: `(() => { const list = document.querySelectorAll(${JSON.stringify(parsed.css)}); return list[${parsed.nth}] ?? null; })()`,
+            returnByValue: false,
+          })
+          .catch(() => null);
+        const objectId = evalRes?.result?.objectId;
+        if (objectId) {
+          const described = await cdp.send("DOM.describeNode", { objectId }).catch(() => null);
+          const backendNodeId = described?.node?.backendNodeId ?? null;
+          const key = `${frame.url()}:${backendNodeId ?? objectId}`;
+          return { key, cdp, frame, contextId, objectId, backendNodeId };
+        }
+      }
+    }
+
+    // 2. Snapshot ref / Playwright locator resolution across frames (supports aria-ref=f1e2 in cross-origin payment iframes).
+    const locateOn = (scope: Page | Frame) => {
+      if (parsed.nativeRef !== undefined) {
+        return scope.locator(`aria-ref=${parsed.nativeRef}`);
+      }
+      if (parsed.role !== undefined) {
+        const base = (scope as Page).getByRole(parsed.role.role as never, {
+          ...(parsed.role.name !== undefined ? { name: parsed.role.name } : {}),
+          ...(parsed.role.exact !== undefined ? { exact: parsed.role.exact } : {}),
+        });
+        return base.nth(parsed.nth);
+      }
+      if (parsed.text !== undefined) {
+        const base =
+          parsed.text.exact !== undefined
+            ? (scope as Page).getByText(parsed.text.text, { exact: parsed.text.exact })
+            : (scope as Page).getByText(parsed.text.text);
+        return base.nth(parsed.nth);
+      }
+      return scope.locator(parsed.locator ?? "").nth(parsed.nth);
+    };
+
+    const scopes: ReadonlyArray<Page | Frame> =
+      parsed.nativeRef !== undefined ? [tab.page] : [tab.page, ...candidateFrames];
+    for (const scope of scopes) {
+      const locator = locateOn(scope);
+      const handle = await locator
+        .elementHandle({ timeout: Math.min(timeoutMs, 2_000) })
+        .catch(() => null);
+      if (!handle) continue;
+      try {
+        const ownerFrame = (await handle.ownerFrame().catch(() => null)) ?? tab.page.mainFrame();
+        const cdp = await getFrameCdpSession(tab, ownerFrame);
+        const contextId = await createFrameIsolatedWorld(cdp, ownerFrame, tab.page.mainFrame());
+        await handle.scrollIntoViewIfNeeded().catch(constVoid);
+        const box = await handle.boundingBox().catch(() => null);
+        if (box) {
+          let localX = box.x + box.width / 2;
+          let localY = box.y + box.height / 2;
+          if (ownerFrame !== tab.page.mainFrame() && cdp !== tab.cdp) {
+            const frameEl = await ownerFrame.frameElement().catch(() => null);
+            const frameBox = frameEl ? await frameEl.boundingBox().catch(() => null) : null;
+            if (frameBox) {
+              localX -= frameBox.x;
+              localY -= frameBox.y;
+            }
+          }
+          const hit = await cdp
+            .send("DOM.getNodeForLocation", {
+              x: Math.round(localX),
+              y: Math.round(localY),
+              includeUserAgentShadowDOM: false,
+            })
+            .catch(() => null);
+          if (hit?.backendNodeId !== undefined) {
+            const resolved = await cdp
+              .send("DOM.resolveNode", {
+                backendNodeId: hit.backendNodeId,
+                executionContextId: contextId,
+              })
+              .catch(() => null);
+            const objectId = resolved?.object?.objectId;
+            if (objectId) {
+              const key = `${ownerFrame.url()}:${hit.backendNodeId}`;
+              return {
+                key,
+                cdp,
+                frame: ownerFrame,
+                contextId,
+                objectId,
+                backendNodeId: hit.backendNodeId,
+              };
+            }
+          }
+        }
+      } finally {
+        await handle.dispose().catch(constVoid);
+      }
+    }
+
+    throw new ServerBrowserPage.ServerBrowserOperationError({
+      tag: "PreviewAutomationExecutionError",
+      message: "Target element could not be resolved in any frame. Take a fresh snapshot.",
+    });
+  };
+
+  const callOnIsolatedObject = async (
+    element: IsolatedResolvedElement,
+    functionDeclaration: string,
+    args: ReadonlyArray<unknown> = [],
+  ): Promise<unknown> => {
+    const response = await element.cdp.send("Runtime.callFunctionOn", {
+      objectId: element.objectId,
+      functionDeclaration,
+      arguments: args.map((value) => ({ value })),
+      returnByValue: true,
+    });
+    if (response.exceptionDetails) {
+      const msg =
+        response.exceptionDetails.exception?.description ??
+        response.exceptionDetails.text ??
+        "Isolated field operation failed.";
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: msg.replace(/^Error:\s*/u, "").split("\n")[0] ?? msg,
+      });
+    }
+    return response.result.value;
+  };
+
+  const releaseIsolatedElements = async (elements: ReadonlyArray<IsolatedResolvedElement>) => {
+    for (const element of elements) {
+      await element.cdp
+        .send("Runtime.releaseObject", { objectId: element.objectId })
+        .catch(constVoid);
+    }
+  };
+
+  const fillCard: NonNullable<ServerBrowser["Service"]["fillCard"]> = Effect.fn(
+    "ServerBrowser.fillCard",
+  )(function* (input) {
+    const tab = yield* findTab(input.threadId, input.tabId);
+    if (input.targets.expiry && (input.targets.expMonth || input.targets.expYear)) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Use expiry, or expMonth and expYear, not both.",
+      });
+    }
+    const topUrl = URL.parse(tab.page.url());
+    if (!topUrl || topUrl.protocol !== "https:") {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Card fill needs an HTTPS page. Use request_takeover.",
+      });
+    }
+    const topOrigin = topUrl.origin;
+    const timeoutMs = input.timeoutMs ?? 10_000;
+    const startGeneration = tab.navigationGeneration;
+    const resolvedElements: IsolatedResolvedElement[] = [];
+
+    return yield* Effect.tryPromise({
+      try: async (): Promise<ServerBrowserFillCardResult> => {
+        try {
+          const fields: Array<{
+            readonly field: BrowserCardField;
+            readonly element: IsolatedResolvedElement;
+            readonly description: BrowserCardFieldDescription;
+            readonly text: string;
+            readonly fingerprint: string;
+          }> = [];
+          const seenKeys = new Set<string>();
+          const frameOrigins = new Set<string>();
+          let servedByWorker = false;
+
+          for (const field of BROWSER_CARD_FIELDS) {
+            const target = input.targets[field];
+            if (!target) continue;
+            const element = await resolveIsolatedTarget(tab, target, timeoutMs);
+            resolvedElements.push(element);
+            if (seenKeys.has(element.key)) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: "Each card field needs its own target.",
+              });
+            }
+            seenKeys.add(element.key);
+            const description = parseCardFieldDescription(
+              await callOnIsolatedObject(element, CARD_FIELD_DESCRIPTION_FUNCTION),
+            );
+            if (!description?.connected) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: `The ${field} target is unavailable here. Take a fresh snapshot, or use request_takeover.`,
+              });
+            }
+            if (!description.secure) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: `The ${field} target is not in an HTTPS page. Use request_takeover.`,
+              });
+            }
+            const fieldServedByWorker = !description.network;
+            servedByWorker ||= fieldServedByWorker;
+            frameOrigins.add(description.origin);
+            input.checkOrigin?.(description.origin, fieldServedByWorker);
+            if (description.disabled || !cardFieldAccepts(field, description)) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: `The ${field} target is not an enabled field that takes this value.`,
+              });
+            }
+            if (description.sendsGet && (field === "number" || field === "securityCode")) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: `The ${field} target is in a form that sends its fields in the page address. Use request_takeover.`,
+              });
+            }
+            const text = cardFieldText(field, input.card, description);
+            if (text === null) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: `The ${field} target has no saved value on this card. Leave it to the user with request_takeover.`,
+              });
+            }
+            const fingerprint = await callOnIsolatedObject(
+              element,
+              CARD_FIELD_FINGERPRINT_FUNCTION,
+            );
+            if (typeof fingerprint !== "string") {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: `The ${field} target is unavailable. Take a fresh snapshot.`,
+              });
+            }
+            fields.push({ field, element, description, text, fingerprint });
+          }
+
+          if (input.allowFill) {
+            const allowRaw = input.allowFill({
+              pageOrigin: topOrigin,
+              frameOrigins: [...frameOrigins],
+              servedByWorker,
+            });
+            const allowed = Effect.isEffect(allowRaw)
+              ? await runPromise(
+                  allowRaw as Effect.Effect<boolean, ServerBrowserPage.ServerBrowserOperationError>,
+                )
+              : await allowRaw;
+            if (!allowed) {
+              return {
+                filled: [],
+                unconfirmed: [],
+                pageOrigin: topOrigin,
+                frameOrigins: [...frameOrigins],
+                servedByWorker,
+              };
+            }
+          }
+
+          if (tab.navigationGeneration !== startGeneration) {
+            throw new ServerBrowserPage.ServerBrowserOperationError({
+              tag: "PreviewAutomationExecutionError",
+              message: "The card page changed. Take a fresh snapshot.",
+            });
+          }
+
+          // Lock tab before entering card secrets; discard any active recording and stop consent/picker.
+          if (tab.recording) await retireRecording(tab, tab.recording);
+          await stopCookieBanners(tab);
+          if (tab.elementNotes?.picking) {
+            tab.elementNotes.picking = false;
+            tab.elementNotes.generation += 1;
+            await runInMainIsolatedWorld(tab, PICKER_WORLD_NAME, PICKER_STOP_SCRIPT);
+          }
+          tab.secretLocked = true;
+          tab.filledCard = true;
+          tab.lastMainDocumentUrl = documentUrlWithoutHash(tab.page.url());
+          const cardDigits = input.card.number.replace(/[^0-9]/gu, "");
+          if (cardDigits.length > 0) tab.secretScrubValues.add(cardDigits);
+          if (input.card.number.trim().length > 0)
+            tab.secretScrubValues.add(input.card.number.trim());
+          if (input.card.securityCode && input.card.securityCode.trim().length > 0) {
+            tab.secretScrubValues.add(input.card.securityCode.trim());
+          }
+
+          const filled: BrowserCardField[] = [];
+          const unconfirmed: BrowserCardField[] = [];
+          try {
+            for (const entry of fields) {
+              if (tab.navigationGeneration !== startGeneration) {
+                throw new Error("The card page changed.");
+              }
+              if (entry.description.tag === "select") {
+                await callOnIsolatedObject(entry.element, CARD_SELECT_OPTION_FUNCTION, [
+                  entry.field === "expYear" ? "year" : "month",
+                  input.card.expMonth,
+                  input.card.expYear,
+                  entry.fingerprint,
+                ]);
+                filled.push(entry.field);
+                continue;
+              }
+              if (entry.element.backendNodeId !== null) {
+                await entry.element.cdp
+                  .send("DOM.focus", { backendNodeId: entry.element.backendNodeId })
+                  .catch(constVoid);
+              }
+              await callOnIsolatedObject(entry.element, CARD_FIELD_SELECT_FUNCTION, [
+                entry.fingerprint,
+              ]);
+              await entry.element.cdp.send("Input.insertText", { text: entry.text });
+              filled.push(entry.field);
+              const holds = await callOnIsolatedObject(entry.element, CARD_FIELD_CHECK_FUNCTION, [
+                entry.text,
+                entry.field !== "nameOnCard",
+              ]).catch(() => false);
+              if (holds !== true) unconfirmed.push(entry.field);
+            }
+          } catch (cause) {
+            const rawMsg = cause instanceof Error ? cause.message : String(cause);
+            throw new ServerBrowserPage.ServerBrowserOperationError({
+              tag: "PreviewAutomationExecutionError",
+              message:
+                `Card fill stopped. Filled fields: ${filled.join(", ") || "none"}. Read the page before you continue. ${scrubSecretText(tab, rawMsg)}`.trim(),
+            });
+          }
+
+          return {
+            filled,
+            unconfirmed,
+            pageOrigin: topOrigin,
+            frameOrigins: [...frameOrigins],
+            servedByWorker,
+          };
+        } finally {
+          await releaseIsolatedElements(resolvedElements);
+        }
+      },
+      catch: ServerBrowserPage.toOperationError,
+    });
+  });
+
+  const submitSecret: NonNullable<ServerBrowser["Service"]["submitSecret"]> = Effect.fn(
+    "ServerBrowser.submitSecret",
+  )(function* (input) {
+    const tab = yield* findTab(input.threadId, input.tabId);
+    const topUrl = URL.parse(tab.page.url());
+    if (!topUrl || (topUrl.protocol !== "https:" && topUrl.protocol !== "http:")) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Secure authentication requires an HTTP(S) web page.",
+      });
+    }
+    const digits = input.digits ?? 6;
+    const digitFields = input.method === "password" && input.targets.length > 2;
+    if ((input.method !== "password" || digitFields) && (digits < 4 || digits > 12)) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "Verification code length must be between 4 and 12 digits.",
+      });
+    }
+    if ((input.submission === "click") !== Boolean(input.submitTarget)) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message:
+          input.submission === "click"
+            ? "Invalid authentication targets: submission=click needs submitTarget."
+            : "Invalid authentication targets: submitTarget is only for submission=click.",
+      });
+    }
+    if (
+      input.targets.length === 0 ||
+      (input.method === "password"
+        ? digitFields && (input.code === undefined || input.targets.length !== digits + 1)
+        : input.targets.length !== 1 && input.targets.length !== digits)
+    ) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message:
+          input.method === "password"
+            ? `Invalid authentication targets: method=password needs one field target, a password and confirmation field, or password plus one code field or ${digits} digit fields.`
+            : `Invalid authentication targets: use one field target for the whole code, or ${digits} digit field targets.`,
+      });
+    }
+    const codeFields =
+      input.method === "password"
+        ? input.code !== undefined
+          ? input.targets.length - 1
+          : 0
+        : input.targets.length;
+    const digitsPattern = new RegExp(
+      `^[0-9]{${input.fromVault && codeFields === 1 ? "4,12" : digits}}$`,
+      "u",
+    );
+    if (input.method !== "password" && !digitsPattern.test(input.secret)) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: `Verification code must be ${digits} numeric digits.`,
+      });
+    }
+    if (
+      input.method === "password" &&
+      input.code !== undefined &&
+      !digitsPattern.test(input.code)
+    ) {
+      return yield* new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: `Authenticator code must be ${digits} numeric digits.`,
+      });
+    }
+
+    const timeoutMs = input.timeoutMs ?? 10_000;
+    const startGeneration = tab.navigationGeneration;
+    const resolvedElements: IsolatedResolvedElement[] = [];
+
+    return yield* Effect.tryPromise({
+      try: async (): Promise<ServerBrowserSubmitSecretResult> => {
+        try {
+          const allTargets = [
+            ...input.targets,
+            ...(input.submitTarget ? [input.submitTarget] : []),
+          ];
+          const validated: Array<{
+            readonly element: IsolatedResolvedElement;
+            readonly origin: string;
+            readonly fingerprint: string;
+          }> = [];
+          const seenInputKeys = new Set<string>();
+          let fieldOrigin = "";
+          let servedByWorker = false;
+
+          for (let index = 0; index < allTargets.length; index += 1) {
+            const isInput = index < input.targets.length;
+            const element = await resolveIsolatedTarget(tab, allTargets[index]!, timeoutMs);
+            resolvedElements.push(element);
+            if (isInput) {
+              if (seenInputKeys.has(element.key)) {
+                throw new ServerBrowserPage.ServerBrowserOperationError({
+                  tag: "PreviewAutomationExecutionError",
+                  message: "Authentication fields must be distinct.",
+                });
+              }
+              seenInputKeys.add(element.key);
+            }
+            const meta = asRecord(
+              await callOnIsolatedObject(element, SECRET_FIELD_VALIDATE_FUNCTION, [isInput]),
+            );
+            if (!meta || typeof meta.origin !== "string" || typeof meta.fingerprint !== "string") {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: isInput
+                  ? "Field target is not an enabled, editable password, text, tel, or number input of this page."
+                  : "submitTarget is not on this page. Take a fresh snapshot.",
+              });
+            }
+            if (
+              fieldOrigin &&
+              (fieldOrigin !== meta.origin || validated[0]!.element.cdp !== element.cdp)
+            ) {
+              throw new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationExecutionError",
+                message: "All authentication targets must belong to the same frame and origin.",
+              });
+            }
+            fieldOrigin = meta.origin;
+            if (meta.network !== true) servedByWorker = true;
+            validated.push({
+              element,
+              origin: meta.origin,
+              fingerprint: meta.fingerprint,
+            });
+          }
+
+          const spread = (value: string, count: number): string[] =>
+            count === 1 ? [value] : [...value];
+          const values: string[] =
+            input.method !== "password"
+              ? spread(input.secret, input.targets.length)
+              : input.code !== undefined
+                ? [input.secret, ...spread(input.code, input.targets.length - 1)]
+                : input.targets.length === 2
+                  ? [input.secret, input.secret]
+                  : [input.secret];
+
+          // Discard any active recording, stop cookie banners & element notes, and activate secret lockout.
+          if (tab.recording) await retireRecording(tab, tab.recording);
+          await stopCookieBanners(tab);
+          if (tab.elementNotes?.picking) {
+            tab.elementNotes.picking = false;
+            tab.elementNotes.generation += 1;
+            await runInMainIsolatedWorld(tab, PICKER_WORLD_NAME, PICKER_STOP_SCRIPT);
+          }
+          tab.secretLocked = true;
+          tab.secretDocument = true;
+          tab.lastMainDocumentUrl = documentUrlWithoutHash(tab.page.url());
+          if (input.secret.length > 0) tab.secretScrubValues.add(input.secret);
+          if (input.code && input.code.length > 0) tab.secretScrubValues.add(input.code);
+
+          const inputEntries = validated.slice(0, input.targets.length);
+          const submitEntry = input.submitTarget ? validated[input.targets.length] : undefined;
+
+          for (let index = 0; index < inputEntries.length; index += 1) {
+            const entry = inputEntries[index]!;
+            const value = values[index] ?? "";
+            if (entry.element.backendNodeId !== null) {
+              await entry.element.cdp
+                .send("DOM.focus", { backendNodeId: entry.element.backendNodeId })
+                .catch(constVoid);
+            }
+            await callOnIsolatedObject(entry.element, SECRET_FIELD_SELECT_FUNCTION, [
+              entry.fingerprint,
+            ]);
+            await entry.element.cdp.send("Input.insertText", { text: value });
+          }
+
+          if (input.submission === "click" && submitEntry) {
+            await callOnIsolatedObject(submitEntry.element, SECRET_SUBMIT_CLICK_FUNCTION, [
+              submitEntry.fingerprint,
+            ]);
+          } else if (input.submission === "enter") {
+            const last = inputEntries.at(-1)!;
+            await last.element.cdp.send("Input.dispatchKeyEvent", {
+              type: "keyDown",
+              key: "Enter",
+              code: "Enter",
+              windowsVirtualKeyCode: 13,
+              text: "\r",
+            });
+            await last.element.cdp.send("Input.dispatchKeyEvent", {
+              type: "keyUp",
+              key: "Enter",
+              code: "Enter",
+              windowsVirtualKeyCode: 13,
+            });
+          }
+
+          const navigated = tab.navigationGeneration !== startGeneration || !tab.secretLocked;
+          return {
+            status: "submitted",
+            origin: fieldOrigin,
+            navigated,
+            servedByWorker,
+            filledCount: values.length,
+          };
+        } finally {
+          await releaseIsolatedElements(resolvedElements);
+        }
+      },
+      catch: ServerBrowserPage.toOperationError,
+    });
+  });
+
   return ServerBrowser.of({
     requestTakeover: takeovers.request,
     respondToTakeover: takeovers.respond,
@@ -4480,6 +6371,12 @@ const make = Effect.gen(function* () {
     profileReporter,
     openDownload,
     answerFileChooser,
+    fillCard,
+    submitSecret,
+    changeElementNotes,
+    takeElementNotes,
+    getElementNotes,
+    isTabSecretLocked,
   });
 });
 

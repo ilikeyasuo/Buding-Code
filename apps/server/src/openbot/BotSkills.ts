@@ -550,7 +550,7 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
       }).pipe(writes.withPermits(1));
     },
     Effect.mapError(skillError),
-    (effect, input, _viewer) =>
+    (effect, input, _viewer?: BotSkillsViewer) =>
       input.change._tag == "decide"
         ? effect.pipe(Effect.tap(() => notifyChat(input.botId)))
         : effect,

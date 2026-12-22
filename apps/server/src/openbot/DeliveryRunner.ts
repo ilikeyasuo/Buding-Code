@@ -4,6 +4,7 @@ import {
   type ChatAttachment,
   type ModelSelection,
   OPENBOT_ID_PREFIX,
+  OPENBOT_LOCAL_MEMBER_ID,
   OpenBotChannelError,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -112,6 +113,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       latestPlan: FinishCheckPlan | null;
       maxTurnsExceeded: boolean;
       startedAt: number;
+      followUpUserMessage?: {
+        readonly id: string;
+        readonly text: string;
+        readonly createdAt: string;
+        readonly senderMemberId: string;
+        readonly replyToMessageId?: string | null;
+      };
     }
   >();
   const continuationOriginByDelivery = new Map<string, string>();
@@ -380,6 +388,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     Stream.runForEach((run) =>
       Effect.gen(function* () {
         channels.markTurnFinished(run.id);
+        const endedActive = active.get(run.threadId);
+        if (endedActive) {
+          channels.computerUse.agentTurnEnded(endedActive.agentId, run.threadId);
+        }
+        yield* channels.mobileBridge.cancelForTurn(run.id).pipe(Effect.ignore);
         const committed = channels.botMemories.actions.finishTurn(run.id, run.status);
         if (run.status == "failed")
           yield* threads
@@ -636,7 +649,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
 
   const notifyExternalStatus = (
     targetKey: string | null,
-    status: { readonly type: "working" | "completed" | "failed" | "stopped" },
+    status: {
+      readonly type: "working" | "completed" | "failed" | "stopped";
+      readonly reason?: string;
+    },
   ): Effect.Effect<void> =>
     targetKey === null
       ? Effect.void
@@ -646,11 +662,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             .finishRun(targetKey, status.type, {
               clearStatusMessage: status.type === "completed",
               messaging: channels.messaging,
-              ...(status.type === "failed"
-                ? { summaryText: "Run failed." }
-                : status.type === "stopped"
-                  ? { summaryText: "Run stopped." }
-                  : {}),
+              ...(status.reason !== undefined ? { reason: status.reason } : {}),
             })
             .pipe(Effect.asVoid, Effect.ignore);
 
@@ -674,6 +686,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     reason: string,
   ) {
     emptyRetries.delete(context.delivery.id);
+    channels.externalImBridge.markQueuedDeliveryFinished(context.delivery.id);
     mailbox.setStatus(context.delivery.id, "failed", { error: reason });
     const failedAgentTask =
       context.channelId === undefined && context.taskId
@@ -1097,6 +1110,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         modelSelection: selection,
         startedAt: turnStartedAt,
       });
+      channels.externalImBridge.markQueuedDeliveryFinished(delivery.id);
       if (delivery.sender.kind === "user" && !context.localScript) {
         const deliveryRouteKey = `delivery:${delivery.id}`;
         const boundRoute = yield* channels.messaging
@@ -1108,19 +1122,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           .pipe(Effect.orElseSucceed(() => null));
         if (boundRoute !== null) {
           if (ended.status == "completed" && effectiveAnswer) {
-            const replaceMessageId =
-              boundRoute.platform === "whatsapp"
-                ? channels.externalImBridge.statusMessageIdFor(deliveryRouteKey)
-                : null;
-            yield* forwardExternalReply(
-              [deliveryRouteKey],
-              effectiveAnswer.text,
-              agentId,
-              replaceMessageId,
-            ).pipe(Effect.ignore);
             yield* channels.externalImBridge
-              .finishRun(deliveryRouteKey, "completed", {
-                clearStatusMessage: boundRoute.platform !== "whatsapp",
+              .deliverFinalWithRetry({
+                bindingKey: deliveryRouteKey,
+                connectionId: boundRoute.connectionId,
+                agentId,
+                outcome: "completed",
+                text: effectiveAnswer.text,
+                replaceMessageId: channels.externalImBridge.statusMessageIdFor(deliveryRouteKey),
                 messaging: channels.messaging,
               })
               .pipe(Effect.ignore);
@@ -1129,6 +1138,24 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
               type: ended.status === "interrupted" ? "stopped" : "failed",
             });
           }
+        } else if (ended.status === "completed") {
+          const userMsg = active.get(turn.threadId)?.followUpUserMessage;
+          channels.followUps.onTurnCompleted(agentId, [
+            {
+              id: userMsg?.id ?? (delivery.messageId || delivery.id),
+              text: userMsg?.text ?? delivery.text,
+              createdAt: userMsg?.createdAt ?? delivery.createdAt,
+              author: "user",
+              source: "user",
+              status: "completed",
+              senderMemberId: userMsg?.senderMemberId ?? OPENBOT_LOCAL_MEMBER_ID,
+              ...(userMsg?.replyToMessageId
+                ? { replyToMessageId: userMsg.replyToMessageId }
+                : delivery.replyToMessageId
+                  ? { replyToMessageId: delivery.replyToMessageId }
+                  : {}),
+            },
+          ]);
         }
         // Plan continuation / finish check for user DM and Agent Task turns.
         const isContinuationTurn = continuationOriginByDelivery.has(delivery.id);
@@ -1305,19 +1332,16 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           .pipe(Effect.orElseSucceed(() => null));
         if (boundRoute !== null) {
           if (channelAnswer) {
-            const replaceMessageId =
-              boundRoute.platform === "whatsapp"
-                ? channels.externalImBridge.statusMessageIdFor(externalReq.bindingKey)
-                : null;
-            yield* forwardExternalReply(
-              [externalReq.bindingKey],
-              channelAnswer.text,
-              agentId,
-              replaceMessageId,
-            ).pipe(Effect.ignore);
             yield* channels.externalImBridge
-              .finishRun(externalReq.bindingKey, "completed", {
-                clearStatusMessage: boundRoute.platform !== "whatsapp",
+              .deliverFinalWithRetry({
+                bindingKey: externalReq.bindingKey,
+                connectionId: boundRoute.connectionId,
+                agentId,
+                outcome: "completed",
+                text: channelAnswer.text,
+                replaceMessageId: channels.externalImBridge.statusMessageIdFor(
+                  externalReq.bindingKey,
+                ),
                 messaging: channels.messaging,
               })
               .pipe(Effect.ignore);
@@ -1347,7 +1371,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       const direct = context.senderTaskId !== undefined && delivery.sender.kind == "agent";
       const routine = delivery.sender.kind == "routine";
       let claimedExternalDeliveryKey: string | null = null;
+      let claimedExternalDelivery: {
+        readonly connectionId: string;
+        readonly chatId: string;
+        readonly senderId: string | null;
+      } | null = null;
       if (delivery.sender.kind === "user" && !context.localScript) {
+        channels.externalImBridge.markQueuedDeliveryStarted(delivery.id);
         const deliveryRouteKey = `delivery:${delivery.id}`;
         const claimed = yield* channels.messaging
           .claimInboundRoute({
@@ -1358,6 +1388,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           .pipe(Effect.orElseSucceed(() => null));
         if (claimed !== null) {
           claimedExternalDeliveryKey = deliveryRouteKey;
+          claimedExternalDelivery = {
+            connectionId: claimed.connectionId,
+            chatId: claimed.chatId,
+            senderId: claimed.senderId,
+          };
           yield* channels.externalImBridge
             .startRun({
               bindingKey: deliveryRouteKey,
@@ -1469,7 +1504,33 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         );
         if (Result.isSuccess(started)) {
           const turn = started.success;
-          channels.markTurnStarted(turn.turnId);
+          const dmSource =
+            claimedExternalDelivery !== null
+              ? "external"
+              : delivery.sender.kind === "routine"
+                ? "routine"
+                : context.localScript
+                  ? "workflow"
+                  : delivery.sender.kind === "agent"
+                    ? "agent"
+                    : "person";
+          const dmRequesterId =
+            claimedExternalDelivery?.senderId ??
+            (delivery.sender.kind === "user" &&
+            "userId" in delivery.sender &&
+            typeof delivery.sender.userId === "string"
+              ? delivery.sender.userId
+              : null);
+          channels.markTurnStarted(turn.turnId, {
+            threadId: turn.threadId,
+            agentId,
+            requesterId: dmRequesterId,
+            requesterIds: dmRequesterId ? [dmRequesterId] : [],
+            source: dmSource,
+            externalConnectionId: claimedExternalDelivery?.connectionId ?? null,
+            externalChatId: claimedExternalDelivery?.chatId ?? null,
+          });
+          channels.computerUse.agentTurnStarted(agentId, turn.threadId);
           limits.recordContextCharacters(turn.threadId, prompt.length);
           turns.begin(turn.turnId);
           const startedAt = clock.currentTimeMillisUnsafe();
@@ -1484,6 +1545,21 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             latestPlan: null,
             maxTurnsExceeded: false,
             startedAt,
+            ...(delivery.sender.kind === "user" &&
+            !context.localScript &&
+            claimedExternalDelivery === null
+              ? {
+                  followUpUserMessage: {
+                    id: delivery.messageId || delivery.id,
+                    text: delivery.text,
+                    createdAt: delivery.createdAt,
+                    senderMemberId: dmRequesterId ?? OPENBOT_LOCAL_MEMBER_ID,
+                    ...(delivery.replyToMessageId
+                      ? { replyToMessageId: delivery.replyToMessageId }
+                      : {}),
+                  },
+                }
+              : {}),
           });
           if (agentTask) {
             links.put({ openbotThreadId: agentTask.threadId, t3ThreadId: turn.threadId, agentId });
@@ -1571,12 +1647,22 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (agentBot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
     const externalChannelReq = resolveExternalChannelRequest(context.channelId, context.taskId);
     let claimedExternalChannelKey: string | null = null;
+    let claimedExternalChannel: {
+      readonly connectionId: string;
+      readonly chatId: string;
+      readonly senderId: string | null;
+    } | null = null;
     if (externalChannelReq !== null) {
       const claimed = yield* channels.messaging
         .claimInboundRoute(externalChannelReq)
         .pipe(Effect.orElseSucceed(() => null));
       if (claimed !== null) {
         claimedExternalChannelKey = externalChannelReq.bindingKey;
+        claimedExternalChannel = {
+          connectionId: claimed.connectionId,
+          chatId: claimed.chatId,
+          senderId: claimed.senderId,
+        };
         yield* channels.externalImBridge
           .startRun({
             bindingKey: externalChannelReq.bindingKey,
@@ -1714,7 +1800,33 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       );
       if (Result.isSuccess(started)) {
         const turn = started.success;
-        channels.markTurnStarted(turn.turnId);
+        const channelSource =
+          claimedExternalChannel !== null
+            ? "external"
+            : context.delivery.sender.kind === "routine"
+              ? "routine"
+              : context.localScript
+                ? "workflow"
+                : context.delivery.sender.kind === "agent"
+                  ? "agent"
+                  : "person";
+        const channelRequesterId =
+          claimedExternalChannel?.senderId ??
+          (context.delivery.sender.kind === "user" &&
+          "userId" in context.delivery.sender &&
+          typeof context.delivery.sender.userId === "string"
+            ? context.delivery.sender.userId
+            : null);
+        channels.markTurnStarted(turn.turnId, {
+          threadId: turn.threadId,
+          agentId,
+          requesterId: channelRequesterId,
+          requesterIds: channelRequesterId ? [channelRequesterId] : [],
+          source: channelSource,
+          externalConnectionId: claimedExternalChannel?.connectionId ?? null,
+          externalChatId: claimedExternalChannel?.chatId ?? null,
+        });
+        channels.computerUse.agentTurnStarted(agentId, turn.threadId);
         turns.begin(turn.turnId);
         const startedAt = clock.currentTimeMillisUnsafe();
         active.set(turn.threadId, {
@@ -1922,6 +2034,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 Effect.gen(function* () {
                   const finished = active.get(turn.threadId);
                   if (finished !== undefined) {
+                    channels.computerUse.agentTurnEnded(finished.agentId, turn.threadId);
                     recordPriorRuns(turn.threadId, finished.observedRunIds);
                   }
                   finishBotMemories(turn.turnId, "interrupted", finished?.observedRunIds);
@@ -1977,6 +2090,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           } else if (context.delivery.sender.kind == "agent") {
             runFork(channels.routineResults.triggerSweep());
           }
+          channels.externalImBridge.markQueuedDeliveryFinished(context.delivery.id);
           const held = lanes.get(agentId);
           held?.delete(laneOf(context, runIn));
           if (!held?.size) lanes.delete(agentId);

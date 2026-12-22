@@ -58,12 +58,17 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.openbotOutlookAction,
       WS_METHODS.openbotApprovalAutomationAction,
       WS_METHODS.openbotAccessAction,
-      WS_METHODS.openbotClientBrowserAction,
     ]) {
       expect(clientRpcRequiredScopes(method, {})).toEqual([
         AuthAccessWriteScope,
         AuthOrchestrationOperateScope,
       ]);
+    }
+    for (const method of [
+      WS_METHODS.openbotClientBrowserAction,
+      WS_METHODS.openbotClientComputerAction,
+    ]) {
+      expect(clientRpcRequiredScopes(method, {})).toEqual([AuthOrchestrationOperateScope]);
     }
     expect(
       clientRpcRequiredScopes(WS_METHODS.openbotBotsMemory, {

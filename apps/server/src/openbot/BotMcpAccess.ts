@@ -162,6 +162,7 @@ export interface BotMcpAccessAgentDescriptor {
   readonly name: string;
   readonly title?: string;
   readonly description?: string;
+  readonly computerUse?: boolean;
 }
 
 export type OpenBotMcpChannelStoreAdapter = Partial<
@@ -480,7 +481,7 @@ const toVendorAgentSummary = (
   reasoningEffort: "medium",
   access: "workspace",
   additionalFolders: [],
-  computerUse: false,
+  computerUse: agent.computerUse ?? false,
   threadId: null,
   workspacePath: "",
   preview: "",

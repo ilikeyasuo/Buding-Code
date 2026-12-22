@@ -1,6 +1,54 @@
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
+export const CLIENT_BROWSER_PRESENCE_TTL_MS = 75_000;
+export const CLIENT_BROWSER_RECONNECT_WAIT_MS = 10_000;
+export const CLIENT_BROWSER_COMMAND_TIMEOUT_MS = 120_000;
+
+export const CLIENT_BROWSER_LIMITS = {
+  tabs: 50,
+  tabId: 64,
+  url: 8_192,
+  title: 500,
+  agentName: 200,
+  commandId: 128,
+  ref: 128,
+  css: 2_000,
+  targetText: 500,
+  typeText: 50_000,
+  key: 128,
+  scroll: 100_000,
+  waitMs: 30_000,
+  coordinate: 100_000,
+  resultText: 64_000,
+  image: 800_000,
+  error: 2_000,
+  scriptSteps: 200,
+} as const;
+
+const ClientBrowserTabId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
+const ClientBrowserUrl = Schema.String.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.url));
+const ClientBrowserNonEmptyUrl = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(CLIENT_BROWSER_LIMITS.url),
+);
+const ClientBrowserCoordinate = Schema.Finite.check(
+  Schema.isBetween({ minimum: 0, maximum: CLIENT_BROWSER_LIMITS.coordinate }),
+);
+const ClientBrowserScrollDelta = Schema.Finite.check(
+  Schema.isBetween({
+    minimum: -CLIENT_BROWSER_LIMITS.scroll,
+    maximum: CLIENT_BROWSER_LIMITS.scroll,
+  }),
+);
+const ClientBrowserWaitMs = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: CLIENT_BROWSER_LIMITS.waitMs }),
+);
+const ClientBrowserKey = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(CLIENT_BROWSER_LIMITS.key),
+);
+
 export const OpenBotClientBrowserFailureCode = Schema.Literals([
   "denied",
   "not-shared",
@@ -14,9 +62,9 @@ export const OpenBotClientBrowserSessionStatus = Schema.Literals(["connected", "
 export type OpenBotClientBrowserSessionStatus = typeof OpenBotClientBrowserSessionStatus.Type;
 
 export const OpenBotClientBrowserTab = Schema.Struct({
-  id: Schema.String,
-  title: Schema.String,
-  url: Schema.String,
+  id: ClientBrowserTabId,
+  title: Schema.String.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.title)),
+  url: ClientBrowserUrl,
   active: Schema.optionalKey(Schema.Boolean),
   windowId: Schema.optionalKey(Schema.Int),
 });
@@ -34,10 +82,16 @@ export const OpenBotClientBrowserSession = Schema.Struct({
 export type OpenBotClientBrowserSession = typeof OpenBotClientBrowserSession.Type;
 
 export const OpenBotClientBrowserTarget = Schema.Union([
-  Schema.Struct({ ref: TrimmedNonEmptyString }),
-  Schema.Struct({ css: TrimmedNonEmptyString }),
-  Schema.Struct({ text: TrimmedNonEmptyString }),
-  Schema.Struct({ x: Schema.Number, y: Schema.Number }),
+  Schema.Struct({
+    ref: TrimmedNonEmptyString.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.ref)),
+  }),
+  Schema.Struct({
+    css: TrimmedNonEmptyString.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.css)),
+  }),
+  Schema.Struct({
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.targetText)),
+  }),
+  Schema.Struct({ x: ClientBrowserCoordinate, y: ClientBrowserCoordinate }),
 ]);
 export type OpenBotClientBrowserTarget = typeof OpenBotClientBrowserTarget.Type;
 
@@ -51,18 +105,16 @@ export const OpenBotClientBrowserScriptStep = Schema.Struct({
     "scroll",
     "wait_for",
     "snapshot",
-    "evaluate",
   ]),
-  url: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(ClientBrowserNonEmptyUrl),
   direction: Schema.optionalKey(Schema.Literals(["back", "forward", "reload"])),
   target: Schema.optionalKey(OpenBotClientBrowserTarget),
-  text: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.typeText))),
   submit: Schema.optionalKey(Schema.Boolean),
-  key: Schema.optionalKey(Schema.String),
-  deltaX: Schema.optionalKey(Schema.Number),
-  deltaY: Schema.optionalKey(Schema.Number),
-  ms: Schema.optionalKey(Schema.Int),
-  expression: Schema.optionalKey(Schema.String),
+  key: Schema.optionalKey(ClientBrowserKey),
+  deltaX: Schema.optionalKey(ClientBrowserScrollDelta),
+  deltaY: Schema.optionalKey(ClientBrowserScrollDelta),
+  ms: Schema.optionalKey(ClientBrowserWaitMs),
 });
 export type OpenBotClientBrowserScriptStep = typeof OpenBotClientBrowserScriptStep.Type;
 
@@ -72,75 +124,75 @@ export const OpenBotClientBrowserCommand = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("open"),
-    url: Schema.String,
+    url: ClientBrowserNonEmptyUrl,
   }),
   Schema.Struct({
     kind: Schema.Literal("open_tab"),
-    url: Schema.String,
+    url: ClientBrowserNonEmptyUrl,
   }),
   Schema.Struct({
     kind: Schema.Literal("snapshot"),
-    tabId: Schema.String,
+    tabId: ClientBrowserTabId,
   }),
   Schema.Struct({
     kind: Schema.Literal("screenshot"),
-    tabId: Schema.String,
+    tabId: ClientBrowserTabId,
   }),
   Schema.Struct({
     kind: Schema.Literal("navigate"),
-    tabId: Schema.String,
-    url: Schema.optionalKey(Schema.String),
+    tabId: ClientBrowserTabId,
+    url: Schema.optionalKey(ClientBrowserNonEmptyUrl),
     direction: Schema.optionalKey(Schema.Literals(["back", "forward", "reload"])),
   }),
   Schema.Struct({
     kind: Schema.Literal("click"),
-    tabId: Schema.String,
+    tabId: ClientBrowserTabId,
     target: OpenBotClientBrowserTarget,
   }),
   Schema.Struct({
     kind: Schema.Literal("type"),
-    tabId: Schema.String,
+    tabId: ClientBrowserTabId,
     target: OpenBotClientBrowserTarget,
-    text: Schema.String,
+    text: Schema.String.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.typeText)),
     submit: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("press"),
-    tabId: Schema.String,
-    key: Schema.String,
+    tabId: ClientBrowserTabId,
+    key: ClientBrowserKey,
   }),
   Schema.Struct({
     kind: Schema.Literal("press_key"),
-    tabId: Schema.String,
-    key: Schema.String,
+    tabId: ClientBrowserTabId,
+    key: ClientBrowserKey,
   }),
   Schema.Struct({
     kind: Schema.Literal("scroll"),
-    tabId: Schema.String,
-    deltaX: Schema.Number,
-    deltaY: Schema.Number,
+    tabId: ClientBrowserTabId,
+    deltaX: ClientBrowserScrollDelta,
+    deltaY: ClientBrowserScrollDelta,
   }),
   Schema.Struct({
     kind: Schema.Literal("wait_for"),
-    tabId: Schema.String,
-    text: Schema.optionalKey(Schema.String),
-    ms: Schema.optionalKey(Schema.Int),
+    tabId: ClientBrowserTabId,
+    text: Schema.optionalKey(
+      Schema.String.check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(CLIENT_BROWSER_LIMITS.targetText),
+      ),
+    ),
+    ms: Schema.optionalKey(ClientBrowserWaitMs),
   }),
   Schema.Struct({
     kind: Schema.Literal("close_tab"),
-    tabId: Schema.String,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("evaluate"),
-    tabId: Schema.String,
-    expression: Schema.String,
+    tabId: ClientBrowserTabId,
   }),
   Schema.Struct({
     kind: Schema.Literal("run_script"),
-    tabId: Schema.String,
+    tabId: ClientBrowserTabId,
     steps: Schema.Array(OpenBotClientBrowserScriptStep).check(
       Schema.isMinLength(1),
-      Schema.isMaxLength(200),
+      Schema.isMaxLength(CLIENT_BROWSER_LIMITS.scriptSteps),
     ),
     stopOnError: Schema.optionalKey(Schema.Boolean),
     finalSnapshot: Schema.optionalKey(Schema.Boolean),
@@ -150,18 +202,31 @@ export type OpenBotClientBrowserCommand = typeof OpenBotClientBrowserCommand.Typ
 
 export const OpenBotClientBrowserResultData = Schema.Struct({
   tab: Schema.optionalKey(Schema.NullOr(OpenBotClientBrowserTab)),
-  text: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  image: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  text: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.resultText))),
+  ),
+  image: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.String.check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(CLIENT_BROWSER_LIMITS.image),
+        Schema.isPattern(/^[A-Za-z0-9+/]+={0,2}$/u),
+      ),
+    ),
+  ),
 });
 export type OpenBotClientBrowserResultData = typeof OpenBotClientBrowserResultData.Type;
 
 export const OpenBotClientBrowserPendingCommand = Schema.Struct({
-  requestId: Schema.String,
+  requestId: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CLIENT_BROWSER_LIMITS.commandId),
+  ),
   sessionId: Schema.String,
   chromeKey: Schema.String,
   memberId: Schema.String,
   agentId: Schema.String,
-  agentName: Schema.String,
+  agentName: Schema.String.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.agentName)),
   command: OpenBotClientBrowserCommand,
   createdAt: Schema.String,
 });
@@ -199,7 +264,9 @@ export const OpenBotClientBrowserAction = Schema.Union([
   Schema.TaggedStruct("setPresence", {
     sessionId: TrimmedNonEmptyString,
     sharing: Schema.Boolean,
-    tabs: Schema.Array(OpenBotClientBrowserTab),
+    tabs: Schema.Array(OpenBotClientBrowserTab).check(
+      Schema.isMaxLength(CLIENT_BROWSER_LIMITS.tabs),
+    ),
     memberId: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("connectionLost", {
@@ -217,12 +284,12 @@ export const OpenBotClientBrowserAction = Schema.Union([
     memberId: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("submitCommandResult", {
-    requestId: TrimmedNonEmptyString,
+    requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.commandId)),
     sessionId: TrimmedNonEmptyString,
     memberId: Schema.optionalKey(Schema.String),
     ok: Schema.Boolean,
     result: Schema.optionalKey(OpenBotClientBrowserResultData),
-    error: Schema.optionalKey(Schema.String),
+    error: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.error))),
     code: Schema.optionalKey(OpenBotClientBrowserFailureCode),
   }),
   Schema.TaggedStruct("requestCommand", {
@@ -230,7 +297,7 @@ export const OpenBotClientBrowserAction = Schema.Union([
     chromeKey: Schema.optionalKey(Schema.String),
     sessionId: Schema.optionalKey(Schema.String),
     agentId: TrimmedNonEmptyString,
-    agentName: TrimmedNonEmptyString,
+    agentName: TrimmedNonEmptyString.check(Schema.isMaxLength(CLIENT_BROWSER_LIMITS.agentName)),
     command: OpenBotClientBrowserCommand,
   }),
   Schema.TaggedStruct("issueToken", {

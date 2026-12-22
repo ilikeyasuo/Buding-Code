@@ -5,23 +5,32 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthSessionId,
+  CLIENT_BROWSER_LIMITS,
   OPENBOT_LOCAL_MEMBER_ID,
+  type OpenBotClientBrowserCommand,
+  type OpenBotClientBrowserPendingCommand,
 } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpRouter, type HttpServerRequest } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as TestClock from "effect/testing/TestClock";
 import type { BrowserContext } from "playwright-core";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerBrowserContexts } from "../preview/ServerBrowserContexts.ts";
 import {
+  CLIENT_BROWSER_FAILURE_GUIDANCE,
   OPENBOT_CLIENT_BROWSER_DISCONNECT_PATH,
   OPENBOT_CLIENT_BROWSER_POLL_PATH,
   OPENBOT_CLIENT_BROWSER_REGISTER_PATH,
   OPENBOT_CLIENT_BROWSER_RESULT_PATH,
   OPENBOT_CLIENT_BROWSER_TOKEN_PATH,
+  clientBrowserMemberHash,
+  makeBotClientBrowser,
 } from "./BotClientBrowser.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
@@ -472,7 +481,7 @@ describe("BotClientBrowser HTTP bridge & Wave 1 startup hooks", () => {
   );
 
   it.effect(
-    "persists extension tokens across restarts and supports issueToken/listTokens/revokeToken actions + evaluate/list_tabs commands",
+    "persists extension tokens across restarts, rejects unsupported evaluate command, and supports issueToken/listTokens/revokeToken + list_tabs",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -483,7 +492,7 @@ describe("BotClientBrowser HTTP bridge & Wave 1 startup hooks", () => {
         let issuedToken = "";
         let issuedTokenId = "";
 
-        // First boot: issue token via RPC action and verify evaluate / list_tabs commands round-trip.
+        // First boot: issue token via RPC action, verify evaluate is refused and list_tabs round-trips.
         yield* Effect.scoped(
           Effect.gen(function* () {
             const channels = yield* OpenBotChannels;
@@ -503,43 +512,28 @@ describe("BotClientBrowser HTTP bridge & Wave 1 startup hooks", () => {
               expect(listedRes.tokens.map((t) => t.tokenId)).toEqual([issuedTokenId]);
             }
 
-            // Register a session and test evaluate + list_tabs commands
             yield* channels.clientBrowser.action({
               _tag: "setPresence",
               sessionId: "sess-eval",
               sharing: true,
               tabs: [{ id: "7", title: "App", url: "https://app.test" }],
             });
-            const evalFiber = yield* Effect.forkChild(
-              channels.clientBrowser.requestCommand({
+
+            // evaluate is explicitly refused on shared Chrome tabs
+            const evalErr = yield* channels.clientBrowser
+              .requestCommand({
                 sessionId: "sess-eval",
                 agentId: designBot.id,
                 agentName: designBot.name,
-                command: { kind: "evaluate", tabId: "7", expression: "document.title" },
-              }),
-            );
-            yield* Effect.yieldNow;
-            const polledEval = yield* channels.clientBrowser.action({
-              _tag: "pollPendingCommands",
-              sessionId: "sess-eval",
-            });
-            expect(polledEval._tag).toBe("pendingCommands");
-            if (polledEval._tag === "pendingCommands") {
-              expect(polledEval.commands[0]?.command).toEqual({
-                kind: "evaluate",
-                tabId: "7",
-                expression: "document.title",
-              });
-              yield* channels.clientBrowser.action({
-                _tag: "submitCommandResult",
-                requestId: polledEval.commands[0]!.requestId,
-                sessionId: "sess-eval",
-                ok: true,
-                result: { text: "App" },
-              });
-            }
-            const evalResult = yield* Fiber.join(evalFiber);
-            expect(evalResult.text).toBe("App");
+                command: {
+                  kind: "evaluate",
+                  tabId: "7",
+                  expression: "document.title",
+                } as unknown as OpenBotClientBrowserCommand,
+              })
+              .pipe(Effect.flip);
+            expect(evalErr.reason).toBe("refused");
+            expect(evalErr.message).toContain("evaluate is not supported");
 
             const listTabsFiber = yield* Effect.forkChild(
               channels.clientBrowser.requestCommand({
@@ -598,5 +592,255 @@ describe("BotClientBrowser HTTP bridge & Wave 1 startup hooks", () => {
           }).pipe(Effect.provide(channelsAt(baseDir))),
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces SHA-256 memberHash, scheduled expiry timers, reconnect replay, member-filtered pendingCount, CLIENT_BROWSER_LIMITS, redacted failures, auto-snapshot, and runScript",
+    () =>
+      Effect.gen(function* () {
+        let changeCount = 0;
+        const hub = yield* makeBotClientBrowser(() => {
+          changeCount += 1;
+        });
+        yield* Effect.addFinalizer(() => hub.close());
+
+        // 1. SHA-256 memberHash and strict parts[0] enforcement in resolveTabTarget
+        const expectedAliceHash = yield* Effect.promise(async () => {
+          const digest = await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode("member-alice"),
+          );
+          return Buffer.from(digest).toString("hex").slice(0, 8);
+        });
+        expect(clientBrowserMemberHash("member-alice")).toBe(expectedAliceHash);
+
+        yield* hub.action({
+          _tag: "setPresence",
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          sharing: true,
+          tabs: [{ id: "tab42", title: "Docs", url: "https://docs.example.test", active: true }],
+        });
+        yield* hub.action({
+          _tag: "setPresence",
+          sessionId: "sess-bob",
+          memberId: "member-bob",
+          sharing: true,
+          tabs: [{ id: "tab99", title: "Mail", url: "https://mail.example.test", active: true }],
+        });
+
+        const aliceTabs = hub.sharedTabs("member-alice");
+        expect(aliceTabs).toHaveLength(1);
+        expect(aliceTabs[0]!.id.startsWith(`chrome:${expectedAliceHash}:`)).toBe(true);
+        expect(hub.resolveTabTarget(aliceTabs[0]!.id, "member-alice")?.rawTabId).toBe("tab42");
+        // Tampered memberHash prefix MUST be rejected even when chromeKey matches
+        const tamperedId = aliceTabs[0]!.id.replace(expectedAliceHash, "deadbeef");
+        expect(hub.resolveTabTarget(tamperedId, "member-alice")).toBeNull();
+
+        // 2. Push delivery reconnect replay queue + filtered pendingCount + 200-char agentName
+        const delivered: OpenBotClientBrowserPendingCommand[] = [];
+        let acceptPush = false;
+        const unsubscribe = hub.subscribe((_memberId, _sessionId, command) => {
+          if (!acceptPush) return false;
+          delivered.push(command);
+          return true;
+        });
+
+        yield* hub.action({ _tag: "connectionLost", sessionId: "sess-alice" });
+        const longAgentName = "A".repeat(240);
+        const queuedFiber = yield* Effect.forkChild(
+          hub.requestCommand({
+            memberId: "member-alice",
+            sessionId: "sess-alice",
+            agentId: "bot-1",
+            agentName: longAgentName,
+            command: { kind: "snapshot", tabId: "tab42" },
+          }),
+        );
+        yield* Effect.yieldNow;
+        expect(delivered).toHaveLength(0);
+        expect(hub.snapshot("member-alice").pendingCount).toBe(1);
+        expect(hub.snapshot("member-bob").pendingCount).toBe(0);
+
+        // Reconnect replays undelivered command immediately
+        acceptPush = true;
+        yield* hub.action({
+          _tag: "connectionBack",
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+        });
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]!.agentName.length).toBe(CLIENT_BROWSER_LIMITS.agentName);
+
+        yield* hub.action({
+          _tag: "submitCommandResult",
+          requestId: delivered[0]!.requestId,
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          ok: true,
+          result: { text: "replayed ok", image: null, tab: null },
+        });
+        expect((yield* Fiber.join(queuedFiber)).text).toBe("replayed ok");
+
+        // 3. Per-code guidance + secret redaction on failures
+        const failFiber = yield* Effect.forkChild(
+          hub.requestCommand({
+            memberId: "member-alice",
+            sessionId: "sess-alice",
+            agentId: "bot-1",
+            agentName: "Agent",
+            command: { kind: "click", tabId: "tab42", target: { ref: "e1" } },
+          }),
+        );
+        yield* Effect.yieldNow;
+        const failedReq = delivered.at(-1)!;
+        yield* hub.action({
+          _tag: "submitCommandResult",
+          requestId: failedReq.requestId,
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          ok: false,
+          code: "failed",
+          error: "Auth failed with token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+        });
+        const failErr = yield* Fiber.join(failFiber).pipe(Effect.flip);
+        expect(failErr.message).toContain(CLIENT_BROWSER_FAILURE_GUIDANCE.failed);
+        expect(failErr.message).not.toContain("sk-ant-api03-abcdefghijklmnopqrstuvwxyz");
+
+        // 4. executeWithAutoSnapshot + runScript helpers
+        const autoSnapFiber = yield* Effect.forkChild(
+          hub.executeWithAutoSnapshot({
+            memberId: "member-alice",
+            sessionId: "sess-alice",
+            agentId: "bot-1",
+            agentName: "Agent",
+            command: { kind: "navigate", tabId: "tab42", url: "https://docs.example.test/next" },
+          }),
+        );
+        yield* Effect.yieldNow;
+        const navReq = delivered.at(-1)!;
+        expect(navReq.command).toEqual({
+          kind: "navigate",
+          tabId: "tab42",
+          url: "https://docs.example.test/next",
+        });
+        yield* hub.action({
+          _tag: "submitCommandResult",
+          requestId: navReq.requestId,
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          ok: true,
+          result: {
+            text: "navigated",
+            tab: { id: "tab42", title: "Next", url: "https://docs.example.test/next" },
+          },
+        });
+        yield* Effect.yieldNow;
+        const snapReq = delivered.at(-1)!;
+        expect(snapReq.command).toEqual({ kind: "snapshot", tabId: "tab42" });
+        yield* hub.action({
+          _tag: "submitCommandResult",
+          requestId: snapReq.requestId,
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          ok: true,
+          result: { text: "Next snapshot body" },
+        });
+        const autoSnapRes = yield* Fiber.join(autoSnapFiber);
+        expect(autoSnapRes.snapshot?.text).toBe("Next snapshot body");
+
+        const scriptFiber = yield* Effect.forkChild(
+          hub.runScript({
+            memberId: "member-alice",
+            sessionId: "sess-alice",
+            agentId: "bot-1",
+            agentName: "Agent",
+            tabId: "tab42",
+            steps: [
+              { action: "click", target: { ref: "e1" } },
+              { action: "press", key: "Enter" },
+            ],
+            finalSnapshot: true,
+          }),
+        );
+        yield* Effect.yieldNow;
+        yield* hub.action({
+          _tag: "submitCommandResult",
+          requestId: delivered.at(-1)!.requestId,
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          ok: true,
+          result: { text: "clicked" },
+        });
+        yield* Effect.yieldNow;
+        yield* hub.action({
+          _tag: "submitCommandResult",
+          requestId: delivered.at(-1)!.requestId,
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          ok: true,
+          result: { text: "pressed" },
+        });
+        yield* Effect.yieldNow;
+        yield* hub.action({
+          _tag: "submitCommandResult",
+          requestId: delivered.at(-1)!.requestId,
+          sessionId: "sess-alice",
+          memberId: "member-alice",
+          ok: true,
+          result: { text: "final script snapshot" },
+        });
+        const scriptOut = yield* Fiber.join(scriptFiber);
+        expect(scriptOut.status).toBe("completed");
+        expect(scriptOut.steps).toBe(2);
+        expect(scriptOut.snapshot?.text).toBe("final script snapshot");
+
+        // 5. CLIENT_BROWSER_LIMITS validation rejects >50 tabs
+        const tooManyTabs = Array.from({ length: CLIENT_BROWSER_LIMITS.tabs + 1 }, (_, i) => ({
+          id: `t${i}`,
+          title: `Tab ${i}`,
+          url: "https://example.test",
+        }));
+        const tooManyErr = yield* hub
+          .action({
+            _tag: "setPresence",
+            sessionId: "sess-overflow",
+            memberId: "member-alice",
+            sharing: true,
+            tabs: tooManyTabs,
+          })
+          .pipe(Effect.flip);
+        expect(tooManyErr.reason).toBe("refused");
+
+        // 6. Scheduled background reconnectMs (10s) and presenceMs (75s) expiry timers emit changed() and reject pending commands with not-shared
+        acceptPush = false;
+        yield* hub.action({ _tag: "connectionLost", sessionId: "sess-alice" });
+        const expiringReconnectFiber = yield* Effect.forkChild(
+          hub.requestCommand({
+            memberId: "member-alice",
+            sessionId: "sess-alice",
+            agentId: "bot-1",
+            agentName: "Agent",
+            command: { kind: "snapshot", tabId: "tab42" },
+          }),
+        );
+        yield* Effect.yieldNow;
+        const changesBeforeReconnectExpire = changeCount;
+        yield* TestClock.adjust(Duration.millis(10_000));
+        const reconnectExpiredErr = yield* Fiber.join(expiringReconnectFiber).pipe(Effect.flip);
+        expect(reconnectExpiredErr.reason).toBe("not-found");
+        expect(reconnectExpiredErr.message).toBe(CLIENT_BROWSER_FAILURE_GUIDANCE["not-shared"]);
+        expect(changeCount).toBeGreaterThan(changesBeforeReconnectExpire);
+        expect(hub.snapshot("member-alice").sessions).toHaveLength(0);
+
+        // sess-bob expires automatically after presenceMs (75_000ms)
+        expect(hub.snapshot("member-bob").sessions).toHaveLength(1);
+        const changesBeforePresenceExpire = changeCount;
+        yield* TestClock.adjust(Duration.millis(75_000));
+        expect(hub.snapshot("member-bob").sessions).toHaveLength(0);
+        expect(changeCount).toBeGreaterThan(changesBeforePresenceExpire);
+
+        unsubscribe();
+      }).pipe(Effect.scoped, Effect.provide(SecureRandom.layerWebCrypto)),
   );
 });

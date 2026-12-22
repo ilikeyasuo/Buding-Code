@@ -1891,9 +1891,11 @@ describe("OpenBotChannels", () => {
               ),
             );
             expect(scriptWithHostRes.status).toBe(200);
-            expect(yield* Effect.promise(() => scriptWithHostRes.text())).toContain(
-              "http://custom.example.test/api/openbot/mobile-bridge/install/redeem",
+            const scriptWithHost = yield* Effect.promise(() => scriptWithHostRes.text());
+            expect(scriptWithHost).toContain(
+              "https://bud.example.ts.net/api/openbot/mobile-bridge/install/redeem",
             );
+            expect(scriptWithHost).not.toContain("custom.example.test");
             expect(yield* channels.mobileBridge.resolveInstallBaseUrl()).toBe(
               "https://bud.example.ts.net",
             );

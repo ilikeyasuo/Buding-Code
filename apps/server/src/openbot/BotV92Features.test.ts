@@ -108,7 +108,24 @@ describe("BotFollowUps", () => {
           expect(resumedSnap.items[0]!.snoozedUntil).toBeNull();
           expect(resumedSnap.today).toEqual([created.item.id]);
 
-          // Mark done then undo
+          // Edit open item (clears undo previous per upstream policy.ts), then mark done & reopen
+          const editedOpen = yield* followUps.action({
+            _tag: "editItem",
+            id: created.item.id,
+            title: "Send Q4 report ASAP",
+            dueAt: created.item.dueAt,
+          });
+          if (editedOpen._tag !== "item") return;
+          expect(editedOpen.item.title).toBe("Send Q4 report ASAP");
+          const undoAfterManualEdit = yield* Effect.result(
+            followUps.action({
+              _tag: "undoItem",
+              id: created.item.id,
+              updatedAt: editedOpen.item.updatedAt,
+            }),
+          );
+          expect(undoAfterManualEdit._tag).toBe("Failure");
+
           const doneRes = yield* followUps.action({
             _tag: "itemAction",
             id: created.item.id,
@@ -117,13 +134,13 @@ describe("BotFollowUps", () => {
           if (doneRes._tag !== "item") return;
           expect(doneRes.item.state).toBe("done");
 
-          const undone = yield* followUps.action({
-            _tag: "undoItem",
+          const reopened = yield* followUps.action({
+            _tag: "itemAction",
             id: created.item.id,
-            updatedAt: doneRes.item.updatedAt,
+            action: "reopen",
           });
-          if (undone._tag !== "item") return;
-          expect(undone.item.state).toBe("open");
+          if (reopened._tag !== "item") return;
+          expect(reopened.item.state).toBe("open");
 
           // Watch & unwatch PR
           yield* followUps.action({ _tag: "watchPull", repo: "acme/app", number: 42 });

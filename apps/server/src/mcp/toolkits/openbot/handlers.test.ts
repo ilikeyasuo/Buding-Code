@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema } from "effect/ai";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ChannelViewer } from "../../../openbot/AgentAccessStore.ts";
 import { createEmailTools, type AgentEmail } from "../../../openbot/BotEmail.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { channelBrowserAllowed, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
@@ -2473,6 +2474,19 @@ echo '{"wakeAgent": false}'
             status: "withdrawn",
             issue: 1,
           });
+
+          // 7. create_server_install_command refuses non-admin viewers before presenting any askUi card
+          const nonAdminInstall = yield* runTool("create_server_install_command", {
+            name: "edge-server-1",
+          }).pipe(
+            Effect.provideService(ChannelViewer, {
+              id: "member-non-admin",
+              name: "Member",
+              admin: false,
+            }),
+          );
+          expect(nonAdminInstall.isFailure).toBe(true);
+          expect(channels.askUi.snapshot().pendingRequests).toHaveLength(0);
         }).pipe(Effect.provide(ServerSettingsService.layerTest())),
       ),
   );

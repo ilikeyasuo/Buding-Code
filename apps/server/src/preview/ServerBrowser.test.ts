@@ -4256,3 +4256,490 @@ it.live(
       }),
     ).pipe(Effect.provide(layer)),
 );
+
+it.effect(
+  "fillCard formats expiry/year, fills cross-origin HTTPS payment iframes in isolated worlds, enforces secret lockout until next main-frame navigation, and scrubs secrets from text snapshots",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        // 1. Pure expiry formatting & field acceptance helpers
+        const baseDesc = {
+          connected: true,
+          secure: true,
+          origin: "https://js.stripe.com",
+          tag: "input",
+          type: "text",
+          multiple: false,
+          disabled: false,
+          maxLength: -1,
+          placeholder: "",
+          sendsGet: false,
+          network: true,
+        };
+        const sampleCard = {
+          number: "4242 4242 4242 4242",
+          securityCode: "737",
+          expMonth: 3,
+          expYear: 2029,
+          nameOnCard: "Ada Lovelace",
+        };
+        expect(ServerBrowser.cardFieldText("expiry", sampleCard, baseDesc)).toBe("03/29");
+        expect(
+          ServerBrowser.cardFieldText("expiry", sampleCard, { ...baseDesc, maxLength: 4 }),
+        ).toBe("0329");
+        expect(
+          ServerBrowser.cardFieldText("expiry", sampleCard, { ...baseDesc, maxLength: 7 }),
+        ).toBe("03/2029");
+        expect(
+          ServerBrowser.cardFieldText("expiry", sampleCard, {
+            ...baseDesc,
+            placeholder: "MM / YYYY",
+          }),
+        ).toBe("03 / 2029");
+        expect(
+          ServerBrowser.cardFieldText("expYear", sampleCard, { ...baseDesc, placeholder: "YY" }),
+        ).toBe("29");
+        expect(ServerBrowser.cardFieldText("expYear", sampleCard, baseDesc)).toBe("2029");
+        expect(
+          ServerBrowser.cardFieldAccepts("expMonth", { ...baseDesc, tag: "select", type: "" }),
+        ).toBe(true);
+        expect(
+          ServerBrowser.cardFieldAccepts("number", { ...baseDesc, tag: "select", type: "" }),
+        ).toBe(false);
+
+        // 2. End-to-end isolated-world fillCard across main HTTPS page + Stripe HTTPS payment iframe
+        const { browser, broker, tabId } = yield* ready;
+        const context = contexts[0]!;
+        const page = context.page;
+        page.commit("https://shop.example/checkout");
+        const stripeFrame = {
+          url: () => "https://js.stripe.com/v3/elements",
+          isDetached: () => false,
+        };
+        page.frames = () => [page, stripeFrame as never];
+
+        const stripeSession = makeSession(context.cssViewport);
+        const insertedBySession: Array<{ readonly origin: string; readonly text: string }> = [];
+        const wireCardSession = (
+          session: ReturnType<typeof makeSession>,
+          origin: string,
+          fields: Record<
+            string,
+            {
+              readonly tag: string;
+              readonly type: string;
+              readonly placeholder?: string;
+              readonly maxLength?: number;
+              readonly network?: boolean;
+            }
+          >,
+        ) => {
+          const baseSend = session.send.getMockImplementation()!;
+          session.send.mockImplementation(async (method, input) => {
+            if (method === "Page.createIsolatedWorld") {
+              const worldName = (input as { worldName: string }).worldName;
+              if (worldName === ServerBrowser.SECRET_FILL_WORLD) return { executionContextId: 42 };
+              return baseSend(method, input);
+            }
+            if (
+              method === "Runtime.evaluate" &&
+              (input as { contextId?: number }).contextId === 42
+            ) {
+              const expr = String((input as { expression?: string }).expression ?? "");
+              for (const selector of Object.keys(fields)) {
+                if (expr.includes(JSON.stringify(selector))) {
+                  return { result: { objectId: `${origin}::${selector}` } };
+                }
+              }
+              return { result: { value: null } };
+            }
+            if (method === "DOM.describeNode") {
+              const objectId = (input as { objectId: string }).objectId;
+              const selector = objectId.split("::")[1] ?? "";
+              const index = Object.keys(fields).indexOf(selector) + 1;
+              return { node: { backendNodeId: index * 100 } };
+            }
+            if (method === "Runtime.callFunctionOn") {
+              const { objectId, functionDeclaration } = input as {
+                objectId: string;
+                functionDeclaration: string;
+              };
+              const selector = objectId.split("::")[1] ?? "";
+              const fieldMeta = fields[selector];
+              if (!fieldMeta) return baseSend(method, input);
+              if (functionDeclaration === ServerBrowser.CARD_FIELD_DESCRIPTION_FUNCTION) {
+                return {
+                  result: {
+                    value: {
+                      connected: true,
+                      secure: true,
+                      origin,
+                      tag: fieldMeta.tag,
+                      type: fieldMeta.type,
+                      multiple: false,
+                      disabled: false,
+                      maxLength: fieldMeta.maxLength ?? -1,
+                      placeholder: fieldMeta.placeholder ?? "",
+                      sendsGet: false,
+                      network: fieldMeta.network ?? true,
+                    },
+                  },
+                };
+              }
+              if (functionDeclaration === ServerBrowser.CARD_FIELD_FINGERPRINT_FUNCTION) {
+                return { result: { value: `fp:${origin}:${selector}` } };
+              }
+              if (
+                functionDeclaration === ServerBrowser.CARD_FIELD_SELECT_FUNCTION ||
+                functionDeclaration === ServerBrowser.CARD_FIELD_CHECK_FUNCTION ||
+                functionDeclaration === ServerBrowser.CARD_SELECT_OPTION_FUNCTION
+              ) {
+                return { result: { value: true } };
+              }
+            }
+            if (method === "Input.insertText") {
+              insertedBySession.push({ origin, text: (input as { text: string }).text });
+              return {};
+            }
+            if (
+              method === "Page.captureScreenshot" &&
+              (input as { format?: string }).format === "jpeg"
+            ) {
+              return { data: makeJpeg(1280, 800) };
+            }
+            return baseSend(method, input);
+          });
+        };
+
+        wireCardSession(context.sessions[0]!, "https://shop.example", {
+          "#name": { tag: "input", type: "text" },
+          "#exp-month": { tag: "select", type: "" },
+        });
+        wireCardSession(stripeSession, "https://js.stripe.com", {
+          "#card-number": { tag: "input", type: "tel", network: false },
+          "#cvc": { tag: "input", type: "tel" },
+          "#exp": { tag: "input", type: "text", placeholder: "MM/YY" },
+        });
+        const origNewCdp = context.newCDPSession;
+        context.newCDPSession = async (target: unknown) =>
+          target === stripeFrame ? stripeSession : origNewCdp(target);
+
+        const fillResult = yield* browser.fillCard!({
+          threadId: scope.thread.threadId,
+          tabId,
+          card: sampleCard,
+          targets: {
+            number: { css: "#card-number" },
+            securityCode: { css: "#cvc" },
+            expiry: { css: "#exp" },
+            nameOnCard: { css: "#name" },
+          },
+        });
+
+        expect(fillResult.filled).toEqual(["number", "securityCode", "expiry", "nameOnCard"]);
+        expect(fillResult.unconfirmed).toEqual([]);
+        expect(fillResult.pageOrigin).toBe("https://shop.example");
+        expect(fillResult.frameOrigins).toEqual(["https://js.stripe.com", "https://shop.example"]);
+        expect(fillResult.servedByWorker).toBe(true);
+        expect(insertedBySession).toEqual([
+          { origin: "https://js.stripe.com", text: "4242424242424242" },
+          { origin: "https://js.stripe.com", text: "737" },
+          { origin: "https://js.stripe.com", text: "03/29" },
+          { origin: "https://shop.example", text: "Ada Lovelace" },
+        ]);
+
+        // Secret lockout MUST block screenshot, evaluate, and recording until main-frame navigation!
+        expect(yield* browser.isTabSecretLocked!({ threadId: scope.thread.threadId, tabId })).toBe(
+          true,
+        );
+        const evalBlocked = yield* broker
+          .invoke<string>({ scope, tabId, operation: "evaluate", input: { expression: "1+1" } })
+          .pipe(Effect.flip);
+        expect(evalBlocked.message).toContain("evaluate is unavailable");
+
+        const recBlocked = yield* broker
+          .invoke<void>({ scope, tabId, operation: "recordingStart", input: {} })
+          .pipe(Effect.flip);
+        expect(recBlocked.message).toContain("Recording is unavailable");
+
+        const shotBlocked = yield* broker
+          .invoke<PreviewAutomationSnapshot>({ scope, tabId, operation: "snapshot", input: {} })
+          .pipe(Effect.flip);
+        expect(shotBlocked.message).toContain("Screenshot is unavailable");
+
+        // Text-only metadata snapshot succeeds AND scrubs filled card number from visibleText/tree
+        page.evaluate.mockResolvedValueOnce({
+          url: "https://shop.example/checkout",
+          title: "Checkout",
+          loading: false,
+          visibleText: "Card: 4242424242424242",
+        });
+        const metaSnap = yield* broker.invoke<PreviewAutomationSnapshot>({
+          scope,
+          tabId,
+          operation: "snapshot",
+          input: { pixelsRequired: false },
+        });
+        expect(metaSnap.visibleText).not.toContain("4242424242424242");
+        expect(metaSnap.visibleText).toContain("••••••••");
+
+        // Same-document hash change does NOT clear lockout
+        page.commit("https://shop.example/checkout#confirm");
+        page.emit("framenavigated", page);
+        expect(yield* browser.isTabSecretLocked!({ threadId: scope.thread.threadId, tabId })).toBe(
+          true,
+        );
+
+        // Next cross-document main-frame navigation clears lockout!
+        page.commit("https://shop.example/receipt");
+        context.sessions[0]!.emit("Page.frameNavigated", {
+          frame: { id: "main", url: "https://shop.example/receipt" },
+        });
+        expect(yield* browser.isTabSecretLocked!({ threadId: scope.thread.threadId, tabId })).toBe(
+          false,
+        );
+        const evalAfterNav = yield* broker.invoke({
+          scope,
+          tabId,
+          operation: "evaluate",
+          input: { expression: "1+1" },
+        });
+        expect(evalAfterNav).toBe("evaluated");
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "submitSecret fills split OTP boxes in isolated worlds, clicks submitTarget, and enforces secret lockout",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const context = contexts[0]!;
+        const page = context.page;
+        page.commit("https://auth.example/verify");
+        const cdp = context.sessions[0]!;
+        const baseSend = cdp.send.getMockImplementation()!;
+        const typed: string[] = [];
+        let clickedSubmit = false;
+
+        cdp.send.mockImplementation(async (method, input) => {
+          if (
+            method === "Page.createIsolatedWorld" &&
+            (input as { worldName: string }).worldName === ServerBrowser.SECRET_FILL_WORLD
+          ) {
+            return { executionContextId: 55 };
+          }
+          if (method === "Runtime.evaluate" && (input as { contextId?: number }).contextId === 55) {
+            const expr = String((input as { expression?: string }).expression ?? "");
+            const m = /"#([a-z0-9-]+)"/u.exec(expr);
+            return m ? { result: { objectId: `obj:${m[1]}` } } : { result: { value: null } };
+          }
+          if (method === "DOM.describeNode") {
+            const objectId = (input as { objectId: string }).objectId;
+            return { node: { backendNodeId: objectId.charCodeAt(objectId.length - 1) } };
+          }
+          if (method === "Runtime.callFunctionOn") {
+            const { objectId, functionDeclaration } = input as {
+              objectId: string;
+              functionDeclaration: string;
+            };
+            if (functionDeclaration === ServerBrowser.SECRET_FIELD_VALIDATE_FUNCTION) {
+              return {
+                result: {
+                  value: {
+                    origin: "https://auth.example",
+                    network: true,
+                    fingerprint: `fp:${objectId}`,
+                  },
+                },
+              };
+            }
+            if (functionDeclaration === ServerBrowser.SECRET_FIELD_SELECT_FUNCTION) {
+              return { result: { value: true } };
+            }
+            if (functionDeclaration === ServerBrowser.SECRET_SUBMIT_CLICK_FUNCTION) {
+              clickedSubmit = true;
+              return { result: { value: true } };
+            }
+          }
+          if (method === "Input.insertText") {
+            typed.push((input as { text: string }).text);
+            return {};
+          }
+          return baseSend(method, input);
+        });
+
+        const res = yield* browser.submitSecret!({
+          threadId: scope.thread.threadId,
+          tabId,
+          method: "otp",
+          digits: 6,
+          targets: ["#d1", "#d2", "#d3", "#d4", "#d5", "#d6"],
+          submission: "click",
+          submitTarget: "#verify-btn",
+          secret: "482910",
+        });
+
+        expect(res).toEqual({
+          status: "submitted",
+          origin: "https://auth.example",
+          navigated: false,
+          servedByWorker: false,
+          filledCount: 6,
+        });
+        expect(typed).toEqual(["4", "8", "2", "9", "1", "0"]);
+        expect(clickedSubmit).toBe(true);
+        expect(yield* browser.isTabSecretLocked!({ threadId: scope.thread.threadId, tabId })).toBe(
+          true,
+        );
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "runs cookie-banner refusal on agent tabs, persists 30-day session cookies, and conceals passive element-note pins during snapshots",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        // 1. 30-day session cookie header rewriting (Max-Age=2592000)
+        expect(ServerBrowser.SESSION_COOKIE_LIFETIME_SECONDS).toBe(2_592_000);
+        const rewritten = ServerBrowser.headersKeepingSessionCookies({
+          "Set-Cookie": [
+            "sid=abc123; Path=/; HttpOnly",
+            "exp=already; Max-Age=3600",
+            "cleared=; Path=/",
+          ],
+          "Content-Type": ["text/html"],
+        });
+        expect(rewritten).toEqual({
+          "Set-Cookie": [
+            "sid=abc123; Path=/; HttpOnly; Max-Age=2592000",
+            "exp=already; Max-Age=3600",
+            "cleared=; Path=/",
+          ],
+          "Content-Type": ["text/html"],
+        });
+        expect(
+          ServerBrowser.headersKeepingSessionCookies({
+            "Set-Cookie": ["exp=already; Expires=Wed, 21 Oct 2030 07:28:00 GMT"],
+          }),
+        ).toBeNull();
+
+        // 2. Cookie-banner auto-refusal on agent tab load + element notes passive pin concealment during snapshots
+        const { browser, broker, tabId } = yield* ready;
+        const context = contexts[0]!;
+        const page = context.page;
+        const cdp = context.sessions[0]!;
+        const baseSend = cdp.send.getMockImplementation()!;
+        const worldScripts: Array<{ readonly world: string; readonly expression: string }> = [];
+        const worldNames = new Map<number, string>();
+        let nextWorldId = 200;
+
+        cdp.send.mockImplementation(async (method, input) => {
+          if (method === "Page.createIsolatedWorld") {
+            const worldName = (input as { worldName: string }).worldName;
+            if (
+              worldName === ServerBrowser.CONSENT_WORLD_NAME ||
+              worldName === ServerBrowser.PICKER_WORLD_NAME
+            ) {
+              const id = ++nextWorldId;
+              worldNames.set(id, worldName);
+              return { executionContextId: id };
+            }
+          }
+          if (method === "Runtime.evaluate") {
+            const contextId = (input as { contextId?: number }).contextId;
+            const world = contextId !== undefined ? worldNames.get(contextId) : undefined;
+            if (world) {
+              worldScripts.push({
+                world,
+                expression: String((input as { expression?: string }).expression ?? ""),
+              });
+              return { result: { value: true } };
+            }
+          }
+          return baseSend(method, input);
+        });
+
+        page.commit("https://news.example/article");
+        page.emit("load");
+        yield* Effect.yieldNow;
+        expect(
+          worldScripts.some(
+            (entry) =>
+              entry.world === ServerBrowser.CONSENT_WORLD_NAME &&
+              entry.expression === ServerBrowser.CONSENT_SCRIPT,
+          ),
+        ).toBe(true);
+
+        // Save an element note, stop picking (making pin passive), take snapshot -> conceal before, reveal after!
+        const labels = {
+          parent: "Parent",
+          remove: "Remove",
+          close: "Close",
+          add: "Add",
+          save: "Save",
+          placeholder: "Add note",
+          openNote: "Open note",
+        };
+        yield* browser.changeElementNotes!({
+          kind: "start",
+          threadId: scope.thread.threadId,
+          tabId,
+          labels,
+        });
+        yield* browser.changeElementNotes!({
+          kind: "save",
+          threadId: scope.thread.threadId,
+          tabId,
+          note: {
+            id: "note-1",
+            text: "Fix button alignment",
+            label: "button.cta",
+            selector: "button.cta",
+            html: '<button class="cta">',
+            elementText: "Subscribe",
+            source: "",
+          },
+        });
+        yield* browser.changeElementNotes!({
+          kind: "stop",
+          threadId: scope.thread.threadId,
+          tabId,
+        });
+
+        const beforeSnapLen = worldScripts.length;
+        yield* broker.invoke<PreviewAutomationSnapshot>({
+          scope,
+          tabId,
+          operation: "snapshot",
+          input: {},
+        });
+        const pickerCallsDuringSnap = worldScripts
+          .slice(beforeSnapLen)
+          .filter((entry) => entry.world === ServerBrowser.PICKER_WORLD_NAME)
+          .map((entry) => entry.expression);
+        expect(pickerCallsDuringSnap).toContain(ServerBrowser.PICKER_CONCEAL_SCRIPT);
+        expect(pickerCallsDuringSnap).toContain(ServerBrowser.PICKER_REVEAL_SCRIPT);
+        expect(pickerCallsDuringSnap.indexOf(ServerBrowser.PICKER_CONCEAL_SCRIPT)).toBeLessThan(
+          pickerCallsDuringSnap.indexOf(ServerBrowser.PICKER_REVEAL_SCRIPT),
+        );
+
+        // takeElementNotes returns persisted per-URL notes and clears them
+        const taken = yield* browser.takeElementNotes!({
+          threadId: scope.thread.threadId,
+          tabId,
+        });
+        expect(taken).toHaveLength(1);
+        expect(taken[0]).toMatchObject({
+          id: "note-1",
+          text: "Fix button alignment",
+          url: "https://news.example/article",
+        });
+        expect(
+          (yield* browser.getElementNotes!({ threadId: scope.thread.threadId, tabId })).notes,
+        ).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(layer)),
+);

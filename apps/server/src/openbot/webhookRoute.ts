@@ -693,18 +693,12 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
     );
 
-    yield* router.add("GET", OPENBOT_MOBILE_BRIDGE_INSTALL_PATH, (request) =>
+    yield* router.add("GET", OPENBOT_MOBILE_BRIDGE_INSTALL_PATH, () =>
       Effect.gen(function* () {
-        const forwardedProto = request.headers["x-forwarded-proto"]?.split(",")[0]?.trim();
-        const forwardedHost = request.headers["x-forwarded-host"]?.split(",")[0]?.trim();
-        const hostHeader = forwardedHost || request.headers["host"]?.trim();
-        const proto =
-          forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : "http";
-        const origin = hostHeader
-          ? `${proto}://${hostHeader}`
-          : yield* mobileBridge
-              .resolveInstallBaseUrl()
-              .pipe(Effect.orElseSucceed(() => mobileBridge.installBaseUrl()));
+        // Always derive the install origin from trusted server configuration, never raw X-Forwarded-Host.
+        const origin = yield* mobileBridge
+          .resolveInstallBaseUrl()
+          .pipe(Effect.orElseSucceed(() => mobileBridge.installBaseUrl()));
         return HttpServerResponse.text(mobileBridge.renderInstallScript(origin), {
           status: 200,
           contentType: "text/x-shellscript; charset=utf-8",

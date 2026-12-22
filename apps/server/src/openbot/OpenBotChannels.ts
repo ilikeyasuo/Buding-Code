@@ -61,6 +61,7 @@ import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
+import * as ServerBrowser from "../preview/ServerBrowser.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeCatalogContextWindowTokens,
@@ -74,6 +75,7 @@ import {
   OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
+  OPENBOT_LOCAL_MEMBER_ID,
   type OpenBotAvatarHue,
   OpenBotChannelError,
   type OpenBotContextAction,
@@ -114,7 +116,12 @@ import { makeBotCrm } from "./BotCrm.ts";
 import { makeBotGitHub } from "./BotGitHub.ts";
 import { makeGitHubMcpProxy } from "./BotGitHubMcpProxy.ts";
 import { makeBotAgentTasks } from "./BotAgentTasks.ts";
-import { makeBotMessaging, type PlatformOrchestratorPreset } from "./BotMessaging.ts";
+import {
+  createMessagingHistoryStore,
+  makeBotMessaging,
+  WHATSAPP_HISTORY_KEEP_MS,
+  type PlatformOrchestratorPreset,
+} from "./BotMessaging.ts";
 import { makeBotEmail } from "./BotEmail.ts";
 import { makeBotComputerUse } from "./BotComputerUse.ts";
 import { makeBotExtensions } from "./BotExtensions.ts";
@@ -203,6 +210,17 @@ export interface OpenBotDmOrchestratorHooks {
     readonly text: string;
     readonly originMessageId: string;
   }) => Effect.Effect<void>;
+}
+
+export interface OpenBotActiveTurnMeta {
+  readonly turnId: string;
+  readonly threadId: string;
+  readonly agentId: string;
+  readonly requesterId: string | null;
+  readonly requesterIds: readonly string[];
+  readonly source: "person" | "routine" | "workflow" | "agent" | "external";
+  readonly externalConnectionId?: string | null;
+  readonly externalChatId?: string | null;
 }
 
 export interface OpenBotServerUpdateHooks {
@@ -369,8 +387,12 @@ export class OpenBotChannels extends Context.Service<
     }) => void;
     readonly cancelCacheExpiryCompaction: (threadId: string) => void;
     readonly recordTurnCost: (agentId: string, turnId: string, costUsd: number) => void;
-    readonly markTurnStarted: (turnId: string) => void;
+    readonly markTurnStarted: (
+      turnId: string,
+      meta?: Omit<OpenBotActiveTurnMeta, "turnId">,
+    ) => void;
     readonly markTurnFinished: (turnId: string) => void;
+    readonly activeTurnMeta: (threadId: string) => OpenBotActiveTurnMeta | null;
     readonly isTurnActive: (turnId: string) => boolean;
     readonly isAgentMemoryEnabled: (agentId: string) => boolean;
     readonly isOpenBotMemoryActive: (agentId: string) => boolean;
@@ -1016,6 +1038,7 @@ const make = Effect.gen(function* () {
     ? yield* serverEnvironmentOpt.value.getEnvironmentId
     : LOCAL_ACCESS_SERVER_ID;
   const initialEmailWebOrigin = yield* resolveLiveOrigin(false);
+  let externalImBridgeHandle: ExternalImBridge | null = null;
   let googleAppsHandle: Effect.Success<ReturnType<typeof makeBotGoogleApps>> | null = null;
   let followUpsHandle: Effect.Success<ReturnType<typeof makeBotFollowUps>> | null = null;
   const email = yield* makeBotEmail(
@@ -1033,8 +1056,9 @@ const make = Effect.gen(function* () {
       },
       gmailTokens: (agentId) =>
         googleAppsHandle ? googleAppsHandle.gmailTokensForAgent(agentId) : Effect.succeed([]),
-      onMailboxRemoved: (accountId) =>
-        followUpsHandle ? followUpsHandle.removeMailbox(accountId) : Effect.void,
+      onMailboxRemoved: (accountId) => {
+        followUpsHandle?.onMailboxRemoved(accountId);
+      },
     },
   );
   let workflowsHandle: Effect.Success<ReturnType<typeof makeBotWorkflows>> | null = null;
@@ -1043,7 +1067,10 @@ const make = Effect.gen(function* () {
         preset: PlatformOrchestratorPreset,
       ) => Effect.Effect<{ readonly botId: string }, OpenBotChannelError>)
     | null = null;
+  const messagingHistoryStore = createMessagingHistoryStore(database);
   const messaging = yield* makeBotMessaging(config.stateDir, {
+    database,
+    historyStore: messagingHistoryStore,
     changed: () => runSync(PubSub.publish(events, { type: "messaging" })),
     isAgentExternalMessagingAllowed: (agentId) =>
       adminPolicies.agentOverrides(agentId).allowExternalMessaging !== false,
@@ -1085,6 +1112,20 @@ const make = Effect.gen(function* () {
           : Effect.succeed("none" as const),
     onInboundMessage: Effect.fn("OpenBot.messagingInbound")(function* (msg) {
       if (safeMode.isActive()) return;
+      const authorId = msg.senderId ?? msg.senderName;
+      if (externalImBridgeHandle) {
+        const cancelCheck = yield* externalImBridgeHandle
+          .interceptCancelMessage({
+            connectionId: msg.connectionId,
+            chatId: msg.chatId,
+            authorId,
+            text: msg.text,
+            attachmentsCount: msg.attachmentDraftIds?.length ?? 0,
+            mentioned: true,
+          })
+          .pipe(Effect.orElseSucceed(() => ({ cancelled: false })));
+        if (cancelCheck.cancelled) return;
+      }
       if (workflowsHandle) {
         const wfOutcome = yield* workflowsHandle
           .receiveMessage({
@@ -1102,6 +1143,7 @@ const make = Effect.gen(function* () {
           return;
         }
       }
+      const promptText = msg.formattedPrompt ?? `[${msg.platform}:${msg.senderName}] ${msg.text}`;
       const attachmentDraftIds = [...(msg.attachmentDraftIds ?? [])];
       if (msg.channelId && service.store.exists(msg.channelId)) {
         const opId = yield* random.uuidV4();
@@ -1111,7 +1153,7 @@ const make = Effect.gen(function* () {
               type: "send",
               operationId: opId,
               channelId: msg.channelId,
-              text: `[${msg.platform}:${msg.senderName}] ${msg.text}`,
+              text: promptText,
               recipientAgentId: msg.botId,
               replyToMessageId: null,
               attachmentDraftIds,
@@ -1121,16 +1163,85 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignore);
       } else if (msg.botId && bots.get(msg.botId)) {
         const targetBotId = msg.botId;
+        let queuedEntryId: string | null = null;
+        if (externalImBridgeHandle) {
+          const admission = yield* externalImBridgeHandle
+            .admitExternalMessage({
+              connectionId: msg.connectionId,
+              chatId: msg.chatId,
+              bindingKey: `bot:${targetBotId}`,
+              agentId: targetBotId,
+              authorId,
+              authorName: msg.senderName,
+              platformMessageId: msg.replyToMessageId ?? "",
+              text: promptText,
+            })
+            .pipe(
+              Effect.orElseSucceed(() => ({
+                status: "queued" as const,
+                entryId: "",
+                waiting: false,
+              })),
+            );
+          if (admission.status === "busy") {
+            return;
+          }
+          if (admission.status === "merged") {
+            if (admission.deliveryId) {
+              const queuedCtx = mailbox.getDelivery(admission.deliveryId);
+              if (queuedCtx && queuedCtx.delivery.status === "queued") {
+                const updated = yield* Effect.gen(function* () {
+                  const row = database.connection
+                    .prepare(
+                      "SELECT delivery_json FROM t3_mailbox_deliveries WHERE delivery_id = ?",
+                    )
+                    .get(admission.deliveryId!) as { delivery_json?: string } | undefined;
+                  if (!row?.delivery_json) return false;
+                  const parsedOpt = decodeUnknownJsonOption(row.delivery_json);
+                  if (Option.isNone(parsedOpt)) return false;
+                  const parsed = parsedOpt.value as {
+                    context?: { delivery?: { text?: string } };
+                  };
+                  if (!parsed?.context?.delivery) return false;
+                  parsed.context.delivery.text = admission.mergedText;
+                  const encoded = yield* encodeUnknownJson(parsed);
+                  database.connection
+                    .prepare(
+                      "UPDATE t3_mailbox_deliveries SET delivery_json = ? WHERE delivery_id = ?",
+                    )
+                    .run(encoded, admission.deliveryId!);
+                  return true;
+                }).pipe(Effect.orElseSucceed(() => false));
+                if (updated) {
+                  return;
+                }
+              }
+              externalImBridgeHandle.markQueuedDeliveryFinished(admission.deliveryId);
+            } else {
+              return;
+            }
+          } else if (admission.entryId) {
+            queuedEntryId = admission.entryId;
+          }
+        }
         yield* mailbox
           .enqueue({
             sender: { kind: "user" },
             recipientAgentIds: [targetBotId],
-            text: `[${msg.platform}:${msg.senderName}] ${msg.text}`,
+            text: promptText,
             draftIds: attachmentDraftIds,
             replyToMessageId: null,
           })
           .pipe(
-            Effect.tap(() => Effect.sync(() => delivery.schedule(targetBotId))),
+            Effect.tap((receipt) =>
+              Effect.sync(() => {
+                const deliveryId = receipt.deliveries[0]?.id;
+                if (queuedEntryId && deliveryId) {
+                  externalImBridgeHandle?.bindQueuedDelivery(queuedEntryId, deliveryId);
+                }
+                delivery.schedule(targetBotId);
+              }),
+            ),
             Effect.ignore,
           );
       }
@@ -1183,11 +1294,28 @@ const make = Effect.gen(function* () {
       return { botId };
     }),
   });
-  const externalImBridge = yield* makeExternalImBridge(messaging);
+  const externalImBridge = yield* makeExternalImBridge(messaging, { database });
+  externalImBridgeHandle = externalImBridge;
   const unregisterInteractive = messaging.onInteractiveAction((action) =>
     externalImBridge.handleInteractiveAction(action),
   );
-  yield* Effect.addFinalizer(() => Effect.sync(unregisterInteractive));
+  const unregisterConnected = messaging.onConnected((connectionId) =>
+    externalImBridge.settleStatusPosts(connectionId).pipe(Effect.ignore),
+  );
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      unregisterInteractive();
+      unregisterConnected();
+    }),
+  );
+  yield* Effect.forkScoped(
+    Effect.forever(
+      Effect.sleep("1 hour").pipe(
+        Effect.andThen(messaging.pruneHistory(WHATSAPP_HISTORY_KEEP_MS)),
+        Effect.ignore,
+      ),
+    ),
+  );
   const watchedGitHubRepositories = new Set<string>();
   const workflows = yield* makeBotWorkflows(
     database,
@@ -1509,6 +1637,8 @@ const make = Effect.gen(function* () {
       onAudit: auditAdmin,
     },
   );
+  bots.setComputerUseResolver((botId) => computerUse.isAgentEnabled(botId));
+  yield* Effect.forkScoped(computerUse.warmUp().pipe(Effect.ignore));
   const extensions = yield* makeBotExtensions(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "extensions" })),
@@ -1562,8 +1692,22 @@ const make = Effect.gen(function* () {
       ),
     );
   }
-  const browserProfiles = yield* makeBotBrowserProfiles(database, () =>
-    runSync(PubSub.publish(events, { type: "browserProfiles" })),
+  const serverBrowserOptForProfiles = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
+  const browserProfiles = yield* makeBotBrowserProfiles(
+    database,
+    () => runSync(PubSub.publish(events, { type: "browserProfiles" })),
+    {
+      agentExists: (agentId) => agentId === "code" || bots.get(agentId) !== undefined,
+      ...(Option.isSome(serverBrowserOptForProfiles)
+        ? {
+            onClearProfileData: (target) => {
+              const profileId =
+                target.kind === "profile" ? target.profileId : `agent-${target.agentId}`;
+              return serverBrowserOptForProfiles.value.clearProfile(profileId).pipe(Effect.ignore);
+            },
+          }
+        : {}),
+    },
   );
   const agentExtras = yield* Effect.acquireRelease(
     makeBotAgentExtras({
@@ -2205,7 +2349,12 @@ const make = Effect.gen(function* () {
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "mcpAccess" })),
     {
-      listAgents: () => bots.all().map((bot) => ({ id: bot.id, name: bot.name })),
+      listAgents: () =>
+        bots.all().map((bot) => ({
+          id: bot.id,
+          name: bot.name,
+          computerUse: bots.computerUseAvailable(bot.id),
+        })),
       mailbox,
       onAudit: auditAdmin,
     },
@@ -3370,8 +3519,15 @@ const make = Effect.gen(function* () {
         ),
     })
     .pipe(Effect.ignore);
-  const clientComputer = yield* makeBotClientComputer(() =>
-    runSync(PubSub.publish(events, { type: "clientComputer" })),
+  const clientComputer = yield* makeBotClientComputer(
+    () => runSync(PubSub.publish(events, { type: "clientComputer" })),
+    {
+      agentColor: (agentId) => {
+        const hue = bots.get(agentId)?.avatarHue;
+        return hue != null ? String(hue) : null;
+      },
+      remoteDriver: computerUse.createRemoteDriver(),
+    },
   );
   const routineResults = yield* Effect.acquireRelease(
     makeBotRoutineResults(database, {
@@ -3658,18 +3814,34 @@ const make = Effect.gen(function* () {
 
   const MAX_FINISHED_TURNS = 2_000;
   const finishedTurnIds = new Set<string>();
-  const markTurnStarted = (turnId: string): void => {
+  const activeTurnMetaByThread = new Map<string, OpenBotActiveTurnMeta>();
+  const activeTurnMetaByTurnId = new Map<string, OpenBotActiveTurnMeta>();
+  const markTurnStarted = (turnId: string, meta?: Omit<OpenBotActiveTurnMeta, "turnId">): void => {
     if (turnId.length > 0) finishedTurnIds.delete(turnId);
+    if (turnId.length > 0 && meta) {
+      const full: OpenBotActiveTurnMeta = { turnId, ...meta };
+      activeTurnMetaByThread.set(meta.threadId, full);
+      activeTurnMetaByTurnId.set(turnId, full);
+    }
   };
   const markTurnFinished = (turnId: string): void => {
     if (turnId.length === 0) return;
     finishedTurnIds.delete(turnId);
     finishedTurnIds.add(turnId);
+    const prev = activeTurnMetaByTurnId.get(turnId);
+    if (prev) {
+      activeTurnMetaByTurnId.delete(turnId);
+      if (activeTurnMetaByThread.get(prev.threadId)?.turnId === turnId) {
+        activeTurnMetaByThread.delete(prev.threadId);
+      }
+    }
     if (finishedTurnIds.size > MAX_FINISHED_TURNS) {
       const oldest = finishedTurnIds.values().next().value;
       if (oldest !== undefined) finishedTurnIds.delete(oldest);
     }
   };
+  const activeTurnMeta = (threadId: string): OpenBotActiveTurnMeta | null =>
+    activeTurnMetaByThread.get(threadId) ?? null;
   // Matches upstream `turnUnfinished(turnId)`: any active/unfinished turn stages memory mutations.
   const isTurnActive = (turnId: string): boolean =>
     turnId.length > 0 && !finishedTurnIds.has(turnId);
@@ -4164,6 +4336,48 @@ const make = Effect.gen(function* () {
   const followUps = yield* makeBotFollowUps(database, {
     changed: () => runSync(PubSub.publish(events, { type: "followUps" })),
     isPaused: () => safeMode.isActive(),
+    isSafeMode: () => safeMode.isActive(),
+    redact: redactSecrets,
+    isAgentBusy: (agentId) =>
+      mailbox.unfinished().some((ctx) => ctx.delivery.recipientAgentId === agentId),
+    onAlert: () => {
+      runSync(PubSub.publish(events, { type: "followUps" }));
+    },
+    readMail: Effect.fn("OpenBot.followUpsReadMail")(function* (ref, verifySender) {
+      return yield* email.service
+        .checkFollowUp(
+          {
+            mailboxId: ref.mailboxId,
+            folderPath: ref.folderPath,
+            uid: ref.uid,
+            messageId: ref.messageId,
+          },
+          verifySender,
+        )
+        .pipe(Effect.orElseSucceed(() => ({ kind: "missing" as const })));
+    }),
+    triggerReminderTurn: Effect.fn("OpenBot.followUpsTriggerReminder")(
+      function* (input): Effect.fn.Return<boolean> {
+        if (safeMode.isActive()) return false;
+        const bot = bots.get(input.agentId);
+        if (!bot) return false;
+        const enqueued = yield* mailbox
+          .enqueue({
+            recipientAgentIds: [input.agentId],
+            sender: { kind: "user" },
+            text: input.prompt,
+            draftIds: [],
+            replyToMessageId: null,
+          })
+          .pipe(Effect.option);
+        if (Option.isNone(enqueued)) {
+          followUpsHandle?.reminderFailed(input);
+          return false;
+        }
+        delivery.schedule(input.agentId);
+        return true;
+      },
+    ),
     listAgents: () => [
       { id: "code", name: "Code", threadId: latestBotThreadId.get("code") ?? null },
       ...bots.all().map((bot) => ({
@@ -4400,6 +4614,30 @@ const make = Effect.gen(function* () {
     }),
   });
   followUpsHandle = followUps;
+  email.bindOnEmailArrival({
+    wants: (accountId) => followUps.wantsMail(accountId),
+    onArrival: (arrival, mail) =>
+      followUps.onEmailArrived([
+        {
+          accountId: arrival.accountId,
+          folderPath: arrival.folderPath,
+          uid: arrival.uid,
+          messageId: arrival.messageId,
+          at: arrival.at,
+          automatic: arrival.automatic,
+          sender: arrival.from.address || arrival.from.name || undefined,
+          sentName: arrival.from.name || undefined,
+          sentSubject: arrival.subject || undefined,
+          receivedAt: arrival.at,
+          ...(mail
+            ? {
+                text: `${arrival.subject ? `Subject: ${arrival.subject}\n` : ""}${mail.text}`.trim(),
+                truncated: mail.truncated,
+              }
+            : {}),
+        },
+      ]),
+  });
 
   let meetHandle: Effect.Success<ReturnType<typeof makeBotMeet>> | null = null;
   const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
@@ -4414,7 +4652,6 @@ const make = Effect.gen(function* () {
     const bot = bots.get(input.agentId);
     if (!bot) return [];
     const policies = adminPolicies.policies();
-    const overrides = adminPolicies.agentOverrides(bot.id);
     const vaultSnap = vault.snapshot();
     const hasPasswordManager =
       vaultSnap.bitwarden.connected ||
@@ -4425,10 +4662,6 @@ const make = Effect.gen(function* () {
     const hasVaultContacts = vaultSnap.items.some((item) => item.kind === "contact");
     const vaultAvailable =
       vaultSnap.agentScope && (vaultSnap.status === "ready" || hasPasswordManager);
-    const cuaSnap = computerUse.snapshot();
-    const cuaEnabled =
-      cuaSnap.enabled && !cuaSnap.emergencyStopped && overrides.allowComputerUse !== false;
-    const cuaReady = cuaEnabled && cuaSnap.supported && cuaSnap.cuaDriverAvailable;
     const instructionsFile = yield* readPromptInstructionsFile(bot.workspacePath);
     const previous = threadDeliveredContexts.get(input.threadKey);
     const { blocks, nextState } = buildIncrementalOpenBotTurnContext(previous, {
@@ -4456,11 +4689,7 @@ const make = Effect.gen(function* () {
         link: vaultSnap.linkAccount?.state === "connected",
         near: extensions.snapshot().nearWallet.connected,
       },
-      computerUse: {
-        enabled: cuaEnabled,
-        ready: cuaReady,
-        inputRefused: cuaEnabled && !cuaSnap.allowInputControl,
-      },
+      computerUse: computerUse.contextForAgent(bot.id, { serverHost: false }),
       memoryMode: agentMemoryChoice(bot.id),
       instructionsFile,
       inChannel: input.inChannel === true,
@@ -4472,20 +4701,26 @@ const make = Effect.gen(function* () {
       const oldest = threadDeliveredContexts.keys().next().value;
       if (oldest !== undefined) threadDeliveredContexts.delete(oldest);
     }
+    const extraBlocks: string[] = [];
     if (input.inChannel !== true) {
+      const clientComputerNote = clientComputer.turnNoteForMember(
+        input.memberId ?? OPENBOT_LOCAL_MEMBER_ID,
+      );
+      if (clientComputerNote) extraBlocks.push(clientComputerNote);
       latestBotThreadId.set(bot.id, input.threadKey);
       const followUpGuidance = followUps.getChatGuidance(bot.id, {
+        threadId: input.threadKey,
         ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
         ...(input.messageText !== undefined ? { text: input.messageText } : {}),
         ...(input.replyToMessageId !== undefined ? { replyTo: input.replyToMessageId } : {}),
       });
       if (followUpGuidance !== null && followUpGuidance.length > 0) {
-        const savedMeet = meetHandle?.savedMeetingContext(input.threadKey, input.messageText ?? "");
-        return savedMeet ? [...blocks, followUpGuidance, savedMeet] : [...blocks, followUpGuidance];
+        extraBlocks.push(followUpGuidance);
       }
     }
     const savedMeet = meetHandle?.savedMeetingContext(input.threadKey, input.messageText ?? "");
-    return savedMeet ? [...blocks, savedMeet] : blocks;
+    if (savedMeet) extraBlocks.push(savedMeet);
+    return extraBlocks.length > 0 ? [...blocks, ...extraBlocks] : blocks;
   });
   const outlook = yield* makeBotOutlook(
     config.stateDir,
@@ -5498,6 +5733,7 @@ const make = Effect.gen(function* () {
     recordTurnCost,
     markTurnStarted,
     markTurnFinished,
+    activeTurnMeta,
     isTurnActive,
     isAgentMemoryEnabled,
     isOpenBotMemoryActive,

@@ -60,6 +60,10 @@ import * as PubSub from "effect/PubSub";
 import * as ServerConfig from "../../../config.ts";
 import type { ApiReferenceClient } from "../../../openbot/BotAgentExtras.ts";
 import type { EmailToolContext } from "../../../openbot/BotEmail.ts";
+import {
+  clampRunTimeoutMs,
+  resolveClientComputerDevice,
+} from "../../../openbot/BotClientComputer.ts";
 import type { DiscordPostChange } from "../../../openbot/BotMessaging.ts";
 import { OpenBotChannelsApi } from "../../../openbot/OpenBotChannelsApi.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
@@ -1168,12 +1172,6 @@ const homeScreenWidgetTool = Effect.fn("OpenBotTools.homeScreenWidget")(function
 const API_REFERENCE_CODING_HINT =
   /\b(?:code|coding|implement|integrate|migrate|debug|snippet|javascript|typescript|function|payload|parameters?|request body|type definitions?)\b/i;
 
-const DEFAULT_CLIENT_COMPUTER_TIMEOUT_MS = 30_000;
-
-const sameComputerName = (left: string, right: string): boolean =>
-  left.replace(/\s+/gu, " ").trim().toLowerCase() ===
-  right.replace(/\s+/gu, " ").trim().toLowerCase();
-
 const routineRequest = Effect.fn("OpenBotTools.routineRequest")(function* (
   channels: OpenBotChannels["Service"],
   callerCtx: ThreadCallerContext,
@@ -2020,7 +2018,6 @@ const slugifyBotName = (name: string, fallbackId: string): string =>
 
 const DEFAULT_BROWSER_PROFILE = "default";
 const BROWSER_PROFILES_FILE = "openbot-browser-profiles.json";
-const BROWSER_PROFILE_LIMIT = 50;
 
 const BrowserProfileEntrySchema = Schema.Struct({
   name: Schema.String,
@@ -2802,6 +2799,19 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       const { channels } = caller;
       const scope = input.scope ?? "channel";
       const activeRoute = resolveActiveMessagingRoute(channels, caller);
+      const turnMeta = channels.activeTurnMeta(caller.threadId);
+      const inExternalTurn =
+        activeRoute !== null ||
+        turnMeta?.source === "external" ||
+        turnMeta?.externalConnectionId != null;
+      const accessCheck = channels.messaging.checkExternalHistoryAccess({
+        inExternalTurn,
+        connectionId: input.connectionId ?? null,
+        placeId: input.chatId ?? null,
+      });
+      if (!accessCheck.allowed) {
+        return yield* invalid(accessCheck.error);
+      }
       const connectionId = input.connectionId ?? activeRoute?.connectionId;
       if (!connectionId) {
         return yield* invalid(
@@ -2945,12 +2955,18 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       const caller = yield* currentThreadCaller();
       const { channels, callerId } = caller;
       yield* requireAgentExternalMessaging(channels, callerId);
+      const activeRoute = resolveActiveMessagingRoute(channels, caller);
+      const connectionId = input.connectionId ?? activeRoute?.connectionId;
+      if (!connectionId) {
+        return yield* invalid(
+          "Provide connectionId or call messaging_remember during an active external workspace turn.",
+        );
+      }
       const conn = channels.messaging
         .snapshot()
-        .connections.find((candidate) => candidate.id === input.connectionId);
-      const activeRoute = resolveActiveMessagingRoute(channels, caller);
+        .connections.find((candidate) => candidate.id === connectionId);
       const targetChatId =
-        activeRoute && activeRoute.connectionId === input.connectionId
+        activeRoute && activeRoute.connectionId === connectionId
           ? activeRoute.chatId
           : (conn?.defaultChatId ?? null);
       if (
@@ -2961,25 +2977,61 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           "messaging_remember works only in a shared channel, server, or group, not in a direct message.",
         );
       }
+      const text =
+        input.text?.trim() ||
+        (input.key && input.value ? `${input.key}: ${input.value}` : input.value?.trim() || "");
+      if (!text) {
+        return yield* invalid("Provide text (or key and value) to remember.");
+      }
+      if (input.key && input.value && input.text === undefined && input.memoryId === undefined) {
+        yield* channels.messaging
+          .rememberPlatformNote({
+            connectionId,
+            key: input.key,
+            value: redactSecrets(input.value),
+          })
+          .pipe(Effect.ignore);
+      }
       return yield* channels.messaging
-        .rememberPlatformNote({
-          connectionId: input.connectionId,
-          key: input.key,
-          value: redactSecrets(input.value),
+        .rememberMessagingMemory({
+          connectionId,
+          text: redactSecrets(text),
+          ...(input.memoryId !== undefined ? { memoryId: input.memoryId } : {}),
+          sourceTurnId: caller.turnId ?? null,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
     }),
   ),
   messaging_forget_memory: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId } = caller;
       yield* requireAgentExternalMessaging(channels, callerId);
-      return yield* channels.messaging
-        .forgetPlatformNote({
-          connectionId: input.connectionId,
-          key: input.key,
-        })
-        .pipe(Effect.mapError((error) => invalid(error.message)));
+      const activeRoute = resolveActiveMessagingRoute(channels, caller);
+      const connectionId = input.connectionId ?? activeRoute?.connectionId;
+      if (!connectionId) {
+        return yield* invalid(
+          "Provide connectionId or call messaging_forget_memory during an active external workspace turn.",
+        );
+      }
+      if (input.memoryId !== undefined) {
+        const res = yield* channels.messaging
+          .forgetMessagingMemory({
+            connectionId,
+            memoryId: input.memoryId,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        return { ...res, deleted: res.accepted };
+      }
+      if (input.key !== undefined) {
+        return yield* channels.messaging
+          .forgetPlatformNote({
+            connectionId,
+            key: input.key,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
+      return yield* invalid("Provide memoryId (or key) to forget.");
     }),
   ),
   messaging_post: McpToolAccess.actsAsCaller((input) =>
@@ -3098,17 +3150,38 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         change = { action: input.action };
       }
       const activeRoute = resolveActiveMessagingRoute(channels, caller);
-      const askerIds: string[] = [];
-      if (activeRoute && activeRoute.connectionId === connectionId) {
-        if (activeRoute.platform === "discord") {
-          askerIds.push(activeRoute.senderId ?? "");
-        }
+      const turnMeta = channels.activeTurnMeta(caller.threadId);
+      const fromRoutineOrWorkflow =
+        isRoutineTurn(caller) || turnMeta?.source === "routine" || turnMeta?.source === "workflow";
+      const origins: Array<{ readonly connectionId: string; readonly authorId: string }> = [];
+      if (activeRoute) {
+        origins.push({
+          connectionId: activeRoute.connectionId,
+          authorId: activeRoute.senderId ?? "",
+        });
+      } else if (turnMeta?.externalConnectionId) {
+        origins.push({
+          connectionId: turnMeta.externalConnectionId,
+          authorId: turnMeta.requesterId ?? "",
+        });
+      }
+      const originCheck = channels.messaging.validatePostChangeOrigin({
+        connectionId,
+        trace: {
+          untraced: caller.inChannel && activeRoute === null && turnMeta === null,
+          fromRoutineOrWorkflow,
+          inLinkedExternalThread: activeRoute !== null || turnMeta?.source === "external",
+          origins,
+        },
+      });
+      if (!originCheck.allowed) {
+        return yield* invalid(originCheck.error);
       }
       const result = yield* channels.messaging.changePost({
         connectionId,
         placeId,
         change,
-        askerIds,
+        askerIds: [...originCheck.askerIds],
       });
       if ("error" in result) {
         return yield* invalid(result.error);
@@ -3591,23 +3664,25 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_client_computer_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
-      return channels.clientComputer.snapshot(input.memberId);
+      const caller = yield* currentThreadCaller();
+      const { channels } = caller;
+      const turnMeta = channels.activeTurnMeta(caller.threadId);
+      if (caller.inChannel || (turnMeta && turnMeta.requesterIds.length > 1)) {
+        return { devices: [], sessions: [], pendingCount: 0 };
+      }
+      const memberId = turnMeta?.requesterId ?? input.memberId ?? OPENBOT_LOCAL_MEMBER_ID;
+      return channels.clientComputer.snapshot(memberId);
     }),
   ),
   openbot_client_computer_action: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const caller = yield* currentThreadCaller();
       const { channels } = caller;
+      const turnMeta = channels.activeTurnMeta(caller.threadId);
       if (input.action === "disconnect_device") {
-        return yield* channels.clientComputer
-          .action({
-            _tag: "disconnectDevice",
-            ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-            ...(input.computerId !== undefined ? { computerId: input.computerId } : {}),
-            ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
-          })
-          .pipe(Effect.mapError((error) => invalid(error.message)));
+        return yield* invalid(
+          "Agents cannot disconnect a user's shared computer. Ask the user to disconnect from Settings.",
+        );
       }
       if (input.action === "stop_session") {
         return yield* channels.clientComputer
@@ -3619,31 +3694,22 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           })
           .pipe(Effect.mapError((error) => invalid(error.message)));
       }
-      const snap = channels.clientComputer.snapshot(input.memberId);
-      let computerId = input.computerId;
-      let memberId = input.memberId;
-      if (computerId === undefined) {
-        if (snap.devices.length === 1) {
-          computerId = snap.devices[0]!.id;
-          memberId = memberId ?? snap.devices[0]!.memberId;
-        } else if (snap.devices.length === 0) {
-          return yield* invalid(
-            "No shared client computer is connected. Ask the user to enable client computer sharing.",
-          );
-        } else {
-          return yield* invalid(
-            `Multiple shared computers are connected (${snap.devices.map((d) => `${d.name} (${d.id})`).join(", ")}). Pass computerId.`,
-          );
-        }
-      } else {
-        const byId = snap.devices.find((device) => device.id === computerId);
-        const byName =
-          byId ?? snap.devices.find((device) => sameComputerName(device.name, computerId!));
-        if (byName) {
-          computerId = byName.id;
-          memberId = memberId ?? byName.memberId;
-        }
+      if (caller.inChannel) {
+        return yield* invalid(
+          "Client computer actions are not available in multi-member channels.",
+        );
       }
+      if (turnMeta && turnMeta.requesterIds.length > 1) {
+        return yield* invalid("Client computer actions require a single requesting user.");
+      }
+      const scopedMemberId = turnMeta?.requesterId ?? input.memberId ?? OPENBOT_LOCAL_MEMBER_ID;
+      const snap = channels.clientComputer.snapshot(scopedMemberId);
+      const resolvedDevice = resolveClientComputerDevice(snap.devices, input.computerId);
+      if (!resolvedDevice.ok) {
+        return yield* invalid(resolvedDevice.message);
+      }
+      const computerId = resolvedDevice.computer.id;
+      const memberId = resolvedDevice.computer.memberId;
       let command: OpenBotClientComputerCommand;
       switch (input.action) {
         case "run":
@@ -3651,7 +3717,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             kind: "run",
             command: yield* required(input.command, "command"),
             cwd: input.cwd ?? null,
-            timeoutMs: input.timeoutMs ?? DEFAULT_CLIENT_COMPUTER_TIMEOUT_MS,
+            timeoutMs: clampRunTimeoutMs(input.timeoutMs),
           };
           break;
         case "read_file":
@@ -3706,10 +3772,13 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return yield* channels.clientComputer
         .action({
           _tag: "requestAction",
-          memberId: memberId ?? OPENBOT_LOCAL_MEMBER_ID,
+          memberId,
           computerId,
           agentId: caller.callerId,
           agentName: caller.callerName,
+          ...(turnMeta && turnMeta.requesterIds.length > 0
+            ? { requesters: [...turnMeta.requesterIds] }
+            : {}),
           command,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -3785,7 +3854,118 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   submit_secret: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
+      const caller = yield* currentThreadCaller();
+      const { channels, callerId, callerName, threadId } = caller;
+      const serverBrowserOpt = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
+
+      // Frame-aware isolated-world ServerBrowser path (supports cross-origin iframes, OTP/password/authenticator, and post-fill lockout).
+      if (
+        Option.isSome(serverBrowserOpt) &&
+        serverBrowserOpt.value.submitSecret &&
+        input.tabId !== undefined &&
+        input.targets !== undefined &&
+        input.targets.length > 0
+      ) {
+        const method = input.method ?? "password";
+        let secretValue = "";
+        let codeValue: string | undefined;
+        let itemId: string | null = input.itemId ?? null;
+        let username = "";
+        let fromVault = false;
+
+        if (input.itemId !== undefined || method === "password" || method === "authenticator") {
+          const resolvedOpt = yield* channels.vault
+            .resolveZeroExposureLogin({
+              website: input.website,
+              ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
+              agentId: callerId,
+            })
+            .pipe(Effect.option);
+          if (Option.isSome(resolvedOpt)) {
+            secretValue = resolvedOpt.value.injectValues.password;
+            codeValue = resolvedOpt.value.injectValues.totp ?? undefined;
+            itemId = resolvedOpt.value.itemId;
+            username = resolvedOpt.value.username;
+            fromVault = true;
+          }
+        }
+
+        if (!fromVault || (method === "otp" && !codeValue)) {
+          const decision = yield* channels.askUi
+            .requestInput({
+              kind: "ask_ui",
+              agentId: callerId,
+              agentName: callerName,
+              threadId,
+              title:
+                method === "otp"
+                  ? `Enter verification code for ${input.website}`
+                  : `Enter password for ${input.website}`,
+              message: `Provide the ${method === "otp" ? "one-time verification code" : "secret"} to fill securely on ${input.website}. It will not be shown to the agent.`,
+              fields: [
+                {
+                  id: "secret",
+                  label: method === "otp" ? "Verification code" : "Password",
+                  kind: "password",
+                  required: true,
+                  secret: true,
+                },
+              ],
+              actions: [
+                { id: "submit", label: "Fill securely", style: "primary" },
+                { id: "cancel", label: "Cancel", style: "secondary" },
+              ],
+            })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          if (decision.status !== "answered" || decision.actionId !== "submit") {
+            return yield* invalid("Secret submission was cancelled by the user.");
+          }
+          const rawVal = decision.values.secret;
+          const typed = typeof rawVal === "string" ? rawVal : "";
+          if (!typed) return yield* invalid("No secret value was provided.");
+          if (method === "otp") {
+            codeValue = typed;
+          } else {
+            secretValue = typed;
+          }
+        }
+
+        const toFieldTarget = (t: {
+          readonly ref?: string | undefined;
+          readonly css?: string | undefined;
+          readonly text?: string | undefined;
+        }): ServerBrowser.ServerBrowserFieldTarget =>
+          t.ref !== undefined
+            ? { ref: t.ref }
+            : t.css !== undefined
+              ? { css: t.css }
+              : { kind: "text", text: t.text ?? "" };
+        const submitted = yield* serverBrowserOpt.value
+          .submitSecret({
+            threadId,
+            tabId: input.tabId,
+            method,
+            targets: input.targets.map(toFieldTarget),
+            ...(input.digits !== undefined ? { digits: input.digits } : {}),
+            submission: input.submission ?? (input.submit === false ? "on_input" : "enter"),
+            ...(input.submitTarget !== undefined
+              ? { submitTarget: toFieldTarget(input.submitTarget) }
+              : {}),
+            secret: secretValue,
+            ...(codeValue !== undefined ? { code: codeValue } : {}),
+            fromVault,
+          })
+          .pipe(Effect.mapError((error) => invalid(String(error))));
+
+        return {
+          ok: submitted.status === "submitted",
+          filled: Array.from({ length: submitted.filledCount }, (_, i) => `${method}:${i}`),
+          website: submitted.origin,
+          itemId,
+          username,
+        };
+      }
+
       const activePage = yield* readActiveBrowserOrigin(false);
       if (
         input.website.trim().length > 0 &&
@@ -3825,7 +4005,72 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   fill_card: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
+      const { channels, callerId, threadId } = yield* currentThreadCaller();
+      const serverBrowserOpt = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
+
+      // Frame-aware isolated-world ServerBrowser path (supports cross-origin Stripe/Adyen payment iframes + post-fill lockout).
+      if (
+        Option.isSome(serverBrowserOpt) &&
+        serverBrowserOpt.value.fillCard &&
+        input.tabId !== undefined &&
+        input.targets?.number !== undefined
+      ) {
+        const toFieldTarget = (t: {
+          readonly ref?: string | undefined;
+          readonly css?: string | undefined;
+          readonly text?: string | undefined;
+        }): ServerBrowser.ServerBrowserFieldTarget =>
+          t.ref !== undefined
+            ? { ref: t.ref }
+            : t.css !== undefined
+              ? { css: t.css }
+              : { kind: "text", text: t.text ?? "" };
+        const resolved = yield* channels.vault
+          .resolveZeroExposureCard({
+            website: input.website,
+            ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
+            ...(input.reason !== undefined ? { reason: input.reason } : {}),
+            agentId: callerId,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        const cardTargets: ServerBrowser.BrowserCardTargets = {
+          number: toFieldTarget(input.targets.number),
+          ...(input.targets.expiry !== undefined
+            ? { expiry: toFieldTarget(input.targets.expiry) }
+            : {}),
+          ...(input.targets.expMonth !== undefined
+            ? { expMonth: toFieldTarget(input.targets.expMonth) }
+            : {}),
+          ...(input.targets.expYear !== undefined
+            ? { expYear: toFieldTarget(input.targets.expYear) }
+            : {}),
+          ...(input.targets.cvc !== undefined ? { cvc: toFieldTarget(input.targets.cvc) } : {}),
+          ...(input.targets.name !== undefined ? { name: toFieldTarget(input.targets.name) } : {}),
+        };
+        const filled = yield* serverBrowserOpt.value
+          .fillCard({
+            threadId,
+            tabId: input.tabId,
+            card: {
+              number: resolved.injectValues.number,
+              expMonth: resolved.injectValues.expMonth,
+              expYear: resolved.injectValues.expYear,
+              securityCode: resolved.injectValues.securityCode,
+              nameOnCard: resolved.injectValues.nameOnCard,
+            },
+            targets: cardTargets,
+          })
+          .pipe(Effect.mapError((error) => invalid(String(error))));
+        return {
+          ok: true,
+          filled: [...filled.filled],
+          website: filled.pageOrigin,
+          itemId: resolved.itemId,
+          brand: resolved.brand,
+          last4: resolved.last4,
+        };
+      }
+
       const activePage = yield* readActiveBrowserOrigin(true);
       if (
         input.website.trim().length > 0 &&
@@ -3922,11 +4167,18 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         });
       }
       const shot = yield* channels.computerUse
-        .captureScreen()
+        .captureScreen({
+          ...(input.target !== undefined ? { target: input.target } : {}),
+          ...(input.displayId !== undefined ? { displayId: input.displayId } : {}),
+          ...(input.windowId !== undefined ? { windowId: input.windowId } : {}),
+          ...(input.region !== undefined ? { region: input.region } : {}),
+        })
         .pipe(Effect.mapError((error) => invalid(error.message)));
       return {
         path: shot.path,
         mimeType: shot.mimeType,
+        ...(shot.width !== undefined ? { width: shot.width } : {}),
+        ...(shot.height !== undefined ? { height: shot.height } : {}),
       };
     }),
   ),
@@ -5284,60 +5536,66 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         const serverBrowserOpt = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
         const filePath = path.join(stateDir, BROWSER_PROFILES_FILE);
         const state = yield* readBrowserProfiles(fs, filePath);
-        const sqliteResolved = channels.browserProfiles.resolveForAgent(targetBotId);
-        const currentActive =
-          sqliteResolved.profileName ?? state.activeByBot[targetBotId] ?? state.activeProfile;
         if (input.action === "set") {
-          const rawName = yield* required(input.profileName, "profileName");
-          if (/[\\/\0]/u.test(rawName)) {
+          const targetIds =
+            input.agentIds && input.agentIds.length > 0 ? [...input.agentIds] : [targetBotId];
+          const profileMode: "shared" | "own" | "named" =
+            input.profile ??
+            (input.profileName?.trim().toLowerCase() === DEFAULT_BROWSER_PROFILE
+              ? "shared"
+              : "named");
+          const rawName =
+            profileMode === "named" ? yield* required(input.profileName, "profileName") : undefined;
+          if (rawName !== undefined && /[\\/\0]/u.test(rawName)) {
             return yield* invalid("Profile name cannot contain path separators or null bytes.");
           }
-          const sqliteMatch = channels.browserProfiles.findProfileByNameOrId(rawName);
-          const existing =
-            sqliteMatch !== null
-              ? { name: sqliteMatch.name, createdAt: DateTime.formatIso(yield* DateTime.now) }
-              : state.profiles.find((entry) => entry.name.toLowerCase() === rawName.toLowerCase());
-          if (!existing && state.profiles.length >= BROWSER_PROFILE_LIMIT) {
+          const existedBefore =
+            rawName === undefined
+              ? true
+              : channels.browserProfiles.findProfileByNameOrId(rawName) !== null ||
+                state.profiles.some((entry) => entry.name.toLowerCase() === rawName.toLowerCase());
+          const batchResult = yield* channels.browserProfiles
+            .setAgentProfiles({
+              agentIds: targetIds,
+              profile: profileMode,
+              ...(rawName !== undefined ? { name: rawName } : {}),
+              approve: (summary) =>
+                requireOwnerApproval(channels, caller, {
+                  actionDescription:
+                    summary.targetKind === "shared"
+                      ? "switch browser profile to Shared"
+                      : summary.targetKind === "own"
+                        ? "switch browser profile to Own"
+                        : `switch browser profile to "${summary.profileName}"`,
+                  title:
+                    summary.targetKind === "shared"
+                      ? "Switch to shared browser profile"
+                      : summary.targetKind === "own"
+                        ? "Switch to private browser profile"
+                        : `Switch browser profile to "${summary.profileName}"`,
+                  message: `Allow ${caller.callerName} to update browser profile for ${summary.movingAgentIds.join(", ")}?`,
+                }).pipe(
+                  Effect.as("accept" as const),
+                  Effect.orElseSucceed(() => "decline" as const),
+                ),
+            })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          if (batchResult.status === "declined" || batchResult.status === "cancelled") {
             return yield* invalid(
-              `Cannot create more than ${BROWSER_PROFILE_LIMIT} browser profiles.`,
+              batchResult.status === "declined"
+                ? "The user declined the browser profile change."
+                : "Browser profile approval was cancelled.",
             );
           }
-          yield* requireOwnerApproval(channels, caller, {
-            actionDescription: `switch browser profile to "${rawName}"`,
-            title: `Switch browser profile to "${rawName}"`,
-            message: `Allow ${caller.callerName} to ${existing ? "switch to" : "create and switch to"} browser profile "${rawName}"?`,
-          });
-          let targetSqliteId: string | null = sqliteMatch?.id ?? null;
-          let resolvedName = existing ? existing.name : rawName;
-          if (resolvedName.toLowerCase() === DEFAULT_BROWSER_PROFILE) {
-            resolvedName = DEFAULT_BROWSER_PROFILE;
-            yield* channels.browserProfiles
-              .action({
-                _tag: "setAgentProfile",
-                agentId: targetBotId,
-                profile: { kind: "shared" },
-              })
-              .pipe(Effect.mapError((error) => invalid(error.message)));
-          } else {
-            if (!targetSqliteId) {
-              const created = yield* channels.browserProfiles
-                .action({ _tag: "createProfile", name: resolvedName })
-                .pipe(Effect.mapError((error) => invalid(error.message)));
-              if (created._tag === "profile") {
-                targetSqliteId = created.profile.id;
-                resolvedName = created.profile.name;
-              }
-            }
-            if (targetSqliteId) {
-              yield* channels.browserProfiles
-                .action({
-                  _tag: "setAgentProfile",
-                  agentId: targetBotId,
-                  profile: { kind: "profile", profileId: targetSqliteId },
-                })
-                .pipe(Effect.mapError((error) => invalid(error.message)));
-            }
-          }
+          const matchedProfile =
+            rawName !== undefined ? channels.browserProfiles.findProfileByNameOrId(rawName) : null;
+          const targetSqliteId = matchedProfile?.id ?? null;
+          const resolvedName =
+            profileMode === "shared"
+              ? DEFAULT_BROWSER_PROFILE
+              : profileMode === "own"
+                ? `agent-${targetBotId}`
+                : (matchedProfile?.name ?? rawName ?? DEFAULT_BROWSER_PROFILE);
           const nextProfiles = state.profiles.some(
             (entry) => entry.name.toLowerCase() === resolvedName.toLowerCase(),
           )
@@ -5346,10 +5604,16 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
                 ...state.profiles,
                 { name: resolvedName, createdAt: DateTime.formatIso(yield* DateTime.now) },
               ];
-          const nextActiveByBot = { ...state.activeByBot, [targetBotId]: resolvedName };
-          const nextHostActive = input.botId === undefined ? resolvedName : state.activeProfile;
-          const changed =
-            !existing || currentActive !== resolvedName || nextHostActive !== state.activeProfile;
+          const nextActiveByBot = { ...state.activeByBot };
+          for (const id of targetIds) {
+            nextActiveByBot[id] = profileMode === "own" ? `agent-${id}` : resolvedName;
+          }
+          const nextHostActive =
+            input.botId === undefined && input.agentIds === undefined
+              ? resolvedName
+              : state.activeProfile;
+          const changed = batchResult.status === "changed";
+          const existing = existedBefore;
           yield* writeBrowserProfiles(fs, path, filePath, {
             activeProfile: nextHostActive,
             activeByBot: nextActiveByBot,

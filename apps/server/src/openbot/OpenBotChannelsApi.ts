@@ -1565,6 +1565,12 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.computerUse.snapshot()),
     ),
     computerUseAction: Effect.fn("OpenBotChannelsApi.computerUseAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      if (input._tag === "recordClientActivity") {
+        yield* guardSafeMode("chat");
+        const scopedInput = viewer.admin ? input : { ...input, memberId: viewer.id };
+        return yield* channels.computerUse.action(scopedInput);
+      }
       yield* guardSafeMode("manage");
       return yield* channels.computerUse.action(input);
     }),
@@ -1706,6 +1712,16 @@ const make = Effect.gen(function* () {
     askUiAction: Effect.fn("OpenBotChannelsApi.askUiAction")(function* (input) {
       yield* guardSafeMode("chat");
       const viewer = yield* ChannelViewer;
+      if (
+        input._tag === "respond" &&
+        input.actionId === "approve_server_install" &&
+        !viewer.admin
+      ) {
+        return yield* failure(
+          "refused",
+          "Only administrators can approve server install commands.",
+        );
+      }
       return yield* channels.askUi.action(input, { id: viewer.id, name: viewer.name });
     }),
     agentTasks: Stream.unwrap(
@@ -2240,11 +2256,19 @@ const make = Effect.gen(function* () {
     }),
     clientComputer: changes(
       (event) => event.type == "clientComputer",
-      Effect.sync(() => channels.clientComputer.snapshot()),
+      ChannelViewer.pipe(
+        Effect.map((viewer) =>
+          channels.clientComputer.snapshot(viewer.admin ? undefined : viewer.id),
+        ),
+      ),
     ),
     clientComputerAction: Effect.fn("OpenBotChannelsApi.clientComputerAction")(function* (input) {
-      yield* guardSafeMode("manage");
-      return yield* channels.clientComputer.action(input);
+      yield* guardSafeMode("chat");
+      const viewer = yield* ChannelViewer;
+      return yield* channels.clientComputer.action(input, {
+        memberId: viewer.id,
+        admin: viewer.admin,
+      });
     }),
     routineResults: changes(
       (event) => event.type == "routineResults" || event.type == "messaging",
@@ -2496,10 +2520,39 @@ const make = Effect.gen(function* () {
     }),
     browserProfiles: changes(
       (event) => event.type == "browserProfiles",
-      Effect.sync(() => channels.browserProfiles.snapshot()),
+      ChannelViewer.pipe(
+        Effect.map((viewer) =>
+          channels.browserProfiles.snapshotForViewer({ id: viewer.id, admin: viewer.admin }),
+        ),
+      ),
     ),
     browserProfilesAction: Effect.fn("OpenBotChannelsApi.browserProfilesAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      if (input._tag === "ensureComputerProxy") {
+        yield* guardSafeMode("chat");
+        if (!viewer.admin && input.memberId !== viewer.id) {
+          return yield* failure("refused", "You can only register your own computer proxy.");
+        }
+        const scopedInput = viewer.admin ? input : { ...input, memberId: viewer.id };
+        const result = yield* channels.browserProfiles.action(scopedInput);
+        if (!viewer.admin && result._tag === "snapshot") {
+          return {
+            _tag: "snapshot" as const,
+            snapshot: channels.browserProfiles.snapshotForViewer({
+              id: viewer.id,
+              admin: false,
+            }),
+          };
+        }
+        return result;
+      }
       yield* guardSafeMode("manage");
+      if (!viewer.admin) {
+        return yield* failure(
+          "refused",
+          "Only administrators can manage browser profiles and proxies.",
+        );
+      }
       return yield* channels.browserProfiles.action(input);
     }),
     googleApps: changes(
@@ -2782,7 +2835,7 @@ const make = Effect.gen(function* () {
     ),
     clientBrowserAction: Effect.fn("OpenBotChannelsApi.clientBrowserAction")(function* (input) {
       if (input._tag !== "list" && input._tag !== "listTokens") {
-        yield* guardSafeMode("manage");
+        yield* guardSafeMode("chat");
       }
       const viewer = yield* ChannelViewer;
       const requestedMemberId = "memberId" in input ? input.memberId : undefined;
@@ -2824,21 +2877,20 @@ const make = Effect.gen(function* () {
     }),
     mobileBridge: changes(
       (event) => event.type == "mobileBridge",
-      Effect.sync(() => channels.mobileBridge.snapshot()),
+      ChannelViewer.pipe(
+        Effect.map((viewer) =>
+          channels.mobileBridge.snapshot({ id: viewer.id, admin: viewer.admin }),
+        ),
+      ),
     ),
     mobileBridgeAction: Effect.fn("OpenBotChannelsApi.mobileBridgeAction")(function* (input) {
       const isInstallCommand = input._tag === "createInstallCommand";
       yield* guardSafeMode(isInstallCommand ? "manage" : "chat");
-      if (isInstallCommand) {
-        const viewer = yield* ChannelViewer;
-        if (!viewer.admin) {
-          return yield* failure(
-            "refused",
-            "Only administrators can create server install commands.",
-          );
-        }
+      const viewer = yield* ChannelViewer;
+      if (isInstallCommand && !viewer.admin) {
+        return yield* failure("refused", "Only administrators can create server install commands.");
       }
-      return yield* channels.mobileBridge.action(input);
+      return yield* channels.mobileBridge.action(input, { id: viewer.id, admin: viewer.admin });
     }),
     followUps: changes(
       (event) =>
@@ -2846,12 +2898,64 @@ const make = Effect.gen(function* () {
         event.type == "bots" ||
         event.type == "email" ||
         event.type == "github",
-      ChannelViewer.pipe(Effect.map((viewer) => channels.followUps.snapshot(viewer.id))),
+      ChannelViewer.pipe(
+        Effect.map((viewer) => {
+          const allIds = ["code", ...channels.bots.all().map((bot) => bot.id)];
+          const levelOf = (agentId: string) =>
+            channels.agentAccess.levelForPerson(
+              viewer.id,
+              agentId,
+              viewer.admin ? "manage" : "chat",
+              LOCAL_ACCESS_SERVER_ID,
+              viewer.admin ? "admin" : "member",
+            );
+          const allowedAgentIds = viewer.admin
+            ? allIds
+            : allIds.filter((id) => agentAccessRank(levelOf(id)) >= agentAccessRank("chat"));
+          const manageableAgentIds = viewer.admin
+            ? allIds
+            : allIds.filter((id) => agentAccessRank(levelOf(id)) >= agentAccessRank("manage"));
+          return channels.followUps.snapshot({
+            memberId: viewer.id,
+            allowedAgentIds,
+            manageableAgentIds,
+            isOwner: viewer.admin,
+            canUseConnectors: viewer.admin,
+          });
+        }),
+      ),
     ),
     followUpsAction: Effect.fn("OpenBotChannelsApi.followUpsAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      const isHostMutation =
+        input._tag === "updateSettings" ||
+        input._tag === "forgetAll" ||
+        input._tag === "account" ||
+        input._tag === "updateAssistanceAccountLimit" ||
+        input._tag === "updateAssistanceSettings";
+      yield* guardSafeMode(isHostMutation ? "manage" : "chat");
       const viewer = yield* ChannelViewer;
-      return yield* channels.followUps.action(input, viewer.id);
+      const allIds = ["code", ...channels.bots.all().map((bot) => bot.id)];
+      const levelOf = (agentId: string) =>
+        channels.agentAccess.levelForPerson(
+          viewer.id,
+          agentId,
+          viewer.admin ? "manage" : "chat",
+          LOCAL_ACCESS_SERVER_ID,
+          viewer.admin ? "admin" : "member",
+        );
+      const allowedAgentIds = viewer.admin
+        ? allIds
+        : allIds.filter((id) => agentAccessRank(levelOf(id)) >= agentAccessRank("chat"));
+      const manageableAgentIds = viewer.admin
+        ? allIds
+        : allIds.filter((id) => agentAccessRank(levelOf(id)) >= agentAccessRank("manage"));
+      return yield* channels.followUps.action(input, {
+        memberId: viewer.id,
+        allowedAgentIds,
+        manageableAgentIds,
+        isOwner: viewer.admin,
+        canUseConnectors: viewer.admin,
+      });
     }),
     outlook: changes(
       (event) => event.type == "outlook",

@@ -144,7 +144,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotAskUiAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotAgentTaskAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotMcpAccessAction]: AuthAccessWriteScope,
-  [WS_METHODS.openbotClientComputerAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotClientComputerAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotRoutineResultsAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineFlowsAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotLibraryAction]: AuthAccessWriteScope,
@@ -156,7 +156,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotApprovalAutomationAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotContextAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotAccessAction]: AuthAccessWriteScope,
-  [WS_METHODS.openbotClientBrowserAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotClientBrowserAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotMobileBridgeAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotFollowUpsAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotOutlookAction]: AuthAccessWriteScope,
@@ -269,7 +269,6 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotDashboardPagesAction ||
     method == WS_METHODS.openbotWidgetsAction ||
     method == WS_METHODS.openbotMcpAccessAction ||
-    method == WS_METHODS.openbotClientComputerAction ||
     method == WS_METHODS.openbotRoutineResultsAction ||
     method == WS_METHODS.openbotLibraryAction ||
     method == WS_METHODS.openbotAdminPoliciesAction ||
@@ -278,7 +277,6 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotOutlookAction ||
     method == WS_METHODS.openbotApprovalAutomationAction ||
     method == WS_METHODS.openbotAccessAction ||
-    method == WS_METHODS.openbotClientBrowserAction ||
     method == WS_METHODS.openbotWebhooks ||
     method == WS_METHODS.openbotWebhookChange ||
     method == WS_METHODS.openbotRoutineAutomation ||

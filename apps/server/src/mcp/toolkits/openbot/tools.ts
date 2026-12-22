@@ -683,11 +683,13 @@ const MessagingListPlacesTool = Tool.make("messaging_list_places", {
 
 const MessagingRememberTool = Tool.make("messaging_remember", {
   description:
-    "Save or update a durable platform note (key/value) attached to a shared external messaging channel, server, or group. Blocked in direct messages.",
+    "Save or update a durable fact in SQLite attached to a shared external messaging workspace/server/group. Blocked in direct messages.",
   parameters: Schema.Struct({
-    connectionId: TrimmedNonEmptyString,
-    key: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
-    value: TrimmedNonEmptyString.check(Schema.isMaxLength(2_000)),
+    connectionId: Schema.optional(TrimmedNonEmptyString),
+    text: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
+    memoryId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+    key: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+    value: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -701,12 +703,13 @@ const MessagingRememberTool = Tool.make("messaging_remember", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const MessagingForgetMemoryTool = Tool.make("messaging_forget_memory", {
-  description: "Delete a saved platform note by key from an external messaging connection.",
+  description: "Delete a saved workspace fact from a shared external messaging connection.",
   parameters: Schema.Struct({
-    connectionId: TrimmedNonEmptyString,
-    key: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    connectionId: Schema.optional(TrimmedNonEmptyString),
+    memoryId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+    key: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
   }),
-  success: Schema.Struct({ deleted: Schema.Boolean }),
+  success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
@@ -1055,12 +1058,24 @@ const DesktopActionTool = Tool.make("openbot_desktop_action", {
   .annotate(Tool.Title, "Control desktop application")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const BrowserFieldTargetSchema = Schema.Struct({
+  ref: Schema.optional(TrimmedNonEmptyString),
+  css: Schema.optional(TrimmedNonEmptyString),
+  text: Schema.optional(TrimmedNonEmptyString),
+});
+
 const SubmitSecretTool = Tool.make("submit_secret", {
   description:
-    "Autofill a Vault login directly into the active browser page without exposing password or TOTP values.",
+    "Autofill a Vault login or interactive password/OTP/authenticator code directly into the active browser page (including cross-origin iframes) without exposing secret values, locking screenshots/evaluate until navigation.",
   parameters: Schema.Struct({
     website: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
     itemId: Schema.optional(TrimmedNonEmptyString),
+    tabId: Schema.optional(TrimmedNonEmptyString),
+    method: Schema.optional(Schema.Literals(["password", "otp", "authenticator"])),
+    targets: Schema.optional(Schema.Array(BrowserFieldTargetSchema)),
+    digits: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 12 }))),
+    submission: Schema.optional(Schema.Literals(["click", "enter", "on_input"])),
+    submitTarget: Schema.optional(BrowserFieldTargetSchema),
     usernameSelector: Schema.optional(TrimmedNonEmptyString),
     passwordSelector: Schema.optional(TrimmedNonEmptyString),
     totpSelector: Schema.optional(TrimmedNonEmptyString),
@@ -1085,11 +1100,22 @@ const SubmitSecretTool = Tool.make("submit_secret", {
 
 const FillCardTool = Tool.make("fill_card", {
   description:
-    "Autofill an approved Vault payment card directly into the active browser page without exposing card number or CVV.",
+    "Autofill an approved Vault payment card directly into the active browser page (including cross-origin Stripe/Adyen payment iframes) without exposing card number or CVV, locking screenshots/evaluate until navigation.",
   parameters: Schema.Struct({
     website: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
     itemId: Schema.optional(TrimmedNonEmptyString),
+    tabId: Schema.optional(TrimmedNonEmptyString),
     reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),
+    targets: Schema.optional(
+      Schema.Struct({
+        number: Schema.optional(BrowserFieldTargetSchema),
+        expiry: Schema.optional(BrowserFieldTargetSchema),
+        expMonth: Schema.optional(BrowserFieldTargetSchema),
+        expYear: Schema.optional(BrowserFieldTargetSchema),
+        cvc: Schema.optional(BrowserFieldTargetSchema),
+        name: Schema.optional(BrowserFieldTargetSchema),
+      }),
+    ),
   }),
   success: Schema.Struct({
     ok: Schema.Boolean,
@@ -1908,11 +1934,15 @@ const NearWalletRequestSignTool = Tool.make("near_wallet_request_sign", {
 
 const BrowserProfileTool = Tool.make("browser_profile", {
   description:
-    'Manage browser profiles: list profiles (always includes "default"), get or set the active profile (synced with T3 ServerBrowser when available), or delete a custom profile.',
+    'Manage browser profiles: list profiles, get or set the active profile ("shared", "own", or named profile; supports batch agentIds 1-100 with unchanged fast-path), or delete a custom profile.',
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "get", "set", "delete"]),
+    profile: Schema.optional(Schema.Literals(["shared", "own", "named"])),
     profileName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(80))),
     botId: Schema.optional(TrimmedNonEmptyString),
+    agentIds: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+    ),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
