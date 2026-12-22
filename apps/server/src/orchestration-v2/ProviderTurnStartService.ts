@@ -1934,8 +1934,16 @@ export const layer: Layer.Layer<
         }
         const spokenPrefix = openbot.value.agentExtras.getSpokenReplyPromptPrefix();
         if (spokenPrefix) openbotPrefixParts.push(spokenPrefix);
+        const codexWebSearchOption = run.modelSelection.options?.find(
+          (opt) => opt.id === "web_search" || opt.id === "webSearch",
+        )?.value;
         const apiReference = yield* openbot.value.agentExtras
-          .lookupAutomaticApiReference(promptText)
+          .lookupAutomaticApiReference(promptText, undefined, {
+            provider: session.driver,
+            ...(typeof codexWebSearchOption === "string"
+              ? { codexWebSearch: codexWebSearchOption }
+              : {}),
+          })
           .pipe(Effect.orElseSucceed(() => null));
         if (apiReference) openbotPrefixParts.push(apiReference);
       }

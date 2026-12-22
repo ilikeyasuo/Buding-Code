@@ -4971,8 +4971,11 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           return yield* invalid("sourcePath must stay inside your workspace.");
         }
         const stat = yield* fsApi
-          .stat(resolvedRoot)
+          .lstat(resolvedRoot)
           .pipe(Effect.mapError(() => invalid(`sourcePath not found: ${input.sourcePath}`)));
+        if (stat.type === "SymbolicLink") {
+          return yield* invalid("Hosted site sourcePath cannot be a symbolic link.");
+        }
         if (stat.type === "File") {
           const bytes = yield* fsApi
             .readFile(resolvedRoot)
@@ -4983,30 +4986,15 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             encoding: "base64",
           });
         } else if (stat.type === "Directory") {
-          const queue: string[] = [resolvedRoot];
-          while (queue.length > 0 && preparedFiles.length < 200) {
-            const dir = queue.shift()!;
-            const names = yield* fsApi
-              .readDirectory(dir)
-              .pipe(Effect.orElseSucceed(() => [] as string[]));
-            for (const name of names) {
-              if (name === ".git" || name === "node_modules") continue;
-              const full = pathApi.join(dir, name);
-              const entryStat = yield* fsApi.stat(full).pipe(Effect.option);
-              if (Option.isNone(entryStat)) continue;
-              if (entryStat.value.type === "Directory") {
-                queue.push(full);
-              } else if (entryStat.value.type === "File") {
-                const bytes = yield* fsApi
-                  .readFile(full)
-                  .pipe(Effect.orElseSucceed(() => new Uint8Array()));
-                preparedFiles.push({
-                  path: pathApi.relative(resolvedRoot, full).split(pathApi.sep).join("/"),
-                  content: Buffer.from(bytes).toString("base64"),
-                  encoding: "base64",
-                });
-              }
-            }
+          const prepared = yield* channels.extensions
+            .prepareHostedSiteFromDirectory(resolvedRoot, [caller.workspacePath])
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          for (const entry of prepared.files) {
+            preparedFiles.push({
+              path: entry.path,
+              content: Buffer.from(entry.bytes).toString("base64"),
+              encoding: "base64",
+            });
           }
         }
       }
@@ -5032,6 +5020,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           title: input.title,
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
+          ...(input.spaFallback !== undefined ? { spaFallback: input.spaFallback } : {}),
           botId: callerId,
           files: preparedFiles,
         })
@@ -5078,42 +5067,31 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         if (!isPathWithin(pathApi, caller.workspacePath, resolvedRoot)) {
           return yield* invalid("sourcePath must stay inside your workspace.");
         }
-        const queue: string[] = [resolvedRoot];
-        while (queue.length > 0 && preparedFiles.length < 200) {
-          const dir = queue.shift()!;
-          const stat = yield* fsApi.stat(dir).pipe(Effect.option);
-          if (Option.isNone(stat)) continue;
-          if (stat.value.type === "File") {
-            const bytes = yield* fsApi
-              .readFile(dir)
-              .pipe(Effect.orElseSucceed(() => new Uint8Array()));
+        const rootStat = yield* fsApi
+          .lstat(resolvedRoot)
+          .pipe(Effect.mapError(() => invalid(`sourcePath not found: ${input.sourcePath}`)));
+        if (rootStat.type === "SymbolicLink") {
+          return yield* invalid("Hosted site sourcePath cannot be a symbolic link.");
+        }
+        if (rootStat.type === "File") {
+          const bytes = yield* fsApi
+            .readFile(resolvedRoot)
+            .pipe(Effect.mapError(() => invalid(`Could not read ${input.sourcePath}`)));
+          preparedFiles.push({
+            path: pathApi.basename(resolvedRoot),
+            content: Buffer.from(bytes).toString("base64"),
+            encoding: "base64",
+          });
+        } else if (rootStat.type === "Directory") {
+          const prepared = yield* channels.extensions
+            .prepareHostedSiteFromDirectory(resolvedRoot, [caller.workspacePath])
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          for (const entry of prepared.files) {
             preparedFiles.push({
-              path: pathApi.basename(dir),
-              content: Buffer.from(bytes).toString("base64"),
+              path: entry.path,
+              content: Buffer.from(entry.bytes).toString("base64"),
               encoding: "base64",
             });
-            continue;
-          }
-          const names = yield* fsApi
-            .readDirectory(dir)
-            .pipe(Effect.orElseSucceed(() => [] as string[]));
-          for (const name of names) {
-            if (name === ".git" || name === "node_modules") continue;
-            const full = pathApi.join(dir, name);
-            const entryStat = yield* fsApi.stat(full).pipe(Effect.option);
-            if (Option.isNone(entryStat)) continue;
-            if (entryStat.value.type === "Directory") {
-              queue.push(full);
-            } else if (entryStat.value.type === "File") {
-              const bytes = yield* fsApi
-                .readFile(full)
-                .pipe(Effect.orElseSucceed(() => new Uint8Array()));
-              preparedFiles.push({
-                path: pathApi.relative(resolvedRoot, full).split(pathApi.sep).join("/"),
-                content: Buffer.from(bytes).toString("base64"),
-                encoding: "base64",
-              });
-            }
           }
         }
       }
@@ -5139,6 +5117,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           title: input.title ?? existing.title,
           description: input.description ?? existing.description,
           visibility: input.visibility ?? existing.visibility,
+          ...(input.spaFallback !== undefined ? { spaFallback: input.spaFallback } : {}),
           botId: existing.botId ?? callerId,
           files: preparedFiles,
         })

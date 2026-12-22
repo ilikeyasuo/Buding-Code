@@ -1,14 +1,17 @@
 import {
   CODEX_LIVE_VOICES,
   CommandId,
+  DEFAULT_MODEL_BY_PROVIDER,
   isListedThreadLineage,
   isOpenBotWorkThreadId,
   MessageId,
   OpenBotBotError,
+  type CodexLiveVoice,
   type OpenBotVoiceInput,
   type OpenBotVoiceEvent,
   type OrchestrationMessageContext,
 } from "@t3tools/contracts";
+import { redactSecrets } from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -28,8 +31,33 @@ export class OpenBotVoice extends Context.Service<
       owner: string,
       input: OpenBotVoiceInput,
     ) => Stream.Stream<OpenBotVoiceEvent, OpenBotBotError>;
+    readonly sayReport: (agentId: string, reportId: string, text: string) => void;
   }
 >()("t3/openbot/OpenBotVoice") {}
+
+const CONTENT_CHARACTER = /[\p{L}\p{N}]/gu;
+
+/** Mirrors `@openbot/contracts/conversation-narration` `showsNarration`. */
+export function showsNarration(text: string, shown: Set<string>): boolean {
+  const key = text.replace(/\s+/gu, " ").trim();
+  if ((key.match(CONTENT_CHARACTER)?.length ?? 0) < 2 || shown.has(key)) return false;
+  shown.add(key);
+  return true;
+}
+
+const parseValidLiveVoice = (value: string | null | undefined): CodexLiveVoice | null => {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  return (CODEX_LIVE_VOICES as readonly string[]).includes(trimmed)
+    ? (trimmed as CodexLiveVoice)
+    : null;
+};
+
+interface ActiveVoiceCall {
+  readonly stop: Deferred.Deferred<void>;
+  readonly botId: string;
+  readonly reports: Queue.Queue<{ readonly reportId: string; readonly text: string }>;
+}
 
 const make = Effect.gen(function* () {
   const { bots, adminPolicies } = yield* OpenBotChannels.OpenBotChannels;
@@ -37,7 +65,18 @@ const make = Effect.gen(function* () {
   const turns = yield* ChannelThreads.ChannelThreads;
   const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const random = yield* SecureRandom.SecureRandom;
-  const active = new Map<string, Deferred.Deferred<void>>();
+  const runSync = Effect.runSyncWith(yield* Effect.context());
+  const active = new Map<string, ActiveVoiceCall>();
+
+  const sayReport = (agentId: string, reportId: string, text: string): void => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    for (const call of active.values()) {
+      if (call.botId !== agentId) continue;
+      runSync(Queue.offer(call.reports, { reportId, text: trimmed }).pipe(Effect.ignore));
+    }
+  };
+
   const start = Effect.fn("OpenBotVoice.start")(function* (
     owner: string,
     offer: OpenBotVoiceInput,
@@ -52,7 +91,7 @@ const make = Effect.gen(function* () {
           new OpenBotBotError({ reason: "failed", message: "Could not open the conversation." }),
       ),
     );
-    const bot = bots.all().find((candidate) => candidate.projectId == shell?.projectId);
+    const bot = bots.all().find((candidate) => candidate.projectId === shell?.projectId);
     if (
       !bot ||
       !shell ||
@@ -81,22 +120,34 @@ const make = Effect.gen(function* () {
       });
     }
 
+    const allInstances = yield* providers.listInstances;
+    const hasOtherAccounts = allInstances.some(
+      (candidate) =>
+        candidate.instanceId !== providerInstanceId &&
+        candidate.enabled &&
+        candidate.liveVoice !== undefined,
+    );
+
     const previous = active.get(owner);
     const stop = yield* Deferred.make<void>();
-    active.set(owner, stop);
+    const reports = yield* Queue.unbounded<{ readonly reportId: string; readonly text: string }>();
+    const entry: ActiveVoiceCall = { stop, botId: bot.id, reports };
+    active.set(owner, entry);
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        if (active.get(owner) == stop) active.delete(owner);
-      }),
+        if (active.get(owner) === entry) active.delete(owner);
+      }).pipe(Effect.andThen(Queue.shutdown(reports))),
     );
-    if (previous) yield* Deferred.succeed(previous, undefined);
+    if (previous) yield* Deferred.succeed(previous.stop, undefined);
 
     const notices = yield* Queue.unbounded<string>();
     const pending = new Set<string>();
-    const spoken = new Set<string>();
+    const spokenItemIds = new Set<string>();
+    const shownNarrations = new Map<string, Set<string>>();
+
     const ask = Effect.fn("OpenBotVoice.ask")(
       function* (text: string, liveVoice: NonNullable<OrchestrationMessageContext["liveVoice"]>) {
-        if (active.get(owner) != stop || !bots.get(bot.id)) {
+        if (active.get(owner) !== entry || !bots.get(bot.id)) {
           return { success: false, text: "The call has ended." };
         }
         const sent = yield* threads.sendToThread({
@@ -113,65 +164,112 @@ const make = Effect.gen(function* () {
         });
         const turnId = sent.run.id;
         pending.add(turnId);
-        if (sent.run.status == "queued") {
+        shownNarrations.set(turnId, new Set());
+        if (sent.run.status === "queued") {
           yield* Queue.offer(
             notices,
             "Your request is in the queue. The agent is still working on an earlier request. You hear the answer when the agent finishes.",
           );
         }
-        const result = yield* turns
-          .wait({ threadId, turnId })
-          .pipe(Effect.ensuring(Effect.sync(() => pending.delete(turnId))));
+        const result = yield* turns.wait({ threadId, turnId }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              pending.delete(turnId);
+              shownNarrations.delete(turnId);
+            }),
+          ),
+        );
         const answer = result.messages.findLast(
           (message) =>
             !message.streaming &&
-            message.phase != "commentary" &&
-            message.phase != "partial_answer" &&
+            message.phase !== "commentary" &&
+            message.phase !== "partial_answer" &&
             message.text.trim(),
         );
-        return result.status == "completed" && answer
-          ? { success: true, text: answer.text }
-          : { success: false, text: "The agent did not finish an answer." };
+        return result.status === "completed" && answer
+          ? { success: true, text: answer.text, turnId }
+          : { success: false, text: "The agent did not finish an answer.", turnId };
       },
       Effect.orElseSucceed(() => ({
         success: false,
         text: "Could not send the request to the agent.",
       })),
     );
+
     const progress = threads.streamDomainEvents.pipe(
-      Stream.filter((event) => event.type == "turn-item.updated"),
-      Stream.filter((event) => event.threadId == threadId),
+      Stream.filter((event) => event.type === "turn-item.updated"),
+      Stream.filter((event) => event.threadId === threadId),
       Stream.map((event) => event.payload),
-      Stream.filter((item) => item.type == "assistant_message"),
-      Stream.filter(
-        (item) =>
-          item.phase == "commentary" &&
-          !item.streaming &&
-          item.runId != null &&
-          pending.has(item.runId) &&
-          !spoken.has(item.id) &&
-          item.text.trim().length > 0,
-      ),
-      Stream.map((item) => {
-        spoken.add(item.id);
-        return item.text;
+      Stream.filter((item) => item.type === "assistant_message"),
+      Stream.filter((item) => {
+        if (
+          item.phase !== "commentary" ||
+          item.streaming ||
+          item.runId == null ||
+          !pending.has(item.runId) ||
+          spokenItemIds.has(item.id) ||
+          item.text.trim().length === 0
+        ) {
+          return false;
+        }
+        spokenItemIds.add(item.id);
+        let turnShown = shownNarrations.get(item.runId);
+        if (!turnShown) {
+          turnShown = new Set();
+          shownNarrations.set(item.runId, turnShown);
+        }
+        return showsNarration(item.text, turnShown);
       }),
+      Stream.map((item) => redactSecrets(item.text)),
       Stream.ignore,
       Stream.merge(Stream.fromQueue(notices)),
     );
-    const policyVoice = adminPolicies.agentOverrides(bot.id).voiceId?.trim();
-    const resolvedVoice =
-      offer.voice ??
-      (policyVoice && (CODEX_LIVE_VOICES as readonly string[]).includes(policyVoice)
-        ? (policyVoice as (typeof CODEX_LIVE_VOICES)[number])
-        : null);
+
+    const botProfile = bots.profile(bot.id);
+    const summarize = (prompt: string) =>
+      provider.textGeneration
+        .generateTranscriptionPostProcessing({
+          cwd: bot.workspacePath,
+          prompt,
+          modelSelection: {
+            instanceId: provider.instanceId,
+            model:
+              botProfile?.modelSelection?.instanceId === provider.instanceId
+                ? botProfile.modelSelection.model
+                : (DEFAULT_MODEL_BY_PROVIDER[provider.driverKind] ?? "gpt-5.4"),
+          },
+        })
+        .pipe(
+          Effect.map((result) => result.transcription),
+          Effect.orElseSucceed(() => ""),
+        );
+
+    const policyVoice = parseValidLiveVoice(adminPolicies.agentOverrides(bot.id).voiceId);
+    const botLiveVoice = parseValidLiveVoice(bot.liveVoice);
+    const resolvedVoice = botLiveVoice ?? offer.voice ?? policyVoice;
     const effectiveOffer: OpenBotVoiceInput =
       resolvedVoice === offer.voice ? offer : { ...offer, voice: resolvedVoice };
+
     return provider
-      .liveVoice({ offer: effectiveOffer, name: bot.name, ask, progress })
+      .liveVoice({
+        offer: effectiveOffer,
+        name: bot.name,
+        ask,
+        progress,
+        reports: Stream.fromQueue(reports),
+        summarize,
+        redact: redactSecrets,
+        redactForAgent: redactSecrets,
+        otherAccounts: () => hasOtherAccounts,
+        signInRequired: () => true,
+      })
       .pipe(Stream.interruptWhen(Deferred.await(stop)));
   });
-  return OpenBotVoice.of({ call: (owner, offer) => Stream.unwrap(start(owner, offer)) });
+
+  return OpenBotVoice.of({
+    call: (owner, offer) => Stream.unwrap(start(owner, offer)),
+    sayReport,
+  });
 });
 
 export const layer = Layer.effect(OpenBotVoice, make);

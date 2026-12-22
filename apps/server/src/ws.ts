@@ -4353,7 +4353,9 @@ const layerWsRpc = (
             input._tag === "getSnapshot" ||
             input._tag === "listCatalog" ||
             input._tag === "readProcessLogs" ||
-            input._tag === "listOrgs"
+            input._tag === "listOrgs" ||
+            input._tag === "listOrphanedProcesses" ||
+            input._tag === "checkRemoteDesktopSetup"
               ? withChannels((api) => api.extensionsAction(input))
               : withChannelsMutation((api) => api.extensionsAction(input), "manage"),
           [WS_METHODS.openbotDashboardPages]: () =>
@@ -4374,10 +4376,15 @@ const layerWsRpc = (
               : withChannelsMutation((api) => api.widgetsAction(input), "manage"),
           [WS_METHODS.openbotAgentExtras]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.agentExtras
+              ? openbotChannels.value.agentExtras.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAgentExtrasAction]: (input) =>
-            withChannelsMutation((api) => api.agentExtrasAction(input), "manage"),
+            input._tag === "geminiLiveSessionStart" ||
+            input._tag === "geminiLiveSessionStop" ||
+            input._tag === "geminiLiveAsk" ||
+            input._tag === "screenAsk"
+              ? withChannelsMutation((api) => api.agentExtrasAction(input), "chat")
+              : withChannelsMutation((api) => api.agentExtrasAction(input), "manage"),
           [WS_METHODS.openbotAskUi]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.askUi

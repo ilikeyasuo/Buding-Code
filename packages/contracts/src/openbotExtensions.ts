@@ -63,6 +63,8 @@ export const OpenBotHostedSiteSummary = Schema.Struct({
   fileCount: Schema.Int,
   updatedAt: Schema.String,
   remoteSynced: Schema.Boolean,
+  spaFallback: Schema.optionalKey(Schema.Boolean),
+  framework: Schema.optionalKey(Schema.Literals(["vanilla", "astro"])),
 });
 export type OpenBotHostedSiteSummary = typeof OpenBotHostedSiteSummary.Type;
 
@@ -164,6 +166,8 @@ export const OpenBotRemoteDesktopSession = Schema.Struct({
   id: Id,
   serverId: Schema.NonEmptyString,
   viewerUrl: Schema.String,
+  viewerGrant: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  streamerSlot: Schema.optionalKey(Schema.Int),
   selectedDisplayId: Schema.NullOr(Schema.String),
   phase: Schema.Literals(["starting_host", "connecting", "connected", "disconnecting", "error"]),
   transport: Schema.Literals(["unknown", "p2p", "relay"]),
@@ -178,9 +182,53 @@ export const OpenBotRemoteDesktopCapabilities = Schema.Struct({
   runtimePath: Schema.NullOr(Schema.String),
   minimumMacosOk: Schema.Boolean,
   activeSessions: Schema.Int,
+  maxSessions: Schema.optionalKey(Schema.Int),
+  needsX11Session: Schema.optionalKey(Schema.Boolean),
+  screenRecordingDenied: Schema.optionalKey(Schema.Boolean),
   keyboardScriptReady: Schema.Boolean,
 });
 export type OpenBotRemoteDesktopCapabilities = typeof OpenBotRemoteDesktopCapabilities.Type;
+
+export const OpenBotRemoteDesktopCheckState = Schema.Literals([
+  "not-checked",
+  "checking",
+  "allowed",
+  "blocked",
+  "unavailable",
+  "failed",
+]);
+export type OpenBotRemoteDesktopCheckState = typeof OpenBotRemoteDesktopCheckState.Type;
+
+export const OpenBotRemoteDesktopSetupStatus = Schema.Struct({
+  platform: Schema.Literals(["darwin", "win32", "linux"]),
+  hostName: Schema.String,
+  username: Schema.String,
+  checkedAt: Schema.NullOr(Schema.String),
+  screenRecording: OpenBotRemoteDesktopCheckState,
+  accessibility: OpenBotRemoteDesktopCheckState,
+  service: OpenBotRemoteDesktopCheckState,
+  displays: OpenBotRemoteDesktopCheckState,
+  guiSession: OpenBotRemoteDesktopCheckState,
+  restartRequired: Schema.Boolean,
+  activeSessions: Schema.Int,
+  message: Schema.NullOr(Schema.String),
+});
+export type OpenBotRemoteDesktopSetupStatus = typeof OpenBotRemoteDesktopSetupStatus.Type;
+
+export const OpenBotRemoteDesktopTestStatus = Schema.Struct({
+  active: Schema.Boolean,
+  mouse: Schema.Boolean,
+  keyboard: Schema.Boolean,
+  code: Schema.String,
+});
+export type OpenBotRemoteDesktopTestStatus = typeof OpenBotRemoteDesktopTestStatus.Type;
+
+export const OpenBotRemoteDesktopSetupTarget = Schema.Literals([
+  "screen-recording",
+  "accessibility",
+  "reveal",
+]);
+export type OpenBotRemoteDesktopSetupTarget = typeof OpenBotRemoteDesktopSetupTarget.Type;
 
 export const OpenBotRemoteDesktopSnapshot = Schema.Struct({
   enabled: Schema.Boolean,
@@ -226,6 +274,16 @@ export const OpenBotBackgroundProcess = Schema.Struct({
 });
 export type OpenBotBackgroundProcess = typeof OpenBotBackgroundProcess.Type;
 
+export const OpenBotOrphanedBackgroundProcess = Schema.Struct({
+  id: Id,
+  pid: Schema.Int,
+  command: Schema.String,
+  startedAt: Schema.Number,
+  ports: Schema.Array(Schema.Int),
+  agentId: Schema.NullOr(Schema.String),
+});
+export type OpenBotOrphanedBackgroundProcess = typeof OpenBotOrphanedBackgroundProcess.Type;
+
 // ─── Organizations ───────────────────────────────────────────────────────────
 
 export const OpenBotOrgEdition = Schema.Literals(["personal", "team", "enterprise"]);
@@ -248,6 +306,7 @@ export const OpenBotOrgMember = Schema.Struct({
   displayName: Schema.String,
   role: OpenBotOrgRole,
   joinedAt: Schema.String,
+  disabled: Schema.optionalKey(Schema.Boolean),
 });
 export type OpenBotOrgMember = typeof OpenBotOrgMember.Type;
 
@@ -319,6 +378,7 @@ export const OpenBotExtensionsAction = Schema.Union([
     description: Schema.optionalKey(Schema.String),
     botId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     visibility: Schema.optionalKey(OpenBotHostedSiteVisibility),
+    spaFallback: Schema.optionalKey(Schema.Boolean),
     files: Schema.Array(OpenBotHostedSiteFile),
     authToken: Schema.optionalKey(Schema.String),
   }),
@@ -412,6 +472,7 @@ export const OpenBotExtensionsAction = Schema.Union([
   }),
   Schema.TaggedStruct("createRemoteSession", {
     serverId: Schema.optionalKey(Schema.NonEmptyString),
+    publicHttpBaseUrl: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("closeRemoteSession", {
     sessionId: Id,
@@ -419,6 +480,15 @@ export const OpenBotExtensionsAction = Schema.Union([
   Schema.TaggedStruct("selectRemoteDisplay", {
     serverId: Schema.optionalKey(Schema.NonEmptyString),
     displayId: Id,
+  }),
+  Schema.TaggedStruct("checkRemoteDesktopSetup", {}),
+  Schema.TaggedStruct("recheckRemoteDesktopScreenRecording", {}),
+  Schema.TaggedStruct("openRemoteDesktopSetup", {
+    target: OpenBotRemoteDesktopSetupTarget,
+  }),
+  Schema.TaggedStruct("testRemoteDesktop", {
+    sessionId: Id,
+    action: Schema.Literals(["start", "status", "stop"]),
   }),
   // Background Processes
   Schema.TaggedStruct("startProcess", {
@@ -436,6 +506,10 @@ export const OpenBotExtensionsAction = Schema.Union([
     tail: Schema.optionalKey(Schema.Int),
   }),
   Schema.TaggedStruct("removeProcess", {
+    id: Id,
+  }),
+  Schema.TaggedStruct("listOrphanedProcesses", {}),
+  Schema.TaggedStruct("stopOrphanedProcess", {
     id: Id,
   }),
   // Organizations
@@ -459,6 +533,8 @@ export const OpenBotExtensionsAction = Schema.Union([
     seatLimit: Schema.optionalKey(Schema.Int),
     quotas: Schema.optionalKey(OpenBotOrgQuotas),
     authToken: Schema.optionalKey(Schema.String),
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
   }),
   Schema.TaggedStruct("addOrgMember", {
     orgId: Id,
@@ -466,11 +542,31 @@ export const OpenBotExtensionsAction = Schema.Union([
     displayName: Schema.optionalKey(Schema.String),
     role: Schema.optionalKey(OpenBotOrgRole),
     authToken: Schema.optionalKey(Schema.String),
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("updateOrgMemberRole", {
+    orgId: Id,
+    memberId: Id,
+    role: OpenBotOrgRole,
+    authToken: Schema.optionalKey(Schema.String),
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("updateOrgMemberDisabled", {
+    orgId: Id,
+    memberId: Id,
+    disabled: Schema.Boolean,
+    authToken: Schema.optionalKey(Schema.String),
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
   }),
   Schema.TaggedStruct("removeOrgMember", {
     orgId: Id,
     memberId: Id,
     authToken: Schema.optionalKey(Schema.String),
+    actorRole: Schema.optionalKey(OpenBotOrgRole),
+    actorMemberId: Schema.optionalKey(Id),
   }),
 ]);
 export type OpenBotExtensionsAction = typeof OpenBotExtensionsAction.Type;
@@ -516,6 +612,22 @@ export const OpenBotExtensionsResult = Schema.Union([
     id: Id,
     status: OpenBotBackgroundProcessStatus,
     logs: Schema.Array(Schema.String),
+  }),
+  Schema.TaggedStruct("orphanedProcesses", {
+    supported: Schema.Boolean,
+    processes: Schema.Array(OpenBotOrphanedBackgroundProcess),
+  }),
+  Schema.TaggedStruct("remoteDesktopSetup", {
+    status: OpenBotRemoteDesktopSetupStatus,
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
+  Schema.TaggedStruct("remoteDesktopTest", {
+    status: OpenBotRemoteDesktopTestStatus,
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
+  Schema.TaggedStruct("remoteSessionCreated", {
+    session: OpenBotRemoteDesktopSession,
+    snapshot: OpenBotExtensionsSnapshot,
   }),
   Schema.TaggedStruct("orgs", {
     orgs: Schema.Array(OpenBotOrganizationSummary),

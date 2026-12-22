@@ -318,6 +318,13 @@ export class OpenBotChannels extends Context.Service<
         OpenBotChannelError
       >,
     ) => void;
+    readonly bindCodeVoice: (
+      handler: (input: {
+        readonly prompt: string;
+        readonly shown: string;
+        readonly request: string;
+      }) => Effect.Effect<string, OpenBotChannelError>,
+    ) => void;
     readonly bindContextCompactor: (
       compactor: (threadId: string, key: string) => Effect.Effect<void>,
     ) => void;
@@ -654,7 +661,12 @@ const make = Effect.gen(function* () {
     channelParallelLimit,
     agentAccess,
     safeMode,
-    emit: (event) => runSync(PubSub.publish(events, event)),
+    emit: (event) => {
+      runSync(PubSub.publish(events, event));
+      if (event.type === "changed") {
+        settleGeminiLiveChannelOps(event.channelId);
+      }
+    },
     logError,
   });
   const skills = yield* makeBotSkills(
@@ -1477,8 +1489,12 @@ const make = Effect.gen(function* () {
       onAudit: auditAdmin,
     },
   );
-  const extensions = yield* makeBotExtensions(config.stateDir, () =>
-    runSync(PubSub.publish(events, { type: "extensions" })),
+  const extensions = yield* makeBotExtensions(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "extensions" })),
+    {
+      listAgents: () => bots.all().map((bot) => ({ id: bot.id, workspacePath: bot.workspacePath })),
+    },
   );
   const dashboardPages = yield* makeBotDashboardPages({
     stateDir: config.stateDir,
@@ -1568,6 +1584,48 @@ const make = Effect.gen(function* () {
     };
   };
   const refreshCachedLibrary = () => Effect.sync(refreshCachedLibrarySync);
+  let codeVoiceHandler:
+    | ((input: {
+        readonly prompt: string;
+        readonly shown: string;
+        readonly request: string;
+      }) => Effect.Effect<string, OpenBotChannelError>)
+    | null = null;
+  const geminiLiveChannelOps = new Map<
+    string,
+    { readonly channelId: string; readonly afterSequence: number }
+  >();
+  const findChannelReplyAfter = (
+    channelId: string,
+    afterSequence: number,
+  ): { readonly success: boolean; readonly text: string; readonly turnId?: string } | null => {
+    if (!channelService || !channelService.store.exists(channelId)) return null;
+    const messages = channelService.store.messages(channelId);
+    const match = messages.find(
+      (msg) =>
+        msg.sequence > afterSequence &&
+        !msg.superseded &&
+        msg.author.kind === "agent" &&
+        msg.message.status === "completed" &&
+        msg.message.text.trim().length > 0,
+    );
+    if (!match) return null;
+    return {
+      success: true,
+      text: match.message.text,
+      ...(match.message.turnId ? { turnId: match.message.turnId } : {}),
+    };
+  };
+  const settleGeminiLiveChannelOps = (channelId: string): void => {
+    if (geminiLiveChannelOps.size === 0) return;
+    for (const [opId, pending] of Array.from(geminiLiveChannelOps.entries())) {
+      if (pending.channelId !== channelId) continue;
+      const reply = findChannelReplyAfter(channelId, pending.afterSequence);
+      if (!reply) continue;
+      geminiLiveChannelOps.delete(opId);
+      agentExtras.recordGeminiLiveReply(channelId, opId, reply);
+    }
+  };
   let codeScreenAskHandler:
     | ((input: {
         readonly prompt: string;
@@ -1706,8 +1764,7 @@ const make = Effect.gen(function* () {
   const githubMcpProxy = yield* makeGitHubMcpProxy({
     github,
     allowedReposForAgent: (agentId) => {
-      const bot = bots.get(agentId);
-      if (!bot) return [];
+      if (agentId !== "code" && !bots.get(agentId)) return [];
       return github.allowedReposForAgent(agentId);
     },
   });
@@ -1905,12 +1962,43 @@ const make = Effect.gen(function* () {
         return codeAgent;
       }
       const bot = bots.get(agentId);
-      if (!bot) return null;
-      const resolved = { id: bot.id, name: bot.name, workspacePath: bot.workspacePath };
-      return resolved;
+      if (bot) {
+        return { id: bot.id, name: bot.name, workspacePath: bot.workspacePath };
+      }
+      if (service.store.exists(agentId)) {
+        const channel = service.store.get(agentId);
+        return { id: channel.id, name: channel.name };
+      }
+      return null;
     },
     sendToAgent: Effect.fn("OpenBot.agentExtrasSendToAgent")(function* (input) {
       const prompt = input.text || input.request;
+      if (input.agentId === "code") {
+        if (codeVoiceHandler) {
+          const deliveryId = yield* codeVoiceHandler({
+            prompt,
+            shown: input.shown,
+            request: input.request,
+          });
+          geminiLiveDeliveryIds.add(deliveryId);
+          return deliveryId;
+        }
+        if (codeScreenAskHandler) {
+          const outcome = yield* codeScreenAskHandler({
+            prompt,
+            windowTitle: null,
+            attachmentDraftIds: [],
+            attachments: [],
+          });
+          const deliveryId = outcome.deliveryId ?? (yield* random.uuidV4());
+          geminiLiveDeliveryIds.add(deliveryId);
+          return deliveryId;
+        }
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: "Code session voice handler is not available on this server.",
+        });
+      }
       if (bots.get(input.agentId)) {
         const receipt = yield* mailbox
           .enqueue({
@@ -1942,6 +2030,9 @@ const make = Effect.gen(function* () {
       }
       if (service.store.exists(input.agentId)) {
         const opId = yield* random.uuidV4();
+        const existingMessages = service.store.messages(input.agentId);
+        const afterSequence = existingMessages.at(-1)?.sequence ?? 0;
+        geminiLiveChannelOps.set(opId, { channelId: input.agentId, afterSequence });
         yield* service
           .command(
             {
@@ -1953,9 +2044,10 @@ const make = Effect.gen(function* () {
               replyToMessageId: null,
               attachmentDraftIds: [],
             },
-            { id: "local", name: "Voice" },
+            input.sender ?? { id: "local", name: "Voice" },
           )
           .pipe(
+            Effect.tapError(() => Effect.sync(() => geminiLiveChannelOps.delete(opId))),
             Effect.mapError(
               (error) =>
                 new OpenBotChannelError({
@@ -1964,6 +2056,7 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
+        settleGeminiLiveChannelOps(input.agentId);
         return opId;
       }
       return yield* new OpenBotChannelError({
@@ -1971,6 +2064,17 @@ const make = Effect.gen(function* () {
         message: `Unknown agent: ${input.agentId}.`,
       });
     }),
+    readAgentReply: (agentId, deliveryId) => {
+      const pending = geminiLiveChannelOps.get(deliveryId);
+      if (pending && pending.channelId === agentId) {
+        const reply = findChannelReplyAfter(agentId, pending.afterSequence);
+        if (reply) {
+          geminiLiveChannelOps.delete(deliveryId);
+          return reply;
+        }
+      }
+      return null;
+    },
     onScreenAsk: Effect.fn("OpenBot.agentExtrasScreenAsk")(function* (input) {
       const text = input.windowTitle
         ? `[Screen: ${input.windowTitle}]\n${input.prompt}`
@@ -2904,7 +3008,7 @@ const make = Effect.gen(function* () {
                     ? ("admin" as const)
                     : ("member" as const),
               createdAt: member.joinedAt,
-              disabled: false,
+              disabled: member.disabled === true,
             })),
           );
         }),
@@ -2926,6 +3030,15 @@ const make = Effect.gen(function* () {
                 role: nextRole,
               })
               .pipe(Effect.mapError((error) => ({ cause: error })));
+            if (input.disabled !== undefined) {
+              yield* extensions
+                .updateOrgMemberDisabled({
+                  orgId: org.id,
+                  memberId: found.id,
+                  disabled: input.disabled,
+                })
+                .pipe(Effect.mapError((error) => ({ cause: error })));
+            }
             return {
               id: found.id,
               username: found.email,
@@ -2933,7 +3046,7 @@ const make = Effect.gen(function* () {
               name: found.displayName || found.email,
               role: nextRole,
               createdAt: found.joinedAt,
-              disabled: input.disabled ?? false,
+              disabled: input.disabled ?? found.disabled === true,
             };
           }
         }
@@ -4246,6 +4359,7 @@ const make = Effect.gen(function* () {
     }),
   });
 
+  let meetHandle: Effect.Success<ReturnType<typeof makeBotMeet>> | null = null;
   const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
     readonly threadKey: string;
     readonly agentId: string;
@@ -4324,10 +4438,12 @@ const make = Effect.gen(function* () {
         ...(input.replyToMessageId !== undefined ? { replyTo: input.replyToMessageId } : {}),
       });
       if (followUpGuidance !== null && followUpGuidance.length > 0) {
-        return [...blocks, followUpGuidance];
+        const savedMeet = meetHandle?.savedMeetingContext(input.threadKey, input.messageText ?? "");
+        return savedMeet ? [...blocks, followUpGuidance, savedMeet] : [...blocks, followUpGuidance];
       }
     }
-    return blocks;
+    const savedMeet = meetHandle?.savedMeetingContext(input.threadKey, input.messageText ?? "");
+    return savedMeet ? [...blocks, savedMeet] : blocks;
   });
   const outlook = yield* makeBotOutlook(
     config.stateDir,
@@ -4364,6 +4480,49 @@ const make = Effect.gen(function* () {
   const meet = yield* makeBotMeet(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "meet" })),
   );
+  meetHandle = meet;
+  meet.bindAvatarResolver((agentId) => {
+    const bot = bots.get(agentId);
+    if (!bot) return null;
+    return {
+      label: bot.name,
+      seed: bot.avatarSeed ?? bot.id,
+      hue: bot.avatarHue ?? null,
+    };
+  });
+  meet.bindAssistant({
+    generateReply: Effect.fn("OpenBotChannels.meetGenerateReply")(function* (input) {
+      const bot = bots.get(input.agentId);
+      const profile = bots.profile(input.agentId);
+      const modelSelection =
+        profile?.modelSelection ??
+        bots.workflowSelection({ provider: null, model: null, effort: null });
+      if (!modelSelection) {
+        return yield* new OpenBotChannelError({
+          reason: "failed",
+          message: "No model configured for Google Meet assistant reply.",
+        });
+      }
+      const generated = yield* textGeneration
+        .generateTranscriptionPostProcessing({
+          cwd: bot?.workspacePath ?? config.cwd,
+          prompt: input.prompt,
+          modelSelection: modelSelection as Parameters<
+            typeof textGeneration.generateTranscriptionPostProcessing
+          >[0]["modelSelection"],
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new OpenBotChannelError({
+                reason: "failed",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
+          ),
+        );
+      return generated.transcription;
+    }),
+  });
   const approvalAutomation = yield* makeBotApprovalAutomation(
     config.stateDir,
     () => ["code", ...bots.all().map((bot) => bot.id)],
@@ -5276,6 +5435,9 @@ const make = Effect.gen(function* () {
     },
     bindCodeScreenAsk: (handler) => {
       codeScreenAskHandler = handler;
+    },
+    bindCodeVoice: (handler) => {
+      codeVoiceHandler = handler;
     },
     bindContextCompactor: (compactor) => {
       contextCompactor = compactor;

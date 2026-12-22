@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Test fixtures use local Node HTTP/TCP servers.
+import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -14,16 +17,31 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
+  HOSTED_SITE_UPLOAD_LIMITS,
+  MAX_CLIPBOARD_BYTES,
+  REMOTE_DESKTOP_MAX_SESSIONS,
+  checkHostedSitePath,
+  checkRemoteDesktopOsGuards,
+  isSensitivePluginEnvVar,
+  listOrphanedBackgroundProcesses,
   makeBotExtensions,
+  matchProcessOwner,
+  parseBackgroundProcessTable,
+  parseLsofOutput,
+  prepareHostedSiteFromDirectory,
+  redactBackgroundCommand,
   resolveClipboardWriteCandidates,
+  resolveMacosVersion,
   resolveRemoteDesktopIceServers,
   resolveRemoteDesktopProxyBindHost,
+  resolveRemoteDesktopViewerOrigin,
 } from "./BotExtensions.ts";
 
 const makeTestLayer = (prefix: string) => {
@@ -33,6 +51,52 @@ const makeTestLayer = (prefix: string) => {
   );
   return ServerSecretStore.layer.pipe(Layer.provideMerge(configLayer));
 };
+
+const localHttpRequest = (
+  url: string,
+  options?: {
+    readonly method?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly body?: string;
+  },
+): Effect.Effect<
+  {
+    readonly status: number;
+    readonly headers: NodeHttp.IncomingHttpHeaders;
+    readonly body: string;
+  },
+  Error
+> =>
+  Effect.callback((resume) => {
+    const req = NodeHttp.request(
+      url,
+      {
+        method: options?.method ?? "GET",
+        ...(options?.headers ? { headers: { ...options.headers } } : {}),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.once("end", () => {
+          resume(
+            Effect.succeed({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
+        });
+        res.once("error", (err) => resume(Effect.fail(err)));
+      },
+    );
+    req.once("error", (err) => resume(Effect.fail(err)));
+    if (options?.body !== undefined) {
+      req.end(options.body);
+    } else {
+      req.end();
+    }
+    return Effect.sync(() => req.destroy());
+  });
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -321,13 +385,15 @@ describe("OpenBot Extensions Platform", () => {
             expect(quote.depositAddress).toBe("intents-deposit.testnet");
           }
 
+          // Without relay/auth, nearWalletCreate must NOT persist stale dailyBudgetUsd
           const created = yield* ext.action({
             _tag: "nearWalletCreate",
             dailyBudgetUsd: "25.00",
           });
           expect(created._tag).toBe("snapshot");
           if (created._tag === "snapshot") {
-            expect(created.snapshot.nearWallet.dailyBudgetUsd).toBe("25.00");
+            expect(created.snapshot.nearWallet.dailyBudgetUsd).toBeNull();
+            expect(created.snapshot.nearWallet.error).toBeTruthy();
           }
 
           const backup = yield* ext.action({ _tag: "nearWalletBackup" });
@@ -459,7 +525,12 @@ describe("OpenBot Extensions Platform", () => {
           );
           yield* fs.chmod(gatewayBin, 0o755);
 
-          const extWithGateway = yield* makeBotExtensions(baseDir, () => {}).pipe(
+          const extWithGateway = yield* makeBotExtensions(baseDir, () => {}, {
+            remoteDesktopDisplays: () => [
+              { id: "display-1", label: "Display 1", width: 1920, height: 1080, primary: true },
+              { id: "display-2", label: "Display 2", width: 2560, height: 1440, primary: false },
+            ],
+          }).pipe(
             Effect.provideService(HostProcess.Environment, {
               ...process.env,
               PATH: "",
@@ -502,16 +573,33 @@ describe("OpenBot Extensions Platform", () => {
             _tag: "createRemoteSession",
             serverId: "workstation-1",
           });
-          expect(createdSession._tag).toBe("snapshot");
+          expect(createdSession._tag).toBe("remoteSessionCreated");
           let sessionId = "";
-          if (createdSession._tag === "snapshot") {
+          if (createdSession._tag === "remoteSessionCreated") {
+            expect(createdSession.session.viewerGrant).toBeTruthy();
             expect(createdSession.snapshot.remoteDesktop.sessions).toHaveLength(1);
+            // Broadcast snapshot must NEVER leak one-time viewerGrant.
+            expect(
+              createdSession.snapshot.remoteDesktop.sessions?.[0]?.viewerGrant,
+            ).toBeUndefined();
             expect(
               createdSession.snapshot.remoteDesktop.remoteDesktopCapabilities?.activeSessions,
             ).toBe(1);
-            sessionId = createdSession.snapshot.remoteDesktop.sessions?.[0]?.id ?? "";
-            expect(sessionId).toContain("rd-session-");
+            sessionId = createdSession.session.id;
+            expect(sessionId).toMatch(
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu,
+            );
           }
+
+          // Unknown display must be rejected
+          const invalidDisplay = yield* extWithGateway
+            .action({
+              _tag: "selectRemoteDisplay",
+              serverId: "workstation-1",
+              displayId: "display-nonexistent",
+            })
+            .pipe(Effect.exit);
+          expect(invalidDisplay._tag).toBe("Failure");
 
           const selectedDisplay = yield* extWithGateway.action({
             _tag: "selectRemoteDisplay",
@@ -885,5 +973,1048 @@ describe("OpenBot Extensions Platform", () => {
           expect(JSON.parse(patchCall!.body)).toEqual({ role: "admin" });
         }),
       ).pipe(Effect.provide(makeTestLayer("t3-ext-role-"))),
+  );
+
+  it.effect(
+    "loads all bundled plugin catalog details, fetches /v1/plugins/catalog, and marks sensitive stdio env vars",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const settingsService = yield* ServerSettingsService;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-bundled-plugins-" });
+          const fetchedUrls: string[] = [];
+
+          const ext = yield* makeBotExtensions(baseDir, () => {}).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              T3CODE_RELAY_URL: "https://relay.example.test",
+            }),
+            Effect.provideService(FetchHttpClient.Fetch, async (input) => {
+              const url =
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              fetchedUrls.push(url);
+              return jsonResponse({ plugins: [] });
+            }),
+          );
+
+          const catalog = yield* ext.action({ _tag: "listCatalog" });
+          expect(catalog._tag).toBe("catalog");
+          if (catalog._tag === "catalog") {
+            // Bundled catalog index (~268 plugins) loads detail files cleanly
+            expect(catalog.plugins.length).toBeGreaterThan(200);
+            expect(catalog.plugins.some((p) => p.slug === "aave")).toBe(true);
+            expect(catalog.plugins.some((p) => p.slug === "linear")).toBe(true);
+            expect(catalog.plugins.some((p) => p.slug === "notion")).toBe(true);
+          }
+          expect(
+            fetchedUrls.some((u) => u.startsWith("https://relay.example.test/v1/plugins/catalog")),
+          ).toBe(true);
+
+          // Pending deep-link listing queue
+          ext.queuePendingPluginListing("linear");
+          expect(ext.takePendingPluginListing()).toBe("linear");
+          expect(ext.takePendingPluginListing()).toBeNull();
+
+          // Sensitive stdio env var detection & sync
+          expect(isSensitivePluginEnvVar("OPENAI_API_KEY")).toBe(true);
+          expect(isSensitivePluginEnvVar("GITHUB_TOKEN")).toBe(true);
+          expect(isSensitivePluginEnvVar("DB_PASSWORD")).toBe(true);
+          expect(isSensitivePluginEnvVar("CLIENT_SECRET")).toBe(true);
+          expect(isSensitivePluginEnvVar("NODE_ENV")).toBe(false);
+          expect(isSensitivePluginEnvVar("PORT")).toBe(false);
+          expect(isSensitivePluginEnvVar("KEYBOARD_LAYOUT")).toBe(false);
+
+          const installed = yield* ext.installPlugin({
+            slug: "stdio-secret-test",
+            name: "Stdio Secret Test",
+            manifestJson: JSON.stringify({
+              server: {
+                name: "secret-srv",
+                transport: "stdio",
+                command: "npx",
+                args: ["-y", "example-mcp"],
+                env: {
+                  OPENAI_API_KEY: "sk-live-secret",
+                  GITHUB_TOKEN: "ghp_secret",
+                  NODE_ENV: "production",
+                  PORT: "8080",
+                },
+              },
+            }),
+          });
+          expect(installed.syncedMcpServers).toEqual(["plugin-stdio-secret-test-secret-srv"]);
+          const settings = yield* settingsService.getSettings;
+          const srv = settings.mcpServers["plugin-stdio-secret-test-secret-srv"];
+          expect(srv?.transport.type).toBe("stdio");
+          if (srv?.transport.type === "stdio") {
+            const byName = new Map(srv.transport.env.map((e) => [e.name, e.sensitive]));
+            expect(byName.get("OPENAI_API_KEY")).toBe(true);
+            expect(byName.get("GITHUB_TOKEN")).toBe(true);
+            expect(byName.get("NODE_ENV")).toBe(false);
+            expect(byName.get("PORT")).toBe(false);
+          }
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(makeTestLayer("t3-ext-bundled-"), ServerSettingsService.layerTest()),
+        ),
+      ),
+  );
+
+  it.effect(
+    "NEAR passkey RPCs return immediately via NearMemberSigning, validate inputs, fix quote routing/amounts, and support pre-activation backup checks",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-near-parity-" });
+          const quoteUrls: string[] = [];
+          const broadcastBodies: string[] = [];
+          let forwardedRelayed = false;
+
+          const ext = yield* makeBotExtensions(baseDir, () => {}).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              T3CODE_RELAY_URL: "https://relay.example.test",
+              T3CODE_RELAY_TOKEN: "relay-near-token",
+              OPENBOT_NEAR_LOOPBACK: "0",
+            }),
+            Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+              const url =
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              if (url.includes("/v0/quote")) {
+                quoteUrls.push(url);
+                return jsonResponse({
+                  quote: {
+                    amountOut: "4500000",
+                    amountOutUsd: "4.50",
+                    depositAddress: "intents-deposit.testnet",
+                    deadline: "2026-12-23T00:00:00.000Z",
+                  },
+                });
+              }
+              if (url === "https://rpc.testnet.near.org") {
+                const bodyText = typeof init?.body === "string" ? init.body : "";
+                const body = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+                const params = (body.params ?? {}) as Record<string, unknown>;
+                if (body.method === "broadcast_tx_commit") {
+                  broadcastBodies.push(bodyText);
+                  return jsonResponse({
+                    jsonrpc: "2.0",
+                    id: "tx",
+                    result: { transaction: { hash: "SwapTxHash1234567890" } },
+                  });
+                }
+                if (params.request_type === "view_access_key") {
+                  return jsonResponse({
+                    jsonrpc: "2.0",
+                    id: "ak",
+                    result: { nonce: 10, block_hash: "11111111111111111111111111111111" },
+                  });
+                }
+                return jsonResponse({
+                  jsonrpc: "2.0",
+                  id: "bal",
+                  result: { amount: "5000000000000000000000000" },
+                });
+              }
+              if (url.includes("/v1/servers/remote-srv-1/")) {
+                forwardedRelayed = true;
+                return jsonResponse({ accepted: true });
+              }
+              return jsonResponse({ ok: true });
+            }),
+          );
+
+          // nearWalletCreate returns immediately on signing open via NearMemberSigning
+          const created = yield* ext.action({
+            _tag: "nearWalletCreate",
+            dailyBudgetUsd: "30.00",
+          });
+          expect(created._tag).toBe("snapshot");
+          if (created._tag === "snapshot") {
+            expect(created.snapshot.nearWallet.signing?.action).toBe("register");
+            expect(created.snapshot.nearWallet.signingPageUrl).toContain("#");
+            expect(created.snapshot.nearWallet.signingNonce).toBeTruthy();
+          }
+
+          // Concurrent owner signing must be refused while signing is in progress
+          const concurrent = yield* ext
+            .action({ _tag: "nearWalletSetBudget", dailyBudgetUsd: "50.00" })
+            .pipe(Effect.exit);
+          expect(concurrent._tag).toBe("Failure");
+
+          // Cancel signing cleanly
+          const cancelled = yield* ext.action({ _tag: "nearWalletCancelSigning" });
+          expect(cancelled._tag).toBe("snapshot");
+          if (cancelled._tag === "snapshot") {
+            expect(cancelled.snapshot.nearWallet.signing).toBeNull();
+          }
+
+          // Upstream input validators reject malformed inputs
+          const badBudget = yield* ext
+            .action({ _tag: "nearWalletSetBudget", dailyBudgetUsd: "-5" })
+            .pipe(Effect.exit);
+          expect(badBudget._tag).toBe("Failure");
+          const badRule = yield* ext
+            .action({
+              _tag: "nearWalletSaveRule",
+              domain: "not a domain!",
+              recipients: ["bob.near"],
+              dailyUsd: 10,
+            })
+            .pipe(Effect.exit);
+          expect(badRule._tag).toBe("Failure");
+          const badRemoveRule = yield* ext
+            .action({ _tag: "nearWalletRemoveRule", domain: "bad_domain" })
+            .pipe(Effect.exit);
+          expect(badRemoveRule._tag).toBe("Failure");
+
+          // nearIntentsQuote must NOT double-prefix /v1/near/v0/quote even with relay configured
+          const dryQuote = yield* ext.action({
+            _tag: "nearIntentsQuote",
+            originAsset: "nep141:usdc.near",
+            destinationAsset: "nep141:wrap.near",
+            amount: "1000000",
+            dryRun: true,
+          });
+          expect(dryQuote._tag).toBe("nearQuote");
+          expect(quoteUrls[0]).toBe("https://1click.chaindefuser.com/v0/quote");
+          expect(quoteUrls[0]).not.toContain("/v1/near/v0/quote");
+
+          // Live swap (dryRun: false) with non-NEAR originAsset must be refused
+          yield* ext.configureNearWallet({
+            network: "testnet",
+            accountId: "alice.testnet",
+            privateKey: "ed25519:test-key-seed-for-intents-swap",
+          });
+          const badLiveSwap = yield* ext
+            .action({
+              _tag: "nearIntentsQuote",
+              originAsset: "nep141:usdc.near",
+              destinationAsset: "nep141:wrap.near",
+              amount: "1000000",
+              dryRun: false,
+            })
+            .pipe(Effect.exit);
+          expect(badLiveSwap._tag).toBe("Failure");
+
+          // Live swap (dryRun: false) with native NEAR converts atomic yoctoNEAR cleanly and broadcasts
+          const liveSwap = yield* ext.action({
+            _tag: "nearIntentsQuote",
+            originAsset: "nep141:wrap.near",
+            destinationAsset: "nep141:usdc.near",
+            amount: "1000000000000000000000000",
+            dryRun: false,
+          });
+          expect(liveSwap._tag).toBe("nearQuote");
+          if (liveSwap._tag === "nearQuote") {
+            expect(liveSwap.txHash).toBe("SwapTxHash1234567890");
+          }
+          expect(broadcastBodies).toHaveLength(1);
+
+          // RelayedNearSignatures forwarding via handleNearSignatureCallback
+          ext.rememberRelayedNearSignature("remote-nonce-xyz", "remote-srv-1");
+          const cbRes = yield* ext.handleNearSignatureCallback(
+            "openbot://near-signature?nonce=remote-nonce-xyz&data=payload123",
+          );
+          expect(cbRes.ok).toBe(true);
+          expect(forwardedRelayed).toBe(true);
+
+          // Pre-activation checkBackup: when record.owner exists while state === "no-wallet",
+          // nearWalletBackup must open check-backup signing instead of short-circuiting.
+          const preActDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-near-preact-" });
+          const extPreAct = yield* makeBotExtensions(preActDir, () => {}).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              T3CODE_RELAY_URL: "https://relay.example.test",
+              T3CODE_RELAY_TOKEN: "relay-near-token",
+              OPENBOT_NEAR_LOOPBACK: "0",
+            }),
+          );
+          // Seed a persisted passkey owner in near-wallet-store.json (no activated wallet -> state === "no-wallet")
+          const secretStore = yield* ServerSecretStore.ServerSecretStore;
+          const cipherKeyOpt = yield* secretStore.get("openbot-near-store-cipher-key");
+          expect(Option.isSome(cipherKeyOpt)).toBe(true);
+          const { NearWalletStore } = yield* Effect.promise(
+            () => import("@t3tools/openbot-vendor/near"),
+          );
+          const { routineCipher } = yield* Effect.promise(() => import("./routineCipher.ts"));
+          const path = yield* Path.Path;
+          const seededStore = new NearWalletStore(
+            path.join(preActDir, "openbot-extensions", "near-wallet-store.json"),
+            routineCipher(Option.getOrThrow(cipherKeyOpt)),
+          );
+          yield* seededStore.update((current) => ({
+            ...current,
+            owner: {
+              type: "passkey",
+              credential_id: "cred-preactivation-1234567890",
+              public_key:
+                "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              rp_id: "relay.example.test",
+              origin: "https://relay.example.test",
+            },
+          }));
+          void extPreAct;
+          const extReloadedPreAct = yield* makeBotExtensions(preActDir, () => {}).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              T3CODE_RELAY_URL: "https://relay.example.test",
+              T3CODE_RELAY_TOKEN: "relay-near-token",
+              OPENBOT_NEAR_LOOPBACK: "0",
+            }),
+          );
+          expect(extReloadedPreAct.snapshot().nearWallet.intentsState).toBe("no-wallet");
+          const backupPreAct = yield* extReloadedPreAct.action({ _tag: "nearWalletBackup" });
+          expect(backupPreAct._tag).toBe("ok");
+          if (backupPreAct._tag === "ok") {
+            expect(backupPreAct.snapshot?.nearWallet.signing?.action).toBe("check-backup");
+          }
+          yield* extReloadedPreAct.action({ _tag: "nearWalletCancelSigning" });
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-near-parity-"))),
+  );
+
+  it.live(
+    "Remote Desktop proxy enforces one-time grant -> HttpOnly cookie auth, CSRF, 1 MiB clipboard (204), 4-slot cap, WS 4410/4403 close frames, dedicated Sunshine password, and OS guards",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const secretStore = yield* ServerSecretStore.ServerSecretStore;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-rd-proxy-" });
+
+          // Spin up a local mock Moonlight HTTP + WS upstream server
+          const seenAuthUsers: string[] = [];
+          const upstreamServer = NodeHttp.createServer((req, res) => {
+            const authUser = req.headers["x-moonlight-user"];
+            if (typeof authUser === "string") seenAuthUsers.push(authUser);
+            if ((req.url ?? "").startsWith("/stream.html")) {
+              res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+              res.end(
+                "<!doctype html><html><head><title>Moonlight</title></head><body>ok</body></html>",
+              );
+              return;
+            }
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end("upstream-ok");
+          });
+          upstreamServer.on("upgrade", (req, socket) => {
+            const authUser = req.headers["x-moonlight-user"];
+            if (typeof authUser === "string") seenAuthUsers.push(authUser);
+            socket.write(
+              "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            );
+          });
+          const upstreamPort = yield* Effect.callback<number>((resume) => {
+            upstreamServer.listen(0, "127.0.0.1", () => {
+              const addr = upstreamServer.address();
+              resume(Effect.succeed(typeof addr === "object" && addr ? addr.port : 0));
+            });
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              upstreamServer.closeAllConnections?.();
+              upstreamServer.close();
+            }),
+          );
+
+          const clipboardWrites: string[] = [];
+          const mockDisplays = [
+            { id: "disp-1", label: "Main Display", width: 2560, height: 1440, primary: true },
+            { id: "disp-2", label: "Side Display", width: 1920, height: 1080, primary: false },
+          ];
+
+          const ext = yield* makeBotExtensions(baseDir, () => {}, {
+            remoteDesktopDisplays: () => mockDisplays,
+            writeClipboard: (text) => clipboardWrites.push(text),
+            remoteDesktopRuntimeState: () => ({
+              authHeader: "X-Moonlight-User",
+              baseUrl: `http://127.0.0.1:${upstreamPort}`,
+              hostId: 101,
+              hostIds: [101, 102, 103, 104],
+              desktopAppId: 7,
+              displays: mockDisplays,
+              selectedDisplayId: "disp-1",
+            }),
+          });
+
+          // Verify dedicated Sunshine password is distinct from NEAR cipher key
+          const nearKey = yield* secretStore.get("openbot-near-store-cipher-key");
+          const sunshinePwd = yield* secretStore.get("openbot-remote-desktop-sunshine-password");
+          expect(Option.isSome(nearKey)).toBe(true);
+          expect(Option.isSome(sunshinePwd)).toBe(true);
+          if (Option.isSome(nearKey) && Option.isSome(sunshinePwd)) {
+            expect(Buffer.from(sunshinePwd.value).equals(Buffer.from(nearKey.value))).toBe(false);
+          }
+
+          // Enable remote desktop and create 4 sessions (slots 1..4), then verify 5th is refused
+          yield* ext.configureRemoteDesktop({ enabled: true, provider: "screen-gateway" });
+          const createdIds: string[] = [];
+          const createdGrants = new Map<string, string>();
+          for (let i = 0; i < REMOTE_DESKTOP_MAX_SESSIONS; i += 1) {
+            const snap = yield* ext.createRemoteSession("host-1");
+            const latest = snap.createdSession;
+            expect(latest).toBeDefined();
+            expect(latest.viewerGrant).toBeTruthy();
+            createdIds.push(latest.id);
+            createdGrants.set(latest.id, latest.viewerGrant!);
+          }
+          // Broadcast snapshots must never expose viewerGrant secrets.
+          expect(
+            ext.snapshot().remoteDesktop.sessions?.every((s) => s.viewerGrant === undefined),
+          ).toBe(true);
+          expect(ext.snapshot().remoteDesktop.sessions?.map((s) => s.streamerSlot)).toEqual([
+            1, 2, 3, 4,
+          ]);
+          const fifthExit = yield* ext.createRemoteSession("host-1").pipe(Effect.exit);
+          expect(fifthExit._tag).toBe("Failure");
+
+          // Closing slot 2 frees slot 2 for the next session
+          yield* ext.closeRemoteSession(createdIds[1]!);
+          const reused = yield* ext.createRemoteSession("host-1");
+          expect(reused.createdSession.streamerSlot).toBe(2);
+
+          // Inspect session 1 viewer URL, grant (from direct create response only), and HTTP proxy security
+          const session1 = ext
+            .snapshot()
+            .remoteDesktop.sessions!.find((s) => s.id === createdIds[0])!;
+          const session1Grant = createdGrants.get(createdIds[0]!)!;
+          expect(session1.viewerUrl).toMatch(/\/sessions\/[0-9a-f-]+\/viewer$/u);
+          expect(session1.viewerGrant).toBeUndefined();
+          expect(session1Grant).toBeTruthy();
+          const viewerBase = session1.viewerUrl.replace(/\/viewer$/u, "");
+
+          // Unauthenticated request to protected route must be 401
+          const unauthRes = yield* localHttpRequest(`${viewerBase}/moonlight/config.js`);
+          expect(unauthRes.status).toBe(401);
+
+          // GET /viewer serves bootstrap HTML with slot 1 hostId=101
+          const viewerHtmlRes = yield* localHttpRequest(session1.viewerUrl);
+          expect(viewerHtmlRes.status).toBe(200);
+          expect(viewerHtmlRes.body).toContain("hostId=101");
+          expect(viewerHtmlRes.body).toContain("appId=7");
+
+          // POST /authorize with invalid grant -> 401
+          const badAuthRes = yield* localHttpRequest(`${viewerBase}/authorize`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ grant: "wrong-grant" }),
+          });
+          expect(badAuthRes.status).toBe(401);
+
+          // POST /authorize with valid one-time grant -> 204 + HttpOnly cookie
+          const authRes = yield* localHttpRequest(`${viewerBase}/authorize`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ grant: session1Grant }),
+          });
+          expect(authRes.status).toBe(204);
+          const rawSetCookie = authRes.headers["set-cookie"];
+          const setCookie = Array.isArray(rawSetCookie)
+            ? (rawSetCookie[0] ?? "")
+            : (rawSetCookie ?? "");
+          expect(setCookie).toContain("openbotRemoteViewer=");
+          expect(setCookie).toContain("HttpOnly");
+          const cookieHeader = setCookie.split(";")[0]!;
+
+          // Replaying the one-time grant must fail with 401
+          const replayRes = yield* localHttpRequest(`${viewerBase}/authorize`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ grant: session1Grant }),
+          });
+          expect(replayRes.status).toBe(401);
+
+          // CSRF check on /openbot-clipboard: cross-site -> 403
+          const csrfRes = yield* localHttpRequest(`${viewerBase}/moonlight/openbot-clipboard`, {
+            method: "POST",
+            headers: { cookie: cookieHeader, "sec-fetch-site": "cross-site" },
+            body: "evil clipboard",
+          });
+          expect(csrfRes.status).toBe(403);
+          expect(clipboardWrites).toEqual([]);
+
+          // Same-origin 512 KiB clipboard write -> 204
+          const halfMeg = "a".repeat(512 * 1024);
+          const clipOkRes = yield* localHttpRequest(`${viewerBase}/moonlight/openbot-clipboard`, {
+            method: "POST",
+            headers: { cookie: cookieHeader, "sec-fetch-site": "same-origin" },
+            body: halfMeg,
+          });
+          expect(clipOkRes.status).toBe(204);
+          expect(clipboardWrites).toHaveLength(1);
+          expect(clipboardWrites[0]?.length).toBe(512 * 1024);
+
+          // > 1 MiB clipboard write -> 413
+          const overMeg = "b".repeat(MAX_CLIPBOARD_BYTES + 16);
+          const clipBigRes = yield* localHttpRequest(`${viewerBase}/moonlight/openbot-clipboard`, {
+            method: "POST",
+            headers: { cookie: cookieHeader, "sec-fetch-site": "same-origin" },
+            body: overMeg,
+          });
+          expect(clipBigRes.status).toBe(413);
+
+          // Authenticated GET /moonlight/stream.html injects script & sends slot-1 auth header
+          const streamHtmlRes = yield* localHttpRequest(`${viewerBase}/moonlight/stream.html`, {
+            headers: { cookie: cookieHeader },
+          });
+          expect(streamHtmlRes.status).toBe(200);
+          expect(streamHtmlRes.body).toContain('src="openbot-paste.js"');
+          expect(seenAuthUsers).toContain("openbot-remote-slot-1");
+
+          // Connect raw WS upgrade without cookie -> 401
+          const proxyUrl = new URL(viewerBase);
+          const proxyPort = Number(proxyUrl.port);
+          const unauthWsStatus = yield* Effect.callback<string>((resume) => {
+            const sock = NodeNet.createConnection(proxyPort, proxyUrl.hostname, () => {
+              sock.write(
+                `GET /sessions/${session1.id}/stream HTTP/1.1\r\nHost: ${proxyUrl.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+              );
+            });
+            let data = "";
+            sock.on("data", (chunk) => {
+              data += chunk.toString("utf8");
+              sock.destroy();
+              resume(Effect.succeed(data));
+            });
+          });
+          expect(unauthWsStatus).toContain("401 Unauthorized");
+
+          // Connect authenticated WS and verify selectRemoteDisplay sends RFC 6455 close code 4410
+          const wsCloseDeferred = yield* Deferred.make<number>();
+          const wsConnected = yield* Deferred.make<void>();
+          const wsSock = NodeNet.createConnection(proxyPort, proxyUrl.hostname, () => {
+            wsSock.write(
+              `GET /sessions/${session1.id}/stream HTTP/1.1\r\nHost: ${proxyUrl.host}\r\nCookie: ${cookieHeader}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+            );
+          });
+          let headerDone = false;
+          wsSock.on("data", (chunk: Buffer) => {
+            if (!headerDone) {
+              const marker = chunk.indexOf("\r\n\r\n");
+              if (marker >= 0) {
+                headerDone = true;
+                Deferred.doneUnsafe(wsConnected, Exit.void);
+                const rest = chunk.subarray(marker + 4);
+                if (rest.byteLength >= 4 && rest[0] === 0x88) {
+                  Deferred.doneUnsafe(wsCloseDeferred, Exit.succeed(rest.readUInt16BE(2)));
+                }
+              }
+              return;
+            }
+            if (chunk.byteLength >= 4 && chunk[0] === 0x88) {
+              Deferred.doneUnsafe(wsCloseDeferred, Exit.succeed(chunk.readUInt16BE(2)));
+            }
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => wsSock.destroy()));
+          yield* Deferred.await(wsConnected);
+
+          yield* ext.selectRemoteDisplay("disp-2", "host-1");
+          const closeCode = yield* Deferred.await(wsCloseDeferred);
+          expect(closeCode).toBe(4410);
+
+          // Reconnect authenticated WS and verify closeRemoteSession sends RFC 6455 close code 4403
+          const close4403Deferred = yield* Deferred.make<number>();
+          const wsConnected2 = yield* Deferred.make<void>();
+          const wsSock2 = NodeNet.createConnection(proxyPort, proxyUrl.hostname, () => {
+            wsSock2.write(
+              `GET /sessions/${session1.id}/stream HTTP/1.1\r\nHost: ${proxyUrl.host}\r\nCookie: ${cookieHeader}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+            );
+          });
+          let headerDone2 = false;
+          wsSock2.on("data", (chunk: Buffer) => {
+            if (!headerDone2) {
+              const marker = chunk.indexOf("\r\n\r\n");
+              if (marker >= 0) {
+                headerDone2 = true;
+                Deferred.doneUnsafe(wsConnected2, Exit.void);
+                const rest = chunk.subarray(marker + 4);
+                if (rest.byteLength >= 4 && rest[0] === 0x88) {
+                  Deferred.doneUnsafe(close4403Deferred, Exit.succeed(rest.readUInt16BE(2)));
+                }
+              }
+              return;
+            }
+            if (chunk.byteLength >= 4 && chunk[0] === 0x88) {
+              Deferred.doneUnsafe(close4403Deferred, Exit.succeed(chunk.readUInt16BE(2)));
+            }
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => wsSock2.destroy()));
+          yield* Deferred.await(wsConnected2);
+
+          yield* ext.closeRemoteSession(session1.id);
+          const closeCode4403 = yield* Deferred.await(close4403Deferred);
+          expect(closeCode4403).toBe(4403);
+
+          // Verify viewerUrl origin derives non-127.0.0.1 host when publicHttpBaseUrl or 0.0.0.0 bind is used
+          expect(
+            resolveRemoteDesktopViewerOrigin({
+              publicHttpBaseUrl: "https://my-host.tailnet.ts.net:8443",
+              bindHost: "0.0.0.0",
+              hostAddress: "127.0.0.1",
+              port: 49123,
+              env: {},
+            }),
+          ).toBe("https://my-host.tailnet.ts.net:49123");
+          expect(
+            resolveRemoteDesktopViewerOrigin({
+              bindHost: "0.0.0.0",
+              hostAddress: "127.0.0.1",
+              port: 49123,
+              env: { OPENBOT_REMOTE_DESKTOP_PUBLIC_HOST: "192.168.1.42" },
+            }),
+          ).toBe("http://192.168.1.42:49123");
+
+          // Verify real macOS version resolution & OS guards
+          expect(resolveMacosVersion("darwin", {}, "24.3.0")).toBe("15.3.0");
+          const linuxNoX11 = yield* checkRemoteDesktopOsGuards({
+            platform: "linux",
+            env: { WAYLAND_DISPLAY: "wayland-0" },
+          }).pipe(Effect.exit);
+          expect(linuxNoX11._tag).toBe("Failure");
+          const oldMacos = yield* checkRemoteDesktopOsGuards({
+            platform: "darwin",
+            env: { MACOS_VERSION: "13.0.0" },
+            minimumMacosVersion: "14.0.0",
+          }).pipe(Effect.exit);
+          expect(oldMacos._tag).toBe("Failure");
+          const winDisconnected = yield* checkRemoteDesktopOsGuards({
+            platform: "win32",
+            env: { SESSIONNAME: "Disconnected" },
+          }).pipe(Effect.exit);
+          expect(winDisconnected._tag).toBe("Failure");
+          const macLocked = yield* checkRemoteDesktopOsGuards({
+            platform: "darwin",
+            env: {},
+            screenLocked: () => true,
+          }).pipe(Effect.exit);
+          expect(macLocked._tag).toBe("Failure");
+
+          // Setup actions are exposed via ext.action
+          const setupRes = yield* ext.action({ _tag: "checkRemoteDesktopSetup" });
+          expect(setupRes._tag).toBe("remoteDesktopSetup");
+          const recheckRes = yield* ext.action({ _tag: "recheckRemoteDesktopScreenRecording" });
+          expect(recheckRes._tag).toBe("ok");
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-rd-proxy-"))),
+  );
+
+  it.effect(
+    "Hosted Sites enforce org auth, path/limit/MIME/symlink checks, Astro dist/ detection, spaFallback, and approval gate",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-sites-parity-" });
+
+          // checkHostedSitePath blocks dotfiles, server/api dirs, secrets, archives, >240 chars
+          expect(checkHostedSitePath(".env")).toEqual({ problem: "hidden" });
+          expect(checkHostedSitePath("sub/.git/config")).toEqual({ problem: "hidden" });
+          expect(checkHostedSitePath("server/index.js")).toEqual({ problem: "unsafe" });
+          expect(checkHostedSitePath("api/users.json")).toEqual({ problem: "unsafe" });
+          expect(checkHostedSitePath("credentials.json")).toEqual({ problem: "secret" });
+          expect(checkHostedSitePath("my-private-key.txt")).toEqual({ problem: "secret" });
+          expect(checkHostedSitePath("service_account.json")).toEqual({ problem: "secret" });
+          expect(checkHostedSitePath("server.ts")).toEqual({ problem: "secret" });
+          expect(checkHostedSitePath("bundle.js.map")).toEqual({ problem: "archive" });
+          expect(checkHostedSitePath("backup.tar.gz")).toEqual({ problem: "archive" });
+          expect(checkHostedSitePath(`${"a".repeat(241)}.html`)).toEqual({ problem: "invalid" });
+          expect(checkHostedSitePath("assets/app.js")).toEqual({ path: "assets/app.js" });
+
+          const ext = yield* makeBotExtensions(baseDir, () => {});
+
+          // Create an org with an active member and a disabled member
+          const org = yield* ext.createOrg({
+            name: "Site Org",
+            edition: "team",
+            seatLimit: 5,
+            ownerEmail: "owner@siteorg.test",
+          });
+          const orgWithMembers = yield* ext.addOrgMember({
+            orgId: org.id,
+            email: "alice@siteorg.test",
+            role: "member",
+          });
+          const alice = orgWithMembers.members.find((m) => m.email === "alice@siteorg.test")!;
+
+          // Missing index.html must fail
+          const noIndex = yield* ext
+            .publishSite({
+              slug: "no-index",
+              title: "No Index",
+              files: [{ path: "app.js", content: "console.log(1);" }],
+            })
+            .pipe(Effect.exit);
+          expect(noIndex._tag).toBe("Failure");
+
+          // > 20 files must fail (HOSTED_SITE_UPLOAD_LIMITS.files)
+          const tooManyFiles = Array.from(
+            { length: HOSTED_SITE_UPLOAD_LIMITS.files + 1 },
+            (_, i) => ({
+              path: i === 0 ? "index.html" : `page-${i}.html`,
+              content: "<h1>hi</h1>",
+            }),
+          );
+          const overFiles = yield* ext
+            .publishSite({ slug: "too-many", title: "Too Many", files: tooManyFiles })
+            .pipe(Effect.exit);
+          expect(overFiles._tag).toBe("Failure");
+
+          // Disallowed secret file & archive rejected on publishSite
+          const secretPub = yield* ext
+            .publishSite({
+              slug: "secret-site",
+              title: "Secret",
+              files: [
+                { path: "index.html", content: "<h1>ok</h1>" },
+                { path: ".env", content: "SECRET=1" },
+              ],
+            })
+            .pipe(Effect.exit);
+          expect(secretPub._tag).toBe("Failure");
+
+          // Publish an "org" visibility SPA site
+          yield* ext.action({
+            _tag: "publishSite",
+            slug: "org-portal",
+            title: "Org Portal",
+            visibility: "org",
+            spaFallback: true,
+            files: [{ path: "index.html", content: "<!doctype html><h1>Org SPA</h1>" }],
+          });
+          expect(ext.siteRequiresAuth("org-portal")).toBe(true);
+
+          // Unauthenticated read of "org" site MUST fail
+          const unauthOrg = yield* ext.readSiteFile("org-portal", "index.html").pipe(Effect.flip);
+          expect(unauthOrg.reason).toBe("refused");
+
+          // Authenticated non-member MUST fail
+          const nonMemberOrg = yield* ext
+            .readSiteFile("org-portal", "index.html", {
+              authenticated: true,
+              memberEmail: "stranger@outside.test",
+            })
+            .pipe(Effect.flip);
+          expect(nonMemberOrg.reason).toBe("refused");
+
+          // Authenticated active org member succeeds AND spaFallback serves index.html for unknown routes
+          const spaRoute = yield* ext.readSiteFile("org-portal", "dashboard/settings", {
+            authenticated: true,
+            memberEmail: "alice@siteorg.test",
+          });
+          expect(spaRoute.path).toBe("index.html");
+          expect(spaRoute.isFallback).toBe(true);
+          expect(spaRoute.httpStatus).toBe(200);
+
+          // Disabling Alice revokes her access to "org" site
+          yield* ext.action({
+            _tag: "updateOrgMemberDisabled",
+            orgId: org.id,
+            memberId: alice.id,
+            disabled: true,
+          });
+          const disabledMemberOrg = yield* ext
+            .readSiteFile("org-portal", "index.html", {
+              authenticated: true,
+              memberEmail: "alice@siteorg.test",
+            })
+            .pipe(Effect.flip);
+          expect(disabledMemberOrg.reason).toBe("refused");
+
+          // Symlink protection via lstat/O_NOFOLLOW in prepareHostedSiteFromDirectory & readSiteFile
+          const symlinkSiteDir = path.join(baseDir, "symlink-site");
+          yield* fs.makeDirectory(symlinkSiteDir, { recursive: true });
+          yield* fs.writeFileString(path.join(symlinkSiteDir, "index.html"), "<h1>ok</h1>");
+          const outsideSecret = path.join(baseDir, "outside.txt");
+          yield* fs.writeFileString(outsideSecret, "secret-data");
+          yield* fs.symlink(outsideSecret, path.join(symlinkSiteDir, "leak.txt"));
+          const symlinkPrep = yield* prepareHostedSiteFromDirectory(symlinkSiteDir).pipe(
+            Effect.exit,
+          );
+          expect(symlinkPrep._tag).toBe("Failure");
+
+          // Astro static dist/ detection & server-output rejection
+          const astroDir = path.join(baseDir, "astro-site");
+          yield* fs.makeDirectory(path.join(astroDir, "dist"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(astroDir, "package.json"),
+            JSON.stringify({ dependencies: { astro: "^5.0.0" } }),
+          );
+          yield* fs.writeFileString(
+            path.join(astroDir, "astro.config.mjs"),
+            "export default { output: 'static' };",
+          );
+          yield* fs.writeFileString(
+            path.join(astroDir, "dist", "index.html"),
+            "<h1>Astro Built</h1>",
+          );
+          const astroPrepared = yield* prepareHostedSiteFromDirectory(astroDir, [baseDir]);
+          expect(astroPrepared.framework).toBe("astro");
+          expect(astroPrepared.files.map((f) => f.path)).toEqual(["index.html"]);
+
+          // Astro server output must be rejected
+          yield* fs.writeFileString(
+            path.join(astroDir, "astro.config.mjs"),
+            "export default { output: 'server' };",
+          );
+          const astroServerExit = yield* prepareHostedSiteFromDirectory(astroDir, [baseDir]).pipe(
+            Effect.exit,
+          );
+          expect(astroServerExit._tag).toBe("Failure");
+
+          // Agent approval helper gate
+          const approvedGate = yield* ext.requestHostedSiteApproval({
+            action: "publish",
+            slug: "org-portal",
+            title: "Org Portal",
+            approver: () => true,
+          });
+          expect(approvedGate.approved).toBe(true);
+          const deniedGate = yield* ext
+            .requestHostedSiteApproval({
+              action: "delete",
+              slug: "org-portal",
+              title: "Org Portal",
+              approver: () => false,
+            })
+            .pipe(Effect.exit);
+          expect(deniedGate._tag).toBe("Failure");
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-sites-parity-"))),
+  );
+
+  it.live(
+    "Background Processes inject OPENBOT_AGENT_PROCESS=1, discover/parse OS tables, redact secrets, and handle win32 gracefully",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-bg-parity-" });
+          const envLogReady = yield* Deferred.make<void>();
+          let extRef: Effect.Success<ReturnType<typeof makeBotExtensions>> | null = null;
+          let procId: string | null = null;
+          const ext = yield* makeBotExtensions(baseDir, () => {
+            if (!extRef || !procId) return;
+            const found = extRef.listProcesses().find((p) => p.id === procId);
+            if (found && found.recentLogs.includes("1")) {
+              Deferred.doneUnsafe(envLogReady, Exit.void);
+            }
+          });
+          extRef = ext;
+
+          // Pure OS process table parser
+          const rows = parseBackgroundProcessTable(
+            [
+              "  1234     1   501 Mon Dec 22 10:00:00 2026 node server.js --token=secret123",
+              "  1235  1234   501 Mon Dec 22 10:00:01 2026 node worker.js",
+            ].join("\n"),
+          );
+          expect(rows).toHaveLength(2);
+          expect(rows[0]?.pid).toBe(1234);
+          expect(rows[0]?.ppid).toBe(1);
+          expect(rows[1]?.ppid).toBe(1234);
+
+          // Pure lsof output parser & workspace owner matching
+          const lsofMap = parseLsofOutput(
+            "p1234\nn*:3000\nn127.0.0.1:8080\np1235\nn/tmp/ws/bot-a/sub\n",
+          );
+          expect(lsofMap.get(1234)).toEqual(["*:3000", "127.0.0.1:8080"]);
+          expect(
+            matchProcessOwner("/tmp/ws/bot-a/sub", [
+              { id: "root", workspacePath: "/tmp/ws" },
+              { id: "bot-a", workspacePath: "/tmp/ws/bot-a" },
+            ]),
+          ).toBe("bot-a");
+
+          // Command secret redaction
+          const redacted = redactBackgroundCommand(
+            "node app.js --token my-secret-token API_KEY=sk-1234567890abcdef12345 https://user:pass@example.com/api",
+          );
+          expect(redacted).not.toContain("my-secret-token");
+          expect(redacted).not.toContain("sk-1234567890abcdef12345");
+          expect(redacted).not.toContain(":pass@");
+          expect(redacted).toContain("[REDACTED]");
+
+          // win32 returns null gracefully
+          expect(yield* listOrphanedBackgroundProcesses("win32", [])).toBeNull();
+
+          // Action returns structured orphanedProcesses result
+          const orphanedRes = yield* ext.action({ _tag: "listOrphanedProcesses" });
+          expect(orphanedRes._tag).toBe("orphanedProcesses");
+
+          // Managed startProcess injects OPENBOT_AGENT_PROCESS=1 into child env
+          const proc = yield* ext.startProcess({
+            name: "env-check",
+            command: process.execPath,
+            args: ["-e", "console.log(process.env.OPENBOT_AGENT_PROCESS);"],
+          });
+          procId = proc.id;
+          const immediateLogs = yield* ext.readProcessLogs(proc.id);
+          if (!immediateLogs.logs.includes("1")) {
+            yield* Deferred.await(envLogReady);
+          }
+          const logs = yield* ext.readProcessLogs(proc.id);
+          expect(logs.logs).toContain("1");
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-bg-parity-"))),
+  );
+
+  it.effect(
+    "Organizations expose updateOrgMemberRole & disabled persistence, protect owner, persist relay-assigned member ID, and enforce RBAC",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ext-orgs-parity-" });
+          const relayCalls: Array<{ readonly method: string; readonly url: string }> = [];
+
+          const ext = yield* makeBotExtensions(baseDir, () => {}).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              T3CODE_RELAY_URL: "https://relay.example.test",
+              T3CODE_RELAY_TOKEN: "relay-org-token",
+            }),
+            Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+              const url =
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              const method = init?.method ?? "GET";
+              relayCalls.push({ method, url });
+              if (method === "POST" && url.endsWith("/members")) {
+                return jsonResponse({
+                  member: { id: "relay-mem-999", joinedAt: "2026-12-22T00:00:00.000Z" },
+                });
+              }
+              return jsonResponse({ ok: true });
+            }),
+          );
+
+          const org = yield* ext.createOrg({
+            name: "Parity Org",
+            edition: "team",
+            seatLimit: 3,
+            ownerEmail: "owner@parity.test",
+          });
+          const owner = org.members.find((m) => m.role === "owner")!;
+
+          // addOrgMember persists relay-assigned member ID ("relay-mem-999")
+          const withRelayMember = yield* ext.addOrgMember({
+            orgId: org.id,
+            email: "bob@parity.test",
+            role: "member",
+          });
+          const bob = withRelayMember.members.find((m) => m.email === "bob@parity.test")!;
+          expect(bob.id).toBe("relay-mem-999");
+
+          // RBAC: member/viewer cannot mutate org or member roles
+          const memberDenied = yield* ext
+            .action({
+              _tag: "updateOrgMemberRole",
+              orgId: org.id,
+              memberId: bob.id,
+              role: "admin",
+              actorMemberId: bob.id,
+            })
+            .pipe(Effect.exit);
+          expect(memberDenied._tag).toBe("Failure");
+
+          // Admin/owner can update role via OpenBotExtensionsAction("updateOrgMemberRole")
+          const promoted = yield* ext.action({
+            _tag: "updateOrgMemberRole",
+            orgId: org.id,
+            memberId: bob.id,
+            role: "admin",
+            actorMemberId: owner.id,
+          });
+          expect(promoted._tag).toBe("snapshot");
+          expect(
+            relayCalls.some(
+              (c) => c.method === "PATCH" && c.url.endsWith("/members/relay-mem-999"),
+            ),
+          ).toBe(true);
+
+          // Owner cannot be removed, demoted, or disabled
+          const removeOwner = yield* ext
+            .action({ _tag: "removeOrgMember", orgId: org.id, memberId: owner.id })
+            .pipe(Effect.exit);
+          expect(removeOwner._tag).toBe("Failure");
+          const demoteOwner = yield* ext
+            .action({
+              _tag: "updateOrgMemberRole",
+              orgId: org.id,
+              memberId: owner.id,
+              role: "admin",
+            })
+            .pipe(Effect.exit);
+          expect(demoteOwner._tag).toBe("Failure");
+          const disableOwner = yield* ext
+            .action({
+              _tag: "updateOrgMemberDisabled",
+              orgId: org.id,
+              memberId: owner.id,
+              disabled: true,
+            })
+            .pipe(Effect.exit);
+          expect(disableOwner._tag).toBe("Failure");
+
+          // Disabling Bob persists across reload and revokes his admin caller RBAC
+          yield* ext.action({
+            _tag: "updateOrgMemberDisabled",
+            orgId: org.id,
+            memberId: bob.id,
+            disabled: true,
+            actorMemberId: owner.id,
+          });
+          const reloaded = yield* makeBotExtensions(baseDir, () => {});
+          const reloadedBob = reloaded
+            .snapshot()
+            .orgs[0]?.members.find((m) => m.id === "relay-mem-999");
+          expect(reloadedBob?.role).toBe("admin");
+          expect(reloadedBob?.disabled).toBe(true);
+
+          // Disabled admin is blocked from mutating org
+          const disabledCaller = yield* reloaded
+            .action({
+              _tag: "updateOrg",
+              id: org.id,
+              name: "Hijacked",
+              actorMemberId: bob.id,
+            })
+            .pipe(Effect.exit);
+          expect(disabledCaller._tag).toBe("Failure");
+
+          // Host admin (actorRole: "owner" without an org.members row) can mutate even empty-member orgs
+          const emptyOrgRes = yield* reloaded.action({
+            _tag: "createOrg",
+            name: "Host Admin Org",
+          });
+          expect(emptyOrgRes._tag).toBe("snapshot");
+          const emptyOrg = reloaded.snapshot().orgs.find((o) => o.name === "Host Admin Org")!;
+          expect(emptyOrg.members).toHaveLength(0);
+          const hostAdminMutated = yield* reloaded.action({
+            _tag: "updateOrg",
+            id: emptyOrg.id,
+            name: "Host Admin Org Renamed",
+            actorRole: "owner",
+          });
+          expect(hostAdminMutated._tag).toBe("snapshot");
+          expect(reloaded.snapshot().orgs.find((o) => o.id === emptyOrg.id)?.name).toBe(
+            "Host Admin Org Renamed",
+          );
+          const nonMemberRejected = yield* reloaded
+            .action({
+              _tag: "updateOrg",
+              id: emptyOrg.id,
+              name: "Should Fail",
+              actorRole: "member",
+              actorMemberId: "member-unknown",
+            })
+            .pipe(Effect.exit);
+          expect(nonMemberRejected._tag).toBe("Failure");
+        }),
+      ).pipe(Effect.provide(makeTestLayer("t3-ext-orgs-parity-"))),
   );
 });

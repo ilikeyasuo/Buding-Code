@@ -327,9 +327,9 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
 
     const serveSiteFile = Effect.fn("OpenBotWebhookRoute.serveSiteFile")(
       function* (request: HttpServerRequest.HttpServerRequest, slug: string, filePath: string) {
-        const isPrivate = extensions.siteVisibility(slug) === "private";
+        const requiresAuth = extensions.siteRequiresAuth(slug);
         let authenticated = false;
-        if (isPrivate) {
+        if (requiresAuth) {
           if (Option.isNone(maybeAuth)) return answer(401);
           const session = yield* maybeAuth.value
             .authenticateHttpRequest(request)
@@ -347,10 +347,10 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           );
         }
         return HttpServerResponse.uint8Array(file.result.bytes, {
-          status: 200,
+          status: file.result.httpStatus ?? 200,
           contentType: file.result.contentType,
           headers: {
-            "cache-control": isPrivate ? "private, no-store" : "public, max-age=60",
+            "cache-control": requiresAuth ? "private, no-store" : "public, max-age=60",
             "x-content-type-options": "nosniff",
             "content-security-policy":
               "default-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https:; sandbox allow-scripts allow-forms allow-popups",
@@ -358,6 +358,24 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         });
       },
       Effect.catchCause(() => Effect.succeed(answer(500))),
+    );
+
+    yield* router.add("GET", "/api/openbot/near-signature", (request) =>
+      Effect.gen(function* () {
+        const outcome = yield* extensions.handleNearSignatureCallback(request.url).pipe(
+          Effect.orElseSucceed(() => ({
+            ok: false as const,
+            message: "Could not process NEAR signature callback.",
+          })),
+        );
+        return HttpServerResponse.text(
+          outcome.ok ? "Signature received. You may close this tab." : outcome.message,
+          {
+            status: outcome.ok ? 200 : 400,
+            headers: { "cache-control": "no-store" },
+          },
+        );
+      }),
     );
 
     yield* router.add("GET", "/api/openbot/sites/:slug", (request) =>

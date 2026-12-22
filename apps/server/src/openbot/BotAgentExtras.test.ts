@@ -543,4 +543,192 @@ describe("BotAgentExtras", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "isolates Gemini Live sessions and recent tool results per ChannelViewer and rejects cross-member ask/stop",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-viewer-iso-" });
+          const alice = { id: "member-alice", name: "Alice", admin: false };
+          const bob = { id: "member-bob", name: "Bob", admin: false };
+          let tokenSeq = 0;
+
+          const extras = yield* makeBotAgentExtras({
+            stateDir,
+            geminiLiveFetch: async () => {
+              tokenSeq += 1;
+              return new Response(JSON.stringify({ name: `auth_tokens/tok-${tokenSeq}` }), {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              });
+            },
+          });
+
+          try {
+            yield* extras.action({ _tag: "setGeminiLiveKey", apiKey: "AIzaSyViewerScopeKey1234" });
+            extras.bindHooks({
+              resolveAgent: (agentId) => ({ id: agentId, name: agentId }),
+              sendToAgent: (input) =>
+                Effect.succeed({
+                  deliveryId: `deliv-${input.sender?.id ?? "none"}-${input.request}`,
+                  reply: {
+                    success: true,
+                    text: `Private answer for ${input.sender?.name ?? "anon"}`,
+                  },
+                }),
+            });
+
+            const aliceStart = yield* extras.action(
+              { _tag: "geminiLiveSessionStart", agentId: "bot-a" },
+              alice,
+            );
+            const bobStart = yield* extras.action(
+              { _tag: "geminiLiveSessionStart", agentId: "bot-b" },
+              bob,
+            );
+            expect(aliceStart._tag).toBe("geminiLiveSession");
+            expect(bobStart._tag).toBe("geminiLiveSession");
+            if (aliceStart._tag !== "geminiLiveSession" || bobStart._tag !== "geminiLiveSession") {
+              return;
+            }
+
+            // Starting Bob's session does NOT terminate Alice's session.
+            expect(extras.snapshot(alice).geminiLive.activeSessionId).toBe(
+              aliceStart.session.sessionId,
+            );
+            expect(extras.snapshot(bob).geminiLive.activeSessionId).toBe(
+              bobStart.session.sessionId,
+            );
+
+            // Bob cannot ask or stop Alice's session.
+            const crossAsk = yield* extras
+              .action(
+                {
+                  _tag: "geminiLiveAsk",
+                  sessionId: aliceStart.session.sessionId,
+                  callId: "cross-1",
+                  request: "Steal secret",
+                },
+                bob,
+              )
+              .pipe(Effect.exit);
+            expect(crossAsk._tag).toBe("Failure");
+
+            yield* extras.action(
+              { _tag: "geminiLiveSessionStop", sessionId: aliceStart.session.sessionId },
+              bob,
+            );
+            expect(extras.snapshot(alice).geminiLive.activeSessionId).toBe(
+              aliceStart.session.sessionId,
+            );
+
+            // Alice's tool answers are visible only to Alice, never to Bob.
+            yield* extras.action(
+              {
+                _tag: "geminiLiveAsk",
+                sessionId: aliceStart.session.sessionId,
+                callId: "call-alice",
+                request: "Status?",
+              },
+              alice,
+            );
+            expect(extras.snapshot(alice).geminiLive.recentToolResults).toHaveLength(1);
+            expect(extras.snapshot(alice).geminiLive.recentToolResults?.[0]?.result).toContain(
+              "Private answer for Alice",
+            );
+            expect(extras.snapshot(bob).geminiLive.recentToolResults).toEqual([]);
+          } finally {
+            yield* extras.close();
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces Codex web_search === 'live', gates voice audio models, and fails cleanly on unbound screenAsk",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-codex-ws-" });
+          const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-home-" });
+
+          const extras = yield* makeBotAgentExtras({
+            stateDir,
+            listModels: () => [
+              { provider: "codex", hearsAudio: true },
+              { provider: "claude", hearsAudio: false },
+            ],
+          });
+
+          try {
+            // Unbound screenAsk fails explicitly instead of silently returning accepted: true.
+            const unbound = yield* extras
+              .action({ _tag: "screenAsk", agentId: "bot-a", prompt: "Inspect screen" })
+              .pipe(Effect.exit);
+            expect(unbound._tag).toBe("Failure");
+
+            // voiceAudioControl.gate disables hearsAudio until provider is enabled.
+            expect(extras.voiceAudioModels()).toEqual([
+              { provider: "codex", hearsAudio: false },
+              { provider: "claude", hearsAudio: false },
+            ]);
+            yield* extras.action({ _tag: "setVoiceAudio", provider: "codex", enabled: true });
+            expect(extras.voiceAudioModels()).toEqual([
+              { provider: "codex", hearsAudio: true },
+              { provider: "claude", hearsAudio: false },
+            ]);
+
+            const telegramHtml = [
+              "<html><body><p><strong>Bot API 9.0</strong></p>",
+              "<h4><a class='anchor' name='sendmessage'></a>sendMessage</h4>",
+              "<p>Parameters: chat_id, text, direct_messages_topic_id.</p>",
+              "</body></html>",
+            ].join("\n");
+            const fetcher = async () => new Response(telegramHtml, { status: 200 });
+            const prompt =
+              "Write TypeScript code for Telegram Bot API 9.0 sendMessage parameters including direct_messages_topic_id";
+
+            // Codex without web_search === "live" skips automatic API reference.
+            expect(
+              yield* extras.lookupAutomaticApiReference(prompt, fetcher, {
+                provider: "codex",
+                codexWebSearch: "cached",
+              }),
+            ).toBeNull();
+
+            // Codex with web_search === "live" allows lookup.
+            const liveRef = yield* extras.lookupAutomaticApiReference(prompt, fetcher, {
+              provider: "codex",
+              codexWebSearch: "live",
+            });
+            expect(liveRef).toContain("<openbot_api_reference>");
+
+            // Reading web_search from codex config.toml honors "live" vs other values.
+            yield* fs.writeFileString(
+              path.join(codexHome, "config.toml"),
+              'web_search = "disabled"\n',
+            );
+            expect(
+              yield* extras.lookupAutomaticApiReference(prompt, fetcher, {
+                provider: "codex",
+                codexHomePath: codexHome,
+              }),
+            ).toBeNull();
+            yield* fs.writeFileString(path.join(codexHome, "config.toml"), 'web_search = "live"\n');
+            expect(
+              yield* extras.lookupAutomaticApiReference(prompt, fetcher, {
+                provider: "codex",
+                codexHomePath: codexHome,
+              }),
+            ).toContain("<openbot_api_reference>");
+          } finally {
+            yield* extras.close();
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

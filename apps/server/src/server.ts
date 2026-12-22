@@ -80,6 +80,7 @@ import * as LocalSpeechSynthesis from "./speech/LocalSpeechSynthesis.ts";
 import * as MathSpeech from "./speech/MathSpeech.ts";
 import * as SpeechAligner from "./speech/SpeechAligner.ts";
 import * as SpeechService from "./speech/SpeechService.ts";
+import { SPEECH_MODELS } from "./speech/model.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import * as OpenRouterSignIn from "./speech/OpenRouterSignIn.ts";
@@ -1234,8 +1235,8 @@ const layerMakeRoutes = Layer.mergeAll(
       openbot.routineAutomation.bindBrowser(
         browser.watchTakeovers().pipe(Stream.runHead, Effect.map(Option.getOrThrow)),
       );
-      openbot.meet.bindTranscribe((pcm16) =>
-        speech.transcribe(pcm16, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, "pcm16").pipe(
+      openbot.meet.bindTranscribe((pcm16, modelId) =>
+        speech.transcribe(pcm16, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, "pcm16", modelId).pipe(
           Effect.mapError(
             (cause) =>
               new OpenBotChannelError({
@@ -1245,6 +1246,10 @@ const layerMakeRoutes = Layer.mergeAll(
           ),
         ),
       );
+      openbot.meet.bindModelCatalog({
+        availableModels: () => SPEECH_MODELS.map((model) => model.id),
+        serverModelName: () => SPEECH_MODELS[0]?.name ?? null,
+      });
       openbot.meet.bindExecutablePath(() =>
         previewBrowser.installed.pipe(
           Effect.map(Option.getOrUndefined),

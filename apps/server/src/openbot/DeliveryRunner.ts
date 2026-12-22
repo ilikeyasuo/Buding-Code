@@ -2224,6 +2224,49 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         return { accepted: true, deliveryId: started.turnId };
       }),
     );
+    channels.bindCodeVoice(
+      Effect.fn("DeliveryRunner.codeVoice")(function* (input) {
+        const botProjectIds = new Set(channels.bots.all().map((bot) => bot.projectId));
+        const started = yield* dispatchCodeScreenAsk({
+          prompt: input.prompt,
+          botProjectIds,
+          attachments: [],
+        }).pipe(
+          Effect.mapError(
+            (error) => new OpenBotChannelError({ reason: "failed", message: error.reason }),
+          ),
+        );
+        yield* threads.wait({ threadId: started.threadId, turnId: started.turnId }).pipe(
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              const answer = result.messages.findLast(
+                (message) =>
+                  !message.streaming &&
+                  message.phase !== "commentary" &&
+                  message.phase !== "partial_answer" &&
+                  message.text.trim().length > 0,
+              );
+              channels.agentExtras.recordGeminiLiveReply("code", started.turnId, {
+                success: result.status === "completed" && answer !== undefined,
+                text: answer?.text ?? "The agent did not finish an answer.",
+                turnId: started.turnId,
+              });
+            }),
+          ),
+          Effect.catch(() =>
+            Effect.sync(() => {
+              channels.agentExtras.recordGeminiLiveReply("code", started.turnId, {
+                success: false,
+                text: "The agent did not finish an answer.",
+                turnId: started.turnId,
+              });
+            }),
+          ),
+          Effect.forkDetach({ startImmediately: true }),
+        );
+        return started.turnId;
+      }),
+    );
   }
 
   return { scan, recover };
