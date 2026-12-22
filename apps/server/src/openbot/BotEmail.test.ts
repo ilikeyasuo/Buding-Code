@@ -728,6 +728,7 @@ describe("OpenBot Email Center", () => {
                 decision: "send",
                 subject: "Final subject",
                 body: "Final body",
+                automatic: false,
               });
               expect((yield* email.snapshot()).pendingConfirmations).toEqual([]);
 
@@ -931,7 +932,7 @@ describe("OpenBot Email Center", () => {
               });
               expect((yield* Fiber.join(cancelWaiter)).decision).toBe("cancel");
 
-              // Auto-send 10s countdown resolves to "send" when not cancelled.
+              // Auto-send 10s countdown resolves to "send" with automatic: true when timer expires.
               const autoWaiter = yield* Effect.forkChild(
                 email.requestSendConfirmation({
                   agentId: "bot-auto",
@@ -946,6 +947,29 @@ describe("OpenBot Email Center", () => {
               yield* TestClock.adjust("10 seconds");
               const autoOutcome = yield* Fiber.join(autoWaiter);
               expect(autoOutcome.decision).toBe("send");
+              expect(autoOutcome.automatic).toBe(true);
+
+              // Manual Send click during an auto countdown resolves with automatic: false so it is not rejected even if auto-send is toggled off.
+              const manualClickWaiter = yield* Effect.forkChild(
+                email.requestSendConfirmation({
+                  agentId: "bot-auto",
+                  accountId: "acc-1",
+                  to: ["bob@example.com"],
+                  subject: "Manual click during countdown",
+                  body: "Human approved",
+                  mode: "auto",
+                }),
+              );
+              yield* Effect.yieldNow;
+              const pendingManual = (yield* email.snapshot()).pendingConfirmations?.[0];
+              yield* email.action({
+                _tag: "respondSendConfirmation",
+                confirmationId: pendingManual!.id,
+                decision: "send",
+              });
+              const manualOutcome = yield* Fiber.join(manualClickWaiter);
+              expect(manualOutcome.decision).toBe("send");
+              expect(manualOutcome.automatic).toBe(false);
 
               // Gmail attachments save into "email-files" with redirect: "error".
               const savedRes = yield* email.action({

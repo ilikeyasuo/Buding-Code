@@ -35,7 +35,15 @@ const resolveCallerContext = Effect.fn("OpenBotV92Tools.resolveCallerContext")(f
   const callerId = threadScope.openbotBotId ?? "code";
   const callerName = channels.bots.get(callerId)?.name ?? "Assistant";
   const threadId = threadScope.thread.threadId;
-  const inExternalChat = channels.externalImBridge.findActiveRun(callerId, threadId) !== null;
+  const turnId = threadScope.openbotRunId ?? null;
+  const deliveries = turnId !== null ? channels.mailbox.findDeliveriesByTurn(callerId, turnId) : [];
+  const inExternalChat =
+    channels.externalImBridge.findActiveRun(callerId, threadId) !== null ||
+    deliveries.some(
+      ({ delivery }) =>
+        channels.externalImBridge.statusMessageIdFor(`delivery:${delivery.id}`) !== null ||
+        delivery.id.startsWith("messaging:"),
+    );
   return { channels, callerId, callerName, threadId, inExternalChat };
 });
 

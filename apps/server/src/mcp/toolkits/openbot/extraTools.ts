@@ -3767,9 +3767,20 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const callerId = scope.openbotBotId ?? "code";
         const threadId = scope.thread?.threadId;
+        const turnId = scope.openbotRunId ?? null;
+        const hasExternalDelivery =
+          turnId !== null &&
+          channels.mailbox
+            ?.findDeliveriesByTurn?.(callerId, turnId)
+            .some(
+              ({ delivery }) =>
+                channels.externalImBridge?.statusMessageIdFor?.(`delivery:${delivery.id}`) !=
+                  null || delivery.id.startsWith("messaging:"),
+            );
         if (
-          threadId !== undefined &&
-          channels.externalImBridge?.findActiveRun?.(callerId, threadId) != null
+          hasExternalDelivery ||
+          (threadId !== undefined &&
+            channels.externalImBridge?.findActiveRun?.(callerId, threadId) != null)
         ) {
           return yield* invalid(
             "Email tools are not available in an external chat. Ask the user in OpenBot.",
@@ -3806,7 +3817,7 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         if (confirmation.decision === "cancel") {
           return { sent: false, cancelled: true, accountId: input.accountId, uid: input.uid };
         }
-        if (autoSend) {
+        if (confirmation.automatic === true) {
           const stillAuto = yield* channels.email.emailTools
             .sendsWithoutAsking(callerId)
             .pipe(Effect.orElseSucceed(() => false));

@@ -52,9 +52,15 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
   const inChannel =
     threadScope.openbotChannel === true ||
     (link !== undefined && channels.service.store.channelForThread(link.openbotThreadId) !== null);
-  const inExternalChat = channels.externalImBridge.findActiveRun(callerId, threadId) !== null;
   const turnId = threadScope.openbotRunId ?? null;
   const deliveries = turnId !== null ? channels.mailbox.findDeliveriesByTurn(callerId, turnId) : [];
+  const inExternalChat =
+    channels.externalImBridge.findActiveRun(callerId, threadId) !== null ||
+    deliveries.some(
+      ({ delivery }) =>
+        channels.externalImBridge.statusMessageIdFor(`delivery:${delivery.id}`) !== null ||
+        delivery.id.startsWith("messaging:"),
+    );
   const requestedByOwnerOrAdmin =
     !inChannel &&
     invocation.client?.linked !== true &&
@@ -1109,7 +1115,10 @@ export const openBotWave2Handlers = {
         `Subject: ${draft.subject || "(no subject)"}`,
         ...(draft.attachments.length > 0 ? [`Attachments: ${draft.attachments.join(", ")}`] : []),
       ];
-      const preview = `${headerLines.join("\n")}\n\n${draft.body}${draft.bodyCut ? "\n\n[truncated]" : ""}`;
+      const bodyText = draft.textBody
+        ? `${draft.body}\n\nPlain text version:\n${draft.textBody}`
+        : draft.body;
+      const preview = `${headerLines.join("\n")}\n\n${bodyText}${draft.bodyCut ? "\n\n[truncated]" : ""}`;
       const decision = yield* channels.askUi
         .requestInput({
           kind: "ask_ui",

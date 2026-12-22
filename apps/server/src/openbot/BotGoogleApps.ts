@@ -539,6 +539,18 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
   let state: StoredGoogleAppsFile = existingRaw
     ? parseStoredFile(existingRaw, initialNow)
     : defaultFile(initialNow);
+  if (state.oauth.encryptedClientSecret) {
+    const secret = cipher.decrypt(state.oauth.encryptedClientSecret);
+    if (secret) registerSecretValue(secret);
+  }
+  for (const account of state.accounts) {
+    const access = cipher.decrypt(account.encryptedAccessToken);
+    if (access) registerSecretValue(access);
+    if (account.encryptedRefreshToken) {
+      const refresh = cipher.decrypt(account.encryptedRefreshToken);
+      if (refresh) registerSecretValue(refresh);
+    }
+  }
   let lastStopCard: OpenBotGoogleAppsStopCard | null = null;
   const pendingOAuth = new Map<string, PendingOAuthSession>();
 
@@ -727,7 +739,9 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         }
 
         const calls = Math.max(1, Math.floor(input.calls));
-        if (state.usage.dailyUsed + calls > state.usage.dailyLimit) {
+        const isMonthlyBilled = MONTHLY_BILLED_APPS.has(input.app);
+
+        if (!isMonthlyBilled && state.usage.dailyUsed + calls > state.usage.dailyLimit) {
           const message = `Google Apps daily limit reached (${state.usage.dailyUsed}/${state.usage.dailyLimit} calls today).`;
           const stopCard = makeStopCard("limit", input.app, message);
           state.usage.dailyStopped = true;
@@ -755,7 +769,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
           }
         }
 
-        if (MONTHLY_BILLED_APPS.has(input.app)) {
+        if (isMonthlyBilled) {
           const totalAfter = monthlyBilledCallTotal(state.usage.calls) + calls;
           const maxAllowed =
             state.usage.limitCredits === null
@@ -792,7 +806,9 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         }
 
         state.usage.calls[input.app] += calls;
-        state.usage.dailyUsed += calls;
+        if (!isMonthlyBilled) {
+          state.usage.dailyUsed += calls;
+        }
         if (input.agentId) {
           const perAgent = state.usage.perAgentCalls[input.agentId] ?? emptyCalls();
           perAgent[input.app] += calls;
@@ -822,15 +838,17 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         rollUsage(currentMs);
         const calls = Math.max(1, Math.floor(input.calls));
         state.usage.calls[input.app] = Math.max(0, state.usage.calls[input.app] - calls);
-        state.usage.dailyUsed = Math.max(0, state.usage.dailyUsed - calls);
+        if (!MONTHLY_BILLED_APPS.has(input.app)) {
+          state.usage.dailyUsed = Math.max(0, state.usage.dailyUsed - calls);
+          if (state.usage.dailyUsed < state.usage.dailyLimit) {
+            state.usage.dailyStopped = false;
+          }
+        }
         const billedTotal = monthlyBilledCallTotal(state.usage.calls);
         state.usage.paidCredits =
           billedTotal > GOOGLE_APPS_FREE_CALLS
             ? Math.ceil((billedTotal - GOOGLE_APPS_FREE_CALLS) / GOOGLE_APPS_CALLS_PER_CREDIT)
             : 0;
-        if (state.usage.dailyUsed < state.usage.dailyLimit) {
-          state.usage.dailyStopped = false;
-        }
         if (input.agentId) {
           const perAgent = state.usage.perAgentCalls[input.agentId];
           if (perAgent) {
@@ -1502,11 +1520,61 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     return out;
   });
 
+  const validateDraftId = (rawDraftId: string): Effect.Effect<string, OpenBotChannelError> => {
+    const trimmed = rawDraftId.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed === "." ||
+      trimmed === ".." ||
+      trimmed.includes("/") ||
+      trimmed.includes("\\")
+    ) {
+      return Effect.fail(refused("Invalid Gmail draft id."));
+    }
+    return Effect.succeed(trimmed);
+  };
+
+  const fetchGmailDraftWithRefresh = Effect.fn("BotGoogleApps.fetchGmailDraftWithRefresh")(
+    function* (
+      account: StoredGoogleAccount,
+      url: string,
+      token: string,
+      errorMessage: string,
+    ): Effect.fn.Return<Response, OpenBotChannelError> {
+      const fetchWith = (accessToken: string) =>
+        Effect.tryPromise({
+          try: (signal) =>
+            httpFetch(url, {
+              method: "GET",
+              redirect: "error",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: "application/json",
+              },
+            }),
+          catch: () => failed(errorMessage),
+        });
+      const initial = yield* fetchWith(token);
+      if (initial.status === 401 && account.encryptedRefreshToken) {
+        const refreshed = yield* decryptAccountAccessToken(account, {
+          forceRefresh: true,
+          failedToken: token,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (refreshed) {
+          return yield* fetchWith(refreshed);
+        }
+      }
+      return initial;
+    },
+  );
+
   const findGmailDraft = Effect.fn("BotGoogleApps.findGmailDraft")(function* (input: {
     readonly draftId: string;
     readonly agentId?: string;
     readonly accountId?: string;
   }): Effect.fn.Return<GmailDraftPreview | null, OpenBotChannelError> {
+    const draftId = yield* validateDraftId(input.draftId);
     const accounts = input.accountId
       ? [yield* resolveAccount("gmail", input.accountId, input.agentId)]
       : state.accounts.filter((account) => {
@@ -1526,25 +1594,18 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
               (account.status === "expired" && account.encryptedRefreshToken !== null))
           );
         });
-    const encodedId = encodeURIComponent(input.draftId);
+    const encodedId = encodeURIComponent(draftId);
     for (const account of accounts) {
       const token = yield* decryptAccountAccessToken(account).pipe(
         Effect.orElseSucceed(() => null),
       );
       if (!token) continue;
-      const response = yield* Effect.tryPromise({
-        try: (signal) =>
-          httpFetch(`${GMAIL_API_URL}/drafts/${encodedId}?format=full`, {
-            method: "GET",
-            redirect: "error",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
-            headers: {
-              Authorization: `Bearer ${token}`,
-              Accept: "application/json",
-            },
-          }),
-        catch: () => failed("Could not reach Gmail to preview draft."),
-      });
+      const response = yield* fetchGmailDraftWithRefresh(
+        account,
+        `${GMAIL_API_URL}/drafts/${encodedId}?format=full`,
+        token,
+        "Could not reach Gmail to preview draft.",
+      );
       if (
         response.status === 404 ||
         response.status === 400 ||
@@ -1597,7 +1658,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
           : "";
       const limit = textBody ? GMAIL_PREVIEW_PART_LIMIT : GMAIL_PREVIEW_BODY_LIMIT;
       return {
-        draftId: input.draftId,
+        draftId,
         messageId,
         accountId: account.id,
         from: headers.get("from") ?? "",
@@ -1631,24 +1692,15 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       },
     OpenBotChannelError
   > {
+    const draftId = yield* validateDraftId(input.draft.draftId);
     const account = yield* resolveAccount("gmail", input.draft.accountId, input.agentId);
     const token = yield* decryptAccountAccessToken(account);
-    const checkRes = yield* Effect.tryPromise({
-      try: (signal) =>
-        httpFetch(
-          `${GMAIL_API_URL}/drafts/${encodeURIComponent(input.draft.draftId)}?format=minimal`,
-          {
-            method: "GET",
-            redirect: "error",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
-            headers: {
-              Authorization: `Bearer ${token}`,
-              Accept: "application/json",
-            },
-          },
-        ),
-      catch: () => failed("Could not verify Gmail draft before sending."),
-    });
+    const checkRes = yield* fetchGmailDraftWithRefresh(
+      account,
+      `${GMAIL_API_URL}/drafts/${encodeURIComponent(draftId)}?format=minimal`,
+      token,
+      "Could not verify Gmail draft before sending.",
+    );
     if (checkRes.status !== 200 && checkRes.status !== 404) {
       return yield* failed(`Gmail returned HTTP ${checkRes.status} while checking draft.`);
     }
@@ -1675,7 +1727,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       app: "gmail",
       method: "POST",
       url: `${GMAIL_API_URL}/drafts/send`,
-      body: { id: input.draft.draftId },
+      body: { id: draftId },
       calls: 1,
       permission: "write",
       accountId: account.id,

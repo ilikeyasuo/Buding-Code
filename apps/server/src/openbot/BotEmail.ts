@@ -177,6 +177,7 @@ export interface EmailSendConfirmationDecisionResult {
   readonly decision: OpenBotEmailSendConfirmationDecision;
   readonly subject: string;
   readonly body: string;
+  readonly automatic?: boolean;
 }
 
 export interface RespondEmailSendConfirmationInput {
@@ -675,6 +676,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
                   decision: "send",
                   subject: input.subject,
                   body: input.body,
+                  automatic: true,
                 })
               : Effect.fail(
                   new OpenBotChannelError({
@@ -716,6 +718,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       decision: input.decision,
       subject: input.editedSubject ?? entry.confirmation.subject,
       body: input.editedBody ?? entry.confirmation.body,
+      automatic: false,
     };
     yield* Deferred.succeed(entry.deferred, outcome).pipe(Effect.ignore);
     if (options?.onSendConfirmationResolved) {

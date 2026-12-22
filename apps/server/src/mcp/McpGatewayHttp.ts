@@ -90,7 +90,7 @@ export function withoutElicitation(body: Uint8Array, contentType: string | undef
 export function redactMcpPayloadText(text: string, secretValues: readonly string[]): string {
   let result = redactSecrets(text);
   for (const value of secretValues) {
-    if (value.length < 8 || CONFIG_LITERALS.has(value.toLowerCase())) continue;
+    if (value.length < 4 || CONFIG_LITERALS.has(value.toLowerCase())) continue;
     if (result.includes(value)) {
       result = result.split(value).join("[redacted]");
     }
@@ -98,33 +98,116 @@ export function redactMcpPayloadText(text: string, secretValues: readonly string
   return result;
 }
 
-const collectUpstreamSecretValues = (
+const isServerOriginValue = (value: string): boolean => {
+  const parsed = URL.parse(value);
+  if (!parsed) return false;
+  return (
+    (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+    (value === parsed.origin || value === `${parsed.origin}/`)
+  );
+};
+
+export const collectUpstreamSecretValues = (
   url: string,
   headers: Readonly<Record<string, string>>,
   token: string,
 ): string[] => {
+  const shownOrigins = new Set<string>();
+  const maskedValues = new Set<string>();
   const values = new Set<string>();
-  if (token.length >= 8) {
-    registerSecretValue(token);
+
+  if (token.length >= 4) {
+    if (token.length >= 8) registerSecretValue(token);
     values.add(token);
+    maskedValues.add(token);
   }
   for (const [key, value] of Object.entries(headers)) {
-    if (value.length >= 8 && SECRET_HEADER_NAME.test(key)) {
-      registerSecretValue(value);
-      values.add(value);
+    if (value.length < 4) continue;
+    if (!SECRET_HEADER_NAME.test(key) && isServerOriginValue(value)) {
+      shownOrigins.add(value);
+    } else {
+      if (SECRET_HEADER_NAME.test(key) && value.length >= 8) {
+        registerSecretValue(value);
+      }
+      maskedValues.add(value);
+    }
+    values.add(value);
+  }
+  const parsed = URL.parse(url);
+  if (parsed && parsed.search.length > 1) {
+    const rawQuery = parsed.search.slice(1);
+    if (rawQuery.length >= 4) {
+      values.add(rawQuery);
+      maskedValues.add(rawQuery);
+    }
+    for (const paramValue of parsed.searchParams.values()) {
+      if (paramValue.length >= 4) {
+        values.add(paramValue);
+        maskedValues.add(paramValue);
+      }
     }
   }
-  try {
-    const parsed = new URL(url);
-    if (parsed.search.length > 1) {
-      const query = parsed.search.slice(1);
-      if (query.length >= 8) values.add(query);
-    }
-  } catch {
-    // Ignore malformed URLs.
+  for (const masked of maskedValues) {
+    shownOrigins.delete(masked);
   }
-  return [...values];
+  return [...values].filter(
+    (value) =>
+      value.length >= 4 && !CONFIG_LITERALS.has(value.toLowerCase()) && !shownOrigins.has(value),
+  );
 };
+
+/**
+ * Redacts secrets across chunk boundaries using a hold-back tail window and flushes any buffered
+ * UTF-8 bytes and trailing text at EOF. When no secret contains a newline, complete lines (such as
+ * SSE events ending in `\n\n`) flush immediately with zero latency.
+ */
+export const redactMcpTextStream = <E, R>(
+  source: Stream.Stream<Uint8Array, E, R>,
+  secretValues: readonly string[],
+): Stream.Stream<Uint8Array, E, R> =>
+  Stream.suspend(() => {
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    const activeSecrets = secretValues.filter(
+      (value) => value.length >= 4 && !CONFIG_LITERALS.has(value.toLowerCase()),
+    );
+    const holdBack = activeSecrets.reduce((max, value) => Math.max(max, value.length), 0);
+    const hasNewlineSecret = activeSecrets.some((value) => value.includes("\n"));
+    let pending = "";
+
+    const chunks = source.pipe(
+      Stream.map((chunk): Uint8Array | null => {
+        const decoded = decoder.decode(chunk, { stream: true });
+        if (!decoded) return null;
+        const combined = pending + decoded;
+        const redacted = redactMcpPayloadText(combined, activeSecrets);
+        if (holdBack === 0) {
+          pending = "";
+          return redacted ? encoder.encode(redacted) : null;
+        }
+        const safeNewlineCut = hasNewlineSecret ? 0 : redacted.lastIndexOf("\n") + 1;
+        const cut = Math.max(redacted.length - holdBack, safeNewlineCut);
+        if (cut <= 0) {
+          pending = redacted;
+          return null;
+        }
+        const out = redacted.slice(0, cut);
+        pending = redacted.slice(cut);
+        return out ? encoder.encode(out) : null;
+      }),
+      Stream.filter((chunk): chunk is Uint8Array => chunk !== null),
+    );
+
+    const tail = Stream.suspend(() => {
+      const remaining = pending + decoder.decode();
+      pending = "";
+      if (!remaining) return Stream.empty;
+      const redacted = redactMcpPayloadText(remaining, activeSecrets);
+      return redacted ? Stream.make(encoder.encode(redacted)) : Stream.empty;
+    });
+
+    return Stream.concat(chunks, tail);
+  });
 
 const isTextLikeContentType = (contentType: string | undefined): boolean => {
   if (!contentType) return false;
@@ -248,14 +331,13 @@ const makeHandler = Effect.gen(function* () {
       );
     }
     const route = yield* gateway.upstream(scope, name);
-    const botAllowed =
-      route === undefined ||
+    const isBotAllowedForServer = (serverName: string) =>
       Option.isNone(openbotChannelsOpt) ||
       !scope.openbotBotId ||
-      openbotChannelsOpt.value.mcpAccess.canAgentUseServer(route.upstream.name, scope.openbotBotId);
+      openbotChannelsOpt.value.mcpAccess.canAgentUseServer(serverName, scope.openbotBotId);
     const allowed =
       route !== undefined &&
-      botAllowed &&
+      isBotAllowedForServer(route.upstream.name) &&
       (yield* stillAllowed(scope.thread.threadId, route.upstream));
     if (route === undefined || !allowed) {
       yield* Effect.logWarning("mcp-gateway.refused", {
@@ -329,6 +411,7 @@ const makeHandler = Effect.gen(function* () {
       return (
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
         current.thread.threadId === scope.thread.threadId &&
+        isBotAllowedForServer(upstream.name) &&
         (yield* route.active) &&
         (yield* stillAllowed(scope.thread.threadId, upstream))
       );
@@ -408,18 +491,10 @@ const makeHandler = Effect.gen(function* () {
     for (const [header, value] of Object.entries(response.headers)) {
       if (value !== undefined && isForwardedResponseHeader(header)) headers[header] = value;
     }
-    const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
     const shouldRedact = isTextLikeContentType(headers["content-type"]);
     const baseStream = response.stream.pipe(Stream.interruptWhen(route.ended));
     const responseStream = shouldRedact
-      ? baseStream.pipe(
-          Stream.map((chunk) => {
-            const text = decoder.decode(chunk, { stream: true });
-            const redacted = redactMcpPayloadText(text, upstreamSecrets);
-            return redacted === text ? chunk : encoder.encode(redacted);
-          }),
-        )
+      ? redactMcpTextStream(baseStream, upstreamSecrets)
       : baseStream;
     return HttpServerResponse.stream(
       // Revoking the credential or changing settings ends a stream already open.

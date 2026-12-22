@@ -361,6 +361,14 @@ export const makeBotOutlook = Effect.fn("OpenBot.outlook")(function* (
     const raw = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
     if (raw) stored = parseStoredFile(raw, yield* nowMs());
   }
+  for (const account of stored.accounts) {
+    const access = decryptString(account.encryptedAccessToken);
+    if (access) registerSecretValue(access);
+    if (account.encryptedRefreshToken) {
+      const refresh = decryptString(account.encryptedRefreshToken);
+      if (refresh) registerSecretValue(refresh);
+    }
+  }
 
   const pendingOAuth = new Map<string, PendingOAuthSession>();
   const pendingConfirmations = new Map<string, PendingSendEntry>();

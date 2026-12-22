@@ -890,17 +890,18 @@ const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unkn
     subject: confirmation.subject,
     text: confirmation.body,
   };
-  const sent = autoSend
-    ? yield* tools
-        .sendWithoutAsking(caller.callerId, updatedLetter)
-        .pipe(Effect.mapError((error) => invalid(stated(error.cause))))
-    : confirmation.decision === "always_send"
+  const sent =
+    confirmation.automatic === true
       ? yield* tools
-          .sendAndStopAsking(caller.callerId, updatedLetter)
+          .sendWithoutAsking(caller.callerId, updatedLetter)
           .pipe(Effect.mapError((error) => invalid(stated(error.cause))))
-      : yield* tools
-          .send(updatedLetter)
-          .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+      : confirmation.decision === "always_send"
+        ? yield* tools
+            .sendAndStopAsking(caller.callerId, updatedLetter)
+            .pipe(Effect.mapError((error) => invalid(stated(error.cause))))
+        : yield* tools
+            .send(updatedLetter)
+            .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
   return { sent: true, ...sent };
 });
 
@@ -3332,7 +3333,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       if (confirmation.decision === "cancel") {
         return { sent: false, cancelled: true };
       }
-      if (automatic) {
+      if (confirmation.automatic === true) {
         const stillAuto = yield* channels.email.emailTools.sendsWithoutAsking(callerId);
         if (!stillAuto) {
           return yield* invalid(

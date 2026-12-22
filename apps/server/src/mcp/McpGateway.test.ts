@@ -23,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpRouter } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -854,6 +855,53 @@ it.live(
           "super-secret-gateway-key-99999",
         ]),
         "leaked [redacted] here",
+      );
+
+      // collectUpstreamSecretValues includes >=4-char headers + query params and excludes shown origins
+      const collected = McpGatewayHttp.collectUpstreamSecretValues(
+        "https://mcp.example.com/rpc?api_key=qsec1234",
+        {
+          "X-Origin": "https://public.example.com",
+          "X-Custom": "abcd",
+          "X-Api-Key": "secret-hdr-value-42",
+        },
+        "tok12345",
+      );
+      assert.include(collected, "tok12345");
+      assert.include(collected, "abcd");
+      assert.include(collected, "secret-hdr-value-42");
+      assert.include(collected, "qsec1234");
+      assert.notInclude(collected, "https://public.example.com");
+
+      // redactMcpTextStream catches secrets split across chunks AND flushes split UTF-8 + EOF tail
+      const euroBytes = new TextEncoder().encode("€");
+      const splitChunks = Stream.fromIterable([
+        new Uint8Array([...new TextEncoder().encode("before super-sec"), euroBytes[0]!]),
+        new Uint8Array([
+          euroBytes[1]!,
+          euroBytes[2]!,
+          ...new TextEncoder().encode("ret-key-99 and super-sec"),
+        ]),
+        new TextEncoder().encode("ret-key-99 tail"),
+      ]);
+      const redactedBytes = yield* McpGatewayHttp.redactMcpTextStream(splitChunks, [
+        "super-secret-key-99",
+      ]).pipe(Stream.runCollect);
+      const combinedOut = new TextDecoder().decode(
+        Buffer.concat([...redactedBytes].map((c) => Buffer.from(c))),
+      );
+      assert.strictEqual(combinedOut, "before super-sec€ret-key-99 and [redacted] tail");
+
+      const splitSecretOnly = Stream.fromIterable([
+        new TextEncoder().encode("prefix super-sec"),
+        new TextEncoder().encode("ret-key-99 suffix"),
+      ]);
+      const splitRedacted = yield* McpGatewayHttp.redactMcpTextStream(splitSecretOnly, [
+        "super-secret-key-99",
+      ]).pipe(Stream.runCollect);
+      assert.strictEqual(
+        new TextDecoder().decode(Buffer.concat([...splitRedacted].map((c) => Buffer.from(c)))),
+        "prefix [redacted] suffix",
       );
 
       // End-to-end gateway check: initialize with elicitation has it stripped before reaching upstream

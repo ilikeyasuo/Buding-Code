@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { MailboxStore, OpenBotDatabase } from "@t3tools/openbot-vendor";
+import { MailboxStore, OpenBotDatabase, redactSecrets } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -329,6 +329,14 @@ describe("BotGoogleApps", () => {
                     ],
                     parts: [
                       {
+                        mimeType: "text/plain",
+                        body: {
+                          data: Buffer.from("Plain text body differs from HTML").toString(
+                            "base64url",
+                          ),
+                        },
+                      },
+                      {
                         mimeType: "text/html",
                         body: {
                           data: Buffer.from("<p>Hello <b>Bob</b></p>").toString("base64url"),
@@ -380,12 +388,18 @@ describe("BotGoogleApps", () => {
         expect(gapp.usage().dailyLimit).toBe(500);
         expect(gapp.usage().dailyDay).toBe("2026-12-20");
 
-        // Hit daily limit -> stopped is "limit", stopCard emitted, then resets next Pacific day!
+        // gmail/calendar/drive are governed by the 5,000 monthly allowance, NOT the 500/day Docs/Sheets/Slides cap!
         yield* gapp.action({ _tag: "setLimit", limitCredits: 0 });
-        const hitDaily = yield* gapp.take({ app: "gmail", calls: 501 });
+        const gmailOver500 = yield* gapp.take({ app: "gmail", calls: 600 });
+        expect(gmailOver500.allowed).toBe(true);
+        expect(gapp.usage().dailyUsed).toBe(0);
+        expect(gapp.usage().calls.gmail).toBe(600);
+
+        // docs/sheets/slides hit the 500/day limit -> stopped is "limit", stopCard emitted, then resets next Pacific day!
+        const hitDaily = yield* gapp.take({ app: "docs", calls: 501 });
         expect(hitDaily.allowed).toBe(false);
         expect(gapp.usage().stopped).toBe("limit");
-        expect(stopCards).toEqual([{ stop: "limit", app: "gmail" }]);
+        expect(stopCards).toEqual([{ stop: "limit", app: "docs" }]);
 
         // Advance 1 hour past midnight Pacific (2026-12-21T08:30:00Z = 00:30 PST) -> daily stop resets!
         currentNow = Date.parse("2026-12-21T08:30:00.000Z");
@@ -399,23 +413,24 @@ describe("BotGoogleApps", () => {
         expect(docsOk.allowed).toBe(true);
         expect(gapp.usage().paidCredits).toBe(0);
 
-        // connectToken merges apps instead of overwriting!
+        // connectToken merges apps instead of overwriting, and persists OAuth secret for startup redaction!
         yield* gapp.action({
           _tag: "setOAuthConfig",
           clientId: "cid-1",
+          clientSecret: "gapp-client-secret-99999",
         });
         yield* gapp.action({
           _tag: "connectToken",
           email: "alice@example.com",
-          accessToken: "ya29.tok1",
-          refreshToken: "1//ref1",
+          accessToken: "ya29.tok1-persisted-secret",
+          refreshToken: "1//ref1-persisted-secret",
           expiresAt: DateTime.formatIso(DateTime.makeUnsafe(currentNow - 60_000)),
           apps: ["gmail"],
         });
         yield* gapp.action({
           _tag: "connectToken",
           email: "alice@example.com",
-          accessToken: "ya29.tok2",
+          accessToken: "ya29.tok2-persisted-secret",
           expiresAt: DateTime.formatIso(DateTime.makeUnsafe(currentNow - 60_000)),
           apps: ["calendar"],
         });
@@ -423,6 +438,18 @@ describe("BotGoogleApps", () => {
           "calendar",
           "gmail",
         ]);
+
+        // Reload from disk registers persisted clientSecret & account tokens for redaction immediately.
+        yield* makeBotGoogleApps(dir, () => {}, {
+          httpFetch: fakeFetch,
+          now: () => currentNow,
+        }).pipe(Effect.provide(makeSecretLayer(dir)));
+        expect(redactSecrets("leak gapp-client-secret-99999")).not.toContain(
+          "gapp-client-secret-99999",
+        );
+        expect(redactSecrets("leak ya29.tok2-persisted-secret")).not.toContain(
+          "ya29.tok2-persisted-secret",
+        );
 
         // gmailTokensForAgent refreshes expired tokens instead of skipping them.
         const tokens = yield* gapp.gmailTokensForAgent("bot-1");
@@ -456,8 +483,10 @@ describe("BotGoogleApps", () => {
           expect(scopeErr.error).toContain("insufficient_scope");
         }
 
-        // Gmail draft full preview + TOCTOU messageId check.
+        // Gmail draft invalid draftId rejection + full preview (incl. differing textBody) + TOCTOU check.
         apiBehavior = "ok";
+        const badDraftId = yield* Effect.exit(gapp.findGmailDraft({ draftId: ".." }));
+        expect(badDraftId._tag).toBe("Failure");
         const preview = yield* gapp.findGmailDraft({ draftId: "d-1" });
         expect(preview).toMatchObject({
           draftId: "d-1",
@@ -465,6 +494,7 @@ describe("BotGoogleApps", () => {
           to: "bob@example.com",
           subject: "Q4 Review",
           body: "Hello Bob",
+          textBody: "Plain text body differs from HTML",
           attachments: ["deck.pdf"],
         });
         // Mutating draft messageId before send triggers TOCTOU refusal!
