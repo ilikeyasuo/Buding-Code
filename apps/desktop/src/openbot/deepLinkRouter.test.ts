@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   findOpenBotDeepLink,
+  isImmediateOpenBotCallbackDeepLink,
   isOpenBotDeepLink,
   MCP_OAUTH_REDIRECT_URL,
   parseOpenBotDeepLink,
@@ -86,5 +87,18 @@ describe("deepLinkRouter", () => {
       state: "s",
       code: "c",
     });
+
+    expect(isImmediateOpenBotCallbackDeepLink("openbot://mcp-auth?state=s&code=c")).toBe(true);
+    expect(isImmediateOpenBotCallbackDeepLink("openbot://slack-workspace?nonce=n&grant=g")).toBe(
+      true,
+    );
+    expect(isImmediateOpenBotCallbackDeepLink("openbot://discord-guild?nonce=n&grant=g")).toBe(
+      true,
+    );
+    expect(isImmediateOpenBotCallbackDeepLink("openbot://near-signature?nonce=n&data=d")).toBe(
+      true,
+    );
+    expect(isImmediateOpenBotCallbackDeepLink("openbot://invite/abc123")).toBe(false);
+    expect(isImmediateOpenBotCallbackDeepLink("openbot://plugins/linear")).toBe(false);
   });
 });

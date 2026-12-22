@@ -1,7 +1,5 @@
-import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import type { DesktopNotificationClickEvent, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent } from "react";
 
@@ -9,10 +7,8 @@ import { getClientSettings } from "../../hooks/useSettings";
 import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
-import { useQuietThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
-import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { revealThreadPopout } from "../../threadPopoutStore";
 import { openBotDialog } from "../BotDialog";
@@ -34,7 +30,6 @@ import { openScreenAsk } from "./bots/screenAskStore";
 const SELECTION_SPEECH_ID = "openbot:selection-speech";
 
 const WORKSPACE_ACTION_PREFIX = "openbot.workspace.";
-const CUA_EMERGENCY_STOP_PREFIX = "openbot.computer-use.emergency-stop:";
 
 const WORKSPACE_TOOLS = new Set<OpenBotWorkspaceModal>([
   "tasks",
@@ -59,18 +54,11 @@ export function OpenBotDesktopMenuBridge() {
   const gt = useGT();
   const navigate = useNavigate();
   const environments = useOpenBotEnvironments();
-  const threads = useQuietThreadShells();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [island, updateIsland] = useIslandPreference();
   const [dock, updateDock] = useDockPreference();
   const [browserDock, updateBrowserDock] = useBrowserDockPreference();
   const runRemoteDesktop = useAtomCommand(serverEnvironment.remoteDesktopAction, {
-    reportFailure: false,
-  });
-  const runComputerUse = useAtomCommand(serverEnvironment.openbotComputerUseAction, {
-    reportFailure: false,
-  });
-  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
 
@@ -106,47 +94,6 @@ export function OpenBotDesktopMenuBridge() {
         disconnected > 0
           ? gt`Stopped ${{ count: disconnected }} remote desktop sessions`
           : gt`Stopped all remote desktop sessions`,
-    });
-  });
-
-  const emergencyStopAgentComputerUse = useEffectEvent(async (agentId: string) => {
-    const matchingEnvs = environments.filter((env) => {
-      const bots = AsyncResult.getOrElse(env.bots, () => null)?.bots ?? [];
-      return bots.some((bot) => bot.id === agentId);
-    });
-    const targetEnvs = matchingEnvs.length > 0 ? matchingEnvs : environments;
-    const matchingProjectKeys = new Set<string>();
-    let targetName = agentId;
-    for (const env of matchingEnvs) {
-      const bots = AsyncResult.getOrElse(env.bots, () => null)?.bots ?? [];
-      const bot = bots.find((entry) => entry.id === agentId);
-      if (bot) {
-        targetName = bot.name;
-        matchingProjectKeys.add(`${env.environmentId}:${bot.projectId}`);
-      }
-    }
-    const agentRunningThreads = threads.filter(
-      (thread) =>
-        matchingProjectKeys.has(`${thread.environmentId}:${thread.projectId}`) &&
-        resolveThreadWorkingStartedAt(thread) !== null,
-    );
-    await Promise.all([
-      ...targetEnvs.map((env) =>
-        runComputerUse({
-          environmentId: env.environmentId,
-          input: { _tag: "emergencyStop", stopped: true },
-        }),
-      ),
-      ...agentRunningThreads.map((thread) =>
-        interruptTurn({
-          environmentId: thread.environmentId,
-          input: { threadId: thread.id },
-        }),
-      ),
-    ]);
-    toastManager.add({
-      type: "info",
-      title: gt`Emergency stop triggered for ${{ name: targetName }}`,
     });
   });
 
@@ -196,16 +143,8 @@ export function OpenBotDesktopMenuBridge() {
       void stopAllRemoteDesktopSessions();
       return;
     }
-    if (action.startsWith(CUA_EMERGENCY_STOP_PREFIX)) {
-      const agentId = action.slice(CUA_EMERGENCY_STOP_PREFIX.length).trim();
-      if (agentId) {
-        void emergencyStopAgentComputerUse(agentId);
-      } else {
-        window.dispatchEvent(new CustomEvent("bud:openbot-stop-all-agents"));
-      }
-      return;
-    }
-    if (action === "openbot.stop-all-agents" || action === "openbot.computer-use.emergency-stop") {
+    // Per-bot and global `openbot.computer-use.emergency-stop*` actions are owned by ComputerUseOverlayBridge.
+    if (action === "openbot.stop-all-agents") {
       window.dispatchEvent(new CustomEvent("bud:openbot-stop-all-agents"));
       return;
     }
@@ -321,8 +260,7 @@ export function OpenBotDesktopMenuBridge() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveals the window and navigates to the target thread or channel when the user clicks an OpenBot native desktop notification.
   useEffect(() => {
-    const bridge = readOpenBotDesktopBridge();
-    const notifications = bridge?.desktopNotifications ?? bridge?.notifications;
+    const notifications = readOpenBotDesktopBridge()?.notifications;
     if (!notifications?.onClick) return;
     return notifications.onClick((event) => {
       handleNotificationClick(event);

@@ -130,6 +130,18 @@ export function parseOpenBotDeepLink(value: string): OpenBotDesktopDeepLink | nu
   return null;
 }
 
+export function isImmediateOpenBotCallbackDeepLink(value: string | undefined): value is string {
+  if (typeof value !== "string") return false;
+  const parsed = parseOpenBotDeepLink(value);
+  return (
+    parsed !== null &&
+    (parsed.kind === "mcp-auth" ||
+      parsed.kind === "slack-workspace" ||
+      parsed.kind === "discord-guild" ||
+      parsed.kind === "near-signature")
+  );
+}
+
 export function isOpenBotDeepLink(value: string | undefined): value is string {
   return typeof value === "string" && parseOpenBotDeepLink(value) !== null;
 }

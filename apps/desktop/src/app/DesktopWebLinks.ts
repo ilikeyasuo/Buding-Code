@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { WEB_LINK_OPEN_CHANNEL } from "../ipc/channels.ts";
+import { isImmediateOpenBotCallbackDeepLink } from "../openbot/deepLinkRouter.ts";
 
 export const isWebLink = (value: string) => {
   if (!URL.canParse(value)) return false;
@@ -74,6 +75,20 @@ const make = Effect.gen(function* () {
 
   return DesktopWebLinks.of({
     receive: Effect.fn("DesktopWebLinks.receive")(function* (url) {
+      // OAuth and signing callbacks must reach the renderer immediately without waiting on full
+      // workspace readiness so external auth flows never stall during startup or reconnect.
+      if (isImmediateOpenBotCallbackDeepLink(url)) {
+        const main = yield* electronWindow.main;
+        if (
+          Option.isSome(main) &&
+          !main.value.isDestroyed() &&
+          !main.value.webContents.isDestroyed()
+        ) {
+          main.value.webContents.send(WEB_LINK_OPEN_CHANNEL, url);
+          yield* desktopWindow.activate.pipe(Effect.ignore);
+          return;
+        }
+      }
       pending.push(url);
       yield* flush;
       if (!rendererHasListened || Option.isSome(yield* electronWindow.main)) return;

@@ -61,7 +61,9 @@ import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { installBotPanels, isBotPanel } from "./BotPanels.ts";
 import { keepBotPanelLevel } from "./BotPanelLevel.ts";
 import { openExternalWithPreference } from "../openbot/externalLinkOpener.ts";
+import { getActiveStartAttempts } from "../openbot/startAttempts.ts";
 import { followWindowGlass, isWindowGlassActive } from "../openbot/windowAppearance.ts";
+import { getActiveWindowsGpuRecovery } from "../openbot/windowsGpuRecovery.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -1071,6 +1073,34 @@ export const make = Effect.gen(function* () {
     window.on("close", () => {
       runFork(flushBoundsPersist);
     });
+
+    if (environment.platform === "win32") {
+      // WM_ENDSESSION (0x0016): Windows notifies whether OS shutdown actually proceeds (wParam != 0) or was cancelled (wParam == 0).
+      const WM_ENDSESSION = 0x0016;
+      let sessionEnding = false;
+      let sessionEndQuitStarted = false;
+      window.on("query-session-end", () => {
+        sessionEnding = true;
+        getActiveWindowsGpuRecovery()?.setSessionEnding(true);
+        getActiveStartAttempts()?.osShutdown();
+        runFork(Ref.set(desktopState.quitting, true).pipe(Effect.andThen(flushBoundsPersist)));
+      });
+      if (typeof window.hookWindowMessage === "function") {
+        window.hookWindowMessage(WM_ENDSESSION, (wParam) => {
+          if (sessionEndQuitStarted || !sessionEnding || wParam.some((byte) => byte !== 0)) return;
+          sessionEnding = false;
+          getActiveWindowsGpuRecovery()?.setSessionEnding(false);
+          runFork(Ref.set(desktopState.quitting, false));
+        });
+      }
+      window.on("session-end", () => {
+        sessionEnding = true;
+        sessionEndQuitStarted = true;
+        getActiveWindowsGpuRecovery()?.setSessionEnding(true);
+        getActiveStartAttempts()?.osShutdown();
+        runFork(Ref.set(desktopState.quitting, true).pipe(Effect.andThen(flushBoundsPersist)));
+      });
+    }
 
     if (environment.platform === "darwin") {
       // Mouse drivers can deliver Back/Forward as macOS swipe gestures instead of buttons.

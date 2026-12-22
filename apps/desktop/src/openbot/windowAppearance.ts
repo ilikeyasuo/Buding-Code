@@ -13,6 +13,8 @@ const GLASS_VIBRANCY = "under-window" as const;
 const LIGHT_WINDOW_BACKGROUND = "#f5f5f6";
 const DARK_WINDOW_BACKGROUND = "#111415";
 
+export type WindowAppearanceTheme = "system" | "light" | "dark";
+
 const { logWarning } = makeComponentLogger("desktop-window-appearance");
 
 const WindowAppearancePreferenceSchema = Schema.fromJsonString(
@@ -24,11 +26,69 @@ const decodePreference = Schema.decodeEffect(WindowAppearancePreferenceSchema);
 const encodePreference = Schema.encodeEffect(WindowAppearancePreferenceSchema);
 
 let transparentWindowEnabled = false;
+let currentTheme: WindowAppearanceTheme = "system";
 const trackedWindows = new Set<Electron.BrowserWindow>();
 const nonGlassWindows = new WeakSet<Electron.BrowserWindow>();
 let creatingNonGlassWindowDepth = 0;
 let themeListenerInstalled = false;
 let windowCreatedListenerInstalled = false;
+const appearanceListeners = new Set<() => void>();
+
+export function setInitialNativeFrameTheme(
+  theme: WindowAppearanceTheme,
+  platform: NodeJS.Platform,
+): void {
+  currentTheme = theme;
+  if (platform === "win32") {
+    const nativeTheme = readNativeTheme();
+    if (nativeTheme) {
+      nativeTheme.themeSource = theme;
+    }
+  }
+}
+
+export function setWindowAppearanceTheme(
+  theme: WindowAppearanceTheme,
+  platform: NodeJS.Platform,
+): void {
+  currentTheme = theme;
+  const nativeTheme = readNativeTheme();
+  if (nativeTheme && (transparentWindowEnabled || platform === "win32")) {
+    nativeTheme.themeSource = theme;
+  }
+  for (const listener of appearanceListeners) {
+    listener();
+  }
+}
+
+export function windowBackgroundColor(darkColor = DARK_WINDOW_BACKGROUND): string {
+  const nativeTheme = readNativeTheme();
+  const dark =
+    currentTheme === "system"
+      ? typeof nativeTheme?.shouldUseDarkColors === "boolean"
+        ? nativeTheme.shouldUseDarkColors
+        : true
+      : currentTheme === "dark";
+  return dark ? darkColor : LIGHT_WINDOW_BACKGROUND;
+}
+
+export function followAppearance(
+  window: Electron.BrowserWindow,
+  darkColor = DARK_WINDOW_BACKGROUND,
+): void {
+  const update = () => {
+    if (!window.isDestroyed() && typeof window.setBackgroundColor === "function") {
+      window.setBackgroundColor(windowBackgroundColor(darkColor));
+    }
+  };
+  const nativeTheme = readNativeTheme();
+  nativeTheme?.on?.("updated", update);
+  appearanceListeners.add(update);
+  window.once("closed", () => {
+    nativeTheme?.off?.("updated", update);
+    appearanceListeners.delete(update);
+  });
+}
 
 export function createNonGlassWindow<T extends Electron.BrowserWindow>(create: () => T): T {
   creatingNonGlassWindowDepth += 1;
@@ -76,10 +136,7 @@ function readElectronApp(): Electron.App | null {
 }
 
 function resolveBackgroundColor(): string {
-  const nativeTheme = readNativeTheme();
-  const dark =
-    typeof nativeTheme?.shouldUseDarkColors === "boolean" ? nativeTheme.shouldUseDarkColors : true;
-  return dark ? DARK_WINDOW_BACKGROUND : LIGHT_WINDOW_BACKGROUND;
+  return windowBackgroundColor(DARK_WINDOW_BACKGROUND);
 }
 
 function isEligibleGlassWindow(
@@ -196,6 +253,11 @@ export function setWindowAppearanceGlass(
 ): DesktopWindowAppearanceState {
   const supported = platform === "darwin";
   transparentWindowEnabled = supported ? enabled : false;
+  const nativeTheme = readNativeTheme();
+  if (nativeTheme) {
+    nativeTheme.themeSource =
+      transparentWindowEnabled || platform === "win32" ? currentTheme : "system";
+  }
   if (supported) {
     installWindowAppearanceListener(platform);
     if (mainWindow && isEligibleGlassWindow(mainWindow, { allowTransparentBackground: true })) {
@@ -208,6 +270,9 @@ export function setWindowAppearanceGlass(
       }
       applyWindowGlass(win, transparentWindowEnabled, platform);
     }
+  }
+  for (const listener of appearanceListeners) {
+    listener();
   }
   return getWindowAppearanceState(platform);
 }

@@ -212,6 +212,8 @@ export const OPENBOT_EXTERNAL_LINK_GET_CHANNEL = "desktop:openbot-external-link-
 export const OPENBOT_EXTERNAL_LINK_SET_CHANNEL = "desktop:openbot-external-link-set";
 export const OPENBOT_EXTERNAL_LINK_LIST_BROWSERS_CHANNEL =
   "desktop:openbot-external-link-list-browsers";
+export const OPENBOT_EXTERNAL_LINK_CHOOSE_APP_CHANNEL = "desktop:openbot-external-link-choose-app";
+export const OPENBOT_EXTERNAL_LINK_FALLBACK_CHANNEL = "desktop:openbot-external-link-fallback";
 export const OPENBOT_EXTERNAL_LINK_OPEN_CHANNEL = "desktop:openbot-external-link-open";
 export const OPENBOT_WINDOW_APPEARANCE_GET_CHANNEL = "desktop:openbot-window-appearance-get";
 export const OPENBOT_WINDOW_APPEARANCE_SET_CHANNEL = "desktop:openbot-window-appearance-set";

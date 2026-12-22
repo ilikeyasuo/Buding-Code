@@ -3,9 +3,14 @@ import type {
   DesktopScreenAskFloatingReplyInput,
   DesktopScreenAskRepliesUpdate,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
+import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import { m } from "../i18n/messages.ts";
 import {
   OPENBOT_SCREEN_ASK_FLOATING_ACTION_CHANNEL,
@@ -14,7 +19,92 @@ import {
   OPENBOT_SCREEN_ASK_OVERLAY_FREEZE_CHANNEL,
 } from "../ipc/channels.ts";
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
+import { captureLinuxWindow } from "../snapShot/LinuxSnapShot.ts";
+import { macHotkeyHeldByAnotherApp, withHotkeyProbeLock } from "./macHotkeyProbe.ts";
 import { createNonGlassWindow } from "./windowAppearance.ts";
+
+const SCREEN_ASK_SHORTCUT_STATE_FILE = "screen-ask-shortcut.json";
+const LOWER_32_BITS = 0xffff_ffffn;
+const { logWarning: logScreenAskWarning } = makeComponentLogger("desktop-screen-ask");
+
+const ScreenAskShortcutSchema = Schema.fromJsonString(
+  Schema.Struct({
+    accelerator: Schema.NullOr(Schema.String),
+  }),
+);
+const decodeScreenAskShortcut = Schema.decodeEffect(ScreenAskShortcutSchema);
+const encodeScreenAskShortcut = Schema.encodeEffect(ScreenAskShortcutSchema);
+
+export function isLinuxWaylandSession(
+  platform: NodeJS.Platform | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (platform !== "linux") return false;
+  return (
+    Boolean(env.WAYLAND_DISPLAY?.trim()) || env.XDG_SESSION_TYPE?.trim().toLowerCase() === "wayland"
+  );
+}
+
+export function matchesLower32BitDisplayId(displayId: number, sourceDisplayId: string): boolean {
+  if (!/^\d{1,10}$/u.test(sourceDisplayId) || !Number.isInteger(displayId) || displayId < 0) {
+    return false;
+  }
+  const lowerBits = BigInt(sourceDisplayId);
+  if (lowerBits > LOWER_32_BITS) return false;
+  return Number((BigInt(displayId) & ~LOWER_32_BITS) | lowerBits) === displayId;
+}
+
+export function matchScreenDisplaySource<T extends { readonly display_id: string }>(
+  sources: readonly T[],
+  displayId: number,
+  options?: { readonly fallbackSingle?: boolean },
+): T | null {
+  const exact = sources.find((source) => source.display_id === String(displayId));
+  if (exact) return exact;
+  const lower32 = sources.find((source) =>
+    matchesLower32BitDisplayId(displayId, source.display_id),
+  );
+  if (lower32) return lower32;
+  return options?.fallbackSingle ? (sources[0] ?? null) : null;
+}
+
+export function getScreenAskShortcut(): string | null {
+  return registeredAccelerator;
+}
+
+export const readScreenAskShortcut = Effect.fn("desktop.screenAsk.readShortcut")(function* (
+  stateDir: string,
+): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const filePath = path.join(stateDir, SCREEN_ASK_SHORTCUT_STATE_FILE);
+  return yield* fileSystem.readFileString(filePath).pipe(
+    Effect.flatMap((raw) => decodeScreenAskShortcut(raw)),
+    Effect.map((parsed) => parsed.accelerator),
+    Effect.orElseSucceed(() => null),
+  );
+});
+
+export const writeScreenAskShortcut = Effect.fn("desktop.screenAsk.writeShortcut")(function* (
+  stateDir: string,
+  accelerator: string | null,
+): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const filePath = path.join(stateDir, SCREEN_ASK_SHORTCUT_STATE_FILE);
+  yield* Effect.gen(function* () {
+    const encoded = yield* encodeScreenAskShortcut({ accelerator });
+    yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+    yield* fileSystem.writeFileString(filePath, `${encoded}\n`);
+  }).pipe(
+    Effect.catch((error) =>
+      logScreenAskWarning("failed to persist screen ask shortcut", {
+        filePath,
+        error: String(error),
+      }),
+    ),
+  );
+});
 
 export interface ScreenAskCaptureBounds {
   readonly x: number;
@@ -34,7 +124,10 @@ export interface ScreenAskCapturePayload {
 export interface ScreenAskWindowOptions {
   readonly preloadPath?: string;
   readonly platform?: NodeJS.Platform;
+  readonly appId?: string;
   readonly onPermissionMissing?: () => void;
+  readonly preferAgentDock?: boolean;
+  readonly onRouteToAgentDock?: (input: DesktopScreenAskFloatingReplyInput) => void;
 }
 
 interface ScreenAskWindowCandidate {
@@ -571,11 +664,41 @@ function encodeFreezePreviewDataUrl(image: Electron.NativeImage): string {
   return image.toDataURL();
 }
 
+async function captureWaylandPortalImage(appId: string): Promise<Electron.NativeImage | null> {
+  try {
+    const snapshot = await captureLinuxWindow(appId);
+    if (!snapshot || snapshot.png.length === 0) return null;
+    const image = Electron.nativeImage.createFromBuffer(snapshot.png);
+    return image.isEmpty() ? null : image;
+  } catch {
+    return null;
+  }
+}
+
 async function captureFreezeFrames(
   displays: readonly Electron.Display[],
+  options?: { readonly platform?: NodeJS.Platform; readonly appId?: string },
 ): Promise<Map<number, FrozenDisplayFrame>> {
   const frames = new Map<number, FrozenDisplayFrame>();
   try {
+    if (isLinuxWaylandSession(options?.platform)) {
+      const portalImage = await captureWaylandPortalImage(
+        options?.appId ?? "com.budcode.app.desktop",
+      );
+      if (portalImage) {
+        const target = displays[0] ?? getTargetDisplay();
+        const previewDataUrl = encodeFreezePreviewDataUrl(portalImage);
+        if (previewDataUrl) {
+          frames.set(target.id, {
+            display: target,
+            image: portalImage,
+            previewDataUrl,
+            windowTitle: null,
+          });
+          return frames;
+        }
+      }
+    }
     const maxW = Math.max(
       1,
       ...displays.map((d) => Math.round(d.size.width * (d.scaleFactor || 1))),
@@ -589,9 +712,9 @@ async function captureFreezeFrames(
       thumbnailSize: { width: maxW, height: maxH },
     });
     for (const display of displays) {
-      const matched =
-        sources.find((source) => source.display_id === String(display.id)) ??
-        (displays.length === 1 ? sources[0] : null);
+      const matched = matchScreenDisplaySource(sources, display.id, {
+        fallbackSingle: displays.length === 1,
+      });
       if (!matched || matched.thumbnail.isEmpty()) continue;
       const previewDataUrl = encodeFreezePreviewDataUrl(matched.thumbnail);
       if (!previewDataUrl) continue;
@@ -706,27 +829,37 @@ export async function captureScreenRegion(
   bounds?: ScreenAskCaptureBounds,
   targetDisplay?: Electron.Display,
   platform?: NodeJS.Platform,
+  appId?: string,
 ): Promise<ScreenAskCapturePayload | null> {
   if (getMacScreenRecordingStatus(platform) !== "granted") {
     return null;
   }
   const display = targetDisplay ?? getTargetDisplay();
-  const scaleFactor = display.scaleFactor || 1;
-  const fullWidth = Math.max(1, Math.round(display.size.width * scaleFactor));
-  const fullHeight = Math.max(1, Math.round(display.size.height * scaleFactor));
+  let image: Electron.NativeImage | null = null;
+  let windowTitle: string | null = null;
 
-  const sources = await Electron.desktopCapturer.getSources({
-    types: ["screen"],
-    thumbnailSize: { width: fullWidth, height: fullHeight },
-  });
-
-  const matched =
-    sources.find((source) => source.display_id === String(display.id)) ?? sources[0] ?? null;
-  if (!matched || matched.thumbnail.isEmpty()) {
-    return null;
+  if (isLinuxWaylandSession(platform)) {
+    image = await captureWaylandPortalImage(appId ?? "com.budcode.app.desktop");
   }
 
-  let image = matched.thumbnail;
+  if (!image) {
+    const scaleFactor = display.scaleFactor || 1;
+    const fullWidth = Math.max(1, Math.round(display.size.width * scaleFactor));
+    const fullHeight = Math.max(1, Math.round(display.size.height * scaleFactor));
+
+    const sources = await Electron.desktopCapturer.getSources({
+      types: ["screen"],
+      thumbnailSize: { width: fullWidth, height: fullHeight },
+    });
+
+    const matched = matchScreenDisplaySource(sources, display.id, { fallbackSingle: true });
+    if (!matched || matched.thumbnail.isEmpty()) {
+      return null;
+    }
+    image = matched.thumbnail;
+    windowTitle = matched.name || null;
+  }
+
   if (bounds && bounds.width > 0 && bounds.height > 0) {
     const imgSize = image.getSize();
     const scaleX = imgSize.width / Math.max(1, display.size.width);
@@ -744,7 +877,7 @@ export async function captureScreenRegion(
   return {
     imageBase64: png.toString("base64"),
     mimeType: "image/png",
-    windowTitle: matched.name || null,
+    windowTitle,
     draft: savedDraft?.text ?? null,
     bounds: bounds
       ? {
@@ -760,6 +893,7 @@ export async function captureScreenRegion(
 export function setScreenAskShortcut(
   accelerator: string | null,
   onTriggered: () => void,
+  options?: { readonly platform?: NodeJS.Platform; readonly stateDir?: string },
 ): { readonly registered: boolean; readonly accelerator: string | null } {
   const normalized = accelerator?.trim() ? accelerator.trim() : null;
 
@@ -774,18 +908,26 @@ export function setScreenAskShortcut(
     return { registered: false, accelerator: null };
   }
 
-  try {
-    const ok = Electron.globalShortcut.register(normalized, () => {
-      onTriggered();
-    });
-    if (ok) {
-      registeredAccelerator = normalized;
-      return { registered: true, accelerator: normalized };
+  return withHotkeyProbeLock(options?.stateDir, () => {
+    if (
+      options?.platform === "darwin" &&
+      macHotkeyHeldByAnotherApp(normalized, { platform: "darwin" })
+    ) {
+      return { registered: false, accelerator: null };
     }
-    return { registered: false, accelerator: null };
-  } catch {
-    return { registered: false, accelerator: null };
-  }
+    try {
+      const ok = Electron.globalShortcut.register(normalized, () => {
+        onTriggered();
+      });
+      if (ok) {
+        registeredAccelerator = normalized;
+        return { registered: true, accelerator: normalized };
+      }
+      return { registered: false, accelerator: null };
+    } catch {
+      return { registered: false, accelerator: null };
+    }
+  });
 }
 
 function closeScreenAskOverlay(): void {
@@ -819,6 +961,11 @@ export async function showScreenAskFloatingReply(
   closeScreenAskOverlay();
   closeScreenAskFloatingReply();
   clearScreenAskDraft();
+
+  if (options?.preferAgentDock) {
+    options.onRouteToAgentDock?.(input);
+    return false;
+  }
 
   const isMac = options?.platform === "darwin";
   const display = Electron.screen.getDisplayMatching(input.selection);
@@ -964,7 +1111,10 @@ export async function openScreenAskOverlay(
 
     // Freeze-frame capture runs BEFORE showing overlay windows so selection operates on the exact screen state.
     const [frozenFrames, windowCandidates] = await Promise.all([
-      captureFreezeFrames(displays),
+      captureFreezeFrames(displays, {
+        ...(options?.platform !== undefined ? { platform: options.platform } : {}),
+        ...(options?.appId !== undefined ? { appId: options.appId } : {}),
+      }),
       listCapturableWindows(),
     ]);
 
@@ -1014,7 +1164,12 @@ export async function openScreenAskOverlay(
 
       // oxlint-disable-next-line effecttsgo/global-timers -- Fallback wait if freeze-frame pre-capture was unavailable.
       setTimeout(() => {
-        void captureScreenRegion(action.kind === "select" ? action.bounds : undefined, display)
+        void captureScreenRegion(
+          action.kind === "select" ? action.bounds : undefined,
+          display,
+          options?.platform,
+          options?.appId,
+        )
           .then((payload) => {
             if (payload) onCaptured(payload);
           })

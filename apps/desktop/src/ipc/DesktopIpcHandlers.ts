@@ -239,6 +239,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(OpenBotIpc.externalLinkGet);
   yield* ipc.handle(OpenBotIpc.externalLinkSet);
   yield* ipc.handle(OpenBotIpc.externalLinkListBrowsers);
+  yield* ipc.handle(OpenBotIpc.externalLinkChooseApp);
   yield* ipc.handle(OpenBotIpc.externalLinkOpen);
   yield* ipc.handle(OpenBotIpc.windowAppearanceGet);
   yield* ipc.handle(OpenBotIpc.windowAppearanceSet);

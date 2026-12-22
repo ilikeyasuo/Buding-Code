@@ -46,6 +46,7 @@ import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
+import { configureWindowsGpu } from "../openbot/windowsGpuRecovery.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
@@ -383,6 +384,13 @@ const startup = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const previewPasskeys = yield* PreviewPasskeys.PreviewPasskeys;
+
+  if (environment.platform === "win32") {
+    configureWindowsGpu({
+      ownsInstance: true,
+      platform: environment.platform,
+    });
+  }
 
   yield* shellEnvironment.installIntoProcess;
   const hasCommandLinePasswordStore =

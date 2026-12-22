@@ -875,6 +875,131 @@ const readMacAppWindowBounds = (
     });
   });
 
+const PS_VISIBLE_WINDOWS_SCRIPT = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public class BudWinEnum {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+}
+"@ -ErrorAction SilentlyContinue
+$list = New-Object System.Collections.Generic.List[object]
+$null = [BudWinEnum]::EnumWindows([BudWinEnum+EnumWindowsProc]{
+  param($hWnd, $lParam)
+  if (-not [BudWinEnum]::IsWindowVisible($hWnd) -or [BudWinEnum]::IsIconic($hWnd)) { return $true }
+  $r = New-Object BudWinEnum+RECT
+  if (-not [BudWinEnum]::GetWindowRect($hWnd, [ref]$r)) { return $true }
+  $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
+  if ($w -lt 40 -or $h -lt 40) { return $true }
+  $sb = New-Object System.Text.StringBuilder 256
+  [void][BudWinEnum]::GetWindowText($hWnd, $sb, 256)
+  $title = $sb.ToString()
+  $pidOut = 0
+  [void][BudWinEnum]::GetWindowThreadProcessId($hWnd, [ref]$pidOut)
+  $appName = ""
+  try { $appName = (Get-Process -Id $pidOut -ErrorAction Stop).ProcessName } catch {}
+  $list.Add([PSCustomObject]@{ windowId = [int64]$hWnd; pid = [int]$pidOut; appName = $appName; title = $title; bounds = @{ x = $r.Left; y = $r.Top; width = $w; height = $h } })
+  return $true
+}, [IntPtr]::Zero)
+$count = $list.Count
+$out = for ($i = 0; $i -lt $count; $i++) {
+  $item = $list[$i]
+  [PSCustomObject]@{ windowId = $item.windowId; pid = $item.pid; appName = $item.appName; title = $item.title; zIndex = $count - $i; bounds = $item.bounds }
+}
+ConvertTo-Json -InputObject @($out) -Compress -Depth 4
+`;
+
+export function parseX11WmctrlWindows(stdout: string): VisibleDesktopWindow[] {
+  const lines = stdout
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const windows: VisibleDesktopWindow[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    // wmctrl -lGpx format: <hexId> <desktop> <pid> <x> <y> <w> <h> <wm_class> <host> <title...>
+    const match =
+      /^(0x[0-9a-f]+)\s+(-?\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+\S+\s*(.*)$/iu.exec(
+        lines[index]!,
+      );
+    if (!match) continue;
+    const width = Number.parseInt(match[6]!, 10);
+    const height = Number.parseInt(match[7]!, 10);
+    if (width < 40 || height < 40) continue;
+    const wmClass = match[8]!.split(".").at(-1) ?? match[8]!;
+    windows.push({
+      windowId: Number.parseInt(match[1]!, 16),
+      pid: Number.parseInt(match[3]!, 10),
+      appName: wmClass,
+      title: match[9]!.trim(),
+      zIndex: index + 1,
+      bounds: {
+        x: Number.parseInt(match[4]!, 10),
+        y: Number.parseInt(match[5]!, 10),
+        width,
+        height,
+      },
+    });
+  }
+  return windows;
+}
+
+const readWin32VisibleWindows = (): Effect.Effect<
+  readonly VisibleDesktopWindow[],
+  HighlightTargetReadError
+> =>
+  Effect.callback<readonly VisibleDesktopWindow[], HighlightTargetReadError>((resume) => {
+    const child = NodeChildProcess.execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", PS_VISIBLE_WINDOWS_SCRIPT],
+      { timeout: 2_000, maxBuffer: 256 * 1024, windowsHide: true },
+      (error, stdout) => {
+        if (error || !stdout?.trim()) {
+          resume(Effect.succeed([]));
+          return;
+        }
+        try {
+          resume(Effect.succeed(decodeVisibleWindows(stdout.trim())));
+        } catch {
+          resume(Effect.succeed([]));
+        }
+      },
+    );
+    return Effect.sync(() => {
+      child.kill();
+    });
+  });
+
+const readLinuxVisibleWindows = (): Effect.Effect<
+  readonly VisibleDesktopWindow[],
+  HighlightTargetReadError
+> =>
+  Effect.callback<readonly VisibleDesktopWindow[], HighlightTargetReadError>((resume) => {
+    const child = NodeChildProcess.execFile(
+      "wmctrl",
+      ["-lGpx"],
+      { timeout: 2_000, maxBuffer: 256 * 1024 },
+      (error, stdout) => {
+        if (error || !stdout?.trim()) {
+          resume(Effect.succeed([]));
+          return;
+        }
+        resume(Effect.succeed(parseX11WmctrlWindows(stdout)));
+      },
+    );
+    return Effect.sync(() => {
+      child.kill();
+    });
+  });
+
 function fallbackDesktopBounds(): Electron.Rectangle | null {
   try {
     const primary = Electron.screen.getPrimaryDisplay();
@@ -960,8 +1085,13 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
           },
         ];
       }
-      if (label && platform === "darwin") {
-        const visibleWindows = yield* readMacVisibleWindows();
+      if (label) {
+        const visibleWindows =
+          platform === "darwin"
+            ? yield* readMacVisibleWindows()
+            : platform === "win32"
+              ? yield* readWin32VisibleWindows()
+              : yield* readLinuxVisibleWindows();
         const lowerLabel = label.toLowerCase();
         const matchedWindows = visibleWindows.filter(
           (win) =>
@@ -987,21 +1117,23 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
             },
           ];
         }
-        const resolved = yield* readMacAppWindowBounds(label);
-        if (resolved) {
-          return [
-            {
-              id: `app:${label}`,
-              target: {
-                windowId: 1,
-                title: label,
-                bounds: resolved,
-                covered: [],
+        if (platform === "darwin") {
+          const resolved = yield* readMacAppWindowBounds(label);
+          if (resolved) {
+            return [
+              {
+                id: `app:${label}`,
+                target: {
+                  windowId: 1,
+                  title: label,
+                  bounds: resolved,
+                  covered: [],
+                },
+                cursor,
+                cursorName: activeCursorName,
               },
-              cursor,
-              cursorName: activeCursorName,
-            },
-          ];
+            ];
+          }
         }
       }
       // On non-macOS (or when macOS cannot inspect target window bounds yet), show a clean workArea border.

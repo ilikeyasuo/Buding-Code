@@ -785,11 +785,26 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
     setPreference: (preference: unknown) =>
       ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_SET_CHANNEL, preference),
     listBrowsers: () => ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_LIST_BROWSERS_CHANNEL),
+    chooseApp: () => ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_CHOOSE_APP_CHANNEL),
     open: (url: string, options?: { readonly preferChrome?: boolean }) =>
       ipcRenderer.invoke(IpcChannels.OPENBOT_EXTERNAL_LINK_OPEN_CHANNEL, {
         url,
         ...(options?.preferChrome !== undefined ? { preferChrome: options.preferChrome } : {}),
       }),
+    onFallback: (listener: (fallback: { readonly name: string }) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (
+          typeof payload === "object" &&
+          payload !== null &&
+          typeof (payload as { name?: unknown }).name === "string"
+        ) {
+          listener({ name: (payload as { name: string }).name });
+        }
+      };
+      ipcRenderer.on(IpcChannels.OPENBOT_EXTERNAL_LINK_FALLBACK_CHANNEL, wrapped);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.OPENBOT_EXTERNAL_LINK_FALLBACK_CHANNEL, wrapped);
+    },
   },
   windowAppearance: {
     get: () => ipcRenderer.invoke(IpcChannels.OPENBOT_WINDOW_APPEARANCE_GET_CHANNEL),
