@@ -39,12 +39,16 @@ import {
   EyeOffIcon,
   GlobeIcon,
   GraduationCapIcon,
+  GripVerticalIcon,
   HandIcon,
   LinkIcon,
   MailIcon,
   MessageSquareIcon,
   MonitorIcon,
+  PauseIcon,
+  PencilIcon,
   PictureInPicture2Icon,
+  PlayIcon,
   PlusIcon,
   ShieldAlertIcon,
   SquareIcon,
@@ -123,6 +127,41 @@ const EMPTY_THREAD_SHELL_ATOM = Atom.make<BotActivity["thread"] | null>(null).pi
   Atom.withLabel("browser-dock-empty-thread-shell"),
 );
 const EMPTY_NULL_ATOM = Atom.make<null>(null).pipe(Atom.withLabel("browser-dock-empty-null"));
+const REPLY_AUTO_DISMISS_MS = 6_000;
+
+interface BrowserDockCompletionItem {
+  readonly id: string;
+  readonly kind: "agent" | "skill";
+  readonly insertText: string;
+  readonly label: string;
+  readonly detail: string | null;
+}
+
+interface BrowserDockCompletionMatch {
+  readonly kind: "agent" | "skill";
+  readonly start: number;
+  readonly end: number;
+  readonly query: string;
+}
+
+function detectBrowserDockCompletion(
+  text: string,
+  caret: number,
+): BrowserDockCompletionMatch | null {
+  const safeCaret = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, safeCaret);
+  const match = /(?:^|\s)([@/])([^\s@/]*)$/.exec(before);
+  if (!match) return null;
+  const trigger = match[1];
+  const query = match[2] ?? "";
+  const tokenLength = 1 + query.length;
+  return {
+    kind: trigger === "@" ? "agent" : "skill",
+    start: safeCaret - tokenLength,
+    end: safeCaret,
+    query: query.toLowerCase(),
+  };
+}
 
 const BrowserDockNoteSchema = Schema.Struct({
   id: Schema.String,
@@ -857,11 +896,20 @@ function BrowserDockQueuePreview({
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, { reportFailure: false });
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue, { reportFailure: false });
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, { reportFailure: false });
+  const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun, { reportFailure: false });
+  const editQueued = useAtomCommand(threadEnvironment.editQueuedRun, { reportFailure: false });
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
+  const [editing, setEditing] = useState<{
+    readonly runId: RunId;
+    readonly text: string;
+  } | null>(null);
+  const [draggedRunId, setDraggedRunId] = useState<RunId | null>(null);
 
   const workflow = projection ? deriveThreadQueueWorkflowState(projection) : null;
   const queued = workflow?.queuedRuns ?? [];
   const activeRun = workflow?.activeRun ?? null;
+  const isHeld = workflow?.isHeld === true;
   const effectiveActiveRunId = activeRun?.id ?? activeRunId;
 
   if (!effectiveActiveRunId && queued.length === 0) return null;
@@ -890,6 +938,122 @@ function BrowserDockQueuePreview({
     }
   };
 
+  const handleResumeHeld = async () => {
+    const head = queued[0];
+    if (!threadRef || !canOperate || !head || busyRunId) return;
+    setBusyRunId(head.run.id);
+    const result = await resume({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, runId: head.run.id },
+    });
+    setBusyRunId(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not resume queue` });
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!threadRef || !canOperate || !editing || busyRunId) return;
+    const entry = queued.find((row) => row.run.id === editing.runId);
+    const trimmed = editing.text.trim();
+    if (!entry || !trimmed) return;
+    setBusyRunId(editing.runId);
+    const result = await editQueued({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        runId: editing.runId,
+        text: trimmed,
+        edit: {
+          messageId: entry.messageId,
+          attachments: entry.attachments,
+        },
+      },
+    });
+    setBusyRunId(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not update queued message` });
+      return;
+    }
+    setEditing(null);
+  };
+
+  const handleReorderBefore = async (runId: RunId, beforeRunId: RunId | null) => {
+    if (!threadRef || !canOperate || busyRunId || runId === beforeRunId) return;
+    setBusyRunId(runId);
+    const result = await reorder({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, runId, beforeRunId },
+    });
+    setBusyRunId(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not reorder queued message` });
+    }
+  };
+
+  const handleMoveStep = async (index: number, delta: -1 | 1) => {
+    const entry = queued[index];
+    const targetIndex = index + delta;
+    if (!entry || targetIndex < 0 || targetIndex >= queued.length) return;
+    const beforeRunId =
+      delta < 0 ? (queued[targetIndex]?.run.id ?? null) : (queued[targetIndex + 1]?.run.id ?? null);
+    await handleReorderBefore(entry.run.id, beforeRunId);
+  };
+
+  const handleRunAsTask = async (entry: (typeof queued)[number]) => {
+    if (!threadRef || !bot || !canOperate || busyRunId) return;
+    const text = entry.text.trim();
+    if (!text) return;
+    const selection = bot.modelSelection ?? projection?.thread.modelSelection ?? null;
+    if (!selection) {
+      toastManager.add({
+        type: "error",
+        title: gt`Choose a model for this bot in Settings first.`,
+      });
+      return;
+    }
+    setBusyRunId(entry.run.id);
+    const taskThreadId = newThreadId();
+    const spawned = await startTurn({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: taskThreadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text,
+          attachments: entry.attachments,
+        },
+        modelSelection: selection,
+        runtimeMode: bot.runtimeMode,
+        interactionMode: "default",
+        bootstrap: {
+          createThread: {
+            projectId: bot.projectId,
+            title: text.slice(0, 100),
+            modelSelection: selection,
+            runtimeMode: bot.runtimeMode,
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdAt: new Date().toISOString(),
+          },
+        },
+      },
+    });
+    if (spawned._tag === "Failure") {
+      setBusyRunId(null);
+      toastManager.add({ type: "error", title: gt`Could not run queued item as a separate task` });
+      return;
+    }
+    await cancel({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, runId: entry.run.id },
+    });
+    setBusyRunId(null);
+    toastManager.add({ type: "success", title: gt`Started queued message as an independent task` });
+  };
+
   const handleCancelQueued = async (queuedRunId: RunId) => {
     if (!threadRef || !canOperate || busyRunId) return;
     setBusyRunId(queuedRunId);
@@ -900,10 +1064,12 @@ function BrowserDockQueuePreview({
     setBusyRunId(null);
     if (result._tag === "Failure") {
       toastManager.add({ type: "error", title: gt`Could not cancel queued message` });
+    } else if (editing?.runId === queuedRunId) {
+      setEditing(null);
     }
   };
 
-  const visibleQueued = queued.slice(0, 3);
+  const visibleQueued = queued.slice(0, 5);
   const hiddenCount = queued.length - visibleQueued.length;
 
   return (
@@ -934,52 +1100,211 @@ function BrowserDockQueuePreview({
         </div>
       ) : null}
 
+      {isHeld && queued.length > 0 ? (
+        <div
+          role="status"
+          className={cn(
+            "flex items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2 py-1",
+            effectiveActiveRunId && "mt-0.5",
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <PauseIcon className="size-3 shrink-0 text-warning" aria-hidden />
+            <span className="truncate">
+              <T>Queue is held until resumed</T>
+            </span>
+          </span>
+          {canOperate ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              disabled={busyRunId !== null}
+              onClick={() => void handleResumeHeld()}
+            >
+              <PlayIcon aria-hidden />
+              <T>Resume</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       {visibleQueued.length > 0 ? (
         <ul
           aria-label={gt`Queued instructions`}
           className={cn(
             "flex flex-col gap-1",
-            effectiveActiveRunId && "border-t border-border/60 pt-1",
+            (effectiveActiveRunId || isHeld) && "border-t border-border/60 pt-1",
           )}
         >
-          {visibleQueued.map((entry) => {
+          {visibleQueued.map((entry, index) => {
             const preview = entry.text.trim() || gt`Attachment`;
             const isBusy = busyRunId === entry.run.id;
+            const isEditingRow = editing?.runId === entry.run.id;
             return (
               <li
                 key={entry.run.id}
-                className="flex items-center gap-1.5 rounded-lg bg-muted/50 px-2 py-1"
+                draggable={canOperate && !isEditingRow && busyRunId === null && queued.length > 1}
+                onDragStart={(event) => {
+                  setDraggedRunId(entry.run.id);
+                  event.dataTransfer.effectAllowed = "move";
+                }}
+                onDragEnd={() => setDraggedRunId(null)}
+                onDragOver={(event) => {
+                  if (draggedRunId && draggedRunId !== entry.run.id) {
+                    event.preventDefault();
+                  }
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const sourceId = draggedRunId;
+                  setDraggedRunId(null);
+                  if (sourceId && sourceId !== entry.run.id) {
+                    void handleReorderBefore(sourceId, entry.run.id);
+                  }
+                }}
+                className={cn(
+                  "flex flex-col gap-1 rounded-lg bg-muted/50 px-2 py-1",
+                  draggedRunId === entry.run.id && "opacity-60",
+                )}
               >
-                <Badge variant="outline" size="sm">
-                  <T>Queued</T>
-                </Badge>
-                <span className="min-w-0 flex-1 truncate text-foreground">{preview}</span>
-                {canOperate ? (
-                  <div className="flex shrink-0 items-center gap-0.5">
+                {isEditingRow ? (
+                  <div className="flex items-center gap-1">
+                    <div className="min-w-0 flex-1">
+                      <Input
+                        size="compact"
+                        value={editing.text}
+                        disabled={isBusy}
+                        aria-label={gt`Edit queued instruction`}
+                        onChange={(event) =>
+                          setEditing((current) =>
+                            current ? { ...current, text: event.target.value } : null,
+                          )
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            void handleSaveEdit();
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            setEditing(null);
+                          }
+                        }}
+                      />
+                    </div>
                     <Button
                       type="button"
                       size="icon-micro"
-                      variant="ghost"
-                      disabled={isBusy || busyRunId !== null}
-                      aria-label={gt`Steer now`}
-                      title={gt`Steer now`}
-                      onClick={() => void handleSteerQueued(entry.run.id)}
+                      variant="default"
+                      disabled={isBusy || !editing.text.trim()}
+                      aria-label={gt`Save queued edit`}
+                      title={gt`Save`}
+                      onClick={() => void handleSaveEdit()}
                     >
-                      <ArrowUpIcon aria-hidden />
+                      <CheckIcon aria-hidden />
                     </Button>
                     <Button
                       type="button"
                       size="icon-micro"
                       variant="ghost"
-                      disabled={isBusy || busyRunId !== null}
-                      aria-label={gt`Remove queued item`}
-                      title={gt`Remove`}
-                      onClick={() => void handleCancelQueued(entry.run.id)}
+                      disabled={isBusy}
+                      aria-label={gt`Cancel queued edit`}
+                      title={gt`Cancel`}
+                      onClick={() => setEditing(null)}
                     >
                       <XIcon aria-hidden />
                     </Button>
                   </div>
-                ) : null}
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    {canOperate && queued.length > 1 ? (
+                      <GripVerticalIcon
+                        className="size-3 shrink-0 cursor-grab text-muted-foreground"
+                        aria-hidden
+                      />
+                    ) : null}
+                    <Badge variant="outline" size="sm">
+                      <T>Queued</T>
+                    </Badge>
+                    <span className="min-w-0 flex-1 truncate text-foreground">{preview}</span>
+                    {canOperate ? (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {queued.length > 1 ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="icon-micro"
+                              variant="ghost"
+                              disabled={isBusy || busyRunId !== null || index === 0}
+                              aria-label={gt`Move queued item up`}
+                              title={gt`Move up`}
+                              onClick={() => void handleMoveStep(index, -1)}
+                            >
+                              <ChevronUpIcon aria-hidden />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-micro"
+                              variant="ghost"
+                              disabled={isBusy || busyRunId !== null || index >= queued.length - 1}
+                              aria-label={gt`Move queued item down`}
+                              title={gt`Move down`}
+                              onClick={() => void handleMoveStep(index, 1)}
+                            >
+                              <ChevronDownIcon aria-hidden />
+                            </Button>
+                          </>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="icon-micro"
+                          variant="ghost"
+                          disabled={isBusy || busyRunId !== null}
+                          aria-label={gt`Edit queued item`}
+                          title={gt`Edit`}
+                          onClick={() => setEditing({ runId: entry.run.id, text: entry.text })}
+                        >
+                          <PencilIcon aria-hidden />
+                        </Button>
+                        {bot ? (
+                          <Button
+                            type="button"
+                            size="icon-micro"
+                            variant="ghost"
+                            disabled={isBusy || busyRunId !== null || !entry.text.trim()}
+                            aria-label={gt`Run queued item as independent task`}
+                            title={gt`Run as task`}
+                            onClick={() => void handleRunAsTask(entry)}
+                          >
+                            <PlusIcon aria-hidden />
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="icon-micro"
+                          variant="ghost"
+                          disabled={isBusy || busyRunId !== null}
+                          aria-label={gt`Steer now`}
+                          title={gt`Steer now`}
+                          onClick={() => void handleSteerQueued(entry.run.id)}
+                        >
+                          <ArrowUpIcon aria-hidden />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-micro"
+                          variant="ghost"
+                          disabled={isBusy || busyRunId !== null}
+                          aria-label={gt`Remove queued item`}
+                          title={gt`Remove`}
+                          onClick={() => void handleCancelQueued(entry.run.id)}
+                        >
+                          <XIcon aria-hidden />
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
               </li>
             );
           })}
@@ -1023,6 +1348,7 @@ function BrowserDockIslandStrip({
 }) {
   const gt = useGT();
   const [dismissedReplyId, setDismissedReplyId] = useState<string | null>(null);
+  const [replyHeld, setReplyHeld] = useState(false);
   const vaultResult = useAtomValue(
     environmentId ? serverEnvironment.openbotVault({ environmentId, input: {} }) : EMPTY_NULL_ATOM,
   );
@@ -1053,6 +1379,17 @@ function BrowserDockIslandStrip({
     pendingVaultCount === 0 &&
     pendingEmailCount === 0 &&
     !hasRuntimeRequest;
+
+  const autoDismissMessageId = showReply && latestMessage && !replyHeld ? latestMessage.id : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-dismiss Browser Dock reply preview after 6 seconds unless hovered or focused.
+  useEffect(() => {
+    if (!autoDismissMessageId) return;
+    const timer = window.setTimeout(() => {
+      setDismissedReplyId(autoDismissMessageId);
+    }, REPLY_AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [autoDismissMessageId]);
 
   const activeExpanded =
     (expandedCard === "vault" && pendingVaultCount > 0 && environmentId) ||
@@ -1196,7 +1533,13 @@ function BrowserDockIslandStrip({
       ) : null}
 
       {showReply && latestMessage ? (
-        <div className="flex items-start gap-2 rounded-xl bg-muted/40 px-2.5 py-1.5">
+        <div
+          className="flex items-start gap-2 rounded-xl bg-muted/40 px-2.5 py-1.5"
+          onPointerEnter={() => setReplyHeld(true)}
+          onPointerLeave={() => setReplyHeld(false)}
+          onFocus={() => setReplyHeld(true)}
+          onBlur={() => setReplyHeld(false)}
+        >
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex items-center gap-1.5">
               <span className="font-medium text-foreground">{bot?.name ?? gt`Bot`}</span>
@@ -1255,11 +1598,15 @@ export function BrowserDock({
   const gt = useGT();
   const navigate = useNavigate();
   const serverConfigs = useServerConfigs();
-  const [collapsed, setCollapsed] = useState(false);
+  const [manualCollapsed, setManualCollapsed] = useState(false);
+  const [takeoverOverrideKey, setTakeoverOverrideKey] = useState<string | null>(null);
   const [urlOpen, setUrlOpen] = useState(false);
   const [urlDraft, setUrlDraft] = useState("");
   const [composerOpen, setComposerOpen] = useState(true);
   const [composerDraft, setComposerDraft] = useState("");
+  const [composerCaret, setComposerCaret] = useState(0);
+  const [completionIndex, setCompletionIndex] = useState(0);
+  const [completionDismissedStart, setCompletionDismissedStart] = useState<number | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [clientBrowsersOpen, setClientBrowsersOpen] = useState(false);
@@ -1327,6 +1674,17 @@ export function BrowserDock({
   const settings = useAtomValue(
     targetEnvId ? serverEnvironment.settingsValueAtom(targetEnvId) : EMPTY_NULL_ATOM,
   );
+  const serverConfig = useAtomValue(
+    targetEnvId ? serverEnvironment.configValueAtom(targetEnvId) : EMPTY_NULL_ATOM,
+  );
+  const botSkillsResult = useAtomValue(
+    targetEnvId && targetBot && !targetBot.id.startsWith("code:")
+      ? serverEnvironment.openbotSkillsLive({
+          environmentId: targetEnvId,
+          input: { botId: targetBot.id },
+        })
+      : EMPTY_NULL_ATOM,
+  );
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const respondToTakeover = useAtomCommand(previewEnvironment.respondToTakeover, {
@@ -1358,6 +1716,22 @@ export function BrowserDock({
 
   const vertical = preference.browserDockPosition != "bottom";
   const takeoverActive = context.takeover != null;
+  const userHoldsPage = takeoverActive || context.controller === "human";
+  const takeoverSessionKey = userHoldsPage
+    ? (context.takeover?.requestId ?? context.tabId ?? "human")
+    : null;
+  const autoTucked =
+    takeoverSessionKey !== null &&
+    takeoverOverrideKey !== takeoverSessionKey &&
+    composerDraft.trim().length === 0 &&
+    !composerFocused;
+  const collapsed = manualCollapsed || autoTucked;
+  const setCollapsed = (next: boolean) => {
+    if (!next && takeoverSessionKey !== null) {
+      setTakeoverOverrideKey(takeoverSessionKey);
+    }
+    setManualCollapsed(next);
+  };
   const resolvedThread = useAtomValue(
     targetThreadRef
       ? environmentThreadShells.quietThreadShellAtom(targetThreadRef)
@@ -1817,6 +2191,91 @@ export function BrowserDock({
       <ChevronDownIcon aria-hidden />
     );
 
+  const botSkills =
+    botSkillsResult && AsyncResult.isSuccess(botSkillsResult) ? botSkillsResult.value : null;
+  const skillCompletions: BrowserDockCompletionItem[] = [];
+  const seenSkills = new Set<string>();
+  if (botSkills) {
+    for (const skill of botSkills.skills) {
+      if (skill.installed && !skill.installed.enabled) continue;
+      const name = skill.name.trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenSkills.has(key)) continue;
+      seenSkills.add(key);
+      skillCompletions.push({
+        id: `skill:${skill.id}`,
+        kind: "skill",
+        insertText: `/${name} `,
+        label: `/${name}`,
+        detail: skill.description.trim() || null,
+      });
+    }
+  }
+  if (serverConfig) {
+    for (const provider of serverConfig.providers) {
+      for (const skill of provider.skills) {
+        if (!skill.enabled || skill.userInvocable === false) continue;
+        const name = skill.name.trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (seenSkills.has(key)) continue;
+        seenSkills.add(key);
+        skillCompletions.push({
+          id: `provider-skill:${name}`,
+          kind: "skill",
+          insertText: `/${name} `,
+          label: `/${name}`,
+          detail: skill.description?.trim() || null,
+        });
+      }
+    }
+  }
+  const agentCompletions: BrowserDockCompletionItem[] = availableBotSeats.map((seat) => ({
+    id: `agent:${seat.bot.id}`,
+    kind: "agent",
+    insertText: `@${seat.bot.name} `,
+    label: `@${seat.bot.name}`,
+    detail: seat.bot.title.trim() || null,
+  }));
+
+  const completionMatch = detectBrowserDockCompletion(composerDraft, composerCaret);
+  const completionVisible =
+    completionMatch !== null && completionMatch.start !== completionDismissedStart;
+  const completionItems: readonly BrowserDockCompletionItem[] = completionVisible
+    ? (completionMatch.kind === "agent" ? agentCompletions : skillCompletions)
+        .filter(
+          (item) =>
+            completionMatch.query.length === 0 ||
+            item.label.toLowerCase().includes(completionMatch.query) ||
+            (item.detail?.toLowerCase().includes(completionMatch.query) ?? false),
+        )
+        .slice(0, 6)
+    : [];
+  const activeCompletionIndex =
+    completionItems.length > 0 ? Math.min(completionIndex, completionItems.length - 1) : 0;
+
+  const applyCompletion = (item: BrowserDockCompletionItem) => {
+    if (!completionMatch) return;
+    const before = composerDraft.slice(0, completionMatch.start);
+    const after = composerDraft.slice(completionMatch.end);
+    const nextDraft = `${before}${item.insertText}${after}`;
+    const nextCaret = before.length + item.insertText.length;
+    setComposerDraft(nextDraft);
+    setComposerCaret(nextCaret);
+    setCompletionIndex(0);
+    setCompletionDismissedStart(null);
+    window.requestAnimationFrame(() => {
+      const input = composerInputRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
+
+  const canPip = desktopBrowserWindow.supported;
+  const canDetachWindow = desktopBrowserWindow.supported;
+
   const canSendNow = Boolean(
     canOperateOrchestration &&
     targetEnvId &&
@@ -1930,6 +2389,40 @@ export function BrowserDock({
           onStopActive={() => void handleStopBot()}
         />
         {noteForm}
+        {completionItems.length > 0 ? (
+          <div
+            data-dock-region
+            role="listbox"
+            aria-label={
+              completionMatch?.kind === "agent" ? gt`Mention an agent` : gt`Insert a skill`
+            }
+            className="surface-glass flex w-full flex-col gap-0.5 rounded-xl border border-border/70 bg-background/95 p-1 text-xs shadow-lg"
+          >
+            {completionItems.map((item, index) => (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={index === activeCompletionIndex}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  applyCompletion(item);
+                }}
+                className={cn(
+                  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-start",
+                  index === activeCompletionIndex
+                    ? "bg-accent text-accent-foreground"
+                    : "hover:bg-muted/70",
+                )}
+              >
+                <span className="shrink-0 font-medium">{item.label}</span>
+                {item.detail ? (
+                  <span className="min-w-0 truncate text-muted-foreground">{item.detail}</span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <form
           data-dock-region
           className={cn(
@@ -2016,12 +2509,49 @@ export function BrowserDock({
                 placeholder={
                   isWorking
                     ? gt`Steer or queue for ${{ name: targetBot.name }}…`
-                    : gt`Ask ${{ name: targetBot.name }} about this page…`
+                    : gt`Ask ${{ name: targetBot.name }} about this page (@agent, /skill)…`
                 }
                 value={composerDraft}
                 onFocus={() => setComposerFocused(true)}
                 onBlur={() => setComposerFocused(false)}
-                onChange={(event) => setComposerDraft(event.target.value)}
+                onChange={(event) => {
+                  const nextValue = event.target.value;
+                  const nextCaret = event.target.selectionStart ?? nextValue.length;
+                  setComposerDraft(nextValue);
+                  setComposerCaret(nextCaret);
+                  setCompletionIndex(0);
+                  setCompletionDismissedStart(null);
+                }}
+                onClick={(event) => {
+                  setComposerCaret(event.currentTarget.selectionStart ?? composerDraft.length);
+                }}
+                onKeyUp={(event) => {
+                  setComposerCaret(event.currentTarget.selectionStart ?? composerDraft.length);
+                }}
+                onKeyDown={(event) => {
+                  if (completionItems.length === 0) return;
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    setCompletionIndex((current) => (current + 1) % completionItems.length);
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setCompletionIndex(
+                      (current) => (current - 1 + completionItems.length) % completionItems.length,
+                    );
+                  } else if (
+                    (event.key === "Enter" || event.key === "Tab") &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    const picked = completionItems[activeCompletionIndex];
+                    if (picked) {
+                      event.preventDefault();
+                      applyCompletion(picked);
+                    }
+                  } else if (event.key === "Escape" && completionMatch) {
+                    event.preventDefault();
+                    setCompletionDismissedStart(completionMatch.start);
+                  }
+                }}
               />
             </div>
 
@@ -2163,7 +2693,7 @@ export function BrowserDock({
         if (selected == "pip") void handleTogglePip();
         if (selected == "window") void handleToggleDetachedWindow();
         if (selected == "composer") setComposerOpen((value) => !value);
-        if (selected == "collapse") setCollapsed((value) => !value);
+        if (selected == "collapse") setCollapsed(!collapsed);
         if (selected == "hide") onHide();
       }}
     >
@@ -2197,43 +2727,66 @@ export function BrowserDock({
       ) : null}
       {vertical && urlForm}
       {collapsed ? (
-        <button
+        <div
           data-dock-region
-          type="button"
-          aria-label={gt`Expand Browser Dock`}
-          onClick={() => setCollapsed(false)}
           className={cn(
-            "surface-glass flex cursor-pointer items-center gap-1.5 rounded-full border bg-background/95 px-2.5 py-1.5 text-xs font-medium shadow-md",
-            vertical && "flex-col px-1.5 py-2.5",
+            "surface-glass flex items-center gap-1 rounded-full border bg-background/95 p-1 text-xs font-medium shadow-md",
+            vertical && "flex-col",
             statusHighlight,
           )}
         >
-          <span className={cn("size-2 shrink-0 rounded-full", statusTone)} aria-hidden />
-          {targetBot && targetEnvId ? (
-            <MemberAvatar
-              id={targetBot.id}
-              name={targetBot.name}
-              environmentId={targetEnvId}
-              avatarHue={targetBot.avatarHue}
-              avatarSeed={targetBot.avatarSeed}
-              avatarUrl={targetBot.avatarUrl}
-              className="size-4"
-            />
-          ) : (
-            <GlobeIcon className="size-3.5 text-muted-foreground" aria-hidden />
-          )}
-          {!vertical && (teachingActive || takeoverActive) && (
-            <Badge variant={teachingActive ? "destructive" : "warning"} size="sm">
-              {teachingActive ? <T>Teaching</T> : <T>Takeover</T>}
-            </Badge>
-          )}
-          {!vertical && currentPageNotes.length > 0 && (
-            <Badge variant="secondary" size="sm">
-              {currentPageNotes.length}
-            </Badge>
-          )}
-          {expandIcon}
-        </button>
+          <button
+            type="button"
+            aria-label={gt`Expand Browser Dock`}
+            onClick={() => {
+              setCollapsed(false);
+            }}
+            className={cn(
+              "flex cursor-pointer items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-muted/70",
+              vertical && "flex-col px-0.5 py-1.5",
+            )}
+          >
+            <span className={cn("size-2 shrink-0 rounded-full", statusTone)} aria-hidden />
+            {targetBot && targetEnvId ? (
+              <MemberAvatar
+                id={targetBot.id}
+                name={targetBot.name}
+                environmentId={targetEnvId}
+                avatarHue={targetBot.avatarHue}
+                avatarSeed={targetBot.avatarSeed}
+                avatarUrl={targetBot.avatarUrl}
+                className="size-4"
+              />
+            ) : (
+              <GlobeIcon className="size-3.5 text-muted-foreground" aria-hidden />
+            )}
+            {!vertical && (teachingActive || takeoverActive) && (
+              <Badge variant={teachingActive ? "destructive" : "warning"} size="sm">
+                {teachingActive ? <T>Teaching</T> : <T>Takeover</T>}
+              </Badge>
+            )}
+            {!vertical && currentPageNotes.length > 0 && (
+              <Badge variant="secondary" size="sm">
+                {currentPageNotes.length}
+              </Badge>
+            )}
+            {expandIcon}
+          </button>
+          {takeoverActive ? (
+            <Button
+              type="button"
+              size={vertical ? "icon-xs" : "xs"}
+              variant="default"
+              disabled={busyAction != null}
+              aria-label={gt`Done taking over browser`}
+              title={gt`Hand control back to bot`}
+              onClick={() => void handleHandBackControl()}
+            >
+              <CheckIcon aria-hidden />
+              {!vertical ? <T>Done</T> : null}
+            </Button>
+          ) : null}
+        </div>
       ) : (
         <div
           data-dock-region
@@ -2326,47 +2879,47 @@ export function BrowserDock({
                 <ExternalLinkIcon aria-hidden />
               </Button>
 
-              {desktopBrowserWindow.supported ? (
-                <>
-                  <Button
-                    size="icon-xs"
-                    variant={pipActive ? "secondary" : "ghost"}
-                    disabled={busyAction != null}
-                    aria-label={
-                      pipActive
-                        ? gt`Return Picture-in-Picture to Dock`
-                        : gt`Pop out Picture-in-Picture`
-                    }
-                    title={
-                      pipActive
-                        ? gt`Return Picture-in-Picture to Dock`
-                        : gt`Pop out Picture-in-Picture`
-                    }
-                    aria-pressed={pipActive}
-                    onClick={() => void handleTogglePip()}
-                  >
-                    <PictureInPicture2Icon aria-hidden />
-                  </Button>
-                  <Button
-                    size="icon-xs"
-                    variant={detachedWindowActive ? "secondary" : "ghost"}
-                    disabled={busyAction != null}
-                    aria-label={
-                      detachedWindowActive
-                        ? gt`Close independent browser window`
-                        : gt`Open independent browser window`
-                    }
-                    title={
-                      detachedWindowActive
-                        ? gt`Close independent browser window`
-                        : gt`Open independent browser window`
-                    }
-                    aria-pressed={detachedWindowActive}
-                    onClick={() => void handleToggleDetachedWindow()}
-                  >
-                    <AppWindowIcon aria-hidden />
-                  </Button>
-                </>
+              {canPip ? (
+                <Button
+                  size="icon-xs"
+                  variant={pipActive ? "secondary" : "ghost"}
+                  disabled={busyAction != null || (!pipActive && !context.hasActiveBrowser)}
+                  aria-label={
+                    pipActive
+                      ? gt`Return Picture-in-Picture to Dock`
+                      : gt`Pop out Picture-in-Picture`
+                  }
+                  title={
+                    pipActive
+                      ? gt`Return Picture-in-Picture to Dock`
+                      : gt`Pop out Picture-in-Picture`
+                  }
+                  aria-pressed={pipActive}
+                  onClick={() => void handleTogglePip()}
+                >
+                  <PictureInPicture2Icon aria-hidden />
+                </Button>
+              ) : null}
+              {canDetachWindow ? (
+                <Button
+                  size="icon-xs"
+                  variant={detachedWindowActive ? "secondary" : "ghost"}
+                  disabled={busyAction != null}
+                  aria-label={
+                    detachedWindowActive
+                      ? gt`Close independent browser window`
+                      : gt`Open independent browser window`
+                  }
+                  title={
+                    detachedWindowActive
+                      ? gt`Close independent browser window`
+                      : gt`Open independent browser window`
+                  }
+                  aria-pressed={detachedWindowActive}
+                  onClick={() => void handleToggleDetachedWindow()}
+                >
+                  <AppWindowIcon aria-hidden />
+                </Button>
               ) : null}
 
               <Button

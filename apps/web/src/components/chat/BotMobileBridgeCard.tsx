@@ -21,10 +21,12 @@ function requestKindIcon(kind: OpenBotMobileBridgeRequest["kind"]) {
 
 export function BotMobileBridgeCard({
   environmentId,
+  agentId,
   agentIds,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly agentIds?: ReadonlyArray<string>;
+  readonly agentId?: string | null | undefined;
+  readonly agentIds?: ReadonlyArray<string> | null | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -41,10 +43,12 @@ export function BotMobileBridgeCard({
 
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
   const allPending = snapshot?.pendingRequests ?? [];
-  const agentIdSet = agentIds && agentIds.length > 0 ? new Set(agentIds) : null;
-  const pending = agentIdSet
-    ? allPending.filter((request) => agentIdSet.has(request.agentId))
-    : allPending;
+  const agentIdSet = agentIds != null ? new Set(agentIds) : null;
+  const pending = allPending.filter((request) => {
+    if (agentId) return request.agentId === agentId;
+    if (agentIdSet) return agentIdSet.has(request.agentId);
+    return true;
+  });
 
   if (pending.length === 0) return null;
 

@@ -80,6 +80,7 @@ export function ChannelRequests({
   });
   const request = useAtomValue(pending);
   const member = request && members.find((bot) => bot.id == request.agentId);
+  const memberIds = members.map((bot) => bot.id);
   return (
     <>
       {tasks !== undefined ? (
@@ -96,12 +97,12 @@ export function ChannelRequests({
         environmentId={environmentId}
         channelId={resolvedChannelId ?? null}
         threadIds={threads.map((thread) => thread.threadId)}
-        agentIds={members.map((bot) => bot.id)}
+        agentIds={memberIds}
       />
-      <BotVaultApprovalCard environmentId={environmentId} />
-      <BotNearSignCard environmentId={environmentId} />
-      <BotEmailConfirmCard environmentId={environmentId} />
-      <BotMobileBridgeCard environmentId={environmentId} agentIds={members.map((bot) => bot.id)} />
+      <BotVaultApprovalCard environmentId={environmentId} agentIds={memberIds} />
+      <BotNearSignCard environmentId={environmentId} agentIds={memberIds} />
+      <BotEmailConfirmCard environmentId={environmentId} agentIds={memberIds} />
+      <BotMobileBridgeCard environmentId={environmentId} agentIds={memberIds} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}

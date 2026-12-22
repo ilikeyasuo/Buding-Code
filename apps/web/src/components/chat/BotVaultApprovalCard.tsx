@@ -6,11 +6,12 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
-import { LockIcon, ShieldAlertIcon } from "lucide-react";
+import { CreditCardIcon, LockIcon, ShieldAlertIcon } from "lucide-react";
 import { useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -81,7 +82,15 @@ const matchingItemsForRequest = (
   }
 };
 
-export function BotVaultApprovalCard({ environmentId }: { readonly environmentId: EnvironmentId }) {
+export function BotVaultApprovalCard({
+  environmentId,
+  agentId,
+  agentIds,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly agentId?: string | null | undefined;
+  readonly agentIds?: ReadonlyArray<string> | null | undefined;
+}) {
   const gt = useGT();
   const snapshotResult = useAtomValue(serverEnvironment.openbotVault({ environmentId, input: {} }));
   const canManage = useAtomValue(
@@ -99,7 +108,13 @@ export function BotVaultApprovalCard({ environmentId }: { readonly environmentId
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
 
   const snapshot = snapshotResult.value;
-  const pending = snapshot.pendingSecretRequests.filter((request) => request.status === "pending");
+  const agentIdSet = agentIds != null ? new Set(agentIds) : null;
+  const pending = snapshot.pendingSecretRequests.filter((request) => {
+    if (request.status !== "pending") return false;
+    if (agentId) return request.agentId === agentId;
+    if (agentIdSet) return agentIdSet.has(request.agentId);
+    return true;
+  });
   if (pending.length === 0) return null;
 
   const draftFor = (req: OpenBotVaultSecretRequest): SecretRequestDraft =>
@@ -247,9 +262,20 @@ export function BotVaultApprovalCard({ environmentId }: { readonly environmentId
                   </SelectPopup>
                 </Select>
               ) : req.kind === "card" ? (
-                <p className="text-xs text-muted-foreground">
-                  <T>No saved cards are in Vault yet. Add a card in Vault settings to approve.</T>
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+                  <span>
+                    <T>No saved cards are in Vault yet. Add a card in Vault to approve.</T>
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => openOpenBotWorkspaceModal("vault")}
+                  >
+                    <CreditCardIcon className="size-3.5" aria-hidden />
+                    <T>Add card in Vault</T>
+                  </Button>
+                </div>
               ) : null}
 
               {useManual ? (

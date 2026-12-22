@@ -35,7 +35,15 @@ import {
 } from "../../sidebar/botsSidebarStore";
 import { islandVisible, type IslandPreference } from "./preferences";
 
-const priorities = ["question", "approval", "takeover", "failed", "working", "message"] as const;
+const priorities = [
+  "question",
+  "approval",
+  "takeover",
+  "limited",
+  "failed",
+  "working",
+  "message",
+] as const;
 export type ActivityMode = (typeof priorities)[number];
 export type BotActivity = {
   readonly key: string;
@@ -86,13 +94,15 @@ function activity(
         ? "approval"
         : takeover
           ? "takeover"
-          : status == "failed" || status == "limited"
-            ? "failed"
-            : status == "working" || status == "preparing"
-              ? "working"
-              : unread && thread.source.latestVisibleMessage?.role == "assistant"
-                ? "message"
-                : null;
+          : status == "limited"
+            ? "limited"
+            : status == "failed"
+              ? "failed"
+              : status == "working" || status == "preparing"
+                ? "working"
+                : unread && thread.source.latestVisibleMessage?.role == "assistant"
+                  ? "message"
+                  : null;
   if (!mode) return null;
   const event =
     mode == "takeover"

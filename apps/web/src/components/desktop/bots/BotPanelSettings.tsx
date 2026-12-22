@@ -51,6 +51,7 @@ function Scale({
   min,
   max,
   step,
+  disabled,
   change,
 }: {
   readonly label: string;
@@ -58,6 +59,7 @@ function Scale({
   readonly min: number;
   readonly max: number;
   readonly step: number;
+  readonly disabled?: boolean;
   readonly change: (value: number) => void;
 }) {
   const gt = useGT();
@@ -66,7 +68,7 @@ function Scale({
       title={label}
       devicePreference
       resetAction={
-        value != 100 ? (
+        !disabled && value != 100 ? (
           <SettingResetButton ariaLabel={gt`Reset to 100%`} onClick={() => change(100)} />
         ) : null
       }
@@ -79,7 +81,8 @@ function Scale({
             max={max}
             step={step}
             value={value}
-            className="w-28 accent-primary sm:w-40"
+            disabled={disabled}
+            className="w-28 accent-primary disabled:opacity-50 sm:w-40"
             onChange={(event) => change(event.currentTarget.valueAsNumber)}
           />
           <span className="w-10 text-right text-xs tabular-nums">{value}%</span>
@@ -89,7 +92,13 @@ function Scale({
   );
 }
 
-function Shortcuts({ environment }: { readonly environment: PanelEnvironment }) {
+function Shortcuts({
+  environment,
+  disabled,
+}: {
+  readonly environment: PanelEnvironment;
+  readonly disabled?: boolean;
+}) {
   const gt = useGT();
   const seats = environment.seats.filter((seat) => seat.kind == "bot");
   const { saved, save } = useDockSeats(
@@ -110,7 +119,7 @@ function Shortcuts({ environment }: { readonly environment: PanelEnvironment }) 
             <Switch
               aria-label={name}
               checked={saved.includes(key)}
-              disabled={saved.length >= 24 && !saved.includes(key)}
+              disabled={disabled || (saved.length >= 24 && !saved.includes(key))}
               onCheckedChange={(value) =>
                 save(value ? [...saved, key] : saved.filter((id) => id != key))
               }
@@ -194,17 +203,20 @@ export default function BotPanelSettings({
           <Toggle
             label={gt`Show when idle`}
             checked={island.idle}
+            disabled={!island.enabled}
             change={(idle) => update({ idle })}
           />
           <Toggle
             label={gt`Show on additional displays`}
             checked={island.additionalDisplays}
+            disabled={!island.enabled}
             change={(additionalDisplays) => update({ additionalDisplays })}
           />
           <Toggle
             label={gt`Inline replies`}
             description={gt`Reply to messages, answer questions, and stop running bots directly from Dynamic Island.`}
             checked={islandInlineReply(island)}
+            disabled={!island.enabled}
             change={(inlineReply) => update({ inlineReply })}
           />
           {window.desktopBridge?.getClientPlatform() == "darwin" && (
@@ -212,6 +224,7 @@ export default function BotPanelSettings({
               label={gt`Haptic feedback`}
               description={gt`Feel a tap on supported trackpads when interacting with the island.`}
               checked={island.haptics}
+              disabled={!island.enabled}
               change={(haptics) => update({ haptics })}
             />
           )}
@@ -242,6 +255,7 @@ export default function BotPanelSettings({
             min={20}
             max={130}
             step={5}
+            disabled={!island.enabled}
             change={(width) => update({ width })}
           />
           <Scale
@@ -250,11 +264,13 @@ export default function BotPanelSettings({
             min={75}
             max={125}
             step={5}
+            disabled={!island.enabled}
             change={(height) => update({ height })}
           />
           <Toggle
             label={gt`Include new environments`}
             checked={island.newEnvironments}
+            disabled={!island.enabled}
             change={(newEnvironments) => {
               const current = { ...island.environments };
               for (const env of environments)
@@ -267,6 +283,7 @@ export default function BotPanelSettings({
               key={env.environmentId}
               label={env.label}
               checked={islandVisible(island, env.environmentId)}
+              disabled={!island.enabled}
               change={(value) =>
                 update({ environments: { ...island.environments, [env.environmentId]: value } })
               }
@@ -294,6 +311,7 @@ export default function BotPanelSettings({
             control={
               <ToggleGroup
                 aria-label={gt`Placement`}
+                disabled={!dock.enabled}
                 value={[effectiveDockPlacement]}
                 onValueChange={([placement]) => {
                   if (placement == "screen" || placement == "window") updateDock({ placement });
@@ -316,6 +334,7 @@ export default function BotPanelSettings({
             control={
               <Select<DockPreference["display"]>
                 value={dock.display}
+                disabled={!dock.enabled}
                 onValueChange={(display) => {
                   if (display != null) updateDock({ display });
                 }}
@@ -343,6 +362,7 @@ export default function BotPanelSettings({
           control={
             <ToggleGroup
               aria-label={gt`Screen edge`}
+              disabled={!dock.enabled}
               value={[dock.edge]}
               onValueChange={([edge]) => {
                 if (edge == "left" || edge == "right") updateDock({ edge });
@@ -359,31 +379,35 @@ export default function BotPanelSettings({
           min={70}
           max={140}
           step={1}
+          disabled={!dock.enabled}
           change={(size) => updateDock({ size })}
         />
         <Toggle
           label={gt`Automatically hide Dock`}
           checked={dock.autoHide}
+          disabled={!dock.enabled}
           change={(autoHide) => updateDock({ autoHide })}
         />
         <Toggle
           label={gt`Show status strip when hidden`}
           checked={dock.edgeStrip}
-          disabled={!dock.autoHide}
+          disabled={!dock.enabled || !dock.autoHide}
           change={(edgeStrip) => updateDock({ edgeStrip })}
         />
         <Toggle
           label={gt`Show unread replies`}
           checked={dock.results}
+          disabled={!dock.enabled}
           change={(results) => updateDock({ results })}
         />
         <Toggle
           label={gt`Show temporary shortcuts`}
           description={gt`Include unpinned bots and channels with unread messages or pending requests.`}
           checked={dock.activeSeats}
+          disabled={!dock.enabled}
           change={(activeSeats) => updateDock({ activeSeats })}
         />
-        {environment && <Shortcuts environment={environment} />}
+        {environment && <Shortcuts environment={environment} disabled={!dock.enabled} />}
       </SettingsSection>
       <SettingsSection
         id="browser-dock"
@@ -408,6 +432,7 @@ export default function BotPanelSettings({
           control={
             <ToggleGroup
               aria-label={gt`Browser Dock screen edge`}
+              disabled={!browserDock.browserDockEnabled}
               value={[browserDock.browserDockPosition]}
               onValueChange={([browserDockPosition]) => {
                 if (

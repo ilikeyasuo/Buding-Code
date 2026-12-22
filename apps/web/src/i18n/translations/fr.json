@@ -240,6 +240,7 @@
   "01c4c228140e4c4d": ["Déplacer ", ["name"]],
   "01c714474bc36d7b": "Stripe",
   "01d648548b124a86": "Star file",
+  "d87571d842b1bb69": "Selected files actions",
   "01d648b9b0fedad7": "A continué",
   "01d8485cb3477d54": "Show temporary shortcuts",
   "01dab9b199939b59": "Restore selected",
@@ -294,7 +295,6 @@
   "0271e6dad3cf4bac": "Choisir une option dans le navigateur d’aperçu",
   "0275eb1124b6ad4a": "Ensuite",
   "02796ab51893bbc7": "Pin note",
-  "027bcf9a4997b7de": "Déplacer la sélection",
   "027d70661a6fc7ac": "Analyser à nouveau Git et les intégrations d’hébergement",
   "027e2932ddfe5c89": "Restaurer le prompt",
   "027f403ccd41459f": "La recherche Open VSX est indisponible pour le moment.",
@@ -454,6 +454,8 @@
   "03db396549005c5a": "Appareil photo",
   "03de6915d6392cf4": "Analyser",
   "03efa8ac320d7ac1": "No starred files yet.",
+  "86d6319d577e4bd0": "No files updated in the last 7 days.",
+  "06fc130f43dc2350": "All files are organized into folders.",
   "03f05e395eb0ecad": "proactif ouvrir automatiquement sous-agents agents diff pull request pr panneau de droite agent fin",
   "03f150efa96ec728": "Passer à Windows",
   "03f60bfa49fac05f": [["environment"], " est hors ligne"],
@@ -662,6 +664,10 @@
   "05be3abf30629eae": "Gemini Live API key saved",
   "05c1655392b7b6f4": "existe",
   "05c188a7e1d23e17": "Pending bot proposal",
+  "4afb2eccc76bbd37": "This week",
+  "7a77b60d0d9822b5": "Leads",
+  "bef5d0a4ca7fd5ce": "Per month",
+  "e62978744db56158": "Sum",
   "05c1a270adf3cba8": "Reporter",
   "05c1f98cb5ba6a8b": "Could not load plugin catalog.",
   "05c20e07375e8110": "Route ajoutée",
@@ -1035,6 +1041,8 @@
   "08d3a0126b505350": "Nombre",
   "518a97fef5f01a59": "Conversion",
   "08dc48c8c38a56d5": "Allow desktop input control (mouse, keyboard, app focus)",
+  "2c7cedd7968aa97d": "Use signed-in browser profiles",
+  "7395991a58adb014": "Allow Computer Use browser sessions to reuse your existing signed-in browser profiles.",
   "08dfe6dcf5ae8c40": "Utiliser un checkout précis",
   "08e2a3703f431839": "Réinitialiser le contraste à la valeur par défaut",
   "08e4f118ba567126": "En attente d’une nouvelle tentative",
@@ -1147,6 +1155,9 @@
   "d606fb0fa52bd72f": "Loading status texts…",
   "1730d6b8786f9dd9": "Reset to defaults",
   "cca8f32707933f44": "Save status texts",
+  "3aebe557ae208ade": "Previous image",
+  "41a0d055b46b80d8": "Next image",
+  "f411429bb0a41517": "Library images",
   "09afcdf63ff36582": [
     [
       "kind",
@@ -1177,6 +1188,7 @@
     ]
   ],
   "09c403615bd15304": "Could not send your screen question. Please try again.",
+  "30a12dcc962e076b": "Select region (move, resize, or nudge with arrow keys)",
   "09c559484f1464e3": ["Reporter (", ["count"], ")"],
   "09c824c2dfe2fb8c": "Notifications",
   "09cc0b4b5cb9b64b": "Mémoire",
@@ -1357,6 +1369,8 @@
     "-clic ou un clic du milieu l’ouvre plutôt dans la vue principale."
   ],
   "0b74a688eb37dc97": "Liez un portefeuille NEAR géré pour les paiements par clé d’accès et achats par bot.",
+  "f3c65898896af1c6": "Add funds",
+  "b98c20b1d8015a9d": "Hide details",
   "0b74a6dd72e244e7": "Chargement des checks…",
   "0b869980710bb1a4": "What this channel does",
   "0b8c80d71e19239f": [
@@ -1622,18 +1636,6 @@
   "0d9ec0d04adbe50c": "Annuler une tâche déléguée",
   "0da37e7536c6d281": "Proxies de navigateur",
   "0dada1421f88967c": "Jeudi",
-  "0db8de7eb3d6d424": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " files"
-  ],
   "0dba2de5d251a13e": [
     {
       "i": 1,
@@ -1647,6 +1649,8 @@
   "0dc44541671c825b": ["Référence de la clé API ", ["company"]],
   "0dc5834118cf4447": "Configurer la saisie vocale",
   "0dc9cd0504d0a36c": "Loading request…",
+  "2d0d27a9dfec6129": "This request asks for a secret value. Open chat to respond safely.",
+  "f7334478725a1810": "This question asks for sensitive input. Open chat to answer privately.",
   "0dcdd0840deb51ab": "Éteindre l’appareil",
   "0dd01e76442106e2": ["Utiliser ", ["label"], " pour le mode sombre"],
   "0dd4b1666157a2cd": "Impossible d’ajouter ce thème.",
@@ -1665,6 +1669,9 @@
   ],
   "0dd9c50df357f591": ["Marquer comme non lu (", ["count"], ")"],
   "0ddb0c3a6ad4684b": "Approved sites:",
+  "f66773e8f8474143": "User",
+  "ffb2a28e9d801f35": "Var",
+  "0c9f4a4beee7a542": "CVV",
   "0dde92a0e2d0258a": "Dernière",
   "cbf6a6bbc17e75e1": "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
   "0de53300d56102e3": "Garder les deux",
@@ -1808,6 +1815,7 @@
   "0ed4be02d824a0ff": "Disconnect session",
   "0ed645b93e33d0b7": "Rapide",
   "0ee44694148257bb": "Non lié",
+  "11a8c729b73dbaf5": "Connect Link",
   "0ee67c40e79362f8": "Dossier de travail introuvable",
   "0ee6b5bd45f2bd81": "Tax ID / VAT",
   "0ee960d023f87dd9": "Cette connexion ne peut plus supprimer de worktrees.",
@@ -1817,6 +1825,13 @@
   "0efad304c823eeaa": "Copy URI",
   "0f01679cbd70c2eb": "Délai dépassé pour la liste des appareils clients du relais.",
   "0f037f786023d68a": "Connect step",
+  "a89b2fa5cd820b45": "Active collaborators",
+  "0893247da4393b45": ["Stop following ", ["peer"]],
+  "28cf2b79a6fb87bd": ["Follow ", ["peer"]],
+  "353a675473f1dd3e": "Add connected step",
+  "7ce1028b22b72d72": "Search compatible steps",
+  "a8e106f45e42190e": "Add connected step…",
+  "53bfdcbf62dc66d0": "Close step menu",
   "0f07629ec19e8b16": "Aucun projet n’est disponible sur cette machine.",
   "0f07e21a024523ec": "Réinitialiser la vérification des mises à jour des fournisseurs à la valeur par défaut",
   "0f0d7e2b0abc4796": "Desktop ready",
@@ -1850,6 +1865,10 @@
     ]
   ],
   "0f53cc4187dc1b7e": "New tag name",
+  "3532f9d742578b92": "Tag name",
+  "4a2c995fff49c14d": "Move tag up",
+  "919cd440631ab58b": "Move tag down",
+  "a1a726aaf68cd8bd": "Rename tag",
   "0f5ad7a7eada5770": ["Confirmer la désinscription de ", ["environment"]],
   "0f617530b2649b5d": "Annulation de l’installation",
   "0f653542ff9c0cae": [["action"], " pour ", ["serverLabel"]],
@@ -2442,7 +2461,6 @@
   "1549a5d96bbb3b25": "Approuver",
   "1559aff73eae2b24": "Impossible de charger les paramètres du navigateur enregistrés.",
   "1559fec0d1a30de3": "Sous-agents et discussions annexes",
-  "155a855577c66beb": "Accès aux dépôts par bot",
   "1565dfce5dec4b82": "Créer un lien d’appairage",
   "156c6b6e6375a621": [
     ["environment"],
@@ -2535,6 +2553,7 @@
   "1623dbe5556e1917": "L’utilisation éligible dans Bud Code passe par votre forfait ChatGPT. Gérez votre utilisation partagée et vos paramètres de crédits dans ChatGPT.",
   "162a0d34fbcf4cbe": "Appel de fonction",
   "162a26f17ae8e6bc": ["Steer or queue for ", ["name"], "…"],
+  "fab38fd4bdaa4094": ["Ask ", ["name"], " about this page (@agent, /skill)…"],
   "162c2231ff3c1679": "Recherche des fichiers de l’espace de travail...",
   "1634284963571239": "History",
   "1635665daf496377": "List directory",
@@ -2599,7 +2618,6 @@
     ],
     " est dans son propre worktree, avec un fil ouvert dessus."
   ],
-  "169886480b4eaa0b": ["Run \"", ["action"], "\" with ", ["agent"], "?"],
   "169abd4ad64fd811": "Dismiss request",
   "169deb753849aaea": ["Supprimer l’instance du fournisseur ", ["provider"], " ?"],
   "169f5097f7df38bc": [
@@ -2653,7 +2671,6 @@
     ["host"],
     "."
   ],
-  "16c86a30ddc21db6": ["Dispatched \"", ["action"], "\" to ", ["agent"]],
   "16c8ae36fb79d740": "Control",
   "16cb762620e33d30": "Le manifeste des licences open source a un format non pris en charge.",
   "16d94435a8c5fa70": [
@@ -2691,6 +2708,8 @@
     " » ?"
   ],
   "171970a64bd28ab6": "Webhook secret updated",
+  "9ac1b466dd86e107": ["Filter ", ["count"], " repositories…"],
+  "412939e6e192d969": "Accessible repositories",
   "171d2bd28d10fcc1": "Une vue portant ce nom existe déjà.",
   "171eed5c106adbec": "Bitrate (Kbps)",
   "172681c538e59755": "Such as Lead, or Designer",
@@ -2710,6 +2729,7 @@
   "1751d18a38fa7550": "Impossible de se connecter à cet appareil",
   "1764defd1d3b1deb": "Appareil",
   "176a1ad35d18404b": "Fil de tâche",
+  "9a06fd459ce858b9": "Live",
   "176be416c92fe762": "Create a bot first, then add it to this channel.",
   "17705d2a5c2f4986": "actualiser disponibilité versions état d’authentification modèles sondes en arrière-plan secondes désactivé",
   "1772cf06f647b1bf": "L’enregistrement vocal a été interrompu.",
@@ -2917,7 +2937,6 @@
     ["target"],
     "\"?"
   ],
-  "199f87fcb472d9bc": "Country (2-letter code, e.g. US)",
   "19a158e0e79f75a5": "Relancer la CI",
   "19a5b23d64e76959": "Chemin du fichier",
   "19a6b04527769b10": "Contenu de la data URL manquant.",
@@ -2942,6 +2961,11 @@
   "19df05d390e2c3ae": "Afficher tous les projets",
   "19e2a9ff13a49122": "Voix",
   "19eaab0f8c742cb5": "La réponse citée est indisponible",
+  "1f01d6c6c8e2bcd9": "Usage limited",
+  "09b358b42189e2a1": "Limit resets soon",
+  "93de370be765741c": ["Resets in ", ["minutes"], "m"],
+  "ac0505c63cd21c63": ["Resets in ", ["hours"], "h ", ["minutes"], "m"],
+  "642d6dda48e660a9": ["Resets in ", ["hours"], "h"],
   "19eb5d33bba23381": "La passerelle MCP est désactivée, les agents n'utilisent donc pas ces connexions.",
   "19ee78e93f97211a": "DevOps Engineer",
   "19eebdbf2d04de85": "Mention a member",
@@ -2968,6 +2992,8 @@
   ],
   "1a214ba2c5e966ff": "Self-hosted Quick Remote Code access with P2P WebRTC direct streaming, automatic relay fallback, and guest sandboxing.",
   "1a22d1b14911448c": ["Remove ", ["step"]],
+  "688137bacca8563f": ["Remove ", ["file"]],
+  "3f148cca2eb4f94c": "Attach file to AI Builder",
   "1a242d5421628927": "Détermine si le travail en arrière-plan peut s’exécuter après le déclenchement d’un intervalle abonné.",
   "1a25880f191c52d7": "Unlimited",
   "1a2ed4e5595949a4": "Toute personne disposant de cette URL sur l’ordinateur hôte peut lire les noms et horaires des routines. Google Agenda et iCloud ne peuvent pas y accéder.",
@@ -3046,6 +3072,7 @@
   "1b458234866646f0": "Code",
   "1b47646e9cbdde4c": "Petit",
   "1b483159a62f8f71": "Marketplace",
+  "e43aa62f3c78bf22": "Wrapped recap",
   "ef8d6a1902b911ad": "Épingler la barre de changement d’espace de travail",
   "1b4dcafee2f07c18": [
     "Fermer la ",
@@ -3318,6 +3345,8 @@
   "1d39176684bf17b3": "Impossible d'insérer les instructions de la compétence. Choisissez un fichier de compétence local complet et lisible.",
   "1d39fdb8f7ef6562": "Default alert level and audio feedback applied to new channels and bot threads.",
   "1d421e81a1e50248": "Annotated screen capture",
+  "c9a9ada193ebb60a": "Copy reply",
+  "ab0b4a2db5e92ffe": ["Ask ", ["name"], " a follow-up…"],
   "1d45e88138b4a837": "Mise à jour prête à être téléchargée",
   "1d487dc5b3bc2704": ["Activer ", ["name"]],
   "1d5611cd739be5bb": "Impossible d’ouvrir le menu contextuel du terminal",
@@ -3335,6 +3364,8 @@
   "1d75773b5a1e5557": "Compte masqué",
   "1d804b33a12b4f39": "File unavailable",
   "1d829f40405b2c18": "Library",
+  "28364417207dbc6f": "Browse workspace and bot files, organize folders, inspect storage usage, and monitor machine resources.",
+  "1d3ee41e71d808d3": "Show in chat",
   "1d85c904f3a305fe": [
     [
       "status",
@@ -3366,6 +3397,7 @@
   "1d8ee80ed62bdc99": "the platform did not accept it",
   "1d90e83ff6260ec8": "Accepter les modifications automatiquement",
   "1d9431e5869fe2a9": "Overdue",
+  "5c9de1cbb38bc0e1": "Last paid",
   "1d97fd51ea7cfe62": "Lire les fichiers",
   "1d9e702fc079d8e7": [["names"], " a réagi avec l’emoji perplexe"],
   "1da20f6040c60f86": [
@@ -3543,11 +3575,6 @@
   "1f2cb8dd96ddd135": "Message",
   "1f31d675930c6906": "Ignorer cette exécution",
   "1f359038826418ff": ["Supprimer la sélection (", ["count"], ")"],
-  "1f3739ea87f9ea4a": [
-    "Supprimer définitivement ",
-    ["count"],
-    " fichiers sélectionnés du disque ? Cette action est irréversible."
-  ],
   "1f3a6f6c78a5fedc": [
     [
       "count",
@@ -3576,7 +3603,6 @@
   "1f7a97cb2d7aeefd": "Navigation : précédent",
   "1f7eedafdb6423d7": "Envoi du message",
   "1f81b80589b95565": "Compact",
-  "1f8302fbc2f03d9d": "Rechercher dans tous les canaux, MP de bots et fils de tâches d’agent.",
   "1f8486f9b5a75976": "Impossible d'enregistrer l'accès à l'utilisation",
   "1f8735dafa3ab66d": "Échec",
   "1f8dacce2da29237": "Adresse du proxy",
@@ -3668,6 +3694,8 @@
   "08b73ad10d22eff9": "Idle delay",
   "0f1fde4286d47966": "Contexte copié dans le presse-papiers",
   "b264558544efdbd9": "Citation copiée dans le presse-papiers",
+  "f8cdfa043dcd4071": "Could not save visual backdrop",
+  "899bba572e327e38": "Visual set as chat backdrop",
   "de01173b5fbd01e1": "La soumission d’identifiants au coffre n’est pas disponible sur cette connexion.",
   "24e057cf2d36b5f4": "Échec de l’annulation de la demande d’identifiants du navigateur.",
   "957c609a0e8c6d28": "Échec de la demande de prise de contrôle du navigateur.",
@@ -3860,6 +3888,7 @@
   "222f13f4adfb81ed": ["Continuez en tant que ", ["email"], " sur OpenAI."],
   "2239185717223c28": "CPU actuel",
   "223a9b95ce7ee2c5": "MP",
+  "189f0ba3e3edc4ca": "Search results",
   "224b43b8a23cccf4": "No recurring plans yet.",
   "224dd9c6e37cf825": "Remove from folder",
   "224e9839195b63b2": "Révoquer",
@@ -3990,7 +4019,6 @@
   "22fd06b218d9da8a": "Envoi...",
   "2307db8330ccc704": "Ce document Word n’a aucun corps lisible.",
   "23099884f1b67844": "HTML content for index.html",
-  "230a0970a5a13afb": "Vérifier la sauvegarde",
   "230b1a58ea1aef96": ["Delete \"", ["name"], "\" from the Vault?"],
   "23185f14edb9c8ae": "Abandonner les commentaires de ligne en attente",
   "2318930b1aa30de3": ["Obtenir ", ["app"]],
@@ -4016,6 +4044,7 @@
   "2340ea100bf80a50": "Tour arrêté ; le processus de l’agent continue de tourner",
   "234204b40d0639b7": "Fusion...",
   "23442c4a4373dcba": "Remove sender",
+  "1157fa205301176c": "WhatsApp group added",
   "2344a4d2b1304376": "Réinitialiser la taille de lecture",
   "234510187025cc9d": [
     [
@@ -4365,6 +4394,10 @@
   "26385d745de3bcb3": "Faire défiler le navigateur d’aperçu",
   "2639f2c1f90c2757": "API key or SSH private key",
   "263a68303cccdf1c": ["Actions for ", ["name"]],
+  "02662c444962cc78": "All files",
+  "ac29b0467dc525e8": "Recent",
+  "11e920c70cbad84e": "Starred",
+  "1ff03d557c26c9d4": "Unsorted",
   "263bbf1f89b24081": ["Installation · ", ["downloaded"], " sur ", ["total"], " Mo"],
   "2641e96ead74fb75": "Synced",
   "264293d91243f251": [
@@ -4568,6 +4601,9 @@
   "c22d3229153d5b67": "Ping",
   "a2f498c3b2e7387b": "Discret",
   "f2291e3dc1cd4eea": "Silencieux",
+  "f55f3d2e067ad915": "Mechanical",
+  "f98e63989a5e2ed4": "Bubble",
+  "918359149cb10d49": "Press",
   "aa0d15d0c4ed047f": "Notification de test envoyée",
   "39418fcd97a9720d": "Impossible d’afficher la notification de bureau",
   "949a1fa50635b19b": "Notification de test",
@@ -4611,6 +4647,7 @@
   "2824b01c94cdc642": "Les variantes du thème doivent être un objet.",
   "2824eea2faacc6cd": "Instance archive downloaded",
   "2825025fd378b479": "Duplicate bot",
+  "80a0b60f682fc160": "Publish agent…",
   "28270add844a64fe": "Route inbound messages to OpenBot channel (optional)",
   "28272d39ee590dff": "Partagé avec tous vos Grok Bots.",
   "282ea8ade30077e7": "Vous",
@@ -4802,6 +4839,7 @@
   "2a0d922f648c73b8": "Open dashboard",
   "2a1064967909956d": "Impossible de sélectionner le modèle",
   "2a1452701deecc97": "Write your message…",
+  "9d8657646dcc2849": "Custom AI rewrite instruction (e.g. make it concise and upbeat)…",
   "2a163661bb4920b0": "Ignore bots",
   "2a1d9df47ee94588": "Could not compact the channel context.",
   "2a1ec0dca9cd50a0": "Transcription",
@@ -5576,7 +5614,6 @@
   "3012aa4f77a3c1cb": "Environnement ajouté",
   "3016661cafa0b0f7": "Terminé",
   "301755cead3ee48c": "Fermer la fenêtre séparée",
-  "3017991477fae256": ["Ask ", ["name"], " about this page…"],
   "301b6a247f93d3b3": "Rechercher des auteurs",
   "3024842038c65a19": [
     "L’API Presse-papiers n’est pas disponible pour copier la référence de la ",
@@ -5717,6 +5754,9 @@
   "3159c4f6f80940f4": "Inbox",
   "315c1cd5a5312b2d": ["Delete page \"", ["title"], "\"?"],
   "31637410c24b5bac": "Individual steps",
+  "46aed879f994b082": "No runs match the current filter.",
+  "a0fdc198c9f8778d": "Viewing on canvas",
+  "f68cf3a5aefaf427": "View on canvas",
   "3166aac59e03e6b1": "Commiter les modifications",
   "316902c450bb7c62": "Impossible de révoquer les autres clients",
   "316922e82196175f": "IANA timezone used for schedules and timestamps. Leave blank to use the host system timezone.",
@@ -5731,6 +5771,14 @@
     },
     ")"
   ],
+  "ed473678a8e910d1": [
+    "+",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " earlier"
+  ],
   "317e3e9e00287347": "Ou connectez-vous avec un jeton personnel",
   "3185100fcff5e9b5": "Le commit est actuellement indisponible.",
   "318dd11ac35246e4": "Ouvrir la discussion annexe",
@@ -5744,21 +5792,31 @@
   "91d0cfe150477c09": "Joining",
   "0f45f0febd5ba68c": "Waiting for admit",
   "f86a4937b2777591": "Joined",
+  "bfcd8edc458d040b": [["name"], " (default)"],
   "335842fe7be3370a": "Could not load Google Meet calls.",
   "1bf0f13ad76adc33": "Bot joining Google Meet",
   "c039dcd0b0c0fb05": "Could not join Google Meet",
+  "a42e15b4f30d99f8": "Reconnecting to Google Meet",
+  "7e3ca0649cd74785": "Could not reconnect to Google Meet",
   "3898b75cff466b29": "Left Google Meet call",
   "06de2479593f81a6": "Could not leave Google Meet",
   "1b8b02c4b5969a9a": "Meet model updated",
   "e0691733576fe1e7": "Could not update Meet model",
   "1bd8cfdf17ac32f6": "Could not add transcript note",
+  "28fc4d2166dda09d": "Retry request",
+  "a17edf7336ba114a": ["Retry: ", ["text"]],
+  "922570be6a4820f1": "Retry requested in call",
+  "43fd6c2abb773161": "Could not retry request",
   "051b8a136b96d7c1": "Meet URL or code (e.g. abc-defg-hij)",
   "713f762891322351": "Bot joining call",
   "7fe7f4cec5180644": "Guest display name (optional)",
   "39bd0a3ae7d37d6f": "Call transcription model",
   "82635d8e0f5c3f07": "Default Meet model",
+  "eb070e4e01661b27": "Model for this call",
   "c1b6407c43948b9d": "Speaker",
   "9e4dfc48494666d1": "Add transcript note…",
+  "726382b711782173": "Local models",
+  "79fb4fa66afff5a7": "Cloud models",
   "ea827840c73f7a44": "Join Google Meet",
   "d84fdaa09c7bae72": "Send a bot into a Google Meet call to transcribe the conversation and take notes.",
   "f6e0cf7cd61839b2": "Join call",
@@ -5810,6 +5868,15 @@
   ],
   "947df8384386e664": "Open Meet",
   "334ee53855b5aabb": "Leave call",
+  "20037a46c2199dc7": "Using server fallback transcription model because the preferred model is not available for this call.",
+  "dd1552b972dd6522": "Open linked thread",
+  "3f84f5c4b12e2770": [
+    "Interrupted: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "367f372051efb02a": "No transcript entries yet.",
   "1819302a801cbfc5": "Append",
   "3d56d1333a99cfc4": "Google Meet & Live Transcription",
@@ -5819,6 +5886,7 @@
   "9d43f2825c2308cb": "Demande d’appareil mobile",
   "980b89b1e12ab019": "Loading mobile device requests…",
   "a2599fafc4282f07": "Pending mobile device requests",
+  "acb0559e97b15d93": "Manage paired devices",
   "ea4ff50fead9ad06": "No pending location or health bridge requests. When a bot asks for device location or Apple Health / Health Connect data, fulfill it on your mobile device or decline it here.",
   "3af2ade82accd529": "Location",
   "2fe9e59fabb85463": "Read health",
@@ -5854,6 +5922,7 @@
   "62c0e0e392bfc71a": "Outlook Mail",
   "be1dad4f2a303cb0": "Outlook Calendar",
   "c165419f9d5d4e08": "Outlook OAuth configuration saved",
+  "7accd7c52611f385": "Approve updated Microsoft scopes in browser",
   "7e8f012aef4697d2": "Microsoft authorization opened in browser",
   "ae9a457536e8078b": "Outlook account connected",
   "f202522b2e80a5be": "Outlook token refreshed",
@@ -5861,6 +5930,8 @@
   "e5253c94ef18da8f": "Outlook account disconnected",
   "3527dcdc2807843f": "Outlook draft approved and sent",
   "2213fc442a0779fc": "Outlook send cancelled",
+  "de050502e69ca149": ["Updated bot access for ", ["app"]],
+  "645b680a24e86eb5": ["Allow ", ["bot"], " to use ", ["app"]],
   "d3458b8ce3972c1c": "Authorization code",
   "a6b4c548cc749c60": "Azure Application (client) ID",
   "fdbd6a9f32c233ca": "Client secret configured (enter to replace)",
@@ -5881,6 +5952,13 @@
   "58aa12ee61505c4c": "Connected Outlook accounts",
   "b3b13f55c3465c21": "Connect Microsoft 365 or Outlook.com accounts for built-in Mail and Calendar MCP tools.",
   "0bfbe42bcabe8fa5": "No Outlook accounts connected yet.",
+  "a618e5a51b11adb5": [
+    "Add ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "c79eb9a301b9c9ec": [
     "Expires:",
     " ",
@@ -5889,6 +5967,9 @@
       "v": "v"
     }
   ],
+  "e7b10c52259cdfc4": "Update scopes",
+  "1bfe948a82225c1f": "Bot access",
+  "84e0299b155118c1": "Choose which bots can use Outlook Mail and Calendar tools.",
   "29c28a0dbbf00b39": "Scopes:",
   "278a1c5f2de39b05": "Sign in with Microsoft",
   "24baad70a40123cd": "Complete Microsoft OAuth",
@@ -5900,6 +5981,13 @@
   "3199a26428645db5": "Maintenir pour parler",
   "31a5d0d40a2acad4": "Nommez d’abord votre thème.",
   "31a6fbb669cc16eb": "No method",
+  "1e4154e319718f09": "All dates",
+  "db724a3f3f831f1b": "Last 7 days",
+  "0ee98438909e178b": "Last 30 days",
+  "03e19e1b2be272c4": "Last 90 days",
+  "9f47b4e24a3e8dd0": "This month",
+  "e2375bed4c732f2b": "This year",
+  "b0886445100f10ab": "Custom range",
   "31ad731a32e4dfe4": [["tool"], " : non installé. Afficher les détails"],
   "31ad90b88325ba2e": "Les aperçus du navigateur ne sont disponibles que dans l’app desktop Bud Code.",
   "31afa371004d5c12": [
@@ -6033,6 +6121,16 @@
   "32d892b6a3dacad8": "Dispatch a new task",
   "32d97c0c50a5adc2": "L’environnement d’origine n’est pas connecté.",
   "32eb4273c43a5e00": "Choose…",
+  "337822a73636a04e": "Video mode",
+  "b9e9049ec5d45045": "Text to video",
+  "afc172b900be41ca": "Image to video",
+  "6e2faf81e3c8667c": "Reference to video",
+  "3a6c4bf69bb877f3": "Takes",
+  "58a9c3eb3f33c2f0": [["count"], " video takes"],
+  "eb2fba150c86995f": [["count"], " image takes"],
+  "6e35f9ef9bf19209": "Reference",
+  "60d66a0f6cf9c358": "First frame",
+  "46f6b37dc1a232be": "Last frame",
   "32eb627b10b0c354": "navigateur aperçu raccourcis clavier frappes superposition capture",
   "32ef652de613dbd4": "Profil de navigateur",
   "32f0bf2767460473": "Recharger l’app",
@@ -6091,6 +6189,7 @@
   "335f16c766b675f9": "La recherche a porté sur les hôtes. Essayez moins de mots, ou cherchez par numéro, auteur ou branche.",
   "336454176dc64618": "Brouillon",
   "336b538d6e55ed78": "Redémarrage…",
+  "4294c286fdcba9a7": "Restart to enable",
   "3371db3fe3e50894": "Learned",
   "33822b085993c953": "CPU moyen",
   "3389f948f6b748a9": [["action"], " : ", ["agent"]],
@@ -6222,6 +6321,14 @@
   "34866ffe6c166212": "Désactiver",
   "348af08b0abfeedd": "Ajouter un projet",
   "349f2501fd32b160": "Reply all",
+  "814afffe981c99a3": "Manage tags…",
+  "6d1801dd9174a7b1": [
+    "All from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "34a2e814d1437969": "Micro bloqué",
   "34a4998e4c2bc901": ["L’option ", ["position"], " contient un choix sans valeur."],
   "34a59f5a86403a52": "Impossible de transformer le fil en projet",
@@ -6311,6 +6418,7 @@
   ],
   "35305496295eb206": "worktree",
   "3530f8f9c35d9746": "Take over",
+  "8a2bea1df682031d": "Usage limit",
   "35348754fe18ee78": [
     "Impossible de joindre le point de terminaison distant de l’environnement ",
     ["url"],
@@ -6404,6 +6512,22 @@
     " scheduled retries"
   ],
   "35d6b9e9edbebf84": "Workflow paused",
+  "cd787adbdba89c1c": [
+    "Needs approval (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b0607fd0ea1a44fd": [
+    "Failed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "35d8256c1b3e02ba": "Ajouter",
   "35dbd4fa0d95b57e": "Les autres entrées de ce projet regroupé ne sont pas affectées.",
   "35e0bc89df88567e": "Update GitHub webhook secret",
@@ -6632,6 +6756,8 @@
   "37db37a785bc7fb1": "Lire et agir",
   "37e7b53aa3d58048": "a fermé ce ticket",
   "37e8aca9f358a91f": "Recent",
+  "eede950568cad6d0": "Unsorted",
+  "05e3d3872f1a69ac": "Owners",
   "37ebcf30468d3996": ["Processus racine ", ["name"]],
   "37efd4f10442a105": "Réinitialiser le comportement des relances à la valeur par défaut",
   "37f1cbba3275d771": "Cette installation utilise la bonne architecture.",
@@ -6982,6 +7108,8 @@
   "3a5d514c08247446": "telegram discord slack whatsapp github connectors email imap smtp",
   "a16b74c239efd66c": "Google Apps",
   "51cb57f2ad6ece12": "google apps gmail calendar drive oauth allowance credits limits permissions connector",
+  "d877ab6b91d4b690": "Mobile device bridge",
+  "d735c13dba0b43da": "mobile bridge phone location health connect apple health pending requests devices",
   "1d623dd60289bc45": "Outlook Mail & Calendar",
   "bd5ec17ca98877bd": "outlook microsoft 365 office mail calendar oauth draft send confirmation connector",
   "ea9e7749055fa3d2": "Google Meet & Transcription",
@@ -6995,6 +7123,16 @@
   "8676889e782ee2e3": "openbot bot channel notification rules only my agents sound preview custom keywords mute needs me nothing",
   "a083efda58d370f5": "openbot vault logins cards contacts api keys 1password proton pass bitwarden credentials",
   "325bb3f4aa79aa3b": "openbot plugins community extensions mcp access server links",
+  "b540809421436b36": "MCP access & server links",
+  "59d2b3e67331d6c7": "mcp access api keys scopes oauth discovery server links invites openbot",
+  "3dd20119fd2745e7": "home screen widgets custom cards auto refresh openbot dashboard",
+  "2026aff89f5ddf59": "macos vibrancy translucent glass transparent window appearance",
+  "1b83de35466a09f5": "prompt suggestions automatic api reference documentation lookup openbot",
+  "812eb4e9f96c8248": "background compaction context summary limits automatic threads openbot",
+  "18863c528191d718": "spoken replies gemini live voice audio providers api key call openbot",
+  "094f141c80093ff8": "provider account pools failover rotation quota rate limit multiple keys",
+  "a80941c912ae9af7": "macOS automation permissions",
+  "c4eae3bfddb1cfb1": "macos automation tcc calendar reminders notes contacts mail messages safari permissions",
   "3a600ee918d705fb": [["every"], " · since ", ["date"]],
   "3a622c2424143466": "Update the app to open this workflow.",
   "3a630343c380cc91": "La sortie du terminal ne peut pas être ajoutée à la réponse à une question.",
@@ -7016,8 +7154,18 @@
   "7f37f660ec65db1f": "Interactive spreadsheet viewer and cell editor.",
   "3a8efe91af5691da": "Inclut les fichiers ignorés, sauf node_modules.",
   "3a962d28552f422c": "Page du navigateur",
-  "3a98fb7d709aef42": "Filtrer les dépôts…",
   "3a9ec588a975d8c6": "Open in main window",
+  "7c4085990a82b0f7": [
+    "Usage limit reached for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2868b124fcc0f1aa": "Pick a backup model to continue right away, or wait until the limit resets.",
+  "ea5924b2896866c1": "Wait",
+  "367c385d595c90fa": "No backup models configured. Add another provider or backup model in Settings.",
+  "4afc70b933ec5c14": "Remember as preferred backup model",
   "3aa6d6757741effd": "Site published",
   "3aad6cdcde3e8ddf": [
     [
@@ -7198,6 +7346,146 @@
       }
     ]
   ],
+  "726c4dca9884457d": [["used"], " of ", ["total"], " · ", ["free"], " free"],
+  "37b3e3c4a9b6f2c8": [["used"], " of ", ["total"]],
+  "e25f5a9b6791cc48": ["Disk usage is above ", ["level"], "%"],
+  "34d8e336891cb4f6": ["Memory usage is above ", ["level"], "%"],
+  "72b7547982528e95": ["CPU usage is above ", ["level"], "%"],
+  "4500a74930e1bc4d": "Machine resources",
+  "1fc5c12fde92e039": "Refresh machine resources",
+  "c42b65076fff8028": "Machine resources",
+  "0f962f22fbc58c8a": "Updates live",
+  "4e54b1b95274c47f": "Alert thresholds",
+  "63a319f77ba44f76": "Host resource metrics are unavailable for this environment.",
+  "6f1b661d2c2cb538": "Unknown",
+  "cc4014a4b4f825da": [
+    "Mounted volumes (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "625efbf72f1a533b": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " heavy agent process detected on this host."
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " heavy agent processes detected on this host."
+        ]
+      },
+      "t": "p"
+    }
+  },
+  "7788c399a6e00c5c": "Threshold alert active for this host. Adjust thresholds below or free resources.",
+  "3831e254f13d33ea": "Reset defaults",
+  "437a7ca89e420149": [
+    "Above ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "%"
+  ],
+  "e6de3b68c01689d4": "Could not measure storage usage.",
+  "770fedf55911792d": "Measured just now",
+  "ca2fd908d59e8ad0": [
+    "Measured ",
+    [
+      "minutes",
+      "plural",
+      {
+        "one": [["minutes"], " minute ago"],
+        "other": [["minutes"], " minutes ago"]
+      }
+    ]
+  ],
+  "bc4ae63a2ef9dc51": [
+    "Measured ",
+    [
+      "hours",
+      "plural",
+      {
+        "one": [["hours"], " hour ago"],
+        "other": [["hours"], " hours ago"]
+      }
+    ]
+  ],
+  "1c514f8a85d282f0": ["Measured ", ["date"]],
+  "bb391172ccccbd41": "Could not open storage location",
+  "fcce1ad7a3c326e1": "Storage path copied",
+  "8f3654a6691d19c5": "Storage location",
+  "28d1279b55d14e0d": [
+    "Clear \"",
+    ["label"],
+    "\"? This will permanently remove ",
+    ["size"],
+    " of cached files from disk."
+  ],
+  "37526ca74af5837d": ["Cleared ", ["label"]],
+  "43b740ac91e5e97d": [
+    "Freed ",
+    ["size"],
+    " (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ],
+    ")"
+  ],
+  "10c912e1095b98c3": ["Could not clear ", ["label"]],
+  "23f3128b5cb173d7": "Measuring storage…",
+  "33613068936bce9f": "Storage summary",
+  "0bd7fb6a0ed9778b": "Storage by category",
+  "6df57b2f259d2c58": "Owners and locations",
+  "17206758a210ce53": ["Open location for ", ["label"]],
+  "94eb462ab95ef4e5": "Largest files",
+  "394a2baf84668394": ["Clear ", ["category"]],
+  "66a1e7b51758502c": [
+    "Storage on ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b21c18c7e6ef2a0d": "Storage overview",
+  "f63a19a2aa7cf988": "Measuring…",
+  "8762ae0e05027290": "Measure again",
+  "0deab18dd9a76f4d": "Could not measure storage",
+  "e8fb986dd986d6d0": "No stored files yet",
+  "39b5e248e3fa786d": "Workspace files, attachments, and generated media will appear here.",
+  "2bfa033893b5fcfb": "Breakdown by owner",
+  "50498663ef6cf19d": "Largest files",
+  "5fac7eae554d83e5": "Cleanup",
+  "711611bc31606f7c": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " can be cleared"
+  ],
+  "4fd8cc1421cb4c38": "Cached attachments and generated media. Removing frees disk space.",
+  "51d0afc86ccc5438": "Clearing…",
   "3bcb3fc1a1c35db7": "Votre session n’est pas autorisée à gérer l’accès.",
   "3bcdb4aa83c99ebf": "Valeur",
   "1e0d899464ed8550": "Moins",
@@ -7364,6 +7652,9 @@
   "3cfa4620b84de811": "Client non pris en charge",
   "3cfb8bf4deb0d26b": "Delivery",
   "3cfc045e1f3f9e3c": "Tout désélectionner",
+  "bbfcc1d161e9b2ad": "Select",
+  "6780df75f1caf63b": "Newest",
+  "24cf20f8c50113fc": "Largest",
   "3cfff9baf0809826": "Demande d’invité",
   "3d000b56e95f3150": "Rendre le contrôle",
   "3d01047596ba4f86": [
@@ -7468,6 +7759,7 @@
   ],
   "3dbc99316ad469fa": "La pull request n’est pas disponible dans cet environnement.",
   "3dbdbf12048dbc7e": ["Fils avec ", ["bot"]],
+  "db54c53b467c8bd7": "Delete thread",
   "3dbea6a371bb2c47": "Gelé",
   "3dbec66ca47d8908": "Due date",
   "3dc32bdc83646cfd": "Impossible de lire cet hôte.",
@@ -7545,6 +7837,7 @@
   "3e13d417704d9f03": "Remote connections",
   "3e1597edecd9ed53": "rk_live_… or rk_test_…",
   "3e18bdf71f112092": "Try clearing your search or switching status filters.",
+  "b588f528da67a953": "Sending shortly…",
   "3e18f42898e8a284": "Bud Code va redémarrer le backend local sans Tailscale Serve.",
   "3e1a1303f43f8f8d": [
     [
@@ -7585,6 +7878,7 @@
     ]
   ],
   "3e2e0cb43ee07a70": ["Removed ", ["name"], " from library"],
+  "798e3885b0f3a690": "Could not restore file",
   "3e2e4940c7332c07": "Effacer la recherche",
   "3e3cc42a6d8bb601": "Inclure tous les fichiers",
   "3e42814d5a07cf27": "Associer",
@@ -7861,6 +8155,9 @@
   "40373ae98a848e74": ["Toutes les ", ["minutes"], " min"],
   "403ea72058c9e917": "Réessayer",
   "404441ee835dacf1": "Could not steer queued message",
+  "4fb2612d7b539d95": "Could not resume queue",
+  "b6bbcde681231d80": "Could not update queued message",
+  "1f14011de2815e3b": "Could not reorder queued message",
   "40444c5493b45927": "L'agent a besoin de cette connexion pour utiliser le serveur. Vous la terminerez dans votre navigateur.",
   "4050e5eae632fe5e": ["Il n’y avait aucun cookie à importer pour ", ["environment"], "."],
   "405139ba38c8cf56": ["Toggle ", ["routine"]],
@@ -7969,6 +8266,7 @@
   "4135d4b702fde4fb": "Collez un jeton à usage unique ou un secret d’appairage",
   "413f7381578f8980": "Erreur copiée",
   "41439e3fc87b827e": "Updated the workflow on the canvas.",
+  "7884eb78e414e774": "Save or resolve your current workflow edits before running AI Builder.",
   "414c9ade40857df8": "Numéro",
   "414d7c745e8f1b98": "Échec du replay",
   "414e3f6e0e5b0df9": "Vide",
@@ -8002,9 +8300,12 @@
   "417e75621733422e": [["count"], " répondues"],
   "4187799b9263e070": "Impossible de copier les diagnostics",
   "4188ef53a7b02ef1": "Images",
+  "533b27f5ab2096d2": "Spreadsheets",
+  "481c4287ed5320ed": "Yesterday",
+  "6df1ea6bc820ea5f": "Earlier",
+  "112e982023432264": "Library sections",
   "4191ead28b301888": "Keep bots and channels within reach while using other apps.",
   "f658b7e1bfea4adb": "Keep bots and channels within reach inside the browser window. Above-apps floating mode requires the Desktop app.",
-  "41946d06cf39113a": "Could not update read replies aloud setting",
   "41997756eb5309f0": "Options du diff",
   "419f0d628cf40808": "Branche",
   "41a2829acf1b4b06": ["Depuis ", ["source"]],
@@ -8368,6 +8669,39 @@
   "1c6a57e5fccac7b9": "Return to static preview",
   "cfd49409d5a9f3ed": "Run scripts",
   "b6aaf8aa5df366ac": "Copy HTML",
+  "7dbae68b427a5fcf": [
+    "This media step costs ",
+    ["cost"],
+    " credits (balance: ",
+    ["balance"],
+    ")."
+  ],
+  "816f62b126840ff2": [
+    "Generating ",
+    ["count"],
+    " video(s) costs ",
+    ["cost"],
+    " credits (balance: ",
+    ["balance"],
+    ")."
+  ],
+  "5e44838cef65c392": [
+    "Generating ",
+    ["count"],
+    " image(s) costs ",
+    ["cost"],
+    " credits (balance: ",
+    ["balance"],
+    ")."
+  ],
+  "8138db59e61ef13c": ["This step costs ", ["cost"], " credits (balance: ", ["balance"], ")."],
+  "f238faafadfd3b8a": "Bot credit spending is currently disabled on this server.",
+  "bef6fc9ac8b4ba38": "Ask a server admin to enable bot credit spending.",
+  "505a81b6a67558b4": "Use my personal credits for this step and continue.",
+  "b7330946e0af9511": "Continuing with personal credits",
+  "b2ecbe6bd29ced64": "More credits needed",
+  "5102e5018baa11e6": "Credits are turned off for bots",
+  "7920d75c154a9944": "Credits hold",
   "ab85570783033220": "Dashboard link copied",
   "d4e2f1fe2396c393": ["Open dashboard page ", ["title"]],
   "84395d3b6d7498ec": "Dashboard page published",
@@ -8454,6 +8788,13 @@
   "b818ef003da6f1ae": "Skill",
   "dce9a5486e536bcd": "App",
   "5d82d13879e4e570": "Plugin",
+  "43f53ca7b495cdcf": ["I signed in to ", ["name"], ". Please continue."],
+  "131696583c78676e": ["Continued with ", ["name"]],
+  "ca2354c4cab62389": "Signed in. Click Continue to resume.",
+  "da18db3566a583fd": "MCP sign-in",
+  "4f40598caa97ab7b": "Sign-in required",
+  "cc34f5c70e242e0e": "Open MCP settings",
+  "57be8bdae2abbbff": "Continued",
   "221a3f0da8df1d56": "Image generation approval",
   "e5663e9c656b7ef8": "Video generation approval",
   "f8ccbe21ac0fedd0": "Media & file confirmation",
@@ -8480,6 +8821,15 @@
     },
     " credits"
   ],
+  "5b41f9020954dc84": [
+    "Your personal balance has ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " credits available for this step."
+  ],
+  "9e65d0d9c4652979": "Use my credits",
   "38dd122b2bc83b02": [
     "Destination: ",
     {
@@ -8497,6 +8847,8 @@
   "5146d123d025d3f5": "Notes de réunion",
   "583c0a4a29b03616": "Masquer la transcription",
   "c445f633f1c4f031": "Afficher la transcription",
+  "10e88f7167485ed1": "Sending payment…",
+  "f2525392f7fd3a7a": "View transaction on NearBlocks",
   "08a2243c3c606df8": "Open",
   "8c438036fc6ba568": "Reset runtime context for this bot? Earlier session context will be cleared.",
   "e41f5f887c593371": "Runtime context reset",
@@ -8563,14 +8915,48 @@
   "5fa281c639117f55": "Starting",
   "2fec461d6a7d7d18": "Server install",
   "f8a10866e0011f7a": "Review this command carefully before running it on a remote host. Only run install commands from hosts you trust.",
+  "24f5afa7f5f32c1e": "Only server admins can change this setting.",
+  "9432f92ed640435e": "Open a direct message with this bot to change its settings.",
+  "cea1bffd30798e65": "Credits & usage",
+  "ec862d197fafa23c": "Credits",
   "2eb846cf56bffaac": "Browser profile",
   "571cf889a9587cc1": "Routines & schedule",
   "d35254d57d471af6": "Integrations",
   "0010f5e691c73936": "Access",
   "3a1dad0a71983b6e": "Account & devices",
   "009d54a3c33f470b": "Storage",
+  "b26c0e60fa55793f": "MCP access",
   "492f53d063cb49c7": "Marketplace",
   "9c170b740c6ee6ef": "General settings",
+  "ea36b60391c49b60": "Sort chats",
+  "a9fd435ed58d6d9d": "Show agent steps",
+  "ef2622db13ab1881": "Compact message actions",
+  "cf9622cb51968556": "External links",
+  "9dfb6337fb570499": "Interface size",
+  "abea42ca6f9bf083": "Chat color",
+  "a981396751482efb": "Bubble style",
+  "d18b8eb91943588e": "Chat background",
+  "ebf587a5b3692bf7": "Chat backdrop",
+  "dc5d34c45083597f": "Logo color",
+  "2bf7fd37978de5c8": "Follow-ups & proactivity",
+  "b5f25dbb12b54eb0": "Desktop notifications",
+  "f4ab08d742d40cc8": "Notification previews",
+  "8a36467a4877571f": "Voice dictation",
+  "3f7ea66514384614": "Dictation language",
+  "0a6203b1c345f4a9": "Speech voice",
+  "068cbcc98951153d": "Speech speed",
+  "cf5c79892479e8f7": "Talk key",
+  "a90f2bf58b7e7783": "Live voice mode",
+  "3932b16bdcd23c45": "Speech server",
+  "9e168b9fcacde6c7": "Restore workspace",
+  "37b1d8c4de5bddda": "Fast server connection",
+  "8ec6bc89a614341c": "Keep awake",
+  "65a4afd7651d7561": "Agent Dock shortcuts",
+  "9eb992199a5afa5e": "Computer Use permissions",
+  "e8542ef61d59d2b7": "Update channel",
+  "488894c9b68517b1": "Automatic updates",
+  "f62cf556c8d24dc5": "Backup models",
+  "b0715bfd5a85466d": "Notification level",
   "5a3eac6eee048b0a": "Open",
   "766bf9ee11f06e5c": "Update skill",
   "c9c1e397454e3c4d": "Install skill",
@@ -8584,6 +8970,7 @@
   "b80f134d844591d5": ["Created skill \"", ["name"], "\""],
   "32ce4cc58e87c85f": "Could not save the skill.",
   "d31f3d9fcb0f0f9e": "Could not send confirmation reply.",
+  "9fe3cc871b9545fc": "Could not skip the skill suggestion.",
   "8cbb74dd27dca0fe": ["Open skills settings for ", ["name"]],
   "7589367e59c020b7": [
     "Skipped skill suggestion ",
@@ -8672,7 +9059,6 @@
   "451565a3fbe62ebe": "Corriger les checks en échec dans un nouveau fil",
   "4517cba15abf242d": "Ask the AI to add, edit, or connect steps.",
   "451a087fb60a4fa5": "Réinitialiser la police du terminal à la valeur par défaut",
-  "452a104ca440cb82": "Portefeuille NEAR lié",
   "452b62de867e56b9": ["Waiting to send to ", ["place"]],
   "452df868e9c83064": "Tax ID or VAT number",
   "45309e4e87cd56db": "Connexion à l’environnement",
@@ -8700,6 +9086,7 @@
   "455cb08bf8dff9c6": "Valeur",
   "4567f447ab644255": "L’hôte a refusé. Vérifiez que vous avez l’accès en écriture et que la branche de base n’a pas divergé d’une manière que l’hôte ne peut pas fusionner.",
   "456da88cd8f4b923": "Its project, duties and threads stay, and you can restore it in Settings.",
+  "5abe2b44eb057780": "Bot removed",
   "4573320c3e8ab4b7": "Cette machine est sur votre compte T3 Connect. Utilisez-la comme route de secours.",
   "4573882893fc6858": "Fusionner dans la conversation source",
   "45792239919405e9": "Requires the exact 9-digit code and valid temporary or permanent password. Protected by anti-bruteforce lockout (5 wrong attempts locks for 60 seconds).",
@@ -9210,6 +9597,8 @@
   "152328dc3addcf7d": "Incluez des extraits de messages dans les bannières de notifications de bureau. Désactivez pour des alertes privées sur l’écran verrouillé.",
   "4cac6649910eb479": "Son de notification",
   "c865d00303faecc3": "Choisissez le signal sonore joué lorsqu’un bot ou un canal vous notifie.",
+  "a2b917c8f0161cbf": "Action sounds",
+  "3274f0b513dc0168": "Play subtle UI feedback sounds for button presses and workspace actions.",
   "eb204ea32c09745a": "Keyword & mention overrides",
   "ef12bf0476a487be": "Faites correspondre des mots-clés, @mentions ou étiquettes de sujet pour remplacer la livraison et le son des notifications.",
   "1419155ffcebcc2e": "Mot-clé ou motif de règle",
@@ -9257,6 +9646,12 @@
   "230aa2480586048b": ["Remove recipient ", ["address"]],
   "0339578b6769f187": ["Bridged to ", ["platform"], " (", ["status"], "). Open connectors"],
   "08ab66c39fe23872": [["count"], " more bridged channels"],
+  "140bb79265049f1a": "Could not read host metrics.",
+  "2a6bc8a2f4e05c87": "Disk",
+  "5012b466dbfe99d9": "Disk alert",
+  "667183ee37f59122": "Memory alert",
+  "e522c13f5b85693a": "CPU alert",
+  "3acec40f17c49540": ["Switched to ", ["environment"]],
   "ba4071720a160b77": [["count"], " agents en cours d’exécution arrêtés"],
   "9949fa749ef51141": "Signal d’arrêt envoyé à tous les agents actifs",
   "32696f67bdc7779a": [
@@ -9285,6 +9680,7 @@
   "c8d211d43840e700": "Export a clean summary card to share with your team without exposing private prompts or instructions.",
   "eaed43a6432d2420": "Copy summary",
   "7bd0b4e85c75c8ae": "Copy image",
+  "b7531c77d08dfbee": "Open",
   "49d29fd5095c1bc6": "Download PNG",
   "49318e1b23f9a511": [["count"], " new message"],
   "49336f518559291d": "Utiliser la valeur globale par défaut",
@@ -9314,6 +9710,7 @@
     ]
   ],
   "496f4b9a48eba645": "Completed",
+  "fdbef417d4c9a964": "Cancelled",
   "497204e7b2dfae2d": ["Installé dans ", ["path"], ". Ouvrez un nouveau terminal pour l’utiliser."],
   "497919553714c876": "Jeton d’agent",
   "497c9e51db9e4bce": "Brouillons uniquement",
@@ -9346,6 +9743,7 @@
   "49be54dbb30869ff": [["hours"], " h ", ["seconds"], " s"],
   "49bebc42afdc9546": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau.",
   "49c03292943f1a4c": "Next item",
+  "7a30d8aea321a030": "Usage limit reached. Open chat to switch models.",
   "49c4cd88ca4d260a": "Aucune activité dans cette fenêtre.",
   "49c58ff64bf64d07": "Ce dépôt a plus de personnes ayant accès que celles listées ici. Lancez une recherche pour les trouver.",
   "49c842ce00271970": "Chemin du binaire de la CLI Kiro.",
@@ -9515,6 +9913,15 @@
     },
     " stopped tasks"
   ],
+  "5955919fda151153": "Retry activity",
+  "143e64a28ae66357": [
+    "Retry activity (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "4b2f52e1b5de48cb": "Mettez à jour les environnements sélectionnés pour utiliser le nettoyage du stockage, ou choisissez une machine qui le prend en charge.",
   "4b38d1ca89084ca3": "Paiements",
   "4b38d6d240fa28ea": "Arguments, un par ligne",
@@ -9662,7 +10069,6 @@
   "4c1effa647ffe7e9": "Event",
   "4c1f9bdcbd61d21f": "Applies to the next trigger event.",
   "4c20bbeb65e064d1": "Vendredi",
-  "4c2b0b4dfa6bd0c8": "Impossible de mettre à jour le compte lié",
   "4c322a734555389a": "Le plus petit",
   "4c34950054e6bfaf": "Niveaux de gris",
   "4c363d865e9f082e": "Choisir un projet",
@@ -9722,7 +10128,6 @@
   "4c5b653603802ee9": "Confirmer l’annulation ?",
   "4c5ece9751576cc4": ["Clé API ", ["company"]],
   "4c6daf4dc3fc84a8": "Démarrer un tour avec ce message",
-  "4c87612ee2783160": ["Task dispatched to ", ["target"]],
   "4c87b38125336ea7": "Attente modérée",
   "4c946d524494ff6b": "Paid date",
   "4c9d23857ae8ff93": "Artefacts et journaux",
@@ -9813,7 +10218,6 @@
   "4d26c41ab19b17bb": "Instructions des guides de revue",
   "4d2f2a8680252882": "Sortie",
   "4d31e9e61a25c97c": ["Exported ", ["count"], " customers to ", ["file"]],
-  "4d362a44b9e11f66": "Play spoken audio automatically when new assistant replies arrive.",
   "4d4098315da8a360": "Copier la clé de signature",
   "4d46008614db6682": "Connectez-vous à cet environnement via T3 Connect avant de l’associer directement.",
   "4d4bae0235d33bf5": "Impossible d’ajouter l’instance du fournisseur",
@@ -9884,7 +10288,6 @@
   "4e3d361728cb9b37": "Lecture seule",
   "4e4aef4304d3d46b": "Revenir à la fenêtre principale",
   "4e4c2216dece760d": "Activation...",
-  "4e4c4c2b30b57b36": "Rechercher des messages dans les canaux, MP et tâches…",
   "4e4f72c4986c5f68": "Prendre le contrôle",
   "4e534d11043e22f2": "En veille",
   "4e611ce6c4dbc245": ["Développer ", ["label"]],
@@ -10074,6 +10477,27 @@
   "156e211925e576eb": "Read-only connection",
   "8710e5c4f1599154": "This paired client does not have host admin permissions for this workspace tool. Ask the host owner to grant access or manage it directly from the host machine.",
   "14c174f7e71dc725": "Could not load workspace data.",
+  "4b90a2b3187a97a6": "The Automator",
+  "dc6966837cf6ca51": "Dynamic Duo",
+  "ee11ebc4f52ecc50": "Team Captain",
+  "3d64c0d0d873ab15": "Night Owl",
+  "c10135774247a3fc": "Early Bird",
+  "08de6cb59b361f09": "Weekend Builder",
+  "2b1c2701f28207ac": "Steady Builder",
+  "28aad3d0796f0f2d": "Your routines keep work moving even when you step away.",
+  "cc9e7fd4c8af20dd": "You found a go-to bot and built real momentum together.",
+  "0deb4f5e373d6a44": "You coordinate a whole roster of bots across channels and tasks.",
+  "13bd7986bfa76162": "Your sharpest sessions kick in after everyone else signs off.",
+  "ebfca999bd7b7081": "You start early and ship before the day heats up.",
+  "85a21f13ea5fa679": "Weekends are when your best ideas come to life.",
+  "cc4a127270e69445": "Consistent daily sessions keep your workspace moving forward.",
+  "6d2537bcb225589c": "Conversations",
+  "9064e4d7d19a2d66": "Active days",
+  "48030b6fcc6c490d": "Longest streak",
+  "891e8f277ee11d1c": "Peak hour",
+  "b4accda257d16fd1": "Top bot",
+  "b55e48ef6a30268c": "Recap summary copied",
+  "430317a21ae3d67c": "Recap slides",
   "4fc92c62a4361578": [
     "Approuvé depuis",
     " ",
@@ -10135,6 +10559,7 @@
   "5021defe00a6ff4a": "Réorienter avec ce message",
   "5022f68899d7f68b": "Rechercher des modèles vocaux",
   "5024e9f2ff0fc403": "Open customer",
+  "a603b905ce668eaa": "Paid late",
   "502e1de56ce98af5": "Libellé de l’instance",
   "50313f4fcf8196cb": "Gérer les fournisseurs",
   "503511783615a85c": "Utilisation : période : 90 jours",
@@ -10340,6 +10765,8 @@
   "51b7a4502718bb66": "Unlimited",
   "51bac5d7ec223674": "Tous les environnements",
   "51bae56467d9a165": "No method",
+  "206ad8a11d31314c": "From date",
+  "19d0f426540fdc9d": "To date",
   "51bd15d8252ba5c0": "Sélecteur de fichiers : afficher/masquer",
   "51c0d509f6ccc110": "Suspendre quand l’hôte est en basse consommation",
   "51c0eb47efed4030": "Plan safe database changes, indexes, and rollback paths",
@@ -10617,6 +11044,12 @@
   "54367c72c33f08aa": "Attendez la fin du chargement du fichier avant de le copier.",
   "543a3951db444a35": "Tous les types",
   "543fd393e942e6ac": "Impossible de mettre à jour le fil de tâche",
+  "47be8fd8388f77fa": "Could not rename task",
+  "cb7de5cc8fff07ac": "Task renamed",
+  "b2d555ace651129e": ["Delete task \"", ["title"], "\"?"],
+  "ca6c503614f649d6": "This permanently removes the task thread and its messages.",
+  "6ae5ca29f022cd56": "Could not delete task",
+  "eae18bdc8320daed": "Task deleted",
   "54420465784bb1bd": "Charger les commentaires plus anciens",
   "54466884913fc9fd": "Le refus de la machine a expiré.",
   "5446e5374cd0f737": "Rechercher dans les licences open source",
@@ -11079,6 +11512,8 @@
   "58a95270c996a4c9": ["Espace disque faible · ", ["free"], " libres"],
   "58ac05b9fbce58ce": "Arrêt...",
   "58aeec2880484b10": "Impossible de charger les tâches archivées",
+  "8b050c111e864441": "Task title",
+  "fecc7af135f98998": "Save task name",
   "58b486c702e22919": "Résumez votre revue (facultatif)",
   "58b82eb1b1c08051": [["fileName"], " téléchargé"],
   "58be89b53188dea6": "Cela efface définitivement l’historique de conversation de ce fil.",
@@ -11289,6 +11724,8 @@
   "5a71c832489d5820": "Accélérer le cache de build",
   "5a71f276cef0a8ac": "No payments in this view.",
   "5a728ae17de77b38": "Sender email or @domain.com",
+  "516e396edfa53b73": "Target folder",
+  "7a4b533288a2ed37": "Select target folder…",
   "5a72b65a1fc8d788": "Design an API / RPC contract",
   "5a73088ccb8d2596": ["vs ", ["ref"]],
   "5a75006af1c51b0b": ["Mettre ", ["name"], " en pause"],
@@ -11315,6 +11752,8 @@
   "5a9071da109c45cb": "Ce fichier de thème n’est pas un JSON valide.",
   "5a91caa9e89d9378": "Définitions",
   "5aac838515a14e77": "Impossible d'autoriser la règle de paiement NEAR",
+  "d93066ed26386a12": "Daily rule saved, but payment approval failed",
+  "c90f3c43a0726322": ["Payment approved with $", ["amount"], "/day auto-pay rule"],
   "5aaf480417b0d0a1": "Processus",
   "5ab46cb99970414f": "Sortie du terminal capturée",
   "5ab61492f25b40ff": [
@@ -11362,7 +11801,6 @@
   "5b066621256f5f36": ["Bud Code y redémarre et revient dans environ ", ["minutes"], " min."],
   "5b0e2687bc15a535": "Lignes de fil de la barre latérale",
   "5b111d965d62ac52": "Impossible de lire la liste des personnes ayant accès.",
-  "5b127425f6e889fe": "No bot available to run this action",
   "5b1c5de444b1e917": "Impossible de télécharger le fichier",
   "5b1f6b624f7d62fe": "Événements GitHub récents",
   "5b21801f5b8bb7f2": "Remote desktop request failed.",
@@ -11557,6 +11995,7 @@
   "5d5780a305e11a0b": "Prendre un instantané de la page d’aperçu",
   "5d5e99391b891eb9": "WhatsApp Phone Number ID",
   "5d5ea275368ed654": "Enter a password",
+  "10fe5eb56943188e": "Quoted selection",
   "0e3ba04177b46613": ["Épingle de commentaire #", ["index"]],
   "ccb4b06c623e6a29": "Supprimer l’épingle de commentaire",
   "d6694fa4795f2db0": ["Épingle (", ["x"], "%, ", ["y"], "%)"],
@@ -11738,7 +12177,6 @@
   "5eb790ca0f90e09a": "Autoriser le tunnel d’aperçu",
   "5eb8c8980296dbfb": "Suivant",
   "5ec39810fe974f5c": ["T3 Connect n’a pas pu joindre le tunnel de ", ["host"]],
-  "5ec3c2be46fee1ba": "Copy secret",
   "5ec71fd00fe111e0": "Keep display awake",
   "5ecf4ad2b003c0c6": "Garder ouvert",
   "5ed25b84783d8069": "Ces coches sont conservées ici, pas sur l’hôte",
@@ -11784,6 +12222,7 @@
   "5f4280344b1853ea": "Actualiser le statut du fournisseur",
   "5f452876d6f22e93": "Impossible de créer la preuve DPoP du jeton du relais.",
   "5f4606866cf58b5f": "Purple",
+  "bafa61aa4a1ae84c": "Pink",
   "5f4980dd0a7a9aaf": "Pousser sur la ref par défaut ?",
   "5f4b5c713e83e97f": "Terminaux en cours",
   "5f51a8d065816bd0": "Recherche de la pull request...",
@@ -12071,6 +12510,8 @@
   "62017ef7b25bf4cd": "Paramètres des appareils non enregistrés dans tous les environnements",
   "6202b53c1fd879cc": [["names"], " a réagi avec l’emoji cœur"],
   "6206051949ceccc9": "Discovered WhatsApp groups",
+  "19d4b890532a5103": "Added",
+  "eafbd3068441f8f8": "Add group",
   "62069efb63b86588": "Débit d’écriture",
   "620720c79310b6cc": "Copier le nom de la branche",
   "62111f83eab9de94": [
@@ -12096,7 +12537,6 @@
   "6245b7bc0bbe2c25": "Fournisseur de lecture à voix haute",
   "62464c2e857ca14f": "Échec de la copie du chemin complet",
   "624adfca6a962529": ["Rétablir la taille du panneau (", ["shortcut"], ")"],
-  "624dbeb589102f70": "No saved cards are in Vault yet. Add a card in Vault settings to approve.",
   "624edfb10567d447": "Prix non chargés",
   "6250776b73dd2d26": "Modèle des guides de revue non enregistré",
   "62510e88066336b3": "Réinitialiser la langue à la valeur par défaut",
@@ -12105,6 +12545,8 @@
   "6268469827bc3657": "Plan prêt",
   "6268eb400821094a": "Cet environnement n’est plus disponible via T3 Connect.",
   "6269cdf2f73dbccf": "Could not dispatch task",
+  "11694584e7d33f1c": "The selected bot or channel is no longer available.",
+  "f94974185b53bc36": "Could not open a thread for this bot.",
   "6274c9c302ffafc6": "Barre latérale",
   "627cb15ba38afc2b": "Logins",
   "6281b40ab653c771": [
@@ -12484,6 +12926,8 @@
   "658f0fb266dfb29d": "Impossible d’ouvrir le fil parent",
   "65947ad9a6cae20d": "Allow once",
   "7daf0f24aa9efd8f": ["Emergency Stop activated for ", ["name"]],
+  "00598dd3e4c12cb1": "Could not continue on the backup model.",
+  "911b77a46c079035": ["Switched to ", ["model"]],
   "6594b013f63d2a3a": "Vu",
   "6595ad358d877e28": "Filtrer les environnements",
   "659c3e2a86becef7": "Vérifier les tickets associés",
@@ -12625,9 +13069,12 @@
     " les prenne en charge"
   ],
   "66673ba251a6b2e3": "Delete draft",
-  "b47c4212923568ff": "Copy message deep link",
+  "52c0acdfc12a4fbf": "Copy web link",
+  "4c114c9196aec7ef": "Copy openbot:// app link",
   "a4537a794c0a7521": "Target bot workspace for attachments",
+  "4276cc06579f28cd": ["Preview PDF ", ["name"]],
   "2f3f5c2de4c69bfa": ["Save ", ["name"], " to bot workspace"],
+  "96253c6f21117812": "Close PDF preview",
   "666af1b83069d690": "Échec de la mise à jour du fournisseur.",
   "666d3ae547c52d56": ["Afficher l’utilisation de ", ["label"]],
   "66767f7dc1521327": "Lire les PR",
@@ -12702,6 +13149,25 @@
   "6717e2e8af697d48": "Décodage de l’image annulé.",
   "671bbeb40c37e051": "Ajouter des workflows dynamiques à l’app mobile",
   "671ef13d4a629883": "Canceled",
+  "a03b36d5e00b04de": [
+    "took “",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "”"
+  ],
+  "d8727716e7ff2103": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "s"
+  ],
   "672fc173e07f6ef0": [
     "Show ",
     {
@@ -12784,6 +13250,9 @@
   ],
   "67b629d0f2dcabdb": "À ma demande",
   "67bacaf7b7d73362": "Could not move folder",
+  "b58b704a8ad7f789": ["Deleted folder \"", ["name"], "\""],
+  "02ec4ce39b58df0d": "Folder deleted",
+  "1f8a6db05a1ac483": "Could not restore folder",
   "67bad58a4e1ae0f0": [
     ["environment"],
     " utilise une ancienne version du serveur et est exclu des totaux."
@@ -12843,7 +13312,6 @@
   "6826ad7049c1da32": "En attente",
   "6827f2c674fc5eda": "Runtime not installed (fallback mode)",
   "6828aebcd4883822": "Cloud API",
-  "6830231a85f0ee41": "Paiement autorisé avec règle quotidienne",
   "68307151f1e8b849": ["Automatic retry status for ", ["name"]],
   "683639505fdfc7d9": "Enregistrer la carte de signature",
   "6836bff6bce71512": "navigateur aperçu clics boutons glisser superposition capture",
@@ -12902,6 +13370,12 @@
   "68d346981f50e76f": "Site deleted",
   "68e01cce841d0d1f": "Choisissez une clé API locale existante pour partager une invitation de lien serveur.",
   "68e0659cf15860dd": "Impossible d’envoyer le message",
+  "a617aeb0b030d545": "Close active task?",
+  "167004154bc124b4": [
+    "\"",
+    ["title"],
+    "\" is still active. Closing it will stop the current run."
+  ],
   "68e178d0ad5e4929": "Flèche",
   "68e242fbb4e1a37a": "est associé à",
   "68e3d16cd92e40f8": [
@@ -13751,6 +14225,9 @@
   "6e946fb8acf2993b": "Disconnect mailbox",
   "6e978f9ce3bc7ce7": "Loading activity…",
   "6e981fbe3388f56a": "Cancel rename",
+  "510eb94333c400ab": "Rename task",
+  "a7c4adbccd99b157": "Delete task",
+  "dda0b75fc5854fda": "Delete",
   "6e9c36110fff2893": "Chargement des environnements…",
   "6e9c8c936d00accd": "Demande d’autorisation",
   "6ea64dac7a097177": [["step"], " sur ", ["total"]],
@@ -14451,6 +14928,14 @@
   "742ee60b06796e34": "Email triage branch",
   "74306df60a4c1362": "Données signées",
   "7433f0deb7fc82fc": "Queued instructions",
+  "fa131f4cea53d02f": "Edit queued instruction",
+  "8d37024cec3b20e8": "Save queued edit",
+  "aa1370377f6196ff": "Cancel queued edit",
+  "d76033b9e03d2b5d": "Move queued item up",
+  "e6aa6598cd63fc90": "Move queued item down",
+  "4b576da62d368269": "Edit queued item",
+  "178020b871a63284": "Run queued item as independent task",
+  "f64a4a641d09d73f": "Run as task",
   "7434809c62781474": "En file d’attente",
   "7435b85fbb6eabfe": ["Téléchargement de la mise à jour ", ["version"]],
   "743dda5e37bdd614": "bêta dossiers arborescence de projets barre latérale classique",
@@ -14513,6 +14998,7 @@
     ["target"]
   ],
   "74a0be10c11e3bb7": "Amber",
+  "6fbe0780b2d1dc2e": "Teal",
   "74a0d40196063f50": "Ce Mac est équipé d’Apple Silicon, mais Bud Code exécute encore la version Intel sous Rosetta. Redémarrez pour installer la version Apple Silicon téléchargée.",
   "74a3058e993f7089": "Xcode et le simulateur iOS sont disponibles.",
   "74a3b24efdb1d2f9": [
@@ -14861,6 +15347,8 @@
   "776ac87935407942": "Unexpected response when starting remote session.",
   "776b57ff6b80a04d": "Rechercher dans les paramètres",
   "77718f592870634b": "Remove 2FA",
+  "40c988fdc6c87a30": "2FA QR code ready",
+  "c39d2f3c2612d9f5": "Scan this QR code with an authenticator app to back up your two-step verification key before saving.",
   "77778bad196b035f": "Members",
   "7782481f5c90d8ae": "Questions en attente de votre réponse",
   "7785b9c923092c58": "Environnement d’exécution",
@@ -15145,6 +15633,9 @@
     ]
   ],
   "799475e838d0bb42": "Search files by name, path, owner, or folder…",
+  "df53d06f99cf4778": "Sort files",
+  "9776e14ab8575007": "Largest",
+  "523822fbb49e4a72": "File type",
   "7994d267536a0f7b": "Indigo",
   "7998b80e7bd5c098": [
     ["host"],
@@ -15240,6 +15731,7 @@
   "7a0739c15106de4c": "Disable inline replies",
   "7a08bf5ecf7df3eb": "associer pair autre machine vps agents y travaillent transfert code d’appairage",
   "7a08c0a26b3c089d": ["Memories for ", ["name"]],
+  "46d842c42727e77a": ["Share card for ", ["name"]],
   "7a0e38a775cd4e6d": "Mém. max",
   "7a101aceb8045610": [
     [
@@ -15432,16 +15924,27 @@
   "55baf9bbecabc3cc": "Mailbox access issue for proactive assistance.",
   "300252784b554e17": "Quota reserve threshold reached.",
   "abee87ca39a89a1e": "Selected assistance model is unavailable.",
+  "afc362b8027c521d": "Enter a valid date and time.",
+  "7cfe3253c4b8e392": "Custom timezone…",
+  "ac320f8f2665167f": [["zone"], " (Local)"],
+  "f3cbacb26efe0f5f": "Custom IANA timezone",
+  "d6528e6eafe1d589": "e.g. America/New_York",
+  "6e31dae2d2437ba9": "12:00 AM (end of day)",
+  "1bf0bad7d32ce34b": "Active window start hour",
+  "d5d0aa1c988d1ad1": "Active window end hour",
+  "7a062d454d690b82": "Draft copied to clipboard",
+  "3398d1f71731ea38": "Could not copy draft",
   "3f37cc96afb00dab": "Follow-up title",
-  "83aed4a81e0d6896": "Due timestamp",
-  "3f768f55efb231af": "Due date/time (ISO, optional)",
   "cd493eea22d592d4": "Unpin follow-up",
   "36dc9f77aaa33e6a": "Pin follow-up",
   "d43c208e25b1cef3": "Snooze follow-up",
   "700242921296b107": "Edit follow-up",
   "e174b3fb90def03f": "Undo last update",
   "d4d1236b5a381f7f": "Delete follow-up",
-  "9cf4d316aabe946a": "ISO timestamp (e.g. 2026-12-22T09:00:00Z)",
+  "fe46ae1e955e1520": "Suggested draft",
+  "9b2d4057def966ad": "Custom snooze date and time",
+  "224f38aff977c0f0": "Suggested offer draft",
+  "c2d32485c1c868a3": "Bot chat is not available in this workspace",
   "c696a2abfdb6e2b9": "Follow-up review triggered",
   "941d0dc8d6d765ac": "Follow-up created",
   "bd8123884d92c0dd": "Follow-up snoozed",
@@ -15451,22 +15954,27 @@
   "90ac2ee9141f5220": "Stopped watching pull request",
   "a96397041a3fa31e": "Proactive offer created",
   "1ae0061fd2cb4944": "Proactive assistance settings saved",
+  "afcf7269235d069b": "Shared account daily limit saved",
   "3fce12fd0ebf5a40": "Reset proactive assistance state, stopped kinds, and active offers?",
   "1d2604f4ff82482c": "Proactive assistance reset",
+  "cd69528234368431": "Removing bots or sources from follow-up scope may stop tracking or drop existing follow-ups from those sources. Save these scope changes?",
   "e9f5f0b23b1237bc": "Follow-up settings saved",
   "690a1ca5000fa73f": "Personal preferences saved",
   "332d809bd59ad642": "Personal preferences reset",
   "a8e58582ffd3d2c1": "Forget all follow-up items and history on this host? This cannot be undone.",
   "e5338bca4cb8decc": "All follow-ups cleared",
+  "923e27bb7b057899": "Marked done",
+  "28dd3755d6ffa580": "Accepted draft",
+  "0308bab3285da649": "Snoozed",
   "6e2a4a5003ce6e3e": "Filter by topic",
   "447cd2be540e6bb4": "All topics",
+  "aca69a7f833c81b6": "Dismiss undo banner",
   "c541d5c04e929d05": "Select bot",
   "dbb51569c4288f48": "Topic",
   "180a160f89d51b43": "Source",
   "874f8a64bcc31137": "Reason or context",
   "4e96a54e9e8f687a": "Evidence snippet (optional)",
   "a3c9eed089ed650c": "Suggested reply draft (optional)",
-  "d184cf996268f00f": "Due ISO date (optional)",
   "2397bb67f038befd": "owner/repo",
   "523efe0002c1860b": "PR #",
   "e949abffa67c8c9a": "Pull request number",
@@ -15478,11 +15986,29 @@
   "950f2d1d5cb0a502": "Proactive assistance frequency",
   "977b153649e087ad": "Proactive assistance model",
   "cf3971d34abdaad6": "No daily cap",
+  "479f70d41f36e070": "Shared account daily limit in cents",
+  "fada35d4ac51f7cd": "No shared cap (cents)",
   "767d3107d2691bd3": "Include this workspace in follow-up scans",
+  "29c139454c29d38a": "Host follow-up timezone",
   "046811c029dac159": "Email mailbox",
   "ab9762625fd6abac": "Mail follow-up bot",
   "58c9e5725e1b8ddd": "Optional priorities or topics to pay extra attention to…",
+  "1f3a392190f8a843": "Personal follow-up timezone",
+  "57efbf92032caed3": "Include time",
+  "844c0a43699b2a18": "Use local",
+  "083f8b9d2bf0df54": "Enter a valid IANA timezone name (for example, UTC or America/New_York).",
+  "008a96e6991523f4": "Active window start",
+  "b39fd80450ce8f49": "Active window end",
   "4cb426422d244062": "Unsnooze",
+  "05d1f1eafb8b49fd": [
+    "Earlier context ·",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4a350d773085fe3e": "Earlier message",
   "bf565afb9a079ba8": "Suggested draft",
   "bb2fcfdf1ea68b4c": "Accept draft",
   "9da14e2e936b947a": [
@@ -15507,8 +16033,8 @@
     }
   ],
   "61db16cb495dbcf2": "1 hour",
-  "2af86de492faebe1": "4 hours",
-  "6c30701b85aaeb76": "Tomorrow 9:00",
+  "22302c4e2303df15": "Tomorrow",
+  "38196dae190806b6": "Next week",
   "b099271073929e53": [
     "Deferred until",
     " ",
@@ -15552,6 +16078,38 @@
   ],
   "4cfd01d21f8bf66d": "Reviewing…",
   "71d9508fc6ca1906": "Review now",
+  "f4db83a04334d069": [
+    "Today (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "44736400f9bc4033": [
+    "Upcoming (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "e846ee57fb94cfb1": [
+    "Following (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "78a456b973e04b4c": [
+    "History (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "d50b362a97efcfff": "New follow-up",
   "00d2e4270fb7acb3": [
     "Reviews today: ",
@@ -15584,7 +16142,13 @@
     }
   ],
   "025496b238e78276": "Create follow-up",
-  "fc769e1fb015f4e4": "No follow-up items match this filter.",
+  "7592ac923be91d97": "Due date (optional)",
+  "382b8e770b0d4d73": "All clear for today.",
+  "ed97b5cc7da47fd8": "No upcoming or snoozed follow-ups scheduled.",
+  "cbe5eb6307c0644e": "No completed or dismissed follow-ups yet.",
+  "59a4fc438f169b71": "No active follow-ups match this filter.",
+  "f761b89b52d2934f": "Watched pull requests",
+  "d4e7f1d0fb9fdd5f": "Watch again",
   "12b9a40d320c0079": "Watch PR",
   "c0b56be956235c6d": "No pull requests are currently watched for follow-ups.",
   "df5052971857c574": "Unwatch",
@@ -15747,6 +16311,7 @@
   "8fb1b8393d28f906": "Google Apps",
   "dbb3f5b3cb595789": "Outlook",
   "eb990068e3f1518a": "Google Meet",
+  "1ba4c534942779ba": "Mobile Bridge",
   "8063a64d44d525de": "Password managers (Vault)",
   "7ca9cbe91f1deb2c": "Impossible de terminer la configuration de la capture",
   "7caa0727e1cf8198": "Ce fil dépasse la taille limite des pièces jointes. Essayez un fil plus court.",
@@ -16050,6 +16615,10 @@
   "7f6d34983e89a91c": "Supprimer l’action",
   "7f6d7b2143902b76": "Lister les sessions",
   "7f6fb4ed6f9d9c8c": ["While a run is open: ", ["rule"], ". Open settings"],
+  "1519dcd526ea2606": "Search runs",
+  "edc821e35c73cec9": "Filter runs…",
+  "6462bf7ae2e4dd59": "Clear run search",
+  "ba0fa25616159a3b": "Filter by status",
   "7f700cec3baf64a3": [
     ["via"],
     " a peut-être besoin d’une mise à jour pour lire les fils associés."
@@ -16238,6 +16807,7 @@
     ]
   ],
   "813b4d74c5acb16b": "No signature",
+  "a74d449ad18de1e7": "Clear template",
   "81421f86a3449ad5": "Loading payments…",
   "81490ff27401510b": ["Delete ", ["routine"]],
   "814f90c6276141ed": "Configurer",
@@ -16250,6 +16820,8 @@
   ],
   "8162e7d684a2083e": "HTML",
   "334971cd66cc256e": "Save attachments to bot:",
+  "362a0921d89bb562": "Preview PDF",
+  "128440e4b1197988": "PDF preview unavailable in this browser.",
   "81637e5d81ca080e": "Connexion",
   "8164968cf4ddd425": "Let's build a new frontend feature. First check our existing UI components and conventions in the bound workspace, then propose a minimal implementation.",
   "8165e9cbb12d15bc": "Ouvrir",
@@ -16563,6 +17135,7 @@
   "84523e4bc89b6c95": "Film",
   "84545b5bbba3393a": ["Bud Code sur ", ["host"], " n’a pas accepté cet appareil"],
   "845a9ec31d2aa16d": ["Pin note on ", ["block"]],
+  "ea7757dea8751393": "Public link copied",
   "8460977d313fdaef": "Ouvrir le fichier dans l’éditeur préféré",
   "84612fadbee54841": "Associée",
   "8467ff4782eb3d00": "Panneau latéral",
@@ -16694,6 +17267,8 @@
   "859bca352bbbf958": "Git & PR",
   "859ff35fb0e11546": "Code",
   "85a52700c61c0ced": "Address",
+  "438dca9ddd7f08a8": "Stripe ID",
+  "c1792bc2cfdda8d8": "Last activity",
   "85abacfc1b8d1398": [["provider"], " mis à jour"],
   "85ac30df7483e3fa": "Statut uniquement",
   "85ad4f28189b521f": "Depuis",
@@ -16767,6 +17342,7 @@
   "8660908b4c4be271": "Colis",
   "86645ef182873065": "New",
   "03325836a6d68773": "Barre d’espace de travail",
+  "3fa2b6765371c474": "Chat filter",
   "8666717172688da8": "Vérification du statut du fournisseur",
   "866b2e7be2433828": "Par défaut",
   "867635f7b1a0258b": "Heure",
@@ -16799,19 +17375,6 @@
     " résultats"
   ],
   "66c8e85c6fc5d743": "Actions rapides de l’espace de travail",
-  "86aead2c2e14093a": [
-    "Portefeuille NEAR (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ") ·",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
   "86aef941455015f5": "Could not export this workflow.",
   "86b5603ea9b67297": "Saisissez l’origine de la passerelle, comme https://gateway.example.ts.net:4700.",
   "86baff2955934c9e": "Aucune modification nette dans cette sélection.",
@@ -16822,6 +17385,7 @@
   ],
   "86c2717cb88828fa": "Toujours impossible de vérifier l’accès. Consultez Avancé pour obtenir de l’aide.",
   "86cf3926aeb0b2fb": "Could not send the reply. Try again.",
+  "0334d4c5dc18800c": "Approval preview is truncated. Review the full request in chat before approving.",
   "86d681e02962bb29": "Prompt",
   "86dc00963b0c0848": "Lien de la PR copié",
   "86dc16acb720018f": "Installed Agent Skills",
@@ -17222,7 +17786,15 @@
   "89c0a9e07eeb8cf5": "Billing interval",
   "89cc2f3e127dd62a": "Activity timeline",
   "89d3192c6e17a14a": "Lier un portefeuille NEAR",
-  "89d35f96068fbc93": "Effacer la sélection",
+  "083aabbb61b220ec": [
+    "Waiting for passkey signature in browser (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")…"
+  ],
+  "666b84fb2032bdd3": "Daily budget (USD):",
   "89d42b4f72b4fa15": "Cette connexion ne peut pas modifier ce projet.",
   "89d6e86f80c8fc6b": "Arrière-plan de la barre d’outils",
   "89d828d37f0323e9": "Cette extension contient trop de thèmes de couleurs pour être importée en toute sécurité.",
@@ -17381,6 +17953,7 @@
   "8bae99285e3f8243": "Largeur d’affichage par défaut",
   "8bb01b2368ce5678": "Optional server name",
   "8bb40683535da077": "Email Center",
+  "07063dce128bbdd5": "email imap smtp mailbox folders tags rules templates compose",
   "8bc4b2121710b2ea": "Enregistrement du client",
   "8bd361a5eab11ad6": [
     [
@@ -17395,11 +17968,6 @@
   "8bd6f07136317c8f": "Aucun fournisseur des environnements sélectionnés ne signale de limites d’abonnement.",
   "8bd77566bf8f48bb": "Réinitialiser l’intervalle de vérification de l’état des fournisseurs à la valeur par défaut",
   "8bd90cda18ebade3": "La branche de ce fil n’a pas encore de pull request.",
-  "8be249071001a5ba": [
-    "Retirer ",
-    ["count"],
-    " fichiers sélectionnés de la bibliothèque ? Ils resteront sur le disque."
-  ],
   "8be6d10f8f322503": "Open channel",
   "8be9d7f3874364ef": "Réessayer la connexion",
   "8bea51fa3b1f895e": "Réinitialiser",
@@ -17447,6 +18015,7 @@
     ]
   ],
   "8c1e9eab4726fd83": "Plans",
+  "f321cdcf8976ca5f": "Next due",
   "8c1ea46356f640a8": "Diminuer l’intervalle de vérification de l’état des fournisseurs",
   "8c37ddef532b1da9": ["Paid on ", ["date"]],
   "8c390d604223f58f": [["via"], " n’est plus associé à ", ["label"]],
@@ -17459,6 +18028,19 @@
   ],
   "8c4411e98c9b2ba2": ["En pause à ", ["step"]],
   "8c4b656f4b276ee9": "truncated",
+  "509a461bc24d0107": "Attachments",
+  "4364e1ed046abcb5": "Generated",
+  "f4077ce92eebaac4": [
+    "Downloaded ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ]
+  ],
   "8c4c740aa4f56863": "Edit plan",
   "8c4d63afc3ec27fc": "Espace disque faible",
   "8c50f508a32ef536": "Chemin du binaire Muse Code sur cet environnement. Connectez-vous avec muse login sur cet hôte.",
@@ -17750,12 +18332,49 @@
   "8f87dd57633cf866": "Approbation requise",
   "8f8ba5038bf094fa": [["count"], " s"],
   "8f8c5fda854bfb6d": "2FA authenticator key or otpauth:// URL (optional)",
+  "ab28228f46c7592a": "2FA authenticator setup QR code",
   "8f8e68974908693e": "App",
   "8f9283941fb0dbdb": "L’environnement sélectionné n’est pas connecté.",
   "8f93037ccd2321ab": "Inspect my project first",
   "8f978068b714399f": "Réoriente le tour en cours lorsqu’il peut recevoir de nouvelles instructions. Sinon, fonctionne comme « File d’attente », qui démarre un nouveau tour lorsque le fil est inactif.",
   "8fa199f02cb1cd36": "Chargement des modifications non commitées...",
   "8fa30ae82d0a2600": "Delete from disk",
+  "e96fc29799b9474a": "Storage & resources",
+  "cc00afad74cbb7f4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C3",
+            "i": 3,
+            "c": [
+              {
+                "i": 4,
+                "v": "v"
+              },
+              " file"
+            ]
+          },
+          "other": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " files"
+          ]
+        },
+        "t": "p"
+      }
+    }
+  ],
   "8fa405d27bb3180a": "En attente. Envoyé quand vous soumettez la revue",
   "8fa4062d32019264": "Ce modèle ne prend pas en charge le streaming natif.",
   "8fa9e0fcb3e18af0": [
@@ -18164,6 +18783,7 @@
   "9368ba432b822921": "Impossible de configurer l’extension",
   "936b24e87270b744": "Nightly",
   "936c67434cca721c": "Rechercher dans les conversations",
+  "f8936e990e369d2f": "Search across all channels, bot DMs, files, routines, and agent task threads.",
   "936f4c9ce8cff9a5": "Enable remote desktop access on this computer",
   "937285fc68391c2f": "Help me investigate a server error or latency spike and trace it down to the root cause.",
   "9373d87d651c293a": "alias@example.com",
@@ -18211,6 +18831,9 @@
   "943e62f113ba6444": "Appliqué",
   "943e8f73326031c1": "CPU total des processus enfants actifs du processus serveur actuel. Le shell de bureau et les autres processus parents ne sont pas inclus.",
   "943f2ee95b7c965d": "Folder owner",
+  "52aee04288dccb76": "Library location",
+  "c7889cb277d83538": "Library view",
+  "6edf37561e77956b": "Mosaic view",
   "943f8e6c5c0445c0": "This provider requires an app-specific password.",
   "9440a93941cd8f94": "Configuration",
   "9440ea81fc228a84": "Voir les données d’accessibilité",
@@ -18491,6 +19114,8 @@
   "964d897a7bad2e14": "Move customers to:",
   "964dfac8128e3c84": "Mode économie d’énergie",
   "964f902d2adc967b": "Browse public bots and skills or import by link",
+  "5c883d42546f1441": "Open Wrapped recap",
+  "09169aaf255f905e": "View workspace highlights, streaks, top bots, and export a share card",
   "9650fe80711554d9": "Ce modèle peut transcrire la parole pendant l’enregistrement.",
   "96519fc477521468": "Retirez pour envoyer",
   "9651b92f45772588": "Close Remote CLI",
@@ -18498,6 +19123,8 @@
   "965a5499763f144d": "Aucun échantillon de processus conservé dans cette fenêtre.",
   "965f8441ae89f0ab": ["Commande de mise à jour de ", ["provider"], " copiée"],
   "965f9ec425047aca": "Inline actions off",
+  "792e6e94f02ed4b6": "Could not copy reply.",
+  "ff521b0f74dc5d9c": "Could not send follow-up message. Please try again.",
   "9664d6196205ab00": "exposer backend distant appairage machine locale interfaces hôte redémarrer",
   "966bdcf0e0beaf09": [
     "Arrêtez t3 sur ",
@@ -18717,7 +19344,6 @@
   "98a4109e3ca212ac": "Server Policies & Audit",
   "16acda9e84d8c421": "Workspace extensions",
   "0b634021832a38aa": "Organizations, hosted sites, background processes, NEAR wallet, and CRM",
-  "98a87d40ced28da8": "Read Replies Aloud",
   "98aa6e7833e2835c": ["Sélectionner ", ["name"]],
   "98ab3de98919a4ea": ["Impossible de vérifier ", ["provider"], ". ", ["detail"]],
   "98afc858aabb8604": "S’exécute à la suppression du worktree d’un fil",
@@ -18756,6 +19382,9 @@
   "9906104070d69f39": "Diagnostics des traces",
   "99086b7cad7a787b": "Need unattended access? Set a permanent password.",
   "991207e0c01f3e02": ["Reference ", ["step"], " in AI prompt"],
+  "a4d47eaaea7a229f": "Previous take",
+  "9a99b0293457b8d2": ["Take ", ["index"]],
+  "48283e6716bd6c7a": "Next take",
   "99129767dd93494f": "CLI ready",
   "99143ca58211f28b": "Masquer les réussis",
   "9915572f1f5d2fac": [["timeLeft"], " % restant à ce stade"],
@@ -18875,6 +19504,82 @@
   "99e00c68ff416064": "Installation...",
   "99e7686f698db009": "Plus amical",
   "99f5238fb8f708e7": "Sauvegarde NEAR vérifiée",
+  "6e1e8624782bb9bb": "Custom daily limit (USD)",
+  "c069510120700969": "Daily budget updated",
+  "61468ebaa3ae7e77": "Agent payment permissions updated",
+  "5cb997fd307ec665": "Allowed recipients (comma-separated, optional)",
+  "49d91a0de6174f50": "Daily auto-pay limit",
+  "2d4bd992d4a5c563": "Add funds to NEAR Wallet",
+  "e3bb69be7da36eab": "Choose a coin and network to get a deposit address and QR code.",
+  "469d18ba9e4e548d": "No deposit assets available yet. Refresh wallet to load supported assets.",
+  "33910715ff498610": "Coin",
+  "87837f9114afce57": "Network",
+  "495d9c42fe625625": "Loading deposit address…",
+  "c149819541f67852": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " address on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "e027891bb68e9f26": "Memo (required)",
+  "3999d04b28a4624d": [
+    "Only send ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " to this address."
+  ],
+  "8640007fb78d96cb": [
+    "Minimum: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "71c8aa44e0a63924": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " today"
+  ],
   "99f7040672bbcd7d": [
     {
       "i": 1,
@@ -18895,6 +19600,7 @@
     ]
   ],
   "9a0cdc7e9c392b81": "Reference step",
+  "7aa2645d72fb454b": "Attach",
   "9a0dec0467a9d35e": ["Impossible de se connecter à ", ["target"], "."],
   "9a0f33e04ac6866a": "Copy and store this key now. The full secret is only shown once.",
   "9a12ec418f919ea5": "Chemin du binaire",
@@ -18927,8 +19633,11 @@
   "9a471246c0b75e69": "Sous-agents",
   "9a4b206f464e2a69": "Rechercher dans la page",
   "9a5225a72baf4935": ["Rename ", ["title"]],
+  "745a829daeee1ca3": ["Close tab ", ["title"]],
+  "f05bf134c30acc58": "Open closed page tab",
   "9a577bea56c3d52c": "GPT Live envoie l’audio directement à OpenAI. Choisissez un compte Codex pour commencer.",
   "9a64a16a019cbf63": "Thick",
+  "e04f13145dc71ca0": "Steps",
   "9a712ec1c8c27f88": "Status Reactions",
   "9a7160012020a576": "Mémoire",
   "9a726dafca1759f6": "Reply",
@@ -19147,6 +19856,8 @@
   "9c8cfc51e0034d31": "Teach a task",
   "9c9580fffa6eb6c2": ["Joignez jusqu’à ", ["count"], " fichiers à un message."],
   "9c9df0c265c7ebd3": "Emergency Stop activated",
+  "a744a1676ed35193": "Use signed-in browser profiles",
+  "1038cd09cde75171": "Could not update browser profile access",
   "9ca05b5fe661652d": "Rechercher des refs...",
   "9ca43e8bca70373f": "Aucune route SSH vers cette machine",
   "9ca614fdc51fd59d": "Cette connexion ne peut pas modifier la gestion de versions.",
@@ -19167,6 +19878,7 @@
   "9cd201985d0a5c45": "La 3D n’est pas disponible dans ce navigateur",
   "9cd256a649ccf009": "Accès à l'utilisation",
   "9cd78ac72e781339": "Undo AI",
+  "006decd1d64a45a0": "Rewrite",
   "9cdd66bcf2496b9b": ["Zoom ", ["percent"], " %"],
   "9cdd790f59a62a8e": "Variables d’environnement",
   "9cdef6d684681d39": "Monthly",
@@ -19176,6 +19888,8 @@
   "9cf217639b7829ef": "Afficher/masquer la barre latérale principale",
   "9cf3a541a162820a": "Rouvrir immédiatement",
   "9cfa507200553e0c": "On the macOS host, open System Settings → Privacy & Security and enable Screen Recording and Accessibility for the host app (or manage them directly in the macOS desktop app).",
+  "a2f9fea507332b1a": "Restart required",
+  "e29e565a0e0d8ac6": "macOS applies Screen Recording access after the app restarts. Restart now to enable Computer Use screenshots.",
   "9cfd588a0efbbefe": "Action indisponible",
   "9d05421baf6e6d4b": "Local",
   "9d058a18b3bf4322": "Afficher/masquer le tiroir du terminal",
@@ -19188,7 +19902,6 @@
   "9d23e0197abfd920": [["bot"], " needs input"],
   "9d272cd97e977ff6": [["host"], " n’a pas répondu à une vérification de l’état de la connexion."],
   "9d28d58651b90271": "Marquer comme non lu",
-  "9d2cc73688b9f766": "Remove from Dock",
   "9d32746c0e493ffb": "Bêta",
   "9d35a2750628eb2a": [
     {
@@ -19414,6 +20127,7 @@
   "9ec40be10697b223": "Configuration du worktree…",
   "9ec433045537acfc": "Vérifier à nouveau",
   "9ec5491a7aebd329": "Hand back control",
+  "2c741249ed762bea": "Queue is held until resumed",
   "9ecd713745bf4623": "Les machines hors ligne ne recevront pas ce paramètre",
   "9ed2e7d282523c0e": [
     ["environment"],
@@ -19703,6 +20417,7 @@
   ],
   "a14622ac893492dd": ["Conditions inconnues : ", ["conditions"]],
   "a14781cd50458095": "Apple Speech n’est pas disponible sur ce Mac.",
+  "31e44c5814b2109e": "Reading selected text aloud",
   "a15041b8f737f1c4": "Accepter",
   "a1578428b5f6df44": "Commentaire de fichier",
   "a15d535be88d2ed9": "L’instantané est trop volumineux pour être copié.",
@@ -19872,6 +20587,7 @@
   "a2aaca7ff8310186": "Ouvrir la discussion",
   "a2abf7c762846f68": "Image",
   "a2b5067db40acd87": "Choose image",
+  "70f62bdf046562dc": "Reset region",
   "a2b885a5c5d81ab5": [
     [
       "status",
@@ -20337,7 +21053,7 @@
   "a64b88f40d61fcbb": "Cela efface définitivement son historique de conversation.",
   "a64bf8a49e0b84ca": "En cours",
   "a64cd4ce499fb678": "Activé",
-  "df28a63545a98399": "Appuyez sur Entrée pour rechercher dans les messages de canaux, les messages directs des bots, les fils de tâches, les fichiers et les routines.",
+  "7f39495e52b98d11": "Start typing to search across channels, messages, bot DMs, task threads, files, attachments, and routines.",
   "870561906726e7b1": "No access",
   "559b9c2584333c37": "View",
   "86a99c2fdac34df7": "Manage",
@@ -20484,7 +21200,6 @@
     }
   ],
   "a6eca6c52b605d23": "Ce fil n’a aucun élément associé.",
-  "a6eec1c696e3d02b": "Keep in Dock",
   "a6f0345697704afa": "Chargement des mentions open source…",
   "a6f3ea3bc6ea439a": "Relay",
   "a6f85db69fe94dc7": [
@@ -20566,6 +21281,78 @@
   "a797a614624e676b": "Générés",
   "a7aa26cfc1d67279": "Apprentissage de compétences",
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
+  "96d185e086a70faf": "Enter a routine name.",
+  "40fc073912ab957b": "Cadence",
+  "24efd29064579bb4": "Enter an instruction.",
+  "18c2c6838119073d": "More schedule options…",
+  "11da7928c6e56743": [
+    "Your local time zone is ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", while",
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C3",
+            "i": 3,
+            "c": [
+              {
+                "i": 4,
+                "v": "v"
+              },
+              " routine is"
+            ]
+          },
+          "other": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " routines are"
+          ]
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "scheduled in ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "."
+  ],
+  "35d09b30e9ef065f": "Update host time zone",
+  "43e0e0925b31efda": [
+    "Keep ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "02cb7d87412eb9b0": "No scheduled routines yet",
+  "1d1981ac2ccf4224": "Put recurring briefs, checks, and follow-ups on a calendar so your bots run them on schedule.",
+  "322469a33ac4643c": "Create a bot first to schedule routines.",
+  "e3bc317079915c45": "Add routine",
+  "62137a147bab3019": [
+    "New at ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e88e2fd92a3824a0": "Quick create…",
+  "91b129027a2704a4": [
+    "You have ",
+    ["count"],
+    " unsaved spreadsheet edits. Discard unsaved changes?"
+  ],
   "1d302469ce479ad6": "Could not open spreadsheet.",
   "4f438540520bd78e": ["Saved ", ["count"], " cells"],
   "8b60f1dc28e59f05": "Ligne insérée",
@@ -20579,18 +21366,27 @@
   "4e04e6132aaa6ccd": ["Supprimer la colonne ", ["col"], " de « ", ["sheet"], " » ?"],
   "49f42a95fc8220e5": ["Colonne ", ["col"], " supprimée"],
   "512d362a442e3fe1": "Impossible de supprimer la colonne",
+  "0595d8fe13735b45": ["Copied ", ["range"]],
   "5f35ba1b9cea221a": "Bot workspace",
   "ded19836e94fd193": "Relative path to .xlsx file (e.g. reports/budget.xlsx)",
   "8a417426ab26d6c9": ["Formula or value for cell ", ["cell"]],
   "98e9769cfa79ae03": "Enter value or formula (=SUM(A1:A5))",
+  "1b09847cba6ce80f": "Select all cells",
+  "7dd8a49fade4bb4d": ["Select column ", ["col"]],
   "8686243f33e714e3": ["Insérer une colonne avant ", ["col"]],
   "2b8e1a70c32d1f22": ["Supprimer la colonne ", ["col"]],
+  "ac3d848d99c712f3": ["Select row ", ["row"]],
   "4dca34c5ee5dd509": ["Cell ", ["cell"]],
   "b5a7a2b996ae35c9": ["Delete row ", ["row"]],
   "673e78e2b66c5068": "Page de lignes précédente",
   "4eca7d71e03c795d": "Page de lignes suivante",
   "b065c9ee1b8b97f6": "Page de colonnes précédente",
   "8b7e3e911b74dba3": "Page de colonnes suivante",
+  "7c3be3bfe002cfa1": [
+    "You have ",
+    ["count"],
+    " unsaved spreadsheet edits. Discard unsaved changes and close?"
+  ],
   "9a782225e88ecace": "Shared files",
   "6b352672101e3ba5": "Bot workspace",
   "4b2265bc2be466a0": "Enter the relative path to an .xlsx workbook in shared storage or a bot workspace, or open one directly from the File Library.",
@@ -20657,6 +21453,8 @@
   ],
   "d94a5663cab43db9": "Spreadsheet Editor (XLSX)",
   "f34468e637bed199": "View and edit Excel workbooks stored in shared files or bot workspaces with inline cell editing and formula support.",
+  "734d4da3db369068": ["Reassign \"", ["title"], "\" from ", ["name"]],
+  "b55b338e12e3b06b": "Dismiss task notice",
   "a7ae4d73f8f95762": [
     "Le relais n’a pas pu joindre le point de terminaison de l’environnement (",
     ["reason"],
@@ -20906,6 +21704,7 @@
   "a9131507926660c3": "Stop step",
   "a91876ba6f77c9da": "Impossible de refuser la machine.",
   "a91bfe8f01ea950e": "Add a note for this section…",
+  "0c4714f9d6c3574d": "Remove selected action",
   "a91dd8bf0432d8e7": "Modifier les options de report",
   "a921b0b726c6cf00": "Prêt pour la capture",
   "a9259586993dea80": "Creating…",
@@ -20991,9 +21790,12 @@
   "a9c3ac6e1ee4a822": "effort de raisonnement réflexion barres graphique mot libellé niveau zone de saisie",
   "a9c5a29a6061e654": "Options de sélection de la page",
   "a9c744b211a180ea": "Étiquettes",
+  "2fee5f234c9e2750": "Move to folder",
   "a9c9ac8d192e9ac8": "Connexion de la vidéo…",
   "a9c9b92f663fa340": "L’import depuis ce navigateur n’est pas possible sur cette plateforme.",
   "a9d053312fc7f04f": "Close notes",
+  "d8f3b79d0c00079d": "Mention an agent",
+  "7a80954cad21c86c": "Insert a skill",
   "a9d12fc831bed0a8": "Quantité",
   "a9d175e987c826db": "Associer une pull request au fil",
   "a9d2a95b53e11267": [
@@ -21058,6 +21860,7 @@
   "aa07b67c993825a5": ["Server Hermes directory (e.g. ", ["path"], ")"],
   "aa08d60db30c1d73": "Configurer les appareils",
   "aa0cafb15a8af211": "Aucun message pour le moment.",
+  "10a8c5078d1f8e99": "Streaming",
   "aa0d018778e29b91": "Change password",
   "aa1023c0da042671": "Skill système",
   "aa110b25019bd8f7": "Help me design and implement a new backend endpoint/service with clean contracts, validation, and error handling.",
@@ -21200,6 +22003,9 @@
   ],
   "aba31fc53c6720b5": "Choose a model for this bot in Settings.",
   "aba3c6ae171e924c": "Screen Ask",
+  "362b7799d9c8c177": "Pop out window",
+  "e709cf1dd528b8b6": "Remove from Dock",
+  "8d712634891e2eb5": "Keep in Dock",
   "aba7671e39196e96": "Impossible de charger les environnements T3 Connect",
   "aba7794d3615402e": [
     [
@@ -21381,6 +22187,7 @@
   "ad35914203cbbcf8": "Nettoyage automatique des worktrees",
   "ad38faa02e661207": "Tour arrêté ; l’agent est encore en train de s’arrêter",
   "ad3f83429135bb77": "Envoyer un message de suivi",
+  "a84608d1db9738ad": "Send a message to reopen this task thread…",
   "ad422c0ee1a91555": "Couleur du trait",
   "ad42a5a54e037bcd": "Impossible de vérifier la configuration de capture",
   "ad44ecf88755e999": "Taille réelle de l’image",
@@ -21389,6 +22196,8 @@
   "ad503706e1739f5f": "Réinitialiser la suppression des crédits d’agent à la valeur par défaut",
   "ad54b42fb39e5444": "passer d'une commande à l'autre",
   "ad58aae194132a99": "Copy webhook URL with secret",
+  "71530086647094cb": "First & last",
+  "c534fdea335a3e5e": "Clip",
   "ad5f671077d87aa9": "Placement",
   "ad6392ce4488c5dc": "Utiliser la CLI existante",
   "ad68fc61081a248e": "VM cloud",
@@ -21466,6 +22275,8 @@
   ],
   "ade3fa791770251d": "Current Relay Node",
   "ade891d044b9530c": "Jusqu’à demain",
+  "9322350663ff1535": "People",
+  "41cdef95ef07d7ac": "People",
   "ade9e61c4ba82bd0": "Projet",
   "ade9e9a774a9731d": [
     [
@@ -21490,6 +22301,7 @@
   ],
   "adf5b34fa8c2558e": "Impossible d’enregistrer la vidéo",
   "adfe9b74bd45fb14": "Workflow changes",
+  "049387f76a3f8b69": "Auto model",
   "ae019410a77801db": "Tâches de l’agent",
   "ae0a862d2f967394": "Profil existant",
   "ae183d0f5f35342f": "Route",
@@ -21549,6 +22361,23 @@
   ],
   "ae8232a856c7a755": "Export OpenTelemetry",
   "ae85091cc4d7fa3c": "Select a destination or cancel",
+  "c1b5675644251c02": [
+    "Viewing #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "af3266e01b951464": "Back to latest",
+  "84e3afe64fd53ccc": [
+    "Following ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d780b85ff6492735": "No compatible steps match.",
+  "8e1cb80a219e1a17": ["Peer ", ["index"]],
   "ae855c2abea26b43": "Afficher l’illustration Dev ou Nightly dans l’en-tête de la barre latérale.",
   "ae890328c0aa7f00": "automatique branche distante actualisation arrière-plan identifiants clés de sécurité secondes désactivé",
   "ae9c59703747ef5b": "Ce gestionnaire de tickets n’a aucun libellé.",
@@ -21744,6 +22573,7 @@
     ]
   ],
   "b02526f0f2dc8054": "Sélectionner un bot",
+  "1cc36a1f64fc845f": "Optional short summary (auto-named if blank)",
   "b02798098387a77e": "Exécutions ignorées conservées",
   "b02b6e9e7a51aa97": "Mercredi",
   "b02e4541d711fc02": "Le fichier sur le disque ne se charge pas. La dernière version valide continue de s’exécuter.",
@@ -21817,6 +22647,80 @@
   "b0f839b37eec60be": "Dashboard pages",
   "b0ffaf688e9721b9": "Secret partagé",
   "b10c32722fb81062": ["Diapositive ", ["number"]],
+  "6062f8264b130e55": "Pause recap",
+  "9b6e369e15bd4986": "Play recap",
+  "3aa3c54ca2dbdbe7": "Close recap",
+  "994985765c9d39a5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " chat"],
+        "other": [["count"], " chats"]
+      }
+    ]
+  ],
+  "9ff731691cdd0dcd": [["count"], " workspaces"],
+  "56a3e6d694022790": "Wrapped Recap",
+  "253c793efb8d9502": "Workspace highlights",
+  "18cc228cc50b9e7c": "Your OpenBot Wrapped is ready.",
+  "a2b7e3caa72edc9a": [
+    "A snapshot of how you and your bots worked together across",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " bots, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "channels, and ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " conversations."
+  ],
+  "39d8d12b8fc6218e": "Momentum & streak",
+  "ff31b8b586635648": "Active days",
+  "eee0e51fbb8ceff7": "Longest streak",
+  "fc13de92225b3a08": [
+    "Your busiest day was ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " with",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " active conversations."
+  ],
+  "d10bc0daa4bbd5f2": "Top bots",
+  "a5943cc09045da0d": "Start chatting with a bot to build your roster highlights.",
+  "267a3aadea197af8": "Routines & automation",
+  "bfd4c8c957ad5cbe": "Scheduled routines",
+  "f3c5db7ba9149f4b": "Runs in last 42 days",
+  "800b16717e221ac0": "Your scheduled routines handled recurring work automatically.",
+  "adb9ced463743974": "Schedule a bot routine to automate recurring briefs and checks.",
+  "c0cd7a340f76bcb6": "Daily rhythm",
+  "01c1bdbdb4425461": "Peak hour",
+  "f1a81a35d2b8779f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% of activity happened on weekends"
+  ],
+  "ec5896027826a0c4": "Your builder profile",
+  "b438bb1f5bcee614": "Download card (PNG)",
+  "8dd9d6a52f3dd876": "Replay",
+  "aa39c8d4b0caedfb": "Previous",
   "b10f802fa3f8a882": "Réessayez de répondre une fois la connexion ou la saisie en attente résolue.",
   "b1137657751dd7f0": "Copier depuis…",
   "b1156f9240a78dda": "Pause retry",
@@ -22008,6 +22912,8 @@
   "b236308383121d8f": "Hide Browser Dock",
   "f1a8c01f07d4ec33": "Close client browser hub",
   "1d8e06620291f12a": "Operator",
+  "940bccb3f419d57c": "Done taking over browser",
+  "6f9dd714bab9ca7c": "Hand control back to bot",
   "b23aea4e2a403d43": "External Messaging",
   "b248f0d328e78d43": "Chargement des fils archivés",
   "b249c84b9e937927": "Impossible de terminer la connexion sur cet ordinateur. Réessayez.",
@@ -22319,6 +23225,36 @@
   "b4ad44e0fd81b5b8": "Remove link",
   "b4ae29a86f8a6ade": "Tokens",
   "0cadd55f11530680": "Estimated cost",
+  "2e36464361aa3519": [
+    "Reserved:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7d6e91cbe2c9a87c": [
+    "Unpriced calls: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "37f440fb3ab3ac7d": [
+    "Resets:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ac323d3ea432b42f": [
+    "Pending checks: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "aa4ddce366a1f6d9": "Active proactive offers",
   "cc513762a19e679f": "Add offer",
   "73df363e82bcdf72": "Reset assistance",
@@ -22327,25 +23263,91 @@
   "bf24d9bcc6aa5d96": "Proactive assistance settings",
   "b2da46f9015ba095": "Frequency",
   "55de78b2c0dbf68f": "Model choice",
+  "1e451090be98e909": [
+    "Quota remaining: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "%"
+  ],
   "e039c95d43fb7e02": "Daily budget limit (cents)",
   "c9abf32989c26d9e": "Quota reserve (%)",
+  "0733808963aef707": "The selected model is unpriced. Clear the daily budget limit or choose a priced model.",
   "a91794821733cffd": "Allow proactive contact",
   "6bf110b19d2bb000": "Allow unpriced models",
+  "5ec9cb5ec04ad1c6": "Shared account daily limit",
+  "ad53b61f3991281e": [
+    "Spent today:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Reserved:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "89b900d5ca14b19b": "Save limit",
+  "9ad9b9e5f0543447": [
+    "Current:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "75aa0aadb693895c": "Independent routines",
+  "3b0f1d76acbc0733": "Scheduled routines on this bot run independently of proactive check-ins.",
+  "d30118987c447c09": "Offer preferences & quieted kinds",
+  "0083115d5662d788": "Restore defaults",
+  "8f0a4593d935ae6b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Marked useful"
+  ],
+  "bd262ef276d64960": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Stopped"
+  ],
+  "453651bfb6df3b95": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Fewer alerts until",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "d69d618e97747933": "Include this workspace in follow-up scans",
   "9244f2eb4eb6643a": "When enabled, this host participates in automatic follow-up detection.",
   "6d2b9ce7edcc8065": "Host follow-up settings",
   "5c80d8ae1b6f47be": "Follow-ups enabled",
   "6a59388b87c8dc0f": "Send alerts",
   "816082c49429ce44": "Monitor GitHub PRs",
+  "4cd41e2ee12b7789": "Bot chats included in scope",
+  "0af4a2203624e502": "No bots available on this host.",
+  "364b1d5b60e4d607": "Select at least one bot, or enable All bots.",
   "51e286479e294a18": "Tracked topics",
+  "d1e8c92eafe5a7a0": "Select at least one follow-up topic.",
   "f152b5cb1155577c": "Timezone",
-  "2754e8daa78dc0d0": "Active window start (0–23h)",
-  "75df64d1dae35420": "Active window end (1–24h)",
   "fbc79b6d09351b23": "Email mailbox to monitor",
   "c480afa9855a547b": "Bot handling mail follow-ups",
   "713d19ba61bc9906": "Focus guidance",
+  "f3df849cf210d3f1": "Review recent messages after saving",
   "04d4dd86179c60d9": "Personal preferences override",
-  "7aaa106c5ca50955": "Customize your own active hours, topics, and alert preference.",
+  "421305c8e6940a01": "Customize your own timezone, active hours, topics, and alert preference.",
   "9230c2f18cec12a6": "Save preferences",
   "ac537c2750ffe24e": "Alerts",
   "9109f615489f02dc": "Forget all follow-ups",
@@ -22407,6 +23409,8 @@
       "v": "v"
     }
   ],
+  "c62cf550acf820e8": "No saved cards are in Vault yet. Add a card in Vault to approve.",
+  "2e135adb42e396fa": "Add card in Vault",
   "b50f44cd6c5c9bfa": [
     {
       "t": "a",
@@ -22705,8 +23709,9 @@
   "b82ec43baf55cf6d": "Réseau",
   "b834492b2dc4da77": "Revue rejetée",
   "b8362cf9cfe5a44d": "Could not upload picture.",
-  "9af031a0d6e2324b": "Email deep link copied",
-  "628ba2a092ca3f5d": "Could not generate email deep link",
+  "8b2bb41d3be5c5c4": "Web link copied",
+  "3379dd2e2652dc33": "App link copied",
+  "25d80d34bab15620": "Could not generate email link",
   "dbb776db19291575": "Opened email deep link",
   "c19db0239022db56": "Could not resolve email deep link",
   "be1a081757c63ff2": "Create a bot first to save attachments to a workspace",
@@ -22715,6 +23720,9 @@
   "40f637199fc303cb": "Could not save attachment to workspace",
   "ca7e05c106cb3488": ["Fil déplacé vers ", ["folder"]],
   "ff0d00911e7d6f50": "Impossible de déplacer le fil vers le dossier.",
+  "f0bacf9e50bd7eea": "Moved thread to Trash",
+  "efb56c95b7e7d2ab": "Could not move thread to Trash.",
+  "c92f623763659e2a": "Could not preview PDF attachment.",
   "b8366d1d16d38d54": [
     "Whoosh ",
     {
@@ -22732,6 +23740,125 @@
   "b85cf1ed47ddfe55": "Proposal rejected",
   "b863535eba3c911d": "Display disconnected",
   "b8671f4a71614009": "Remove from folder",
+  "18e987ab69dbe38c": [
+    "Permanently delete",
+    " ",
+    {
+      "t": "Plural",
+      "i": 1,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C2",
+            "i": 2,
+            "c": [
+              {
+                "i": 3,
+                "v": "v"
+              },
+              " file"
+            ]
+          },
+          "other": [
+            {
+              "i": 2,
+              "v": "v"
+            },
+            " files"
+          ]
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "from disk?"
+  ],
+  "c453fab642c65184": [
+    "Remove",
+    " ",
+    {
+      "t": "Plural",
+      "i": 1,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C2",
+            "i": 2,
+            "c": [
+              {
+                "i": 3,
+                "v": "v"
+              },
+              " file"
+            ]
+          },
+          "other": [
+            {
+              "i": 2,
+              "v": "v"
+            },
+            " files"
+          ]
+        },
+        "t": "p"
+      }
+    },
+    " ",
+    "from library?"
+  ],
+  "0473dd4b2ee255c6": [
+    "Downloading ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
+  "7859e781a6ca201a": [
+    "Moving ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
+  "f316fc719daa6508": [
+    "Removing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
+  "43186f0107c0caeb": [
+    "Deleting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "…"
+  ],
   "b8699141a765d996": "Diapositive masquée",
   "b86e4d5a4bc96353": "Lignes suivantes",
   "b86eb469cfb03009": [
@@ -22796,6 +23923,8 @@
   "b8ca11e7b07d2563": "Remove from library",
   "b8cae68ca784d862": [["bot"], " needs approval"],
   "b8cdfff5c128f754": "Refuser",
+  "c2aec7bc9c2f1ebb": "Daily auto-pay cap:",
+  "b80f0a11cdbbeaac": "Save & approve",
   "b8cf40695721fb68": "Impossible de copier le chemin du fichier",
   "b8d3d9ed62bb71cf": "Laissez vide pour générer automatiquement",
   "b8d46922f95dcbbf": ["Développer la phase ", ["title"], ", ", ["status"]],
@@ -23141,6 +24270,8 @@
   "bbb158c9f8808458": "Le commentaire n’a pas pu être publié",
   "bbb46141e6b2842e": "ID ou lien",
   "bbbd37483eb88a7b": "Hide Dock",
+  "0575fb3f481d4e81": "Open",
+  "334bb50985544615": "Open in main window",
   "bbc2201b1f68608c": "None added",
   "bbc5a6605d82655d": [["status"], " : ", ["title"]],
   "bbc8c49a486ca959": [
@@ -23263,6 +24394,9 @@
   "bc5ec5a92e253965": "Personnalisé…",
   "bc5eccb4be5b63b1": "Add folder…",
   "bc64bd3741382456": "Could not delete folder",
+  "ca378b2112e3e7cf": ["Moved file to \"", ["name"], "\""],
+  "9c0cbd932412808d": "Removed file from folder",
+  "7af68b0235057108": "Could not restore file location",
   "bc6f486ec0d07be1": "Jeton Bearer (facultatif)",
   "bc73d7a0c9ccc021": "Corrigez l’expression ci-dessus pour continuer l’édition visuelle.",
   "bc7a91e980bb3f7e": "Cet environnement attend un identifiant d’appairage de confiance avant que l’app puisse se connecter.",
@@ -23340,6 +24474,7 @@
   "bd43ef78050fc7b2": [["hours"], " h ", ["minutes"], " min"],
   "bd4f319919f61b8c": "Exécution interrompue",
   "bd53877ec7b77c03": "Backup model",
+  "8894815722f18218": "Lead fallback",
   "bd552766bcbbe3b3": "App de bureau",
   "bd5b049b93e60696": "Suspendre quand l’hôte est verrouillé",
   "bd65c3908eec3568": "Browser takeover requested",
@@ -23801,7 +24936,6 @@
   "c1e424b1544bf550": "Détails",
   "c1f54d3646d691c0": "Recherche des skills de l’espace de travail...",
   "c20dc0afc7217fec": "pull automatique branche par défaut extraction actuelle fast forward upstream",
-  "c212ab9af552297c": "Browse workspace and bot files, organize them into folders, star favorites, and track storage usage per owner.",
   "c2166dda11a79bd0": "Mailbox",
   "c218961925d6ad06": "Mettre à jour la fiche",
   "c21c356b813cf1d2": ["Toutes les ", ["amount"], " heures à la minute ", ["minute"]],
@@ -23911,6 +25045,19 @@
   "c3663b92cc1a3f5c": "Dimensions de la fenêtre d’affichage",
   "c36d8cc2ca5c87b3": "Échec de la mise à jour du fournisseur",
   "c371539e57bd917d": "Search logins, cards, contacts, or API keys…",
+  "67094e17cce8fed2": "Copy username",
+  "eabc340718513d1b": "Copied username",
+  "a016490e59a294e5": "Copy variable name",
+  "3f2a52d821dd48d3": "Copied variable name",
+  "2a3479b72fc91c34": "Copied address",
+  "8493b2c8c5adc8fe": "Copy CVV",
+  "16aeb3eba3269654": "Copied CVV",
+  "e44cf507e291253e": "Copy card number",
+  "352bc378e8a2a29d": "Copy password",
+  "dab72d9d30e05a35": "Copy key",
+  "530f349b1fba96c2": "Copied card number",
+  "c494445e730b7953": "Copied password",
+  "f447afd1816e6e98": "Copied key",
   "c378c8beacc25fb8": [
     "Impossible de configurer l’accès au relais de l’environnement : ",
     ["detail"]
@@ -23961,6 +25108,7 @@
   "c3e8cd9bf44e2f43": "Affichage de ce qui a été lu auparavant.",
   "c3ebf54d06929c29": [["label"], " désactivé"],
   "c3edd09ec4e0724a": "Fil de tâche démarré",
+  "c5304f835420c869": "Could not reopen task thread",
   "c3f240817daeb15f": [
     "Profil : ",
     {
@@ -23981,6 +25129,26 @@
       "v": "v"
     }
   ],
+  "3bcb605b0c6b2ecc": [
+    "Paying ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "57c272c1b1f84253": [
+    "Did not pay ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "99e7972964805ccd": "Sending",
+  "da048c35113aca82": "Rejected",
+  "9e043d0a34627c02": "Payment failed",
+  "21fde84faccede7e": "Not confirmed",
+  "480bd56b3aa6340e": "NEAR payment",
+  "550a4c597ccbd395": "Transaction",
   "c40dd083ef2241c1": "Afficher moins",
   "c412a233e745bdd0": "Le fichier est prêt à être copié. Utilisez à nouveau la commande « Copier ».",
   "c41477135392c39a": "Install on bots…",
@@ -24512,6 +25680,18 @@
   "c883c4e2a030429c": "Les machines sélectionnées utilisent des modes de retour des agents différents.",
   "c88afa0588d3f7a7": "Ouvrir le brouillon",
   "c88b24ebd467cb28": "Continue all",
+  "0fe359e06ae8d7c0": [
+    "Attempt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "c88c197f21703ff3": "Recherche web",
   "c88e416e195a76ea": "Recherche",
   "c8914052716ba0ac": "HTML preview",
@@ -24894,6 +26074,33 @@
   "cb02b7f54010f813": "New tag name…",
   "cb03dfc4be3fd1f0": ["Le relais n’a pas pu associer l’environnement (", ["reason"], ")."],
   "cb06dcad96de0a9b": "Comptes de paiement et portefeuilles liés",
+  "b5bde33e076c1fe3": "Could not load deposit address.",
+  "3b700011fb252bc5": "Deposit coin",
+  "9f0d1d0f2b060cb6": "Deposit network",
+  "5895845caac9faf0": ["Deposit QR code for ", ["symbol"]],
+  "f4a4c59fe872b8ef": "Copy deposit address",
+  "a5673dd0ac557875": "Copy deposit memo",
+  "754470a23e9a199e": "Could not update NEAR Wallet",
+  "22715745b130a188": [
+    "Disconnect NEAR Wallet",
+    ["account"],
+    "? Agents will no longer be able to pay with this wallet."
+  ],
+  "678af27234d98cd5": "Auto-pay rule saved",
+  "4db4685dd8b00f7c": ["Remove auto-pay rule for \"", ["domain"], "\"?"],
+  "3c9ffdcf36d3f38b": "Auto-pay rule removed",
+  "eac30f72b5f7b39e": "All agents (including new ones)",
+  "c4ef3faec1702f42": "No agents allowed",
+  "669d0197c897799b": [["count"], " selected agents"],
+  "ae1f487abfb476f7": "NEAR wallet refreshed",
+  "474e836d76772561": "Signing cancelled",
+  "f459482c6f8bc932": "NEAR wallet setup started",
+  "c78480384beb661f": "Toggle NEAR Wallet payments",
+  "292534a37d66af58": "NEAR payments resumed",
+  "d356d5bbce20ab87": "NEAR payments paused",
+  "f1ce148746faca7d": ["Edit rule for ", ["domain"]],
+  "3d99982c8bde25b7": ["Remove rule for ", ["domain"]],
+  "ba6ddf381fda4939": "Grant renewal started",
   "cb07d6a2663a0d1d": "Aucune action configurée.",
   "cb0baf7653941ff9": [
     "Envoyer SIGKILL au processus ",
@@ -24999,6 +26206,7 @@
   "cc2821f0c211601c": "Chargement des groupes d’échecs...",
   "cc2aa4b367b1708a": "Les agents accèdent aux serveurs MCP HTTP via Bud Code, qui s'y connecte et garde la connexion hors de la configuration de l'agent. Les serveurs connectés ailleurs se reconnectent ici. Les fils ouverts basculent au redémarrage de leur agent.",
   "cc310b2ec0179edf": "Configurer l’activité en arrière-plan",
+  "77484ec22699a16b": "Quit and reopen the app to apply Screen Recording permission",
   "cc3ba9e67fbfaf2b": [
     "Saisissez le code",
     " ",
@@ -25056,6 +26264,7 @@
   "203b1567efe9a8a9": "Syncing…",
   "a8bbcf64e07f9c59": "Sync bundle",
   "cc8b314963696d13": "Starred",
+  "e96af97b63efd960": "Drafts",
   "cc8b5716a766fe74": "Le fichier est encore en cours de chargement. Réessaie dans un instant.",
   "cc8e87df9bd2d18f": [
     "Vérification de ",
@@ -25270,6 +26479,7 @@
     ]
   ],
   "ce3127da1edc150a": "Rechercher dans toutes les conversations de bots et canaux",
+  "e307d5724fb417e2": "Search channels, messages, files, attachments, and routines…",
   "ce31346111e98837": "Automatically choose which bot handles messages sent without an @mention when this channel has multiple bots.",
   "ce32588b5e8d5eac": [
     [
@@ -25321,6 +26531,13 @@
   "ceaff808ba0d18b9": ["Revue de la PR #", ["number"]],
   "ceb04aa7bec4922a": "La modification des libellés nécessite un accès de triage sur ce gestionnaire de tickets.",
   "ceb1427f019ed230": "Computer Use",
+  "d2546a89cda8f55a": "Local scripts",
+  "6e5a9f37b20607ca": "Folders",
+  "a5b718ef586fe151": "Busy message",
+  "a959d634705a5dc5": "New chat",
+  "4652187e1159f460": "Starts new chats",
+  "810bc2f325160b28": "Quick acknowledgement",
+  "d733b039f02a5134": "Built-in memory",
   "ceb38970ff933095": "Certaines clés n’ont pas pu être protégées. Réessayez.",
   "ceb444e5e6a5e6f0": "Ouvrir dans le navigateur du système",
   "ceb45e2895196b36": [
@@ -25435,6 +26652,7 @@
   "cf35ea137abe2ac4": "Redimensionner la fenêtre d’affichage depuis le coin inférieur gauche",
   "cf362bc1264f9954": "Chemin du dossier Codex home",
   "cf416bf2aeaff8cd": "Bot masqué",
+  "fee015d3941961f4": "Failed to copy ID",
   "cf44cf4e3479ea7a": "Tous les commits",
   "cf46c3602fbd874f": "Lorsque vous dictez un message à un bot ou à un canal, la réponse est lue à voix haute. Dictez à nouveau pour arrêter la lecture.",
   "cf48122cc0de72b7": ["Commiter et pousser sur ", ["branch"]],
@@ -25950,6 +27168,13 @@
       "v": "v"
     }
   ],
+  "3c30f5e23124d1e5": "All dates",
+  "1de9032a5496f9c2": "Last 7 days",
+  "41489e7d485c3042": "Last 30 days",
+  "f450f02df76a4cb0": "Last 90 days",
+  "ce9fc6f6047d41ab": "This month",
+  "d786ef7a84eebd05": "This year",
+  "a6fd0595bcaef333": "Custom range",
   "d384ffb94a5cd878": "Chemin du dossier home fantôme de Codex",
   "d3866ead082d14e5": "Ajouter un raccourci clavier",
   "d38dcfe967c99256": "A Gemini API key is configured for Gemini Live Voice calls.",
@@ -26026,6 +27251,9 @@
   ],
   "d410bd202b803e05": "Favoris",
   "d411cb2b295b3e05": "Impossible de rechercher dans les conversations.",
+  "bec9c3387fcab12e": ["Channel · ", ["count"], " members"],
+  "02822900ec6e7ebf": [["owner"], " · Active"],
+  "d5af7702c7b927f8": [["owner"], " · Paused"],
   "d418eea30fe3a72c": [
     [
       "count",
@@ -26052,8 +27280,20 @@
       "v": "v"
     }
   ],
-  "a9538006e2f0e066": [
-    "Paid credits used: ",
+  "a520454bd643420e": [
+    "Free: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "18bfce31ab4700cf": [
+    "Paid credits: ",
     {
       "i": 1,
       "v": "v"
@@ -26103,6 +27343,7 @@
     },
     " calls"
   ],
+  "6533bd823fc5c1e7": "Buy credits",
   "4144989ca6d3ebaf": "Raise limit (+50 credits)",
   "22f5d6254f006da0": "Connected Google accounts",
   "6c4deaa03094e0e8": "Connect with Google",
@@ -26190,6 +27431,16 @@
   "d510b122f84051a0": "Copier en CSV",
   "d5110e041bd41b25": "Options de report",
   "d51739e2b915b26e": "Discard unsaved workflow changes?",
+  "e319176249df9062": "New routine",
+  "fe153fb8ceadd2f9": "Morning brief",
+  "a38fc214c0467cb1": "What should this bot do on each run?",
+  "42a1ad4ec1317219": "Could not update host time zone",
+  "a8a2d6cd5485eebf": ["Target time zone: ", ["zone"]],
+  "79d8fe39ada83a7b": ["Host default time zone updated to ", ["zone"]],
+  "54f1e63ee65d8240": "New routines will use this time zone. Existing routines keep their saved time zone until edited.",
+  "583ddc63309da4f1": ["Retried ", ["name"]],
+  "07e3da7b290727f2": "Dismiss time zone notice",
+  "4f9bd5c5135b2365": ["Add routine at ", ["time"]],
   "d5369c73812d6bce": "Doit être un agent de code : il lit la pull request en de nombreuses étapes. Désactivé, le modèle de rédaction est utilisé, ou Codex ou Claude si ce modèle est un générateur de texte.",
   "d539069ef50b4453": "Gestion de versions et tickets",
   "d53e5e16b5632f2a": "Utilisez des variables avec !, &&, || et des parenthèses.",
@@ -26402,6 +27653,16 @@
   "d68415f421614d0b": ["Association impossible : ", ["failure"]],
   "d68811ce81b1937b": "En attente",
   "d68a3a3a9734fc21": "Restreignez les dépôts accessibles par chaque bot via GitHub MCP et CLI. Une liste vide n'impose aucune restriction.",
+  "adef58048fa4ecf4": "Repositories currently available to this GitHub connection.",
+  "5d5f4a0ef2d94b89": [
+    "No repositories match “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”."
+  ],
+  "d65e8f7cd92684dc": "Private",
   "d68b45e475008816": [["text"], " Plus de détails dans le fil."],
   "d68d8b376473e14c": "Comment nous traitons vos données, y compris les données d’utilisation du produit pseudonymisées collectées par Bud Code.",
   "d69220a359d235f6": "Afficher le diagramme",
@@ -26541,6 +27802,7 @@
   "d75009ff8e9d41d5": "Personnalisé",
   "d75261886088bf8c": "Connect Telegram, Discord, Slack, WhatsApp, and GitHub workflows directly to this host.",
   "221fa02e30ab100f": "Connect Google accounts, set per-bot Gmail, Calendar, and Drive permissions, and manage daily and monthly call allowances.",
+  "e48794703d91b885": "Review pending phone location and health bridge requests and manage paired mobile devices.",
   "d3ed51546b4bb0e2": "Connect Microsoft 365 or Outlook.com accounts for built-in Outlook Mail and Calendar tools and approve pending draft sends.",
   "21e3ebd2a93562e9": "Join Google Meet calls with your bots, inspect live transcripts, and configure Meet models.",
   "d756b352c0ab8b98": "Incompatible",
@@ -26754,6 +28016,7 @@
   "d94081fe7365f85b": "Impossible d'ajouter la machine :",
   "d940d01c67aba38b": "Global",
   "d943cf9bf2ee18ab": "Could not download this file.",
+  "61a3d1ef248832b0": ["Download ", ["name"]],
   "d94420806147a40b": "dépôt pr pull request merge request demande de modification description structure",
   "d9496b9763a7f3b3": "L'ajout de la machine a expiré.",
   "d949cf8ebcd646f0": "Impossible d’ouvrir le PDF.",
@@ -26841,6 +28104,9 @@
     ["name"],
     " démarrera quand une tâche en cours sera terminée"
   ],
+  "31bd1cf8c6710266": ["Added ", ["folder"], " to ", ["channel"]],
+  "62495388836c07c4": ["Removed ", ["folder"], " from ", ["channel"]],
+  "8cc183891f73ce1c": "This channel has reached its folder limit",
   "d9bb5198dee0cfb9": "Masquer les modifications d’espaces",
   "d9bbb9ad8b910a4f": "Votre prochain message redémarre l’agent. Cette conversation est conservée.",
   "d9c26d6dc9e58a76": "Enable inline replies",
@@ -26932,6 +28198,7 @@
   "daaf231245542f3e": "Ouvrir une page dans le navigateur d’aperçu",
   "daafb41c2b3c066f": "Dans le fichier d’espace de travail",
   "daafcd8343c662a4": "Outdated",
+  "56165ac6a361e78b": "Copy public link",
   "dab69f6cfba4d487": "Mettez à jour Bud Code sur cet environnement pour l’associer directement.",
   "dabb89229d3981c7": "Xcode est installé, mais aucun simulateur iOS n’est disponible. Installez un runtime dans Réglages de Xcode → Components.",
   "dabd13e188044e64": [
@@ -27193,7 +28460,6 @@
   "dce129cd3f56619c": [["provider"], " n’est pas authentifié"],
   "dce445a544fbf185": "All messages and files of this channel go, and the members forget them. You cannot undo this. The members, instructions, memories, routines, and tasks do not change.",
   "dce85eef4a49db6c": ["Xcode et le simulateur iOS sont disponibles sur ", ["host"], "."],
-  "dcea6c0a4a259261": "Bref résumé de la tâche",
   "dcf55cd38bb08261": "Add a bot or channel to get started.",
   "dcf7fd3cc178c7d3": "Tâche en pause",
   "dcfb78b72269e855": ["A continué pendant ", ["duration"]],
@@ -27310,6 +28576,7 @@
   "ddca2d2d63ab2f5e": "Mise à jour du hub d’appareils…",
   "ddd0622b9a252ab5": "Tags & Rules",
   "dde823a184dc8596": "Profil de navigateur par défaut",
+  "1d5c4c3cc810d700": "external links open browser chrome safari firefox arc brave default",
   "dde8a7d665e59257": "Remplacer le brouillon",
   "ddeef0c04500cfb2": "Quand",
   "ddf96850acf055b6": "Ce bot peut lire ces dossiers, mais ne peut pas y écrire.",
@@ -27574,6 +28841,18 @@
   "e0c923ae93cca5ea": "GitHub connected",
   "ec8d704049bb4468": "GitHub account added",
   "17d43b9d93af81cd": ["Default GitHub account set to @", ["login"]],
+  "92897fc7db50cd13": [
+    "Disconnect all ",
+    ["count"],
+    " GitHub accounts? Bots will lose access to GitHub MCP tools and webhooks."
+  ],
+  "91d8dac01d4b31a2": [
+    "Disconnect GitHub account \"@",
+    ["login"],
+    "\"? Bots will lose access to GitHub MCP tools and webhooks."
+  ],
+  "93d7acbcf4a36bc0": "Disconnect GitHub? Bots will lose access to GitHub MCP tools and webhooks.",
+  "c1cd40c8f49937fe": "GitHub disconnected",
   "216ad091a2c6e558": ["Remove GitHub account \"@", ["login"], "\"?"],
   "fe0b1863394030e5": ["GitHub account @", ["login"], " removed"],
   "e0cbb5c79ac6b295": "Échec de la suppression du worktree",
@@ -28810,7 +30089,6 @@
     }
   ],
   "eb080430ec6f90b7": "Fournisseur mis à jour",
-  "eb08266ceb60f9b0": "Autoriser et faire confiance",
   "eb08ecdb00b8a2eb": ["Every day at ", ["time"]],
   "eb146ff3df3d7caf": "Durée",
   "eb14f029220a1981": "Ignorer l’erreur",
@@ -29112,6 +30390,7 @@
   "ed84bc1fcb047d58": "Créer le worktree depuis le remote",
   "ed87d2a3b152b0c5": "Zoom avant",
   "ed88bb62b921040d": "Delete tag",
+  "86fae2d3249c5ceb": ["Set color to ", ["color"]],
   "ed8940c1a077d62a": [
     [
       "count",
@@ -29421,6 +30700,7 @@
   "f013457581cc40f2": "Toujours en attente de votre déconnexion et reconnexion.",
   "f01602eaa3509e7f": "Arguments",
   "f01b01e00da2f12b": "Messages",
+  "328a95b9cc19a1c4": "Open in chat",
   "f01db765b2c90010": "Email or user ID",
   "f028016069ad2196": "Impossible de charger ce diff.",
   "f02a7d2cb457ef60": "Nom de la branche copié",
@@ -29499,6 +30779,7 @@
   "f09f5d0ff34c855e": ["Aussi sur ", ["labels"]],
   "f0a212aadfe1257b": "Chargement de l’éditeur…",
   "f0a2a0087131784b": "Refresh storage usage",
+  "4c59137c1cec6727": "Image preview unavailable.",
   "f0b5887a12663c84": "Appuyez sur le micro pour commencer à dicter.",
   "f0b5958d5b6fa03d": "# Overview\n\nWrite markdown, stats, chart, columns, or [Action](action:run) links…",
   "f0bda4f2a39fd40a": "Rechercher des messages dans les canaux, les MP de bots et les fils de tâches.",
@@ -29595,6 +30876,8 @@
   ],
   "f1a92226021b1db2": "Privé",
   "f1abb30c934f1a78": "Choose a model for this bot in Settings first.",
+  "6d8b23c84b7f785b": "Could not run queued item as a separate task",
+  "4cf2d29b82f42352": "Started queued message as an independent task",
   "f1b07f6969cbae2f": "Nom du fichier",
   "f1b3d0634ec035cb": "Libellé (facultatif)",
   "f1b60a28c714227b": "Ce navigateur ne peut pas décoder le flux Android (WebCodecs indisponible).",
@@ -29616,6 +30899,7 @@
   "f1e1dc74eb233c16": "Plan",
   "f1e337dc6545b197": "L’API Presse-papiers n’est pas disponible pour copier le message d’erreur.",
   "f1e5c1be1ac92361": "Approuver",
+  "2e34e7aea7d61b69": "Always allow",
   "f1e633aa8e6549b3": "En attente d’un échantillon",
   "f1e708f4bc1674c2": "Fusionner le contexte du fil",
   "f1eaa39a17043034": [
@@ -30007,6 +31291,15 @@
   "f5293dc1049d47c1": "Zone de saisie",
   "f52bb55b43d2db0c": "Identité",
   "f52d85dc91ae72dd": "Save secret",
+  "75601fc9a672129c": "Accessible repositories & per-bot access",
+  "a2ef9d6a3426ccd3": [
+    "Accessible repositories (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "f53cbd95b3fd5650": "Le modèle a été téléchargé, mais cet environnement n’a pas pu le sélectionner. Réessayez.",
   "f542b03573fb0a55": "Enregistrer la compétence",
   "f5506b73a24c8877": "Vous",
@@ -30197,6 +31490,7 @@
   "f679a90b37c71003": "Création",
   "f67e08a6379e5113": "Vous avez atteint la limite de votre espace de travail pour l’utilisation de votre forfait ChatGPT dans d’autres apps. Copiez une demande pour solliciter une hausse des limites d’utilisation auprès de l’administrateur de votre espace de travail.",
   "f67e3bc321c6dc1f": ["Reply to ", ["name"]],
+  "fc3931692b1f547c": "Could not decline the approval.",
   "f6847180c0cc3391": ["Supprimer le checkout ", ["path"]],
   "f689ede1f84bc14f": "Impossible de copier l’URL",
   "f68c98020a1dcb99": "Il existe plus de personnes que celles listées ici.",
@@ -30252,6 +31546,7 @@
   "f6e7ffc83b3d22d5": "Multi-Device Status",
   "f6e8b882de9f9541": "Impossible de répondre à la demande de confirmation",
   "f6e917b8c62fe11f": "Builder bot",
+  "d9b857b09327f9b7": "Builder model",
   "f6edcb17e2af24fe": "Votre nom",
   "f6ee86dff72ea9ff": "Fournisseur",
   "f6f26af74f5e9ec3": ["Retirée par ", ["by"], " : ", ["reason"]],
@@ -30485,6 +31780,27 @@
   ],
   "f9381e2a359757c8": "Installing 1Password CLI…",
   "f938bb483eb3d189": "redémarre en dernier",
+  "d627a67de90c752f": "Could not connect Link account.",
+  "d5000cb3a04d3476": "Could not connect Link",
+  "8858a671c7f57d80": "Stripe Link connected",
+  "ceb8c14d232a8e52": "Waiting for Stripe Link sign-in",
+  "1f108829743a63e6": "Could not cancel Stripe Link connection.",
+  "c780d5d017952c62": "Stripe Link sign-in cancelled",
+  "7e80b8f0cc7ebe82": [
+    "Disconnect Stripe Link account \"",
+    ["email"],
+    "\"? Agents will no longer use Link for checkout."
+  ],
+  "c49fd40c54561810": "Disconnect Stripe Link account? Agents will no longer use Link for checkout.",
+  "db6c24a88e340109": "Could not disconnect Link account.",
+  "9edbb47b761f3f8a": "Could not disconnect Link",
+  "6ac909e1ed0c2d32": "Stripe Link disconnected",
+  "812fc7ca3534cd6e": "Waiting for Stripe Link sign-in…",
+  "67856e4ac982d37e": "Your Stripe Link session expired. Reconnect to continue.",
+  "a593416d8c7bbf94": "Connect your Stripe Link account for faster saved checkout.",
+  "c7a2a9727f8e5da7": "Stripe Link email (optional)",
+  "2b621a0a701685e7": "Stripe Link email",
+  "1e990ad40ee9866e": "Stripe Link",
   "f93922a9de93c2fb": "en cours",
   "f939b7f9017d62b6": "Afficher",
   "f93c662f9f98d7b3": [
@@ -30496,6 +31812,9 @@
     " »"
   ],
   "f93da03652b8fe10": "Copied to clipboard",
+  "0ef2fd4b4731ad36": "Disconnect Bitwarden? Bots will no longer be able to read logins from Bitwarden.",
+  "4fe8b5dae1a911c3": "Disconnect 1Password? Bots will no longer be able to read logins from 1Password.",
+  "7472e0c1c0ab5fb5": "Disconnect Proton Pass? Bots will no longer be able to read logins from Proton Pass.",
   "f94c2d5136c941af": "La nouvelle tentative du moniteur de ressources a échoué.",
   "f94dba7dd80a7125": "Send feedback to update this page",
   "f94fbc833a41a38e": [
@@ -30682,6 +32001,14 @@
   "fab2b840662befd1": "retour à la décision",
   "fab434b13ad60559": ["Arrêté · ", ["path"]],
   "faba83198d65dfe9": "Only when",
+  "a10b30890e450f41": "Mode",
+  "4c6c2f115d02d775": "Takes",
+  "c92e000fc6d82f82": "Video input ports",
+  "3f05559d309ca4f2": "Text prompt",
+  "236d9ada9ab2db2a": "First frame",
+  "1fa1e46c11db3110": "Last frame",
+  "190479679e1d965d": "Reference image",
+  "8e1b80ab1c4aac82": "Video / audio clips",
   "fabdced1afd6155c": "No local skills attached.",
   "fabe599dbed6840f": "Approbation du portefeuille NEAR requise",
   "fac31fce9ae04eee": "Publishing…",
@@ -30803,6 +32130,71 @@
   "fc132d5a92ccc858": "Tout fermer",
   "fc15ae821dce55c3": "S’exécute dans ce checkout ou son worktree, avec un raccourci facultatif.",
   "fc17b6a5e964b376": "Créer et lier",
+  "d0e15d2b47ea38d4": "Agents can spend up to the daily budget and domain rules.",
+  "c0aea25ffd870c10": "All agent payments are paused until unfrozen.",
+  "8d503112d27d911b": "Balances",
+  "171df8916bb1e742": [
+    "Wallet balance: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " NEAR"
+  ],
+  "d4ebc2960bfdc92d": [
+    "Daily budget: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / day"
+  ],
+  "e9d9f9a1275b70a1": [
+    "Spent today: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d8acdc8a3f2eef5b": [
+    "Changes available at",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8536c096408c9e01": "Change",
+  "8ac537869f4c7d48": "Auto-pay domain rules",
+  "b894871d2cd41589": "No auto-pay domain rules configured yet.",
+  "09c60701f2b9db6d": "Grant expired",
+  "e4d82d9005d53882": [
+    "Grant valid until",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2c14218bc55bb973": "No active grant expiry timestamp.",
+  "d8e58726aa1073cc": "Renew grant",
+  "b10642c91230ef99": "Choose agents",
+  "4cfa6856b3908d70": "Verify passkey backup",
+  "53c550b4b79d566b": [
+    "Checked",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a2b14847f8134419": "Change daily spending budget",
+  "fd670591a33ddc42": "Save budget",
+  "286d7778be75d1ec": "Agents allowed to pay",
+  "2dd83dbfa8e66d57": "Allow all agents (including new ones)",
+  "4ade0f931df581c8": "Edit auto-pay rule",
+  "ae0345a2715fd89a": "Add auto-pay domain rule",
+  "d7e11acf6947268f": "Daily auto-pay limit",
   "fc1ade45e18cea7e": ["Phase ", ["title"]],
   "fc1af5f5b59bca35": "Ce checkout n’est plus disponible dans le projet et l’environnement sélectionnés.",
   "fc23b7ecaf635480": [
@@ -31069,6 +32461,8 @@
   "fe4d961437e66da1": "État",
   "fe4e834cd36123fe": "Aucun client mobile",
   "fe50fbfbc6fcc662": "Postal code",
+  "6b74b7dd0aba97f2": "Country",
+  "761869ebe5cffbcd": "Select country",
   "fe5152e353840f46": "Très grand",
   "fe554bdecbeb1d72": [
     "End date cannot be earlier than the start date (",
@@ -31092,6 +32486,12 @@
   ],
   "fe681abed2989a3c": "All tags",
   "fe6c29f0a1fb04ab": "Card number",
+  "e7e1d315fa98704f": "Show card number",
+  "72e88f0fd25bfce5": "Hide card number",
+  "9819cc33b095b2b9": "Leave blank to keep existing CVV",
+  "627d70ea9316d44e": "Security code (CVV)",
+  "bdcd2c58d89530a8": "Show security code",
+  "9e6b40571bbd6123": "Hide security code",
   "fe7cbb7c366db384": "La clé complète apparaîtra dans le brouillon puis dans l’historique du chat si vous l’envoyez.",
   "fe82450b252e9336": [
     [

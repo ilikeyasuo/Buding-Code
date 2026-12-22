@@ -1,14 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import type { DesktopBotDisplay, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
+  ExternalLinkIcon,
   EyeOffIcon,
   GripHorizontalIcon,
   InboxIcon,
+  MessageSquareIcon,
+  PanelsTopLeftIcon,
+  PinIcon,
+  PinOffIcon,
   PlusIcon,
   ScanIcon,
   SettingsIcon,
@@ -16,13 +22,17 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useNewThreadHandler } from "../../../hooks/useHandleNewThread";
 import { useViewportSize } from "../../../hooks/useViewportSize";
 import { cn } from "../../../lib/utils";
 import { ChannelAvatar, MemberAvatar } from "../../channels/ChannelAvatar";
 import { useOpenBotMessage } from "../../chat/citationProcedure";
 import { environmentThreadDetails } from "../../../state/threads";
+import { popOutThread } from "../../../threadPopoutActions";
+import { revealThreadPopout } from "../../../threadPopoutStore";
 import { useBotsSidebarStore } from "../../sidebar/botsSidebarStore";
 import { Button } from "../../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuSeparator } from "../../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { BotPanelWindow } from "./BotPanelWindow";
 import type { BotActivity, DockSeat, PanelEnvironment } from "./activity";
@@ -68,7 +78,8 @@ function SeatAvatar({
 
 function needsAttention(seat: DockSeat) {
   return seat.activities.find(
-    ({ mode }) => mode == "approval" || mode == "question" || mode == "takeover",
+    ({ mode }) =>
+      mode == "approval" || mode == "question" || mode == "takeover" || mode == "limited",
   );
 }
 
@@ -215,11 +226,18 @@ function DockSurface({
   readonly save: (keys: readonly string[]) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
+  const startDraft = useNewThreadHandler();
   const displayId = display ? display.id : null;
   const viewport = useViewportSize();
   const [hovered, setHovered] = useState(false);
   const [hint, setHint] = useState<{ label: string; top: number } | null>(null);
+  const [seatMenu, setSeatMenu] = useState<{
+    readonly seatKey: string;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
   const [drag, setDrag] = useState<{
     startY: number;
     offset: number;
@@ -258,7 +276,7 @@ function DockSurface({
     ? Math.floor(Math.min(display.workArea.height, 1200) / zoom)
     : Math.floor((viewport.height - 32) / zoom);
   const width = Math.floor((display ? display.workArea.width : viewport.width - 32) / zoom) - 60;
-  const collapsed = preference.autoHide && !hovered && !drag && !view;
+  const collapsed = preference.autoHide && !hovered && !drag && !view && !seatMenu;
   const showHint = (node: HTMLElement, label: string) => {
     const item = node.getBoundingClientRect();
     const bounds = rail.current?.getBoundingClientRect();
@@ -328,6 +346,48 @@ function DockSurface({
       seat.kind == "bot" ? (threadId ?? preferred?.thread.id ?? seat.threads[0]?.id ?? null) : null;
     show({ displayId, kind: "chat", key: seat.key, threadId: target });
   };
+  const openInMain = (seat: DockSeat) => {
+    close();
+    useBotsSidebarStore.getState().clearUnread(seat.key);
+    if (seat.kind == "channel") {
+      void window.desktopBridge?.revealWindow();
+      void navigate({
+        to: "/channels/$environmentId/$channelId",
+        params: { environmentId: seat.environmentId, channelId: seat.channel.id },
+      });
+      return;
+    }
+    const preferred =
+      needsAttention(seat) ?? seat.activities.find((item) => item.mode == "message");
+    const targetThreadId = preferred?.thread.id ?? seat.threads[0]?.id ?? null;
+    if (
+      targetThreadId &&
+      revealThreadPopout({ environmentId: seat.environmentId, threadId: targetThreadId })
+    ) {
+      return;
+    }
+    void window.desktopBridge?.revealWindow();
+    if (targetThreadId) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: seat.environmentId, threadId: targetThreadId },
+      });
+    } else {
+      void startDraft(scopeProjectRef(seat.environmentId, seat.bot.projectId));
+    }
+  };
+  const contextSeat = seatMenu
+    ? (seats.find((entry) => entry.key === seatMenu.seatKey) ?? null)
+    : null;
+  const contextSeatThreadId =
+    contextSeat?.kind === "bot"
+      ? ((
+          needsAttention(contextSeat) ??
+          contextSeat.activities.find((item) => item.mode == "message")
+        )?.thread.id ??
+        contextSeat.threads[0]?.id ??
+        null)
+      : null;
   const summary = gt`Agent Dock`;
   const manage = gt`Manage shortcuts`;
   const resultsTitle = gt`Unread replies`;
@@ -604,15 +664,10 @@ function DockSurface({
                   reordered.splice(to, 0, key);
                   save(reordered);
                 }}
-                onContextMenu={async (event) => {
+                onContextMenu={(event) => {
                   event.preventDefault();
-                  const selected = await window.desktopBridge?.showContextMenu([
-                    {
-                      id: "toggle",
-                      label: saved.includes(seat.key) ? gt`Remove from Dock` : gt`Keep in Dock`,
-                    },
-                  ]);
-                  if (selected == "toggle") toggle(seat.key);
+                  setHint(null);
+                  setSeatMenu({ seatKey: seat.key, x: event.clientX, y: event.clientY });
                 }}
               >
                 <SeatAvatar seat={seat} environment={environment} />
@@ -658,6 +713,99 @@ function DockSurface({
           </Button>
         </div>
       )}
+      <Menu
+        open={contextSeat !== null && seatMenu !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setSeatMenu(null);
+        }}
+      >
+        {contextSeat && seatMenu ? (
+          <MenuPopup
+            anchor={{
+              getBoundingClientRect: () => new DOMRect(seatMenu.x, seatMenu.y, 0, 0),
+            }}
+            side={preference.edge == "left" ? "right" : "left"}
+            align="start"
+          >
+            <MenuItem
+              onClick={() => {
+                setSeatMenu(null);
+                open(contextSeat);
+              }}
+            >
+              <MessageSquareIcon aria-hidden />
+              <T context="verb, opens a chat in the dock">Open</T>
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setSeatMenu(null);
+                openInMain(contextSeat);
+              }}
+            >
+              <ExternalLinkIcon aria-hidden />
+              <T>Open in main window</T>
+            </MenuItem>
+            {contextSeat.kind === "bot" ? (
+              <MenuItem
+                onClick={() => {
+                  setSeatMenu(null);
+                  void window.desktopBridge?.revealWindow();
+                  openScreenAsk({
+                    environmentId: contextSeat.environmentId,
+                    agentId: contextSeat.bot.id,
+                  });
+                }}
+              >
+                <ScanIcon aria-hidden />
+                <T>Screen Ask</T>
+              </MenuItem>
+            ) : null}
+            {contextSeat.kind === "bot" && contextSeatThreadId ? (
+              <MenuItem
+                onClick={() => {
+                  setSeatMenu(null);
+                  close();
+                  popOutThread(
+                    { environmentId: contextSeat.environmentId, threadId: contextSeatThreadId },
+                    m,
+                  );
+                }}
+              >
+                <PanelsTopLeftIcon aria-hidden />
+                <T>Pop out window</T>
+              </MenuItem>
+            ) : null}
+            <MenuSeparator />
+            <MenuItem
+              onClick={() => {
+                setSeatMenu(null);
+                toggle(contextSeat.key);
+              }}
+            >
+              {saved.includes(contextSeat.key) ? (
+                <>
+                  <PinOffIcon aria-hidden />
+                  <T>Remove from Dock</T>
+                </>
+              ) : (
+                <>
+                  <PinIcon aria-hidden />
+                  <T>Keep in Dock</T>
+                </>
+              )}
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setSeatMenu(null);
+                hide();
+              }}
+            >
+              <EyeOffIcon aria-hidden />
+              <T>Hide Dock</T>
+            </MenuItem>
+          </MenuPopup>
+        ) : null}
+      </Menu>
     </div>
   );
   return display ? (
@@ -666,8 +814,9 @@ function DockSurface({
       displayId={display.id}
       edge={preference.edge}
       offset={drag ? drag.next : offset}
-      keyboard={!!view}
+      keyboard={Boolean(view || seatMenu)}
       onBlur={() => {
+        setSeatMenu(null);
         if (!pinnedOpen) close();
       }}
       onClose={hide}

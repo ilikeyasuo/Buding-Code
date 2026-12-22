@@ -36,7 +36,10 @@ import {
 } from "../../hooks/useSettings";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useEnvironments } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { readAloudController } from "../../speech/readAloud";
 import {
@@ -583,6 +586,15 @@ export function ReadAloudSettingsSection() {
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
   const settings = useClientSettings((value) => value.readAloud);
   const { environments } = useEnvironments();
+  const settingsScope = useOptionalSettingsScope();
+  const connectedVoiceEnvId =
+    settingsScope?.environment?.connection.phase === "connected" &&
+    settingsScope.environment.serverConfig !== null
+      ? settingsScope.environment.environmentId
+      : null;
+  const runVoiceExtras = useAtomCommand(serverEnvironment.openbotAgentExtrasAction, {
+    reportFailure: false,
+  });
 
   const prepared = Option.getOrNull(usePreparedConnection(settings.environmentId));
   const [catalogVersion, setCatalogVersion] = useState(0);
@@ -1007,7 +1019,15 @@ export function ReadAloudSettingsSection() {
               <Switch
                 aria-label={gt`Read replies aloud`}
                 checked={settings.readReplies}
-                onCheckedChange={(readReplies) => change({ readReplies })}
+                onCheckedChange={(readReplies) => {
+                  change({ readReplies });
+                  if (connectedVoiceEnvId) {
+                    void runVoiceExtras({
+                      environmentId: connectedVoiceEnvId,
+                      input: { _tag: "setVoiceAudio", readRepliesAloud: readReplies },
+                    });
+                  }
+                }}
               />
             }
           />

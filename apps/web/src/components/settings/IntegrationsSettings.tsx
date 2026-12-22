@@ -1688,11 +1688,12 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
 
 function PreferredExternalBrowserSetting() {
   const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const externalLinks = useDesktopExternalLinks();
   if (!externalLinks.supported) return null;
   return (
     <SettingsRow
-      title={gt`Preferred external browser`}
+      {...searchableSetting("preferred-external-browser")}
       description={gt`Choose which browser opens external links from chats and tools.`}
       devicePreference
       control={

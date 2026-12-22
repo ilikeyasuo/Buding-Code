@@ -60,6 +60,7 @@ import { WorkflowAssetPicker } from "./WorkflowFiles";
 
 const conditionSyntax = "score >= 80";
 const FILTER_TEXT_LIMIT = 200;
+const MEDIA_BATCH_SIZES = [1, 2, 3, 4] as const;
 const GITHUB_PR_EVENTS = new Set([
   "pr.opened",
   "pr.updated",
@@ -68,6 +69,21 @@ const GITHUB_PR_EVENTS = new Set([
   "pr.checksFailed",
   "pr.merged",
 ]);
+
+function readWorkflowOptionsJson(raw: unknown): Record<string, string> {
+  if (typeof raw !== "string" || !raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
 
 function copyText(value: string): Promise<boolean> {
   if (!navigator.clipboard) return Promise.resolve(false);
@@ -951,6 +967,134 @@ export function WorkflowInspector({
             </div>
           );
         })}
+        {node.kind == "image" ? (
+          <>
+            {node.fields.media == "video" &&
+            !fields.some((entry) => entry.key == "options:mode") ? (
+              <div className="grid min-w-0 gap-1">
+                <span className="text-xs text-muted-foreground">
+                  <T>Mode</T>
+                </span>
+                <WorkflowSelect
+                  label={gt`Video mode`}
+                  value={readWorkflowOptionsJson(node.fields.options).mode ?? "auto"}
+                  options={[
+                    { value: "auto", label: gt`Auto` },
+                    { value: "t2v", label: gt`Text to video` },
+                    { value: "i2v", label: gt`Image to video` },
+                    { value: "r2v", label: gt`Reference to video` },
+                  ]}
+                  change={(nextMode) => {
+                    const currentOptions = readWorkflowOptionsJson(node.fields.options);
+                    const nextFields = { ...node.fields };
+                    if (nextMode === "auto") {
+                      const { mode: _removed, ...rest } = currentOptions;
+                      if (Object.keys(rest).length === 0) delete nextFields.options;
+                      else nextFields.options = JSON.stringify(rest);
+                    } else {
+                      nextFields.options = JSON.stringify({ ...currentOptions, mode: nextMode });
+                    }
+                    update({ ...node, fields: nextFields });
+                  }}
+                />
+              </div>
+            ) : null}
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Takes</T>
+              </span>
+              <WorkflowSelect
+                label={gt`Takes`}
+                value={
+                  typeof node.fields.batch === "number" &&
+                  MEDIA_BATCH_SIZES.some((size) => size === node.fields.batch)
+                    ? String(node.fields.batch)
+                    : "1"
+                }
+                options={MEDIA_BATCH_SIZES.map((count) => ({
+                  value: String(count),
+                  label:
+                    node.fields.media == "video"
+                      ? gt`${{ count }} video takes`
+                      : gt`${{ count }} image takes`,
+                }))}
+                change={(nextBatch) => {
+                  const parsed = Number(nextBatch);
+                  const nextFields = { ...node.fields };
+                  if (!Number.isInteger(parsed) || parsed <= 1) delete nextFields.batch;
+                  else nextFields.batch = parsed;
+                  update({ ...node, fields: nextFields });
+                }}
+              />
+            </div>
+            {node.fields.media == "video" ? (
+              <div className="grid min-w-0 gap-1.5 rounded-lg border bg-muted/25 p-2 text-xs">
+                <span className="font-medium text-foreground">
+                  <T>Video input ports</T>
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  <Badge size="sm" variant="outline">
+                    <T>Text prompt</T>
+                  </Badge>
+                  <Badge size="sm" variant="outline">
+                    <T>First frame</T>
+                  </Badge>
+                  <Badge size="sm" variant="outline">
+                    <T>Last frame</T>
+                  </Badge>
+                  <Badge size="sm" variant="outline">
+                    <T>Reference image</T>
+                  </Badge>
+                  <Badge size="sm" variant="outline">
+                    <T>Video / audio clips</T>
+                  </Badge>
+                </div>
+                {(() => {
+                  const incomingImageNodes = graph.edges
+                    .filter((edge) => edge.to == node.id && edge.type == "image")
+                    .flatMap((edge) => {
+                      const sourceNode = graph.nodes.find((candidate) => candidate.id == edge.from);
+                      return sourceNode
+                        ? [{ value: sourceNode.id, label: workflowStepName(sourceNode, m) }]
+                        : [];
+                    });
+                  if (incomingImageNodes.length === 0) return null;
+                  const frameOptions = [{ value: "", label: gt`Reference` }, ...incomingImageNodes];
+                  const firstFrameValue =
+                    typeof node.fields.firstFrame == "string" ? node.fields.firstFrame : "";
+                  const lastFrameValue =
+                    typeof node.fields.lastFrame == "string" ? node.fields.lastFrame : "";
+                  return (
+                    <div className="grid gap-1.5 pt-1">
+                      <div className="grid gap-1">
+                        <span className="text-muted-foreground">
+                          <T>First frame</T>
+                        </span>
+                        <WorkflowSelect
+                          label={gt`First frame`}
+                          value={firstFrameValue}
+                          options={withCurrentOption(frameOptions, firstFrameValue)}
+                          change={(nextId) => setField("firstFrame", nextId)}
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <span className="text-muted-foreground">
+                          <T>Last frame</T>
+                        </span>
+                        <WorkflowSelect
+                          label={gt`Last frame`}
+                          value={lastFrameValue}
+                          options={withCurrentOption(frameOptions, lastFrameValue)}
+                          change={(nextId) => setField("lastFrame", nextId)}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : null}
+          </>
+        ) : null}
         {node.fields.trigger == "schedule" ? <TriggerSchedule node={node} update={update} /> : null}
         {triggerType == "github" ? (
           <div className="grid gap-2 rounded-lg border bg-muted/25 p-2.5 text-xs">
@@ -1117,6 +1261,20 @@ export function WorkflowInspector({
             const from = graph.nodes.find((n) => n.id == edge.from);
             const to = graph.nodes.find((n) => n.id == edge.to);
             if (!from || !to) return null;
+            const videoRole =
+              to.id == node.id && node.kind == "image" && node.fields.media == "video"
+                ? node.fields.firstFrame == from.id && node.fields.lastFrame == from.id
+                  ? gt`First & last`
+                  : node.fields.firstFrame == from.id
+                    ? gt`First frame`
+                    : node.fields.lastFrame == from.id
+                      ? gt`Last frame`
+                      : edge.type == "file"
+                        ? gt`Clip`
+                        : edge.type == "image"
+                          ? gt`Reference`
+                          : gt`Text`
+                : null;
             return (
               <div key={edge.id} className="flex items-center gap-1 text-xs">
                 <button
@@ -1128,6 +1286,11 @@ export function WorkflowInspector({
                   {edge.branch == "yes" ? gt`Yes` : edge.branch == "no" ? gt`No` : null} →{" "}
                   {workflowStepName(to, m)}
                 </button>
+                {videoRole ? (
+                  <Badge size="sm" variant="secondary">
+                    {videoRole}
+                  </Badge>
+                ) : null}
                 <Button
                   variant="ghost"
                   size="icon-sm"

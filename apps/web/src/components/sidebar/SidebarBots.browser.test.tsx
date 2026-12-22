@@ -409,6 +409,10 @@ describe("BotsSidebar", () => {
 
     const botsToggle = screen.getByRole("button", { name: /Bots\s*2/ });
     await expect.element(botsToggle).toBeVisible();
+    await expect.element(botsToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Designer")).toBeVisible();
+
+    await userEvent.click(botsToggle);
     await expect.element(botsToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText("Designer").query()).toBeNull();
 
@@ -440,7 +444,6 @@ describe("BotsSidebar", () => {
     ]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     await using screen = await renderSidebar();
-    await userEvent.click(screen.getByRole("button", { name: /Bots\s*1/ }));
     await userEvent.click(screen.getByRole("button", { name: "Threads with Dana" }));
     await expect.element(screen.getByRole("link", { name: "Other DM" })).toBeVisible();
     expect(screen.getByText("Channel task").query()).toBeNull();
@@ -462,7 +465,6 @@ describe("BotsSidebar", () => {
     vi.mocked(useNewThreadHandler).mockReturnValue(startThread);
     await using screen = await renderSidebar();
 
-    await userEvent.click(screen.getByRole("button", { name: /Bots\s*1/ }));
     await expect.element(screen.getByRole("link", { name: "Logo ideas" })).toBeVisible();
     expect(screen.getByText("Fix login").query()).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "New message to Dana" }));
@@ -478,7 +480,6 @@ describe("BotsSidebar", () => {
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     await using screen = await renderSidebar();
 
-    await userEvent.click(screen.getByRole("button", { name: /Bots\s*2/ }));
     await expect.element(screen.getByText("Designer")).toBeVisible();
     await expect.element(screen.getByText("Ops")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "VPS" }));
@@ -502,7 +503,6 @@ describe("BotsSidebar", () => {
     vi.mocked(openBotDialog).mockClear();
     await using screen = await renderSidebar();
 
-    await userEvent.click(screen.getByRole("button", { name: /Bots\s*1/ }));
     await userEvent.click(screen.getByRole("button", { name: /^Dana/ }), { button: "right" });
     await vi.waitFor(() =>
       expect(openBotDialog).toHaveBeenCalledExactlyOnceWith({
@@ -518,6 +518,8 @@ describe("BotsSidebar", () => {
       "edit",
       "memories",
       "duplicate",
+      "publish",
+      "copy-id",
       "copy-path",
       "settings",
       "hide",
@@ -539,7 +541,6 @@ describe("BotsSidebar", () => {
     const show = vi.fn().mockResolvedValueOnce("mark-unread").mockResolvedValueOnce("mark-read");
     vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as never);
     await using screen = await renderSidebar();
-    await userEvent.click(screen.getByRole("button", { name: /Bots\s*1/ }));
     const card = screen.getByRole("button", { name: /^Dana/ });
     await userEvent.click(card, { button: "right" });
     await vi.waitFor(() =>
@@ -578,7 +579,6 @@ describe("BotsSidebar", () => {
     const show = vi.fn().mockResolvedValueOnce("mute").mockResolvedValueOnce("unmute");
     vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as never);
     await using screen = await renderSidebar();
-    await userEvent.click(screen.getByRole("button", { name: /Bots\s*1/ }));
     const open = () =>
       userEvent.click(screen.getByRole("button", { name: /^Dana/ }), { button: "right" });
     await open();
@@ -823,7 +823,6 @@ describe("BotsSidebar", () => {
       .mockReset()
       .mockReturnValueOnce(Effect.succeed(hidden))
       .mockReturnValueOnce(Effect.succeed(dana));
-    await userEvent.click(screen.getByRole("button", { name: /Bots\s*2/ }));
     await userEvent.click(screen.getByRole("button", { name: /^Dana/ }), { button: "right" });
     await vi.waitFor(() => expect(visibility.run).toHaveBeenCalledTimes(1));
     expect(visibility.run.mock.calls[0]?.[1]).toEqual({

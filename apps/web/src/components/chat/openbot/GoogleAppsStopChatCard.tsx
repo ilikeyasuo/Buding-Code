@@ -1,8 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotGoogleApp } from "@t3tools/contracts";
+import { OPENBOT_GOOGLE_APPS, type EnvironmentId, type OpenBotGoogleApp } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { AlertTriangleIcon, ArrowUpCircleIcon, RefreshCwIcon, SettingsIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ArrowUpCircleIcon,
+  CoinsIcon,
+  RefreshCwIcon,
+  SettingsIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { serverEnvironment } from "../../../state/server";
@@ -50,24 +57,51 @@ export function GoogleAppsStopChatCard({
   const canManage = useAtomValue(
     serverEnvironment.openbotGoogleAppsAction.permissionAtom(environmentId),
   );
+  const googleAppsResult = useAtomValue(
+    serverEnvironment.openbotGoogleApps({ environmentId, input: {} }),
+  );
+  const liveSnapshot = AsyncResult.isSuccess(googleAppsResult) ? googleAppsResult.value : null;
   const runGoogleApps = useAtomCommand(serverEnvironment.openbotGoogleAppsAction);
   const [dismissed, setDismissed] = useSuggestionDismissed(cardKey);
-  const [phase, setPhase] = useState<"stopped" | "thanks">("stopped");
+  const [raisedLocally, setRaisedLocally] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (dismissed) return null;
 
+  const liveUsage = liveSnapshot?.usage ?? null;
+  const liveCleared =
+    liveUsage !== null &&
+    (data.stop === "credits" ? liveUsage.stopped !== "credits" : liveUsage.stopped !== "limit");
+  const phase: "stopped" | "thanks" = raisedLocally || liveCleared ? "thanks" : "stopped";
+
   const appName = messages(GOOGLE_APP_NAMES[data.app]);
-  const resetDate = formatResetDate(data.resetsAt);
+  const effectiveResetsAt = liveUsage?.resetsAt ?? data.resetsAt;
+  const resetDate = formatResetDate(effectiveResetsAt);
+  const effectiveLimitCredits = liveUsage !== null ? liveUsage.limitCredits : data.limitCredits;
+  const liveTotalCalls =
+    liveUsage !== null
+      ? OPENBOT_GOOGLE_APPS.reduce((sum, app) => sum + liveUsage.calls[app], 0)
+      : undefined;
+  const liveAllowance =
+    liveUsage !== null && liveUsage.limitCredits !== null
+      ? liveUsage.freeCalls + liveUsage.limitCredits * liveUsage.callsPerCredit
+      : undefined;
+  const effectiveCallsUsed = liveTotalCalls ?? data.callsUsed;
+  const effectiveAllowance = liveAllowance ?? data.allowance;
   const hasUsageNumbers =
-    typeof data.callsUsed === "number" && typeof data.allowance === "number" && data.allowance > 0;
+    typeof effectiveCallsUsed === "number" &&
+    typeof effectiveAllowance === "number" &&
+    effectiveAllowance > 0;
   const pct = hasUsageNumbers
-    ? Math.min(100, Math.round((data.callsUsed! / data.allowance!) * 100))
+    ? Math.min(100, Math.round((effectiveCallsUsed / effectiveAllowance) * 100))
     : null;
 
   const handleRaiseLimit = async () => {
-    const nextLimit =
-      typeof data.limitCredits === "number" ? Math.min(100_000, data.limitCredits + 50) : null;
+    if (typeof effectiveLimitCredits !== "number") {
+      void navigate({ to: "/settings/channels", hash: "google-apps" });
+      return;
+    }
+    const nextLimit = Math.min(100_000, effectiveLimitCredits + 50);
     setBusy(true);
     const result = await runGoogleApps({
       environmentId,
@@ -78,7 +112,7 @@ export function GoogleAppsStopChatCard({
     });
     setBusy(false);
     if (result._tag === "Success") {
-      setPhase("thanks");
+      setRaisedLocally(true);
       toastManager.add({
         type: "success",
         title: gt`Google Apps limit raised`,
@@ -137,10 +171,10 @@ export function GoogleAppsStopChatCard({
           <Badge size="sm" variant={phase === "thanks" ? "success" : "warning"}>
             {appName}
           </Badge>
-          {typeof data.limitCredits === "number" ? (
+          {typeof effectiveLimitCredits === "number" ? (
             <Badge size="sm" variant="outline">
               <T>
-                Cap: <Var>{data.limitCredits}</Var> credits
+                Cap: <Var>{effectiveLimitCredits}</Var> credits
               </T>
             </Badge>
           ) : null}
@@ -151,7 +185,7 @@ export function GoogleAppsStopChatCard({
           type="button"
           size="xs"
           variant="ghost"
-          onClick={() => void navigate({ to: "/settings/channels" })}
+          onClick={() => void navigate({ to: "/settings/channels", hash: "google-apps" })}
         >
           <SettingsIcon className="size-3" aria-hidden />
           <T>Settings</T>
@@ -168,7 +202,7 @@ export function GoogleAppsStopChatCard({
               <T>Calls used</T>
             </span>
             <span>
-              {data.callsUsed} / {data.allowance}
+              {effectiveCallsUsed} / {effectiveAllowance}
             </span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -187,6 +221,18 @@ export function GoogleAppsStopChatCard({
         >
           {phase === "thanks" ? <T>Done</T> : canManage ? <T>Skip</T> : <T>OK</T>}
         </Button>
+        {phase === "stopped" && canManage && data.stop === "credits" ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="default"
+            disabled={busy}
+            onClick={() => void navigate({ to: "/usage" })}
+          >
+            <CoinsIcon className="size-3" aria-hidden />
+            <T>Buy credits</T>
+          </Button>
+        ) : null}
         {phase === "stopped" && canManage && data.stop === "limit" ? (
           <Button
             type="button"

@@ -558,6 +558,68 @@ describe("parseOpenBotMessageCards", () => {
     ).toEqual([{ kind: "setting-link", settingId: "browser" }]);
   });
 
+  it("parses near-payment-record, mcp-sign-in, and credits-hold cards", () => {
+    const input = [
+      "```openbot-card",
+      JSON.stringify([
+        {
+          kind: "near-payment-record",
+          state: "paid",
+          amount: "2.5",
+          symbol: "NEAR",
+          domain: "api.example.com",
+          reason: "API top-up",
+          automatic: true,
+          transactionHash: "tx123abc",
+        },
+        {
+          kind: "mcp-sign-in",
+          mcpServerId: "srv-linear",
+          name: "Linear MCP",
+          url: "https://mcp.linear.app/sse",
+          signedIn: false,
+        },
+        {
+          kind: "credits-hold",
+          reason: "balance",
+          cost: 20,
+          balance: 5,
+          images: 2,
+        },
+      ]),
+      "```",
+    ].join("\n");
+
+    const parsed = parseOpenBotMessageCards(input);
+    expect(parsed.text).toBe("");
+    expect(parsed.cards).toEqual([
+      {
+        kind: "near-payment-record",
+        state: "paid",
+        amount: "2.5",
+        symbol: "NEAR",
+        domain: "api.example.com",
+        reason: "API top-up",
+        automatic: true,
+        transactionHash: "tx123abc",
+      },
+      {
+        kind: "mcp-sign-in",
+        mcpServerId: "srv-linear",
+        name: "Linear MCP",
+        url: "https://mcp.linear.app/sse",
+        signedIn: false,
+      },
+      {
+        kind: "credits-hold",
+        reason: "balance",
+        cost: 20,
+        balance: 5,
+        images: 2,
+      },
+    ]);
+  });
+
   it("ignores malformed JSON blocks without stripping them", () => {
     const input = "```openbot-card\n{not-json}\n```";
     const parsed = parseOpenBotMessageCards(input);

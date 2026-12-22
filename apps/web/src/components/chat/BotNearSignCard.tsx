@@ -12,12 +12,17 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 
+const NEAR_RULE_DAILY_USD_OPTIONS = [5, 10, 25, 50, 100] as const;
+type NearRuleDailyUsd = (typeof NEAR_RULE_DAILY_USD_OPTIONS)[number];
+
 export function BotNearSignCard({
   environmentId,
   agentId,
+  agentIds,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly agentId?: string | null;
+  readonly agentId?: string | null | undefined;
+  readonly agentIds?: ReadonlyArray<string> | null | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -31,15 +36,22 @@ export function BotNearSignCard({
     reportFailure: false,
   });
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [allowingRequestId, setAllowingRequestId] = useState<string | null>(null);
+  const [selectedDailyUsd, setSelectedDailyUsd] = useState<NearRuleDailyUsd>(25);
 
   const snapshot = AsyncResult.isSuccess(extensionsResult) ? extensionsResult.value : null;
   const wallet = snapshot?.nearWallet ?? null;
   const allPending = wallet
     ? wallet.pendingRequests.filter((request) => request.status === "pending")
     : [];
-  const pending = agentId
-    ? allPending.filter((request) => !request.botId || request.botId === agentId)
-    : allPending;
+  const agentIdSet = agentIds != null ? new Set(agentIds) : null;
+  const pending = allPending.filter((request) => {
+    if (agentId) return !request.botId || request.botId === agentId;
+    if (agentIdSet) {
+      return request.botId ? agentIdSet.has(request.botId) : agentIdSet.size > 0;
+    }
+    return true;
+  });
   const hasPasskeySigning = Boolean(wallet?.signing || wallet?.signingPageUrl);
 
   if (pending.length === 0 && !hasPasskeySigning) return null;
@@ -86,7 +98,7 @@ export function BotNearSignCard({
     }
   };
 
-  const allowWithRule = async (request: OpenBotNearSignRequest) => {
+  const allowWithRule = async (request: OpenBotNearSignRequest, dailyUsd: NearRuleDailyUsd) => {
     if (!canManage || submittingId !== null) return;
     setSubmittingId(request.id);
     const outcome = await runAction({
@@ -94,11 +106,11 @@ export function BotNearSignCard({
       input: {
         _tag: "nearWalletAllowPayment",
         requestId: request.id,
-        dailyUsd: 25,
+        dailyUsd,
       },
     });
-    setSubmittingId(null);
     if (outcome._tag === "Failure") {
+      setSubmittingId(null);
       toastManager.add({
         type: "error",
         title: gt`Could not allow NEAR payment rule`,
@@ -106,7 +118,28 @@ export function BotNearSignCard({
       });
       return;
     }
-    toastManager.add({ type: "success", title: gt`Payment allowed with daily rule` });
+    const approveOutcome = await runAction({
+      environmentId,
+      input: {
+        _tag: "respondNearSignRequest",
+        requestId: request.id,
+        approved: true,
+      },
+    });
+    setSubmittingId(null);
+    setAllowingRequestId(null);
+    if (approveOutcome._tag === "Failure") {
+      toastManager.add({
+        type: "warning",
+        title: gt`Daily rule saved, but payment approval failed`,
+        description: formatEnvironmentQueryError(approveOutcome.cause, messages) ?? undefined,
+      });
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Payment approved with $${{ amount: dailyUsd }}/day auto-pay rule`,
+    });
   };
 
   const cancelPasskeySigning = async () => {
@@ -238,11 +271,16 @@ export function BotNearSignCard({
                     type="button"
                     size="xs"
                     variant="outline"
+                    aria-expanded={allowingRequestId === request.id}
                     disabled={!canManage || submittingId !== null}
-                    onClick={() => void allowWithRule(request)}
+                    onClick={() =>
+                      setAllowingRequestId((current) =>
+                        current === request.id ? null : request.id,
+                      )
+                    }
                   >
                     <ShieldCheckIcon className="size-3.5" aria-hidden />
-                    <T>Allow &amp; trust</T>
+                    <T>Always allow</T>
                   </Button>
                 ) : null}
                 <Button
@@ -256,6 +294,50 @@ export function BotNearSignCard({
                   <T>Reject</T>
                 </Button>
               </div>
+
+              {allowingRequestId === request.id ? (
+                <div className="mt-2 flex w-full flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-muted-foreground">
+                      <T>Daily auto-pay cap:</T>
+                    </span>
+                    {NEAR_RULE_DAILY_USD_OPTIONS.map((amount) => (
+                      <Button
+                        key={amount}
+                        type="button"
+                        size="xs"
+                        variant={selectedDailyUsd === amount ? "default" : "outline"}
+                        aria-pressed={selectedDailyUsd === amount}
+                        disabled={!canManage || submittingId !== null}
+                        onClick={() => setSelectedDailyUsd(amount)}
+                      >
+                        ${amount}
+                      </Button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={submittingId !== null}
+                      onClick={() => setAllowingRequestId(null)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="default"
+                      disabled={!canManage || submittingId !== null}
+                      onClick={() => void allowWithRule(request, selectedDailyUsd)}
+                    >
+                      <CheckIcon className="size-3.5" aria-hidden />
+                      <T>Save &amp; approve</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           );
         })}

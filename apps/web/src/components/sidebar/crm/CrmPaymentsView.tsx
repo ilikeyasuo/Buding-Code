@@ -49,11 +49,57 @@ import {
   resolveTimingLabel,
 } from "./crmLabels";
 
-type PaymentSortKey = "customer" | "number" | "label" | "amount" | "due" | "paid" | "method";
+type PaymentSortKey =
+  | "customer"
+  | "number"
+  | "label"
+  | "amount"
+  | "due"
+  | "paid"
+  | "method"
+  | "owner";
+
+type PaymentDatePreset = "all" | "7d" | "30d" | "90d" | "thisMonth" | "thisYear" | "custom";
 
 const PAY_VIEWS: readonly CrmPayView[] = ["upcoming", "late", "history", "all"];
 const ALL_VALUE = "__all__";
 const NONE_VALUE = "__none__";
+
+function addDaysIso(day: string, delta: number): string {
+  const [year = 1970, month = 1, date = 1] = day.split("-").map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1, date + delta));
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function dateRangeForPreset(
+  preset: PaymentDatePreset,
+  today: string,
+  customFrom: string,
+  customTo: string,
+): { readonly from: string | null; readonly to: string | null } {
+  switch (preset) {
+    case "all":
+      return { from: null, to: null };
+    case "7d":
+      return { from: addDaysIso(today, -6), to: today };
+    case "30d":
+      return { from: addDaysIso(today, -29), to: today };
+    case "90d":
+      return { from: addDaysIso(today, -89), to: today };
+    case "thisMonth":
+      return { from: `${today.slice(0, 7)}-01`, to: `${today.slice(0, 7)}-31` };
+    case "thisYear":
+      return { from: `${today.slice(0, 4)}-01-01`, to: `${today.slice(0, 4)}-12-31` };
+    case "custom":
+      return {
+        from: customFrom.trim() || null,
+        to: customTo.trim() || null,
+      };
+  }
+}
 
 interface CrmPaymentsViewProps {
   readonly openPayments: readonly OpenBotCrmPayment[];
@@ -89,6 +135,9 @@ export function CrmPaymentsView({
   const [view, setView] = useState<CrmPayView>("upcoming");
   const [search, setSearch] = useState("");
   const [methodFilter, setMethodFilter] = useState<string>(ALL_VALUE);
+  const [datePreset, setDatePreset] = useState<PaymentDatePreset>("all");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
   const [sortKey, setSortKey] = useState<PaymentSortKey>("due");
   const [sortDesc, setSortDesc] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -140,6 +189,26 @@ export function CrmPaymentsView({
     return ownerId ? (botMap.get(ownerId) ?? ownerId) : gt`Unassigned`;
   };
 
+  const datePresetLabel = (preset: PaymentDatePreset): string => {
+    switch (preset) {
+      case "all":
+        return gt`All dates`;
+      case "7d":
+        return gt`Last 7 days`;
+      case "30d":
+        return gt`Last 30 days`;
+      case "90d":
+        return gt`Last 90 days`;
+      case "thisMonth":
+        return gt`This month`;
+      case "thisYear":
+        return gt`This year`;
+      case "custom":
+        return gt`Custom range`;
+    }
+  };
+
+  const activeDateRange = dateRangeForPreset(datePreset, today, customFrom, customTo);
   const needle = search.trim().toLowerCase();
   const filtered = allPayments.filter((payment) => {
     if (!inPayView(payment, view, today)) return false;
@@ -152,6 +221,10 @@ export function CrmPaymentsView({
     ) {
       return false;
     }
+    const anchorDate =
+      view === "history" && payment.paidAt ? localDateOf(payment.paidAt) : payment.dueOn;
+    if (activeDateRange.from && anchorDate < activeDateRange.from) return false;
+    if (activeDateRange.to && anchorDate > activeDateRange.to) return false;
     if (needle.length > 0) {
       const hay = `${customerNameOf(payment)} ${payment.label} #${payment.number}`.toLowerCase();
       if (!hay.includes(needle)) return false;
@@ -181,6 +254,8 @@ export function CrmPaymentsView({
             resolveMethodLabel(messages, effectiveMethodOf(b)),
           )
         );
+      case "owner":
+        return sign * ownerNameOf(a).localeCompare(ownerNameOf(b));
     }
   });
 
@@ -304,6 +379,11 @@ export function CrmPaymentsView({
   );
   const lateCount = openPayments.filter((item) => payState(item, today) === "late").length;
   const upcomingCount = openPayments.filter((item) => payState(item, today) === "upcoming").length;
+  const sortedLateCount = sorted.filter((item) => payState(item, today) === "late").length;
+  const sortedPaidLateCount = sorted.filter(
+    (item) => item.paidAt !== null && daysLate(item, today) > 0,
+  ).length;
+  const hasActiveFilters = needle.length > 0 || methodFilter !== ALL_VALUE || datePreset !== "all";
 
   const viewCount = (itemView: CrmPayView): number | null => {
     if (itemView === "upcoming") return upcomingCount;
@@ -404,6 +484,88 @@ export function CrmPaymentsView({
             </SelectPopup>
           </Select>
         </div>
+        <div className="w-40">
+          <Select
+            value={datePreset}
+            onValueChange={(value) => {
+              if (
+                value === "all" ||
+                value === "7d" ||
+                value === "30d" ||
+                value === "90d" ||
+                value === "thisMonth" ||
+                value === "thisYear" ||
+                value === "custom"
+              ) {
+                setDatePreset(value);
+              }
+            }}
+          >
+            <SelectTrigger size="sm">
+              <SelectValue>{datePresetLabel(datePreset)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="all">
+                <T>All dates</T>
+              </SelectItem>
+              <SelectItem value="7d">
+                <T>Last 7 days</T>
+              </SelectItem>
+              <SelectItem value="30d">
+                <T>Last 30 days</T>
+              </SelectItem>
+              <SelectItem value="90d">
+                <T>Last 90 days</T>
+              </SelectItem>
+              <SelectItem value="thisMonth">
+                <T>This month</T>
+              </SelectItem>
+              <SelectItem value="thisYear">
+                <T>This year</T>
+              </SelectItem>
+              <SelectItem value="custom">
+                <T>Custom range</T>
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        </div>
+        {datePreset === "custom" ? (
+          <div className="flex items-center gap-1.5">
+            <Input
+              size="sm"
+              type="date"
+              className="w-36"
+              aria-label={gt`From date`}
+              value={customFrom}
+              onChange={(event) => setCustomFrom(event.target.value)}
+            />
+            <span className="text-xs text-muted-foreground">–</span>
+            <Input
+              size="sm"
+              type="date"
+              className="w-36"
+              aria-label={gt`To date`}
+              value={customTo}
+              onChange={(event) => setCustomTo(event.target.value)}
+            />
+          </div>
+        ) : null}
+        {hasActiveFilters ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              setSearch("");
+              setMethodFilter(ALL_VALUE);
+              setDatePreset("all");
+              setCustomFrom("");
+              setCustomTo("");
+            }}
+          >
+            <XIcon className="size-3" aria-hidden />
+            <T>Clear</T>
+          </Button>
+        ) : null}
       </div>
 
       {activeSelectedIds.length > 0 ? (
@@ -453,7 +615,7 @@ export function CrmPaymentsView({
         </div>
       ) : sorted.length === 0 ? (
         <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-          {view === "late" && needle === "" ? (
+          {view === "late" && !hasActiveFilters ? (
             <T>All caught up. No overdue payments.</T>
           ) : (
             <T>No payments in this view.</T>
@@ -543,6 +705,16 @@ export function CrmPaymentsView({
                     {renderSortIcon("method")}
                   </button>
                 </TableHead>
+                <TableHead>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 font-medium"
+                    onClick={() => toggleSort("owner")}
+                  >
+                    <T>Owner</T>
+                    {renderSortIcon("owner")}
+                  </button>
+                </TableHead>
                 <TableHead className="text-right">
                   <span className="sr-only">
                     <T>Actions</T>
@@ -626,6 +798,9 @@ export function CrmPaymentsView({
                         {resolveMethodLabel(messages, effectiveMethodOf(payment))}
                       </span>
                     </TableCell>
+                    <TableCell>
+                      <span className="text-muted-foreground">{ownerNameOf(payment)}</span>
+                    </TableCell>
                     <TableCell className="text-right">
                       {payment.source ? (
                         <Badge variant="outline" size="sm">
@@ -706,6 +881,52 @@ export function CrmPaymentsView({
                 );
               })}
             </TableBody>
+            <tfoot className="border-t bg-muted/35 font-medium">
+              <TableRow>
+                <TableCell />
+                <TableCell>
+                  <span className="tabular-nums">
+                    <span className="text-2xs uppercase text-muted-foreground">
+                      <T>Count</T>
+                    </span>{" "}
+                    <span>{sorted.length}</span>
+                  </span>
+                </TableCell>
+                <TableCell />
+                <TableCell />
+                <TableCell className="text-right">
+                  <span className="tabular-nums">
+                    <span className="text-2xs uppercase text-muted-foreground">
+                      <T>Sum</T>
+                    </span>{" "}
+                    <span>{formatCurrencyTotals(totals)}</span>
+                  </span>
+                </TableCell>
+                <TableCell>
+                  {sortedLateCount > 0 ? (
+                    <span className="tabular-nums">
+                      <span className="text-2xs uppercase text-muted-foreground">
+                        <T>Late</T>
+                      </span>{" "}
+                      <span className="text-destructive">{sortedLateCount}</span>
+                    </span>
+                  ) : null}
+                </TableCell>
+                {showPaidColumns ? (
+                  <TableCell>
+                    <span className="tabular-nums">
+                      <span className="text-2xs uppercase text-muted-foreground">
+                        <T>Paid late</T>
+                      </span>{" "}
+                      <span>{sortedPaidLateCount}</span>
+                    </span>
+                  </TableCell>
+                ) : null}
+                <TableCell />
+                <TableCell />
+                <TableCell />
+              </TableRow>
+            </tfoot>
           </Table>
         </div>
       )}

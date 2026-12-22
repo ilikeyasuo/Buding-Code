@@ -1398,7 +1398,14 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "browser-default-profile",
     title: msg("Default browser profile"),
     to: "/settings/browser",
-    targetId: "browser-profiles",
+    targetId: "browser",
+  },
+  {
+    id: "preferred-external-browser",
+    title: msg("Preferred external browser"),
+    to: "/settings/browser",
+    targetId: "preferred-external-browser",
+    searchTerms: [msg("external links open browser chrome safari firefox arc brave default")],
   },
   {
     id: "browser-default-viewport",
@@ -1790,6 +1797,22 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "mobile-bridge",
+    title: msg("Mobile device bridge"),
+    to: "/settings/channels",
+    targetId: "mobile-bridge",
+    searchTerms: [
+      msg("mobile bridge phone location health connect apple health pending requests devices"),
+    ],
+  },
+  {
+    id: "email-center",
+    title: msg("Email Center"),
+    to: "/settings/channels",
+    targetId: "email-center",
+    searchTerms: [msg("email imap smtp mailbox folders tags rules templates compose")],
+  },
+  {
     id: "outlook",
     title: msg("Outlook Mail & Calendar"),
     to: "/settings/channels",
@@ -1858,6 +1881,68 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("openbot plugins community extensions mcp access server links")],
   },
   {
+    id: "mcp-access",
+    title: msg("MCP access & server links"),
+    to: "/settings/tools",
+    targetId: "mcp-access",
+    mcpGatewayOnly: true,
+    searchTerms: [msg("mcp access api keys scopes oauth discovery server links invites openbot")],
+  },
+  {
+    id: "home-screen-widgets",
+    title: msg("Home Screen Widgets"),
+    to: "/settings/appearance",
+    targetId: "home-screen-widgets",
+    searchTerms: [msg("home screen widgets custom cards auto refresh openbot dashboard")],
+  },
+  {
+    id: "macos-vibrancy-window",
+    title: msg("macOS vibrancy glass window"),
+    to: "/settings/appearance",
+    targetId: "macos-vibrancy-window",
+    searchTerms: [msg("macos vibrancy translucent glass transparent window appearance")],
+    desktopOnly: true,
+  },
+  {
+    id: "agent-context-prompting",
+    title: msg("Prompting & documentation"),
+    to: "/settings/chat",
+    targetId: "agent-context-prompting",
+    searchTerms: [msg("prompt suggestions automatic api reference documentation lookup openbot")],
+  },
+  {
+    id: "agent-background-compaction",
+    title: msg("Background compaction"),
+    to: "/settings/threads",
+    targetId: "agent-background-compaction",
+    searchTerms: [msg("background compaction context summary limits automatic threads openbot")],
+  },
+  {
+    id: "agent-voice-gemini-live",
+    title: msg("Spoken replies & Gemini Live"),
+    to: "/settings/voice",
+    targetId: "agent-voice-gemini-live",
+    searchTerms: [msg("spoken replies gemini live voice audio providers api key call openbot")],
+  },
+  {
+    id: "provider-account-pools",
+    title: msg("Account pools"),
+    to: "/settings/providers",
+    targetId: "provider-account-pools",
+    searchTerms: [msg("provider account pools failover rotation quota rate limit multiple keys")],
+  },
+  {
+    id: "mac-automation-permissions",
+    title: msg("macOS automation permissions"),
+    to: "/settings/remote-control",
+    targetId: "mac-automation-permissions",
+    searchTerms: [
+      msg(
+        "macos automation tcc calendar reminders notes contacts mail messages safari permissions",
+      ),
+    ],
+  },
+  {
     id: "instance-transfer",
     title: msg("Instance backup & transfer"),
     to: "/settings/maintenance",
@@ -1911,7 +1996,6 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Agent Dock"),
     to: "/settings/appearance",
     searchTerms: [msg("bot shortcuts channels display edge auto hide size unread replies")],
-    desktopOnly: true,
   },
   {
     id: "browser-dock",
@@ -1920,7 +2004,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("bot browser sessions takeover teach url floating bar screen edge auto show"),
     ],
-    desktopOnly: true,
   },
   {
     id: "secret-providers",

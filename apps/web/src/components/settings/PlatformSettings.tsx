@@ -1,5 +1,7 @@
 import { T, useGT } from "gt-react";
+import { useEffect, useState } from "react";
 
+import { peekOpenBotDeepLink, subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
 import { BotCrmPanel } from "../sidebar/BotCrm";
 import { BotExtensionsPanel } from "./BotExtensions";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
@@ -14,6 +16,20 @@ export function PlatformSettingsPanel() {
   const { environment } = useSettingsScope();
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
+  const [nearDeepLinkSeq, setNearDeepLinkSeq] = useState(
+    () => peekOpenBotDeepLink("near-signature")?.seq ?? 0,
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expand workspace extensions automatically when an openbot://near-signature deep link arrives so BotExtensionsPanel mounts and submits the signature.
+  useEffect(() => {
+    return subscribeOpenBotDeepLink(
+      "near-signature",
+      (entry) => {
+        setNearDeepLinkSeq(entry.seq);
+      },
+      { consume: false },
+    );
+  }, []);
 
   return (
     <SettingsPageContainer>
@@ -29,6 +45,7 @@ export function PlatformSettingsPanel() {
             id={setting("platform").id}
             title={gt`Workspace extensions`}
             summary={gt`Organizations, hosted sites, background processes, NEAR wallet, and CRM`}
+            forceOpen={nearDeepLinkSeq}
           >
             <div className="space-y-6 p-4">
               <BotExtensionsPanel

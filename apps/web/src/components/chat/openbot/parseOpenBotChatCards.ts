@@ -15,19 +15,29 @@ import type {
 } from "../../charts/chart-types";
 import type { OpenBotBrowserSecretCardData } from "./BrowserSecretCard";
 import type { OpenBotChartCardData } from "./ChatChartView";
+import type { OpenBotCreditsHoldCardData } from "./CreditsHoldCard";
 import type { OpenBotHealthRequestCardData } from "./HealthRequestCard";
 import type { OpenBotInlineMediaCardData } from "./InlineMediaCards";
 import type { OpenBotInstructionsChangeCardData } from "./InstructionsChangeActions";
+import type { OpenBotMcpSignInCardData } from "./McpSignInChatCard";
 import type { MeetTranscriptLine, OpenBotMeetTranscriptCardData } from "./MeetTranscriptCard";
+import type {
+  OpenBotNearPaymentRecordCardData,
+  OpenBotNearPaymentRecordState,
+} from "./NearPaymentRecordCard";
 import type { OpenBotTraceWaterfallCardData, TraceSpan, TraceSpanIcon } from "./TraceWaterfall";
 
 export type {
   OpenBotBrowserSecretCardData,
   OpenBotChartCardData,
+  OpenBotCreditsHoldCardData,
   OpenBotHealthRequestCardData,
   OpenBotInlineMediaCardData,
   OpenBotInstructionsChangeCardData,
+  OpenBotMcpSignInCardData,
   OpenBotMeetTranscriptCardData,
+  OpenBotNearPaymentRecordCardData,
+  OpenBotNearPaymentRecordState,
   OpenBotTraceWaterfallCardData,
 };
 
@@ -42,6 +52,9 @@ export type OpenBotChatCardPayload =
   | OpenBotMediaApprovalCardData
   | OpenBotServerInstallCardData
   | OpenBotGoogleAppsStopCardData
+  | OpenBotNearPaymentRecordCardData
+  | OpenBotMcpSignInCardData
+  | OpenBotCreditsHoldCardData
   | OpenBotChartCardData
   | OpenBotBrowserSecretCardData
   | OpenBotHealthRequestCardData
@@ -1257,6 +1270,100 @@ export function normalizeOpenBotCardPayload(raw: unknown): OpenBotChatCardPayloa
       ...(limitCredits !== undefined ? { limitCredits } : {}),
       ...(callsUsed !== undefined ? { callsUsed } : {}),
       ...(allowance !== undefined ? { allowance } : {}),
+    };
+  }
+
+  if (
+    kind === "near-payment-record" ||
+    kind === "near_payment_record" ||
+    kind === "near-payment" ||
+    kind === "near_payment"
+  ) {
+    const rawState = asNonEmptyString(record.state ?? record.status)?.toLowerCase();
+    const state: OpenBotNearPaymentRecordState | null =
+      rawState === "sending" ||
+      rawState === "paid" ||
+      rawState === "rejected" ||
+      rawState === "failed" ||
+      rawState === "uncertain"
+        ? rawState
+        : null;
+    const amount =
+      asNonEmptyString(record.amount) ??
+      (typeof record.amount === "number" && Number.isFinite(record.amount)
+        ? String(record.amount)
+        : null);
+    const symbol = asNonEmptyString(record.symbol) ?? "NEAR";
+    const domain = asNonEmptyString(record.domain ?? record.receiverId ?? record.recipient) ?? "";
+    const reason = asNonEmptyString(record.reason) ?? "";
+    if (!state || !amount) return null;
+    const automatic = asBoolean(record.automatic);
+    const transactionHash =
+      record.transactionHash === null
+        ? null
+        : (asNonEmptyString(record.transactionHash ?? record.txHash) ?? undefined);
+    const detail =
+      record.detail === null
+        ? null
+        : (asNonEmptyString(record.detail ?? record.error) ?? undefined);
+    return {
+      kind: "near-payment-record",
+      state,
+      amount,
+      symbol,
+      domain,
+      reason,
+      ...(automatic !== undefined ? { automatic } : {}),
+      ...(transactionHash !== undefined ? { transactionHash } : {}),
+      ...(detail !== undefined ? { detail } : {}),
+    };
+  }
+
+  if (kind === "mcp-sign-in" || kind === "mcp_sign_in") {
+    const mcpServerId = asNonEmptyString(record.mcpServerId ?? record.serverId ?? record.id);
+    const name = asNonEmptyString(record.name ?? record.serverName) ?? mcpServerId;
+    if (!mcpServerId || !name) return null;
+    const url = asNonEmptyString(record.url ?? record.serverUrl);
+    const signedIn = asBoolean(record.signedIn);
+    const signInUrl = asNonEmptyString(record.signInUrl ?? record.authUrl);
+    const note = asNonEmptyString(record.note ?? record.message);
+    return {
+      kind: "mcp-sign-in",
+      mcpServerId,
+      name,
+      ...(url !== undefined ? { url } : {}),
+      ...(signedIn !== undefined ? { signedIn } : {}),
+      ...(signInUrl !== undefined ? { signInUrl } : {}),
+      ...(note !== undefined ? { note } : {}),
+    };
+  }
+
+  if (kind === "credits-hold" || kind === "credits_hold") {
+    const rawReason = asNonEmptyString(record.reason)?.toLowerCase();
+    const reason: "balance" | "agentsOff" | null =
+      rawReason === "agentsoff" || rawReason === "agents_off" || rawReason === "agents-off"
+        ? "agentsOff"
+        : rawReason === "balance" || rawReason === "insufficient_balance"
+          ? "balance"
+          : null;
+    const cost = asFiniteNumber(record.cost ?? record.costCredits);
+    if (!reason || cost === undefined) return null;
+    const balance = record.balance === null ? null : (asFiniteNumber(record.balance) ?? undefined);
+    const own = record.own === null ? null : (asFiniteNumber(record.own) ?? undefined);
+    const images = asFiniteNumber(record.images);
+    const videos = asFiniteNumber(record.videos);
+    const canEnable = asBoolean(record.canEnable);
+    const message = asNonEmptyString(record.message);
+    return {
+      kind: "credits-hold",
+      reason,
+      cost,
+      ...(balance !== undefined ? { balance } : {}),
+      ...(own !== undefined ? { own } : {}),
+      ...(images !== undefined ? { images } : {}),
+      ...(videos !== undefined ? { videos } : {}),
+      ...(canEnable !== undefined ? { canEnable } : {}),
+      ...(message !== undefined ? { message } : {}),
     };
   }
 

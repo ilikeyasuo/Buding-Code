@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { useState } from "react";
 
@@ -12,6 +13,7 @@ import { toastManager } from "../../ui/toast";
 import { BrowserSecretCard, type BrowserSecretDecisionPayload } from "./BrowserSecretCard";
 import { ChatChartView } from "./ChatChartView";
 import { ChatVisualReply } from "./ChatVisualReply";
+import { CreditsHoldCard } from "./CreditsHoldCard";
 import { DashboardPageChatCard } from "./DashboardPageChatCard";
 import { GoogleAppsStopChatCard } from "./GoogleAppsStopChatCard";
 import { HealthRequestCard } from "./HealthRequestCard";
@@ -21,8 +23,10 @@ import {
   type OpenBotInstructionsChangeCardData,
 } from "./InstructionsChangeActions";
 import { MarketplaceSuggestionChatCard } from "./MarketplaceSuggestionChatCard";
+import { McpSignInChatCard } from "./McpSignInChatCard";
 import { MediaApprovalCard } from "./MediaApprovalCard";
 import { MeetTranscriptCard } from "./MeetTranscriptCard";
+import { NearPaymentRecordCard } from "./NearPaymentRecordCard";
 import { RoutineChatCard } from "./RoutineChatCard";
 import { RoutineWebhookChatCard } from "./RoutineWebhookChatCard";
 import { ServerInstallChatCard } from "./ServerInstallChatCard";
@@ -30,6 +34,8 @@ import { SettingLinkChatCard } from "./SettingLinkChatCard";
 import { SkillSuggestionChatCard } from "./SkillSuggestionChatCard";
 import { TraceWaterfall } from "./TraceWaterfall";
 import type { OpenBotChatCardPayload, OpenBotChatVisualCardData } from "./parseOpenBotChatCards";
+
+const CHAT_VISUAL_BACKDROP_STORAGE_KEY = "t3code:openbot-chat-backdrop:v1";
 
 export interface OpenBotMessageCardsProps {
   readonly environmentId: EnvironmentId;
@@ -43,7 +49,10 @@ export interface OpenBotMessageCardsProps {
   readonly onVisualContext?: ((text: string) => void) | undefined;
   readonly onVisualQuote?: ((text: string) => void) | undefined;
   readonly onVisualOpenLink?: ((url: string) => void) | undefined;
+  readonly onVisualOpenFile?: ((path: string) => void) | undefined;
   readonly onVisualOpenInSidePanel?: ((visual: OpenBotChatVisualCardData) => void) | undefined;
+  readonly onVisualUseAsBackdrop?: ((visual: OpenBotChatVisualCardData) => void) | undefined;
+  readonly onOpenBrowser?: (() => void) | undefined;
   readonly onBrowserSecretRespond?:
     | ((input: BrowserSecretDecisionPayload) => Promise<void> | void)
     | undefined;
@@ -69,13 +78,16 @@ export function useOpenBotMessageCardHandlers({
   botId,
   onReply,
   onInsertQuote,
+  onInsertContext,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botId?: string | null | undefined;
   readonly onReply?: ((replyText: string) => Promise<boolean> | boolean) | undefined;
   readonly onInsertQuote?: ((text: string) => void) | undefined;
+  readonly onInsertContext?: ((text: string) => void) | undefined;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const [sidePanelVisual, setSidePanelVisual] = useState<OpenBotChatVisualCardData | null>(null);
   const canVault = useAtomValue(serverEnvironment.openbotVaultAction.permissionAtom(environmentId));
   const runVault = useAtomCommand(serverEnvironment.openbotVaultAction, {
@@ -114,9 +126,15 @@ export function useOpenBotMessageCardHandlers({
   const onVisualContext = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    if (onReply) {
-      void Promise.resolve(onReply(trimmed)).catch(() => undefined);
-    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    if (onInsertContext) {
+      onInsertContext(trimmed);
+      return;
+    }
+    if (onInsertQuote) {
+      onInsertQuote(trimmed);
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(trimmed).catch(() => undefined);
       toastManager.add({ type: "info", title: gt`Copied context to clipboard` });
     }
@@ -129,14 +147,61 @@ export function useOpenBotMessageCardHandlers({
       onInsertQuote(trimmed);
       return;
     }
-    if (onReply) {
-      void Promise.resolve(onReply(`> ${trimmed}`)).catch(() => undefined);
-      return;
-    }
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(trimmed).catch(() => undefined);
       toastManager.add({ type: "info", title: gt`Copied quote to clipboard` });
     }
+  };
+
+  const onVisualOpenFile = (filePath: string) => {
+    const trimmed = filePath.trim();
+    if (!trimmed) return;
+    openOpenBotWorkspaceModal("library", { itemId: trimmed });
+  };
+
+  const onVisualUseAsBackdrop = (visual: OpenBotChatVisualCardData) => {
+    if (!visual.html && !visual.src) return;
+    const previous = globalThis.localStorage?.getItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY) ?? null;
+    const payload = JSON.stringify({
+      title: visual.title ?? "",
+      ...(visual.html ? { html: visual.html } : {}),
+      ...(visual.src ? { src: visual.src } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    try {
+      globalThis.localStorage?.setItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY, payload);
+    } catch {
+      toastManager.add({ type: "error", title: gt`Could not save visual backdrop` });
+      return;
+    }
+    const toastId = toastManager.add({
+      type: "success",
+      title: gt`Visual set as chat backdrop`,
+      actionProps: {
+        children: gt`Undo`,
+        onClick: () => {
+          toastManager.close(toastId);
+          try {
+            if (previous === null) {
+              globalThis.localStorage?.removeItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY);
+            } else {
+              globalThis.localStorage?.setItem(CHAT_VISUAL_BACKDROP_STORAGE_KEY, previous);
+            }
+          } catch {
+            // Ignore storage errors on undo.
+          }
+        },
+      },
+    });
+  };
+
+  const onOpenBrowser = () => {
+    const focus = readOpenBotDesktopBridge()?.browserWindow?.focus;
+    if (focus) {
+      void focus().catch(() => undefined);
+      return;
+    }
+    void navigate({ to: "/settings/browser" });
   };
 
   const onVisualOpenInSidePanel = (visual: OpenBotChatVisualCardData) => {
@@ -328,10 +393,6 @@ export function useOpenBotMessageCardHandlers({
     openOpenBotWorkspaceModal("meet", callId ? { itemId: callId } : undefined);
   };
 
-  const onTraceSelectSpan = (spanId: string) => {
-    void spanId;
-  };
-
   const sidePanel = sidePanelVisual ? (
     <Sheet
       open
@@ -346,10 +407,12 @@ export function useOpenBotMessageCardHandlers({
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <ChatVisualReply
             data={{ ...sidePanelVisual, height: 560 }}
-            onMessage={onReply ? (text) => void onReply(text) : undefined}
+            onMessage={onInsertQuote ?? (onReply ? (text) => void onReply(text) : undefined)}
             onContext={onVisualContext}
             onQuote={onVisualQuote}
             onOpenLink={onVisualOpenLink}
+            onOpenFile={onVisualOpenFile}
+            onUseAsBackdrop={() => onVisualUseAsBackdrop(sidePanelVisual)}
           />
         </div>
       </SheetPopup>
@@ -362,7 +425,10 @@ export function useOpenBotMessageCardHandlers({
       onVisualContext,
       onVisualQuote,
       onVisualOpenLink,
+      onVisualOpenFile,
       onVisualOpenInSidePanel,
+      onVisualUseAsBackdrop,
+      onOpenBrowser,
       onBrowserSecretRespond,
       onHealthDecline,
       onInstructionsAccept,
@@ -370,7 +436,6 @@ export function useOpenBotMessageCardHandlers({
       onInstructionsUndo,
       onMeetOpen,
       onMeetControl,
-      onTraceSelectSpan,
     },
     sidePanel,
   } as const;
@@ -388,7 +453,10 @@ export function OpenBotMessageCards({
   onVisualContext,
   onVisualQuote,
   onVisualOpenLink,
+  onVisualOpenFile,
   onVisualOpenInSidePanel,
+  onVisualUseAsBackdrop,
+  onOpenBrowser,
   onBrowserSecretRespond,
   onHealthDecline,
   onInstructionsAccept,
@@ -449,18 +517,35 @@ export function OpenBotMessageCards({
           case "dashboard-page":
             return <DashboardPageChatCard key={key} environmentId={environmentId} data={card} />;
           case "setting-link":
-            return <SettingLinkChatCard key={key} data={card} agentName={agentName} />;
+            return (
+              <SettingLinkChatCard
+                key={key}
+                data={card}
+                environmentId={environmentId}
+                botId={botId}
+                agentName={agentName}
+                channelId={channelId}
+              />
+            );
           case "chat-visual":
             return (
               <ChatVisualReply
                 key={key}
                 data={card}
-                onMessage={onVisualMessage ?? (onReply ? (text) => void onReply(text) : undefined)}
+                onMessage={
+                  onVisualMessage ??
+                  onVisualQuote ??
+                  (onReply ? (text) => void onReply(text) : undefined)
+                }
                 onContext={onVisualContext}
                 onQuote={onVisualQuote}
                 onOpenLink={onVisualOpenLink}
+                onOpenFile={onVisualOpenFile}
                 onOpenInSidePanel={
                   onVisualOpenInSidePanel ? () => onVisualOpenInSidePanel(card) : undefined
+                }
+                onUseAsBackdrop={
+                  onVisualUseAsBackdrop ? () => onVisualUseAsBackdrop(card) : undefined
                 }
               />
             );
@@ -487,11 +572,25 @@ export function OpenBotMessageCards({
                 onReply={onReply}
               />
             );
+          case "near-payment-record":
+            return <NearPaymentRecordCard key={key} data={card} onOpenLink={onVisualOpenLink} />;
+          case "mcp-sign-in":
+            return (
+              <McpSignInChatCard
+                key={key}
+                environmentId={environmentId}
+                data={card}
+                onReply={onReply}
+              />
+            );
+          case "credits-hold":
+            return <CreditsHoldCard key={key} cardKey={key} data={card} onReply={onReply} />;
           case "browser-secret":
             return (
               <BrowserSecretCard
                 key={key}
                 data={card}
+                onOpenBrowser={onOpenBrowser}
                 onRespond={onBrowserSecretRespond}
                 onReply={onReply}
               />

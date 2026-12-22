@@ -111,6 +111,21 @@ const SUPPORTED_COMPUTER_TOOLS: readonly SupportedComputerToolSpec[] = [
     description: "Scroll at coordinates (x, y) by (deltaX, deltaY).",
   },
   {
+    name: "typeText",
+    aliases: ["type_text", "type"],
+    description: "Type text into the focused application.",
+  },
+  {
+    name: "keyPress",
+    aliases: ["key_press"],
+    description: "Press a single key with optional modifier keys.",
+  },
+  {
+    name: "hotkey",
+    aliases: ["key_combo", "shortcut"],
+    description: "Send a keyboard shortcut combination (key with modifiers).",
+  },
+  {
     name: "getIdleTime",
     aliases: ["get_idle_time", "idle_time"],
     description: "Return how many seconds the computer has been idle.",
@@ -324,14 +339,142 @@ async function runLocalComputerUseAction(
   return { ok: true, value: res.value };
 }
 
+function readStringArray(
+  record: Readonly<Record<string, unknown>>,
+  ...keys: readonly string[]
+): readonly string[] {
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) {
+      return value.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      );
+    }
+  }
+  return [];
+}
+
+function isKeyboardComputerTool(tool: string): boolean {
+  const normalized = tool.trim().toLowerCase();
+  return (
+    normalized === "typetext" ||
+    normalized === "type_text" ||
+    normalized === "type" ||
+    normalized === "keypress" ||
+    normalized === "key_press" ||
+    normalized === "hotkey" ||
+    normalized === "key_combo" ||
+    normalized === "shortcut"
+  );
+}
+
 async function executeComputerUseTool(
   tool: string,
   args: Readonly<Record<string, unknown>>,
   localEnvironmentId: EnvironmentId | null,
   canRunLocalComputerUse: boolean,
   runComputerUse: RunComputerUseCommand,
+  nativeRunner?: DesktopBridge["clientComputer"],
 ): Promise<ExecutionOutcome> {
   const normalized = tool.trim().toLowerCase();
+
+  if (normalized === "typetext" || normalized === "type_text" || normalized === "type") {
+    const text = readString(args, "text", "value", "input");
+    if (!text) {
+      return {
+        ok: false,
+        errorCode: "failed",
+        error: "typeText requires a non-empty text string.",
+      };
+    }
+    if (!nativeRunner) {
+      return {
+        ok: false,
+        errorCode: "not-shared",
+        error: "Keyboard input requires the T3 Code desktop app.",
+      };
+    }
+    const res = await settlePromise(() =>
+      nativeRunner.execute({
+        kind: "computer_use",
+        tool: "type_text",
+        arguments: { text },
+      }),
+    );
+    if (res._tag === "Failure") {
+      return {
+        ok: false,
+        errorCode: "failed",
+        error: formatCauseMessage(res.cause, "typeText failed on the desktop bridge."),
+      };
+    }
+    if (!res.value.ok) {
+      return { ok: false, errorCode: res.value.code, error: res.value.message };
+    }
+    return {
+      ok: true,
+      result: {
+        text: res.value.text || `Typed ${text.length} characters.`,
+        image: res.value.image,
+      },
+      detail: `${text.length} chars`,
+    };
+  }
+
+  if (
+    normalized === "keypress" ||
+    normalized === "key_press" ||
+    normalized === "hotkey" ||
+    normalized === "key_combo" ||
+    normalized === "shortcut"
+  ) {
+    const key = readString(args, "key", "combo", "shortcut")?.trim() ?? "";
+    const modifiers = readStringArray(args, "modifiers", "mods");
+    const keysList = readStringArray(args, "keys");
+    const effectiveKey = key || (keysList.length > 0 ? keysList.join("+") : "");
+    if (!effectiveKey) {
+      return {
+        ok: false,
+        errorCode: "failed",
+        error: `${normalized === "hotkey" || normalized === "key_combo" || normalized === "shortcut" ? "hotkey" : "keyPress"} requires a non-empty key string.`,
+      };
+    }
+    if (!nativeRunner) {
+      return {
+        ok: false,
+        errorCode: "not-shared",
+        error: "Keyboard input requires the T3 Code desktop app.",
+      };
+    }
+    const res = await settlePromise(() =>
+      nativeRunner.execute({
+        kind: "computer_use",
+        tool: "key_press",
+        arguments: {
+          key: effectiveKey,
+          ...(modifiers.length > 0 ? { modifiers } : {}),
+        },
+      }),
+    );
+    if (res._tag === "Failure") {
+      return {
+        ok: false,
+        errorCode: "failed",
+        error: formatCauseMessage(res.cause, "keyPress failed on the desktop bridge."),
+      };
+    }
+    if (!res.value.ok) {
+      return { ok: false, errorCode: res.value.code, error: res.value.message };
+    }
+    return {
+      ok: true,
+      result: {
+        text: res.value.text || `Sent keystroke "${effectiveKey}".`,
+        image: res.value.image,
+      },
+      detail: modifiers.length > 0 ? `${modifiers.join("+")}+${effectiveKey}` : effectiveKey,
+    };
+  }
 
   if (
     normalized === "capturescreen" ||
@@ -767,6 +910,16 @@ export async function executeClientComputerCommand(
       return describeComputerTools(command.tool);
     }
     case "computer_use": {
+      if (isKeyboardComputerTool(command.tool)) {
+        return executeComputerUseTool(
+          command.tool,
+          command.arguments,
+          localEnvironmentId,
+          canRunLocalComputerUse,
+          runComputerUse,
+          nativeRunner,
+        );
+      }
       if (canRunLocalComputerUse) {
         const hostOutcome = await executeComputerUseTool(
           command.tool,
@@ -774,6 +927,7 @@ export async function executeClientComputerCommand(
           localEnvironmentId,
           canRunLocalComputerUse,
           runComputerUse,
+          nativeRunner,
         );
         if (hostOutcome.ok || !nativeRunner) {
           return hostOutcome;
@@ -802,6 +956,7 @@ export async function executeClientComputerCommand(
         localEnvironmentId,
         canRunLocalComputerUse,
         runComputerUse,
+        nativeRunner,
       );
     }
     case "run":
@@ -1363,7 +1518,10 @@ export function ClientComputerBridge() {
       return;
     }
 
-    if (typeof window === "undefined" || !window.desktopBridge?.clientComputer) {
+    if (
+      typeof window === "undefined" ||
+      (!window.desktopBridge?.clientComputer && !canRunLocalComputerUse)
+    ) {
       updateClientComputerRuntime({
         connectionStatus: "error",
         lastError: gt`Desktop app required for local control.`,
@@ -1451,16 +1609,26 @@ export function ClientComputerBridge() {
       cancelAllClientComputerApprovals();
       unregisterPresence(targetEnvironmentId, activeDeviceId);
     };
-  }, [settings.enabled, settings.deviceId, targetEnvironmentId, canShareOnTarget, gt]);
+  }, [
+    settings.enabled,
+    settings.deviceId,
+    targetEnvironmentId,
+    canShareOnTarget,
+    canRunLocalComputerUse,
+    gt,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Push updated device metadata (name, access mode, Computer Use capability) to the registered server session.
   useEffect(() => {
     if (!settings.enabled || !targetEnvironmentId || !canShareOnTarget) return;
     if (activeRegistrationRef.current?.environmentId !== targetEnvironmentId) return;
+    const computerUseEnabled =
+      canRunLocalComputerUse ||
+      (typeof window !== "undefined" && Boolean(window.desktopBridge?.clientComputer));
     void registerPresence(targetEnvironmentId, {
       deviceName: settings.deviceName,
       accessMode: settings.accessMode,
-      computerUseEnabled: canRunLocalComputerUse,
+      computerUseEnabled,
     });
   }, [
     settings.enabled,

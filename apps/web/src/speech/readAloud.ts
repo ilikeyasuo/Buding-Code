@@ -1,4 +1,4 @@
-import { getMessages } from "gt-react";
+import { getMessages, msg } from "gt-react";
 import { prepareReadAloudMath } from "./readAloudMath";
 import {
   createEnvironmentReadAloud,
@@ -7,6 +7,7 @@ import {
   type SpokenWord,
 } from "@t3tools/client-runtime/read-aloud";
 import { spokenWordAt } from "@t3tools/shared/read-aloud";
+import { toastManager } from "../components/ui/toast";
 import { readPreparedConnection } from "../state/session";
 import { canCapturePlayback, playbackLevels } from "./playbackLevels";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
@@ -154,3 +155,60 @@ function seekable(audio: HTMLAudioElement, seconds: number) {
     if (audio.seekable.start(index) <= seconds && seconds <= audio.seekable.end(index)) return true;
   return false;
 }
+
+const SELECTION_SPEECH_ID = "openbot:selection-speech";
+let selectionSpeechToastId: string | null = null;
+let selectionSpeechToastEpoch = 0;
+
+function closeSelectionSpeechToast() {
+  selectionSpeechToastEpoch += 1;
+  if (selectionSpeechToastId !== null) {
+    toastManager.close(selectionSpeechToastId);
+    selectionSpeechToastId = null;
+  }
+}
+
+readAloudController.subscribe(() => {
+  const snapshot = readAloudController.getSnapshot();
+  const active =
+    snapshot.id === SELECTION_SPEECH_ID &&
+    (snapshot.status === "loading" ||
+      snapshot.status === "playing" ||
+      snapshot.status === "paused");
+
+  if (!active) {
+    closeSelectionSpeechToast();
+    return;
+  }
+
+  if (selectionSpeechToastId !== null) return;
+  const epoch = ++selectionSpeechToastEpoch;
+  void getMessages()
+    .then((m) => {
+      if (epoch !== selectionSpeechToastEpoch || selectionSpeechToastId !== null) return;
+      const current = readAloudController.getSnapshot();
+      if (
+        current.id !== SELECTION_SPEECH_ID ||
+        (current.status !== "loading" &&
+          current.status !== "playing" &&
+          current.status !== "paused")
+      ) {
+        return;
+      }
+      selectionSpeechToastId = toastManager.add({
+        type: "info",
+        title: m(msg("Reading selected text aloud")),
+        timeout: 0,
+        actionProps: {
+          children: m(msg("Stop")),
+          onClick: () => {
+            readAloudController.stop();
+          },
+        },
+        onClose: () => {
+          selectionSpeechToastId = null;
+        },
+      });
+    })
+    .catch(() => undefined);
+});

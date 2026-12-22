@@ -48,4 +48,32 @@ describe("FoldedSettingsSection", () => {
     await act(() => setSearchTarget("advanced"));
     await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
   });
+
+  it("expands automatically on each new forceOpen sequence even after manual collapse", async () => {
+    setSearchTarget(null);
+    await using screen = await render(
+      <FoldedSettingsSection id="platform" title="Workspace extensions" forceOpen={0}>
+        <div>NEAR wallet</div>
+      </FoldedSettingsSection>,
+    );
+    const trigger = screen.getByRole("button", { name: "Workspace extensions" });
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+
+    await screen.rerender(
+      <FoldedSettingsSection id="platform" title="Workspace extensions" forceOpen={1}>
+        <div>NEAR wallet</div>
+      </FoldedSettingsSection>,
+    );
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+
+    await trigger.click();
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+
+    await screen.rerender(
+      <FoldedSettingsSection id="platform" title="Workspace extensions" forceOpen={2}>
+        <div>NEAR wallet</div>
+      </FoldedSettingsSection>,
+    );
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+  });
 });

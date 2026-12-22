@@ -564,7 +564,7 @@ export function AppearanceSettingsPanel() {
           />
           {windowAppearance.supported ? (
             <SettingsRow
-              title={gt`macOS vibrancy glass window`}
+              {...searchableSetting("macos-vibrancy-window")}
               description={gt`Use native translucent window vibrancy on macOS.`}
               devicePreference
               control={

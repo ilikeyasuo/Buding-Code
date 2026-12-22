@@ -1,4 +1,5 @@
 import type {
+  EnvironmentId,
   OpenBotWorkflowConcurrency,
   OpenBotWorkflowConcurrencyMode,
   OpenBotWorkflowDetail,
@@ -34,6 +35,7 @@ import {
   CalendarClockIcon,
   CircleCheckIcon,
   CirclePauseIcon,
+  EyeIcon,
   FileImageIcon,
   GitBranchIcon,
   HandIcon,
@@ -43,6 +45,7 @@ import {
   MessageSquareIcon,
   MousePointerClickIcon,
   PlayIcon,
+  SearchIcon,
   SendIcon,
   SettingsIcon,
   SquareIcon,
@@ -53,10 +56,25 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { cn, randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { WorkflowMediaPreview } from "./WorkflowAssets";
+
+function formatRunElapsed(startedAt: string, nowMs: number): string {
+  const startMs = Date.parse(startedAt);
+  const seconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((nowMs - startMs) / 1000)) : 0;
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  return `${minutes}:${remainder < 10 ? "0" : ""}${remainder}`;
+}
+
+function isMediaAttachmentOutput(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 256 && !/\s/u.test(trimmed);
+}
 
 const DEFAULT_CONCURRENCY: OpenBotWorkflowConcurrency = { mode: "skip" };
 const CONCURRENCY_DEFAULT_LIMIT = 3;
@@ -104,17 +122,27 @@ const CONCURRENCY_OPTIONS = [
 ] as const;
 
 type Props = {
+  environmentId?: EnvironmentId;
   graph: WorkflowGraph;
   act: WorkflowCommand;
   select: (id: string) => void;
 };
 
-function Step({ step, graph, act, select, retry }: Props & { step: WorkflowStep; retry: boolean }) {
+function Step({
+  step,
+  environmentId,
+  graph,
+  act,
+  select,
+  retry,
+}: Props & { step: WorkflowStep; retry: boolean }) {
   const m = useMessages();
   const gt = useGT();
   const [info, show] = useState<Extract<OpenBotWorkflowResult, { _tag: "settings" }> | null>(null);
   const stepId = step.id;
   const node = graph.nodes.find((n) => n.id == step.nodeId);
+  const isMediaNode = node?.kind == "image";
+  const isVideoNode = isMediaNode && node?.fields.media == "video";
   const name = (id: string) => {
     const source = graph.nodes.find((n) => n.id == id);
     return source ? workflowStepName(source, m) : id;
@@ -144,7 +172,19 @@ function Step({ step, graph, act, select, retry }: Props & { step: WorkflowStep;
         </span>
       </div>
       {step.output ? (
-        <p className="max-h-44 overflow-auto break-words whitespace-pre-wrap">{step.output}</p>
+        isMediaNode &&
+        environmentId &&
+        step.status == "done" &&
+        isMediaAttachmentOutput(step.output) ? (
+          <WorkflowMediaPreview
+            environmentId={environmentId}
+            attachmentId={step.output.trim()}
+            name={isVideoNode ? "video.mp4" : "image.png"}
+            media={isVideoNode ? "video" : "image"}
+          />
+        ) : (
+          <p className="max-h-44 overflow-auto break-words whitespace-pre-wrap">{step.output}</p>
+        )
       ) : null}
       {step.branch ? <span>{step.branch == "yes" ? gt`Yes` : gt`No`}</span> : null}
       {step.error ? <p className="break-words text-destructive">{step.error}</p> : null}
@@ -210,16 +250,23 @@ export function WorkflowRuns({
   page,
   concurrency,
   paused,
+  viewingRunNumber = null,
+  onViewRun,
   ...props
 }: Props & {
   workflowId: string;
   page: OpenBotWorkflowRuns;
   concurrency?: OpenBotWorkflowConcurrency | undefined;
   paused?: boolean | undefined;
+  viewingRunNumber?: number | null;
+  onViewRun?: (entry: OpenBotWorkflowRuns["runs"][number] | null) => void;
 }) {
   const m = useMessages();
   const gt = useGT();
   const [view, setView] = useState<"runs" | "options">("runs");
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "approval" | "failed">("all");
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [older, setOlder] = useState<readonly OpenBotWorkflowRuns[]>([]);
   const [confirmStopAll, setConfirmStopAll] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -238,12 +285,50 @@ export function WorkflowRuns({
 
   const { runs, nextBefore } = workflowRunPages(page, older);
   const openRuns = runs.filter((entry) => entry.run.endedAt == null);
+  const hasOpenRuns = openRuns.length > 0;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tick live elapsed run timer every second while any workflow run is open.
+  useEffect(() => {
+    if (!hasOpenRuns) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [hasOpenRuns]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const approvalCount = runs.filter((entry) => entry.run.status == "approval").length;
+  const failedCount = runs.filter((entry) => entry.run.status == "failed").length;
+  const filteredRuns = runs.filter((entry) => {
+    if (statusFilter == "approval" && entry.run.status != "approval") return false;
+    if (statusFilter == "failed" && entry.run.status != "failed") return false;
+    if (!normalizedQuery) return true;
+    const label = [
+      `#${entry.run.number}`,
+      entry.run.item ?? "",
+      entry.run.source,
+      m(SOURCE_LABELS[entry.run.source]),
+      entry.run.status,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return label.includes(normalizedQuery);
+  });
   const baseQueued = page.queued ?? [];
   const mergedQueued = (() => {
     if (!extraQueue || extraQueue.base != page.queued) return baseQueued;
     const seen = new Set(baseQueued.map((item) => item.id));
     return [...baseQueued, ...extraQueue.items.filter((item) => !seen.has(item.id))];
   })();
+  const filteredQueued =
+    statusFilter != "all"
+      ? []
+      : normalizedQuery
+        ? mergedQueued.filter((entry) => {
+            const label = [entry.item, entry.source, m(SOURCE_LABELS[entry.source])]
+              .join(" ")
+              .toLowerCase();
+            return label.includes(normalizedQuery);
+          })
+        : mergedQueued;
   const queuedTotal = Math.max(
     extraQueue && extraQueue.base == page.queued && extraQueue.total != null ? extraQueue.total : 0,
     page.queuedTotal ?? 0,
@@ -453,7 +538,82 @@ export function WorkflowRuns({
           </Button>
         </div>
       ) : null}
-      {queuedTotal > 0 ? (
+      {runs.length > 0 || queuedTotal > 0 ? (
+        <div className="grid gap-1.5">
+          <div className="flex items-center gap-1">
+            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <Input
+                size="sm"
+                type="search"
+                value={query}
+                aria-label={gt`Search runs`}
+                placeholder={gt`Filter runs…`}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
+            {query ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Clear run search`}
+                onClick={() => setQuery("")}
+              >
+                <XIcon />
+              </Button>
+            ) : null}
+          </div>
+          {approvalCount > 0 || failedCount > 0 ? (
+            <div className="flex flex-wrap gap-1" role="group" aria-label={gt`Filter by status`}>
+              <Button
+                size="xs"
+                variant={statusFilter == "all" ? "secondary" : "ghost"}
+                aria-pressed={statusFilter == "all"}
+                onClick={() => setStatusFilter("all")}
+              >
+                <T>All</T>
+              </Button>
+              {approvalCount > 0 ? (
+                <Button
+                  size="xs"
+                  variant={statusFilter == "approval" ? "secondary" : "ghost"}
+                  aria-pressed={statusFilter == "approval"}
+                  onClick={() => setStatusFilter("approval")}
+                >
+                  <T>
+                    Needs approval (<Var>{approvalCount}</Var>)
+                  </T>
+                </Button>
+              ) : null}
+              {failedCount > 0 ? (
+                <Button
+                  size="xs"
+                  variant={statusFilter == "failed" ? "secondary" : "ghost"}
+                  aria-pressed={statusFilter == "failed"}
+                  onClick={() => setStatusFilter("failed")}
+                >
+                  <T>
+                    Failed (<Var>{failedCount}</Var>)
+                  </T>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {viewingRunNumber !== null && onViewRun ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 px-2.5 py-1.5 text-xs">
+          <span className="truncate font-medium">
+            <T>
+              Viewing #<Var>{viewingRunNumber}</Var>
+            </T>
+          </span>
+          <Button size="xs" variant="ghost" onClick={() => onViewRun(null)}>
+            <T>Back to latest</T>
+          </Button>
+        </div>
+      ) : null}
+      {queuedTotal > 0 && filteredQueued.length > 0 ? (
         <section className="grid gap-2 border-b pb-3">
           <div className="flex items-center justify-between gap-1 text-xs">
             <span className="flex items-center gap-1.5 font-medium">
@@ -484,7 +644,7 @@ export function WorkflowRuns({
             )}
           </div>
           <div className="grid gap-1.5">
-            {mergedQueued.map((entry, index) => {
+            {filteredQueued.map((entry, index) => {
               const SourceIcon = SOURCE_ICONS[entry.source];
               const label = entry.item || m(SOURCE_LABELS[entry.source]);
               return (
@@ -558,16 +718,26 @@ export function WorkflowRuns({
         <p className="text-sm text-muted-foreground">
           <T>No runs yet.</T>
         </p>
+      ) : !filteredRuns.length && !filteredQueued.length && !page.soloSteps.length ? (
+        <p className="text-xs text-muted-foreground">
+          <T>No runs match the current filter.</T>
+        </p>
       ) : null}
-      {runs.map(({ run, steps }, index) => {
+      {filteredRuns.map((entry, index) => {
+        const { run, steps } = entry;
         const latest = latestWorkflowSteps(steps);
         const SourceIcon = SOURCE_ICONS[run.source];
         const sourceLabel = m(SOURCE_LABELS[run.source]);
+        const isViewing = viewingRunNumber === run.number;
+        const isOpenRun = run.endedAt == null;
         return (
           <details
             key={run.id}
-            open={!index || run.status == "approval"}
-            className="border-b pb-2 last:border-0"
+            open={(!index && viewingRunNumber === null) || isViewing || run.status == "approval"}
+            className={cn(
+              "border-b pb-2 last:border-0",
+              isViewing && "rounded-md bg-primary/5 px-1.5 py-1",
+            )}
           >
             <summary className="cursor-pointer text-xs font-medium">
               <span className="inline-flex items-center gap-1 align-middle">
@@ -579,23 +749,37 @@ export function WorkflowRuns({
               </span>{" "}
               · {run.item ? `${run.item} · ` : `${sourceLabel} · `}
               {workflowStatus(run.status, m)}{" "}
-              <span className="text-muted-foreground">
-                {new Date(run.startedAt).toLocaleString()}
+              <span className="text-muted-foreground tabular-nums">
+                {isOpenRun
+                  ? formatRunElapsed(run.startedAt, nowMs)
+                  : new Date(run.startedAt).toLocaleString()}
               </span>
             </summary>
             <div className="mt-3 grid gap-3">
               {run.error ? (
                 <p className="text-xs break-words text-destructive">{run.error}</p>
               ) : null}
-              {run.status == "running" || run.status == "approval" ? (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void props.act({ _tag: "stopRun", runId: run.id })}
-                >
-                  <T>Stop run</T>
-                </Button>
-              ) : null}
+              <div className="flex flex-wrap gap-1">
+                {onViewRun ? (
+                  <Button
+                    variant={isViewing ? "secondary" : "outline"}
+                    size="xs"
+                    onClick={() => onViewRun(isViewing ? null : entry)}
+                  >
+                    <EyeIcon aria-hidden />
+                    {isViewing ? <T>Viewing on canvas</T> : <T>View on canvas</T>}
+                  </Button>
+                ) : null}
+                {run.status == "running" || run.status == "approval" ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void props.act({ _tag: "stopRun", runId: run.id })}
+                  >
+                    <T>Stop run</T>
+                  </Button>
+                ) : null}
+              </div>
               {steps.map((step) => (
                 <Step
                   key={step.id}

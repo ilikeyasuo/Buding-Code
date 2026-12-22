@@ -17,6 +17,7 @@ import {
   OPENBOT_LOCAL_MEMBER_ID,
   isOwnOpenBotMessage,
   type OpenBotAttachment,
+  type OpenBotChannelFolderChange,
   type OpenBotChannelTask,
   type OpenBotChannelTaskWait,
   type OpenBotBot,
@@ -32,6 +33,8 @@ import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-ta
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
+  FolderInputIcon,
+  HistoryIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
   SearchIcon,
@@ -39,20 +42,25 @@ import {
   Share2Icon,
   UsersRoundIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type DragEvent, type ReactNode } from "react";
 
+import { cn } from "~/lib/utils";
 import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { requestConfirmDialog } from "../../confirmDialog";
+import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import { isElectron } from "../../env";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
 import { resolveEffectiveReadAloudSettings } from "../../speech/dictatedBotReply";
 import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
+import { useEnvironments } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -64,6 +72,8 @@ import { AssistantCitationClickContext } from "../chat/AssistantCitationChip";
 import { revealCitationTarget } from "../chat/AssistantCitationSource";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
+import { resolveLocalFilePath } from "../chat/folderDrop";
+import { splitTransferredFiles } from "../chat/workspaceFileDrop";
 import { OpenBotContextMenuButton } from "../chat/openbot/OpenBotContextMenuButton";
 import { OpenBotQueueBar } from "../chat/openbot/OpenBotQueueBar";
 import { OpenBotSideQuestionSheet } from "../chat/openbot/OpenBotSideQuestionSheet";
@@ -385,6 +395,7 @@ function ChannelView(props: {
   const [unreadBannerDismissed, setUnreadBannerDismissed] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
   const [continuingAll, setContinuingAll] = useState(false);
+  const [showRetryHistory, setShowRetryHistory] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [readOnView] = useState(trackOpenBotChannelRead);
   const [pageVisibleAndFocused, setPageVisibleAndFocused] = useState(
@@ -1294,6 +1305,15 @@ function ChannelView(props: {
   };
 
   const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
+  const stoppedIds = new Set(stopped.map((task) => task.id));
+  const retryHistory = channel.archived
+    ? []
+    : page.tasks.filter(
+        (task) =>
+          !stoppedIds.has(task.id) &&
+          task.retry !== undefined &&
+          (task.state === "completed" || task.state === "failed" || task.state === "cancelled"),
+      );
   const continuableStopped = stopped.filter(
     (task) => task.ownerAgentId === null || memberIds.includes(task.ownerAgentId),
   );
@@ -1307,6 +1327,53 @@ function ChannelView(props: {
   };
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
+  const canQueryUsageLimits = useAtomValue(
+    serverEnvironment.openbotAdminPoliciesAction.permissionAtom(environmentId),
+  );
+  const runUsageLimitQuery = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction, {
+    reportFailure: false,
+  });
+  const [limitedAgents, setLimitedAgents] = useState<ReadonlyMap<string, number | null>>(
+    () => new Map(),
+  );
+  const nowMinute = useNowMinute();
+  const hasLimitRelevantTasks =
+    !channel.archived &&
+    (stopped.length > 0 || awaiting.some((item) => item.task.state === "queued"));
+  const limitPollKey = hasLimitRelevantTasks
+    ? `${environmentId}:${stopped.map((t) => t.id).join(",")}:${awaiting.map((a) => a.task.id).join(",")}:${nowMinute}`
+    : null;
+  const queryUsageLimits = useEffectEvent(() =>
+    runUsageLimitQuery({
+      environmentId,
+      input: { _tag: "usageLimitStatus" },
+    }),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Poll usage-limit reset timestamps while stopped or queued channel tasks are present.
+  useEffect(() => {
+    if (!canQueryUsageLimits || !limitPollKey) return;
+    let cancelled = false;
+    void queryUsageLimits().then((res) => {
+      if (cancelled || res._tag !== "Success" || res.value._tag !== "usageLimits") return;
+      setLimitedAgents(
+        new Map(res.value.limitedAgents.map((entry) => [entry.agentId, entry.resetsAt])),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canQueryUsageLimits, limitPollKey]);
+  const activeLimitedAgents = canQueryUsageLimits && limitPollKey ? limitedAgents : null;
+  const formatLimitResetLabel = (resetsAt: number | null) => {
+    if (resetsAt === null) return gt`Usage limited`;
+    const remainingMs = resetsAt - Date.parse(nowMinute);
+    if (remainingMs <= 60_000) return gt`Limit resets soon`;
+    const totalMinutes = Math.ceil(remainingMs / 60_000);
+    if (totalMinutes < 60) return gt`Resets in ${{ minutes: totalMinutes }}m`;
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes > 0 ? gt`Resets in ${{ hours }}h ${{ minutes }}m` : gt`Resets in ${{ hours }}h`;
+  };
   const activeWaits = channel.archived ? undefined : page.waits;
   let waits: ReadonlyMap<string, ReadonlyArray<ReactNode>> = EMPTY_WAITS;
   const notes = new Set<string>();
@@ -1405,6 +1472,10 @@ function ChannelView(props: {
 
   const canDropFiles = !channel.archived && canSend;
   const showUnreadBanner = unreadAtOpen > 0 && !unreadBannerDismissed && unreadFromId !== null;
+  const clearDragOverlay = () => {
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+  };
 
   return (
     <AssistantCitationClickContext value={handleOpenChannelCitation}>
@@ -1426,8 +1497,7 @@ function ChannelView(props: {
         }}
         onDrop={(event) => {
           if (!canDropFiles) return;
-          dragDepthRef.current = 0;
-          setIsDragOver(false);
+          clearDragOverlay();
           if (event.dataTransfer.files.length === 0) return;
           event.preventDefault();
           void stageAndUploadChannelFiles({
@@ -1440,15 +1510,12 @@ function ChannelView(props: {
         }}
       >
         {isDragOver ? (
-          <div
-            data-channel-drop-overlay="true"
-            className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/70 bg-background/85 text-sm font-medium text-foreground backdrop-blur-xs"
-          >
-            <PaperclipIcon aria-hidden className="size-6 text-primary" />
-            <span>
-              <T>Drop files to attach</T>
-            </span>
-          </div>
+          <ChannelFileAndFolderDropOverlay
+            environmentId={environmentId}
+            channelId={channel.id}
+            channelName={channel.name}
+            onDropHandled={clearDragOverlay}
+          />
         ) : null}
         <WorkspacePageHeader
           electron={isElectron && !props.embedded}
@@ -1685,6 +1752,13 @@ function ChannelView(props: {
                   ) : (
                     <T>Working</T>
                   )}
+                  {task.state === "queued" &&
+                  task.ownerAgentId &&
+                  activeLimitedAgents?.has(task.ownerAgentId) ? (
+                    <Badge size="sm" variant="warning">
+                      {formatLimitResetLabel(activeLimitedAgents.get(task.ownerAgentId) ?? null)}
+                    </Badge>
+                  ) : null}
                   {task.state == "completed" && parent.ownerAgentId ? (
                     <span>
                       <T>
@@ -1728,22 +1802,97 @@ function ChannelView(props: {
               {note}
             </p>
           ))}
-          {canOperateTasks && continuableStopped.length > 1 ? (
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          {(canOperateTasks && continuableStopped.length > 1) || retryHistory.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
-                <T>
-                  <Var>{stopped.length}</Var> stopped tasks
-                </T>
+                {stopped.length > 0 ? (
+                  <T>
+                    <Var>{stopped.length}</Var> stopped tasks
+                  </T>
+                ) : (
+                  <T>Retry activity</T>
+                )}
               </span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={continuingAll}
-                onClick={() => void continueAllStopped()}
-              >
-                <T>Continue all</T>
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {retryHistory.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={showRetryHistory ? "secondary" : "ghost"}
+                    aria-pressed={showRetryHistory}
+                    onClick={() => setShowRetryHistory((value) => !value)}
+                  >
+                    <HistoryIcon className="size-3" aria-hidden />
+                    <T>
+                      Retry activity (<Var>{retryHistory.length}</Var>)
+                    </T>
+                  </Button>
+                ) : null}
+                {canOperateTasks && continuableStopped.length > 1 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={continuingAll}
+                    onClick={() => void continueAllStopped()}
+                  >
+                    <T>Continue all</T>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {showRetryHistory && retryHistory.length > 0 ? (
+            <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/20 p-2.5 text-xs">
+              {retryHistory.map((task) => {
+                const ownerName = nameOf(task.ownerAgentId);
+                return (
+                  <div key={task.id} className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{ownerName}</span>
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                      {channelTaskInlineInstruction(task.instruction, task.ownerAgentId, ownerName)}
+                    </span>
+                    {task.retry ? (
+                      <Badge size="sm" variant="outline">
+                        <T>
+                          Attempt <Var>{task.retry.attempt}</Var>/<Var>{task.retry.limit}</Var>
+                        </T>
+                      </Badge>
+                    ) : null}
+                    {task.retry?.fallback ? (
+                      <Badge size="sm" variant="secondary">
+                        {task.retry.fallback === "backup" ? (
+                          <T>Backup model</T>
+                        ) : (
+                          <T>Lead fallback</T>
+                        )}
+                      </Badge>
+                    ) : null}
+                    <Badge
+                      size="sm"
+                      variant={
+                        task.state === "completed"
+                          ? "success"
+                          : task.state === "failed"
+                            ? "error"
+                            : "outline"
+                      }
+                    >
+                      {task.state === "completed" ? (
+                        <T>Completed</T>
+                      ) : task.state === "failed" ? (
+                        <T>Failed</T>
+                      ) : task.state === "cancelled" ? (
+                        <T>Cancelled</T>
+                      ) : task.state === "running" ? (
+                        <T>Running</T>
+                      ) : (
+                        <T>Queued</T>
+                      )}
+                    </Badge>
+                  </div>
+                );
+              })}
             </div>
           ) : null}
           {stopped.map((task) => {
@@ -1765,10 +1914,33 @@ function ChannelView(props: {
                 className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2"
               >
                 <div className="min-w-0 flex-1 text-xs">
-                  <p className="truncate">
-                    <span className="font-semibold">{ownerName}</span>
-                    {instructionText ? ` ${instructionText}` : null}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="min-w-0 truncate">
+                      <span className="font-semibold">{ownerName}</span>
+                      {instructionText ? ` ${instructionText}` : null}
+                    </p>
+                    {task.retry ? (
+                      <Badge size="sm" variant="outline">
+                        <T>
+                          Attempt <Var>{task.retry.attempt}</Var>/<Var>{task.retry.limit}</Var>
+                        </T>
+                      </Badge>
+                    ) : null}
+                    {task.retry?.fallback ? (
+                      <Badge size="sm" variant="secondary">
+                        {task.retry.fallback === "backup" ? (
+                          <T>Backup model</T>
+                        ) : (
+                          <T>Lead fallback</T>
+                        )}
+                      </Badge>
+                    ) : null}
+                    {task.ownerAgentId && activeLimitedAgents?.has(task.ownerAgentId) ? (
+                      <Badge size="sm" variant="warning">
+                        {formatLimitResetLabel(activeLimitedAgents.get(task.ownerAgentId) ?? null)}
+                      </Badge>
+                    ) : null}
+                  </div>
                   {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
                     <p className="text-muted-foreground">
                       {owners.size > 1 ? (
@@ -1929,4 +2101,212 @@ function useWaitText(channelId: string, bots: ReadonlyArray<OpenBotBot>) {
     }
     return gt`Waiting - ${{ name }} starts when a running task ends`;
   };
+}
+
+function channelFolderBasename(folderPath: string): string {
+  const trimmed = folderPath.replace(/[\\/]+$/, "");
+  if (trimmed.length === 0) return folderPath;
+  const parts = trimmed.split(/[\\/]/);
+  return parts.at(-1) || folderPath;
+}
+
+function ChannelFileAndFolderDropOverlay(props: {
+  readonly environmentId: EnvironmentId;
+  readonly channelId: string;
+  readonly channelName: string;
+  readonly onDropHandled: () => void;
+}) {
+  const gt = useGT();
+  const canEditFolders = useAtomValue(
+    serverEnvironment.changeOpenBotChannelFolder.permissionAtom(props.environmentId),
+  );
+  const changeFolder = useAtomCommand(serverEnvironment.changeOpenBotChannelFolder, {
+    reportFailure: false,
+  });
+  const { environments } = useEnvironments();
+  const [overFolderZone, setOverFolderZone] = useState(false);
+
+  const environment = environments.find((entry) => entry.environmentId === props.environmentId);
+  const getPathForFile = window.desktopBridge?.getPathForFile;
+  const canDropLocalFolder =
+    getPathForFile !== undefined &&
+    environment !== undefined &&
+    isDesktopLocalConnectionTarget(environment.entry.target);
+
+  if (!canEditFolders || !canDropLocalFolder) {
+    return (
+      <div
+        data-channel-drop-overlay="true"
+        className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/70 bg-background/85 text-sm font-medium text-foreground backdrop-blur-xs"
+      >
+        <PaperclipIcon aria-hidden className="size-6 text-primary" />
+        <span>
+          <T>Drop files to attach</T>
+        </span>
+      </div>
+    );
+  }
+
+  const mutateFolder = (
+    change:
+      | { readonly _tag: "add"; readonly path: string }
+      | { readonly _tag: "remove"; readonly path: string },
+  ) =>
+    changeFolder({
+      environmentId: props.environmentId,
+      input: { channelId: props.channelId, change },
+    });
+
+  const reportOutcome = (change: OpenBotChannelFolderChange) => {
+    const folder = channelFolderBasename(change.path);
+    switch (change._tag) {
+      case "replaced":
+        toastManager.add({
+          type: "success",
+          title: gt`Added ${{ folder }} to ${{ channel: props.channelName }}`,
+        });
+        return;
+      case "added": {
+        const { replaced } = change;
+        const id = toastManager.add({
+          type: "success",
+          title: gt`Added ${{ folder }} to ${{ channel: props.channelName }}`,
+          actionProps: {
+            children: gt`Undo`,
+            onClick: () => {
+              toastManager.close(id);
+              void (async () => {
+                await mutateFolder({ _tag: "remove", path: change.path });
+                for (const previous of replaced) {
+                  await mutateFolder({ _tag: "add", path: previous });
+                }
+              })();
+            },
+          },
+        });
+        return;
+      }
+      case "removed":
+        toastManager.add({
+          type: "info",
+          title: gt`Removed ${{ folder }} from ${{ channel: props.channelName }}`,
+        });
+        return;
+      case "covered":
+        toastManager.add({
+          type: "info",
+          title:
+            change.folder === change.path
+              ? gt`${{ folder }} is already added`
+              : gt`${{ folder }} is in ${{ parent: channelFolderBasename(change.folder) }}, which is already added`,
+        });
+        return;
+      case "refused":
+        toastManager.add({
+          type: "error",
+          title:
+            change.refusal === "outside" || change.refusal === "root"
+              ? gt`Choose a subfolder of the workspace, the shared folder or an added folder.`
+              : change.refusal === "limit"
+                ? gt`This channel has reached its folder limit`
+                : change.refusal === "protected"
+                  ? gt`You cannot add ${{ folder }}: it holds app data or member workspaces`
+                  : gt`${{ folder }} is not a folder on this computer`,
+        });
+        return;
+    }
+  };
+
+  const grantFolders = async (folders: ReadonlyArray<File>) => {
+    for (const folder of folders) {
+      const folderPath = resolveLocalFilePath(folder, getPathForFile);
+      if (folderPath === null) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not read the folder path.`,
+        });
+        continue;
+      }
+      const result = await mutateFolder({ _tag: "add", path: folderPath });
+      if (result._tag !== "Success") {
+        reportChannelFailure(gt`Could not change the folders.`, result);
+        continue;
+      }
+      reportOutcome(result.value);
+    }
+  };
+
+  const handleFolderZoneDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    setOverFolderZone(true);
+  };
+
+  const handleFolderZoneDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "copy";
+    setOverFolderZone(true);
+  };
+
+  const handleFolderZoneDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    setOverFolderZone(false);
+  };
+
+  const handleFolderZoneDrop = (event: DragEvent<HTMLDivElement>) => {
+    setOverFolderZone(false);
+    if (!event.dataTransfer.types.includes("Files")) return;
+    const { folders } = splitTransferredFiles(event.dataTransfer);
+    // Non-folder drops bubble to the channel drop handler so file attachments still work.
+    if (folders.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    props.onDropHandled();
+    void grantFolders(folders);
+  };
+
+  return (
+    <div
+      data-channel-drop-overlay="true"
+      className="pointer-events-none absolute inset-2 z-40 grid grid-cols-1 gap-2 sm:grid-cols-2"
+    >
+      <div className="flex items-center justify-center rounded-2xl border-2 border-dashed border-primary/60 bg-primary/[0.035] p-4">
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-full border border-primary/25 bg-background/95 px-4 py-2.5 text-sm font-medium text-foreground shadow-lg"
+        >
+          <PaperclipIcon className="size-4 shrink-0 text-primary" aria-hidden />
+          <T>Drop files to attach</T>
+        </div>
+      </div>
+      <div
+        data-channel-folder-drop-zone="true"
+        data-dragging={overFolderZone ? "" : undefined}
+        onDragEnter={handleFolderZoneDragEnter}
+        onDragOver={handleFolderZoneDragOver}
+        onDragLeave={handleFolderZoneDragLeave}
+        onDrop={handleFolderZoneDrop}
+        className={cn(
+          "pointer-events-auto flex items-center justify-center rounded-2xl border-2 border-dashed p-4 transition-colors",
+          overFolderZone
+            ? "border-primary bg-primary/[0.1]"
+            : "border-primary/45 bg-background/75 backdrop-blur-xs",
+        )}
+      >
+        <div
+          role="status"
+          className="pointer-events-none flex items-center gap-2 rounded-full border border-primary/25 bg-background/95 px-4 py-2.5 text-sm font-medium text-foreground shadow-lg"
+        >
+          <FolderInputIcon className="size-4 shrink-0 text-primary" aria-hidden />
+          <T>
+            Drop folder to grant <Var>{props.channelName}</Var> access
+          </T>
+        </div>
+      </div>
+    </div>
+  );
 }

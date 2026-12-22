@@ -20,11 +20,13 @@ import { LayoutGridIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from "lucide-re
 import { useState } from "react";
 
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
+import { useEnvironments } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { CustomWidgetBodyPreview } from "../sidebar/CustomWidgetCard";
@@ -130,6 +132,56 @@ function useOpenBotAgentExtras(environmentId: EnvironmentId) {
   };
 }
 
+function useSectionEnvironmentSelection(initialEnvironmentId: EnvironmentId) {
+  const { environments } = useEnvironments();
+  const connected = environments.filter(
+    (entry) => entry.connection.phase === "connected" && entry.serverConfig !== null,
+  );
+  const [selectedId, setSelectedId] = useState<EnvironmentId>(initialEnvironmentId);
+  const activeEnvironmentId = connected.some((entry) => entry.environmentId === selectedId)
+    ? selectedId
+    : initialEnvironmentId;
+  return { connected, activeEnvironmentId, setSelectedId };
+}
+
+function OpenBotSectionEnvironmentSelect({
+  environments,
+  value,
+  onChange,
+}: {
+  readonly environments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
+  readonly value: EnvironmentId;
+  readonly onChange: (next: EnvironmentId) => void;
+}) {
+  const gt = useGT();
+  if (environments.length <= 1) return null;
+  const activeLabel = environments.find((entry) => entry.environmentId === value)?.label ?? value;
+  return (
+    <Select
+      value={value}
+      onValueChange={(next) => {
+        if (typeof next === "string" && next.length > 0) {
+          onChange(next as EnvironmentId);
+        }
+      }}
+    >
+      <SelectTrigger size="xs" aria-label={gt`Environment`}>
+        <SelectValue>{activeLabel}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup align="end">
+        {environments.map((entry) => (
+          <SelectItem key={entry.environmentId} value={entry.environmentId}>
+            {entry.label}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
 export function OpenBotChatPromptingSection({
   environmentId,
 }: {
@@ -137,6 +189,8 @@ export function OpenBotChatPromptingSection({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const { connected, activeEnvironmentId, setSelectedId } =
+    useSectionEnvironmentSelection(environmentId);
   const {
     extrasResult,
     extras,
@@ -146,12 +200,12 @@ export function OpenBotChatPromptingSection({
     runExtrasAction,
     applySnapshotResult,
     showFailureToast,
-  } = useOpenBotAgentExtras(environmentId);
+  } = useOpenBotAgentExtras(activeEnvironmentId);
 
   const handleTogglePromptSuggestions = async (enabled: boolean) => {
     setExtrasBusy(true);
     const res = await runExtrasAction({
-      environmentId,
+      environmentId: activeEnvironmentId,
       input: { _tag: "setPromptSuggestions", enabled },
     });
     setExtrasBusy(false);
@@ -162,7 +216,7 @@ export function OpenBotChatPromptingSection({
   const handleToggleApiReference = async (enabled: boolean) => {
     setExtrasBusy(true);
     const res = await runExtrasAction({
-      environmentId,
+      environmentId: activeEnvironmentId,
       input: { _tag: "setApiReference", enabled },
     });
     setExtrasBusy(false);
@@ -174,6 +228,13 @@ export function OpenBotChatPromptingSection({
     <SettingsSection
       id="agent-context-prompting"
       title={gt`Prompting & documentation`}
+      headerAction={
+        <OpenBotSectionEnvironmentSelect
+          environments={connected}
+          value={activeEnvironmentId}
+          onChange={setSelectedId}
+        />
+      }
       description={
         <T>
           Follow-up prompt suggestions and automatic official API documentation lookups across Code
@@ -364,18 +425,6 @@ export function OpenBotVoiceGeminiLiveSection({
     showFailureToast(gt`Could not update spoken replies setting`, res);
   };
 
-  const handleToggleReadRepliesAloud = async (readRepliesAloud: boolean) => {
-    setExtrasBusy(true);
-    const res = await runExtrasAction({
-      environmentId,
-      input: { _tag: "setVoiceAudio", readRepliesAloud },
-    });
-    setExtrasBusy(false);
-    applySnapshotResult(res);
-    syncClientReadRepliesAloud(res);
-    showFailureToast(gt`Could not update read replies aloud setting`, res);
-  };
-
   const handleToggleVoiceProvider = async (provider: string, enabled: boolean) => {
     setExtrasBusy(true);
     const res = await runExtrasAction({
@@ -470,20 +519,6 @@ export function OpenBotVoiceGeminiLiveSection({
                 aria-label={gt`Spoken Replies`}
                 onCheckedChange={(checked) => {
                   void handleToggleSpokenReplies(checked);
-                }}
-              />
-            }
-          />
-          <SettingsRow
-            title={gt`Read Replies Aloud`}
-            description={<T>Play spoken audio automatically when new assistant replies arrive.</T>}
-            control={
-              <Switch
-                checked={extras.voiceAudio.readRepliesAloud}
-                disabled={!canManageExtras || extrasBusy}
-                aria-label={gt`Read Replies Aloud`}
-                onCheckedChange={(checked) => {
-                  void handleToggleReadRepliesAloud(checked);
                 }}
               />
             }
@@ -654,11 +689,13 @@ export function OpenBotHomeWidgetsSection({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const { connected, activeEnvironmentId, setSelectedId } =
+    useSectionEnvironmentSelection(environmentId);
   const widgetsResult = useAtomValue(
-    serverEnvironment.openbotWidgets({ environmentId, input: {} }),
+    serverEnvironment.openbotWidgets({ environmentId: activeEnvironmentId, input: {} }),
   );
   const canManageWidgets = useAtomValue(
-    serverEnvironment.openbotWidgetsAction.permissionAtom(environmentId),
+    serverEnvironment.openbotWidgetsAction.permissionAtom(activeEnvironmentId),
   );
   const runWidgetsAction = useAtomCommand(serverEnvironment.openbotWidgetsAction);
   const [widgetBusyId, setWidgetBusyId] = useState<string | null>(null);
@@ -667,7 +704,7 @@ export function OpenBotHomeWidgetsSection({
   const handleRefreshWidget = async (widget: OpenBotCustomWidget) => {
     setWidgetBusyId(widget.id);
     const res = await runWidgetsAction({
-      environmentId,
+      environmentId: activeEnvironmentId,
       input: { _tag: "refresh", widgetId: widget.id },
     });
     setWidgetBusyId(null);
@@ -696,7 +733,7 @@ export function OpenBotHomeWidgetsSection({
   const handleToggleWidgetAutoRefresh = async (widget: OpenBotCustomWidget, on: boolean) => {
     setWidgetBusyId(widget.id);
     await runWidgetsAction({
-      environmentId,
+      environmentId: activeEnvironmentId,
       input: {
         _tag: "autoRefresh",
         widgetId: widget.id,
@@ -709,7 +746,7 @@ export function OpenBotHomeWidgetsSection({
   const handleRemoveWidget = async (widget: OpenBotCustomWidget) => {
     setWidgetBusyId(widget.id);
     const res = await runWidgetsAction({
-      environmentId,
+      environmentId: activeEnvironmentId,
       input: { _tag: "remove", widgetId: widget.id },
     });
     setWidgetBusyId(null);
@@ -725,6 +762,13 @@ export function OpenBotHomeWidgetsSection({
     <SettingsSection
       id="home-screen-widgets"
       title={gt`Home Screen Widgets`}
+      headerAction={
+        <OpenBotSectionEnvironmentSelect
+          environments={connected}
+          value={activeEnvironmentId}
+          onChange={setSelectedId}
+        />
+      }
       description={
         <T>
           Manage custom home screen widgets saved by your agents, trigger manual refreshes, or pause
@@ -851,7 +895,7 @@ export function OpenBotHomeWidgetsSection({
 
                   <div className="rounded-md bg-muted/25 px-3 py-2.5">
                     <CustomWidgetBodyPreview
-                      environmentId={environmentId}
+                      environmentId={activeEnvironmentId}
                       widgetId={widget.id}
                       widgetName={widget.name}
                       body={widget.body}

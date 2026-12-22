@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { BookOpenIcon, ChevronDownIcon, MessageCircleQuestionIcon } from "lucide-react";
+import { BookOpenIcon, ChevronDownIcon, MessageCircleQuestionIcon, Share2Icon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -64,6 +64,7 @@ import { OpenBotSideQuestionSheet } from "./openbot/OpenBotSideQuestionSheet";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
+import { openOpenBotShareCard } from "../sidebar/OpenBotShareCard";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
@@ -579,6 +580,32 @@ export const ChatHeader = memo(function ChatHeader({
             }
           >
             <BookOpenIcon aria-hidden />
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Share card for ${{ name: bot.name }}`}
+                onClick={() =>
+                  openOpenBotShareCard({
+                    kind: "bot",
+                    name: bot.name,
+                    title: bot.title,
+                    avatarHue: bot.avatarHue,
+                    modelLabel: bot.modelSelection?.model ?? null,
+                  })
+                }
+              />
+            }
+            label={
+              <>
+                <T>Share card</T>
+              </>
+            }
+          >
+            <Share2Icon aria-hidden />
           </SharedTooltipTrigger>
           <OpenBotSideQuestionSheet
             key={`side-question:${activeThreadEnvironmentId}:${activeThreadId}:${bot.id}`}

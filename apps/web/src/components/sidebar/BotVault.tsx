@@ -53,6 +53,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { QRCodeSvg } from "../ui/qr-code";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
@@ -71,6 +72,110 @@ interface LiveTwoStepCode {
 }
 
 const EMPTY_SELECT_VALUE = "__empty__";
+
+const VAULT_COUNTRY_CODES = [
+  "AR",
+  "AT",
+  "AU",
+  "BE",
+  "BR",
+  "CA",
+  "CH",
+  "CL",
+  "CN",
+  "CO",
+  "CZ",
+  "DE",
+  "DK",
+  "EG",
+  "ES",
+  "FI",
+  "FR",
+  "GB",
+  "GR",
+  "HK",
+  "HU",
+  "ID",
+  "IE",
+  "IL",
+  "IN",
+  "IT",
+  "JP",
+  "KR",
+  "MX",
+  "MY",
+  "NL",
+  "NO",
+  "NZ",
+  "PH",
+  "PL",
+  "PT",
+  "RO",
+  "SA",
+  "SE",
+  "SG",
+  "TH",
+  "TR",
+  "TW",
+  "UA",
+  "US",
+  "VN",
+  "ZA",
+] as const;
+
+function buildCountryOptions(): ReadonlyArray<{ readonly code: string; readonly name: string }> {
+  let displayNames: Intl.DisplayNames | null = null;
+  try {
+    displayNames = new Intl.DisplayNames(undefined, { type: "region" });
+  } catch {
+    displayNames = null;
+  }
+  return VAULT_COUNTRY_CODES.map((code) => ({
+    code,
+    name: displayNames?.of(code) ?? code,
+  })).toSorted((left, right) => left.name.localeCompare(right.name));
+}
+
+const COUNTRY_OPTIONS = buildCountryOptions();
+const COUNTRY_NAME_BY_CODE = new Map(COUNTRY_OPTIONS.map((entry) => [entry.code, entry.name]));
+
+function countryDisplayName(code: string): string {
+  const upper = code.trim().toUpperCase();
+  if (!upper) return "";
+  return COUNTRY_NAME_BY_CODE.get(upper) ?? upper;
+}
+
+function formatContactAddress(
+  item: Extract<OpenBotVaultItemSummary, { readonly kind: "contact" }>,
+): string {
+  return [
+    item.address,
+    item.address2,
+    item.city,
+    item.region,
+    item.postalCode,
+    countryDisplayName(item.country),
+  ]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(", ");
+}
+
+function buildOtpAuthQrUri(rawKey: string, website: string, username: string): string | null {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return null;
+  if (/^otpauth:\/\/totp\//iu.test(trimmed)) return trimmed;
+  const compact = trimmed.replace(/[\s-]+/gu, "").toUpperCase();
+  if (!/^[A-Z2-7]+=*$/u.test(compact) || compact.length < 8) return null;
+  const issuer =
+    website
+      .trim()
+      .replace(/^https?:\/\//iu, "")
+      .split("/")[0] || "Vault";
+  const account = username.trim() || "account";
+  const label = encodeURIComponent(`${issuer}:${account}`);
+  return `otpauth://totp/${label}?secret=${encodeURIComponent(compact)}&issuer=${encodeURIComponent(issuer)}`;
+}
 
 const formatTwoStepCode = (code: string): string =>
   code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code.replace(/(.{3})(?=.)/gu, "$1 ");
@@ -675,6 +780,11 @@ function VaultEnvironmentPanel({
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState<VaultDraft | null>(null);
   const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [inlineTwoStepCodes, setInlineTwoStepCodes] = useState<
+    ReadonlyMap<string, LiveTwoStepCode>
+  >(() => new Map());
+  const [inlineClockNow, setInlineClockNow] = useState(() => Date.now());
+  const inlineCodesBusyRef = useRef(false);
   const [codesOpen, setCodesOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [bitwardenOpen, setBitwardenOpen] = useState(false);
@@ -702,6 +812,63 @@ function VaultEnvironmentPanel({
     ...bots.map((bot) => ({ id: bot.id, name: bot.name })),
   ];
   const agentNameById = new Map(agentOptions.map((agent) => [agent.id, agent.name]));
+
+  const twoStepLoginIds = AsyncResult.isSuccess(snapshotResult)
+    ? snapshotResult.value.items
+        .filter((item) => item.kind === "login" && item.hasTwoStep)
+        .map((item) => item.id)
+        .join(",")
+    : "";
+  const twoStepLoginKey = twoStepLoginIds ? `${environmentId}:${twoStepLoginIds}` : "";
+
+  const refreshInlineTwoStepCodes = useEffectEvent(async () => {
+    if (!twoStepLoginKey || inlineCodesBusyRef.current) return;
+    inlineCodesBusyRef.current = true;
+    const res = await runAction({ environmentId, input: { _tag: "codes" } });
+    inlineCodesBusyRef.current = false;
+    if (res._tag === "Success" && res.value._tag === "codes") {
+      const receivedAt = Date.now();
+      setInlineClockNow(receivedAt);
+      setInlineTwoStepCodes(
+        new Map(
+          res.value.codes.map((entry: OpenBotVaultTwoStepCode) => [
+            entry.id,
+            {
+              id: entry.id,
+              code: entry.code,
+              period: entry.period,
+              expiresAt: receivedAt + entry.remainingMs,
+            },
+          ]),
+        ),
+      );
+    }
+  });
+
+  const tickInlineTwoStep = useEffectEvent((tick: number) => {
+    setInlineClockNow(tick);
+    if (
+      twoStepLoginKey &&
+      [...inlineTwoStepCodes.values()].some((entry) => entry.expiresAt <= tick)
+    ) {
+      void refreshInlineTwoStepCodes();
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep inline login 2FA TOTP badges synchronized and refresh when codes expire.
+  useEffect(() => {
+    if (!twoStepLoginKey) return;
+    const kickoff = window.setTimeout(() => {
+      void refreshInlineTwoStepCodes();
+    }, 0);
+    const timer = window.setInterval(() => {
+      tickInlineTwoStep(Date.now());
+    }, 1000);
+    return () => {
+      window.clearTimeout(kickoff);
+      window.clearInterval(timer);
+    };
+  }, [twoStepLoginKey]);
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return <WorkspaceQueryFailure cause={snapshotResult.cause} />;
@@ -772,12 +939,53 @@ function VaultEnvironmentPanel({
     });
   };
 
-  const handleCopySecret = (id: string, field: OpenBotVaultSecretField) => {
+  const handleCopyText = (text: string, labelText: string) => {
+    void navigator.clipboard.writeText(text);
+    toastManager.add({ type: "success", title: labelText });
+  };
+
+  const handleCopySecret = (id: string, field: OpenBotVaultSecretField, labelText?: string) => {
     void runAction({ environmentId, input: { _tag: "reveal", id, field } }).then((res) => {
       if (res._tag === "Success" && res.value._tag === "secret") {
         void navigator.clipboard.writeText(res.value.value);
-        toastManager.add({ type: "success", title: gt`Copied to clipboard` });
+        toastManager.add({ type: "success", title: labelText ?? gt`Copied to clipboard` });
       }
+    });
+  };
+
+  const handleDisconnectBitwarden = () => {
+    void Promise.resolve(
+      requestConfirmDialog(
+        gt`Disconnect Bitwarden? Bots will no longer be able to read logins from Bitwarden.`,
+        { variant: "destructive" },
+      ),
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      void runAction({ environmentId, input: { _tag: "bitwardenDisconnect" } });
+    });
+  };
+
+  const handleDisconnectOnePassword = () => {
+    void Promise.resolve(
+      requestConfirmDialog(
+        gt`Disconnect 1Password? Bots will no longer be able to read logins from 1Password.`,
+        { variant: "destructive" },
+      ),
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      void runAction({ environmentId, input: { _tag: "onePasswordDisconnect" } });
+    });
+  };
+
+  const handleDisconnectProtonPass = () => {
+    void Promise.resolve(
+      requestConfirmDialog(
+        gt`Disconnect Proton Pass? Bots will no longer be able to read logins from Proton Pass.`,
+        { variant: "destructive" },
+      ),
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      void runAction({ environmentId, input: { _tag: "protonPassDisconnect" } });
     });
   };
 
@@ -1353,7 +1561,83 @@ function VaultEnvironmentPanel({
                     ) : null}
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                  {item.kind === "login" && item.hasTwoStep
+                    ? (() => {
+                        const codeEntry = inlineTwoStepCodes.get(item.id);
+                        if (!codeEntry) return null;
+                        const remaining = twoStepSecondsLeft(codeEntry, inlineClockNow);
+                        return (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            aria-label={gt`Copy 2FA code for ${{ site: item.website }}`}
+                            onClick={() => handleCopyText(codeEntry.code, gt`Copied 2FA code`)}
+                          >
+                            <span className="font-mono tabular-nums">
+                              {formatTwoStepCode(codeEntry.code)}
+                            </span>
+                            <span className="text-2xs text-muted-foreground tabular-nums">
+                              {remaining}s
+                            </span>
+                          </Button>
+                        );
+                      })()
+                    : null}
+                  {item.kind === "login" && item.username ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label={gt`Copy username`}
+                      title={gt`Copy username`}
+                      onClick={() => handleCopyText(item.username, gt`Copied username`)}
+                    >
+                      <CopyIcon className="size-3" aria-hidden />
+                      <T>User</T>
+                    </Button>
+                  ) : null}
+                  {item.kind === "apiKey" ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label={gt`Copy variable name`}
+                      title={gt`Copy variable name`}
+                      onClick={() => handleCopyText(item.name, gt`Copied variable name`)}
+                    >
+                      <CopyIcon className="size-3" aria-hidden />
+                      <T>Var</T>
+                    </Button>
+                  ) : null}
+                  {item.kind === "contact"
+                    ? (() => {
+                        const formattedAddress = formatContactAddress(item);
+                        if (!formattedAddress) return null;
+                        return (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            aria-label={gt`Copy address`}
+                            title={gt`Copy address`}
+                            onClick={() => handleCopyText(formattedAddress, gt`Copied address`)}
+                          >
+                            <CopyIcon className="size-3" aria-hidden />
+                            <T>Address</T>
+                          </Button>
+                        );
+                      })()
+                    : null}
+                  {item.kind === "card" ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label={gt`Copy CVV`}
+                      title={gt`Copy CVV`}
+                      onClick={() => handleCopySecret(item.id, "securityCode", gt`Copied CVV`)}
+                    >
+                      <CopyIcon className="size-3" aria-hidden />
+                      <T>CVV</T>
+                    </Button>
+                  ) : null}
                   {secretField ? (
                     <>
                       <Button
@@ -1371,8 +1655,31 @@ function VaultEnvironmentPanel({
                       <Button
                         size="icon-xs"
                         variant="ghost"
-                        aria-label={gt`Copy secret`}
-                        onClick={() => handleCopySecret(item.id, secretField)}
+                        aria-label={
+                          item.kind === "card"
+                            ? gt`Copy card number`
+                            : item.kind === "login"
+                              ? gt`Copy password`
+                              : gt`Copy key`
+                        }
+                        title={
+                          item.kind === "card"
+                            ? gt`Copy card number`
+                            : item.kind === "login"
+                              ? gt`Copy password`
+                              : gt`Copy key`
+                        }
+                        onClick={() =>
+                          handleCopySecret(
+                            item.id,
+                            secretField,
+                            item.kind === "card"
+                              ? gt`Copied card number`
+                              : item.kind === "login"
+                                ? gt`Copied password`
+                                : gt`Copied key`,
+                          )
+                        }
                       >
                         <CopyIcon className="size-3.5" aria-hidden />
                       </Button>
@@ -1437,9 +1744,7 @@ function VaultEnvironmentPanel({
                   size="xs"
                   variant="outline"
                   disabled={!canManage}
-                  onClick={() =>
-                    void runAction({ environmentId, input: { _tag: "bitwardenDisconnect" } })
-                  }
+                  onClick={handleDisconnectBitwarden}
                 >
                   <T>Disconnect</T>
                 </Button>
@@ -1593,9 +1898,7 @@ function VaultEnvironmentPanel({
                 size="xs"
                 variant="outline"
                 disabled={!canManage}
-                onClick={() =>
-                  void runAction({ environmentId, input: { _tag: "onePasswordDisconnect" } })
-                }
+                onClick={handleDisconnectOnePassword}
               >
                 <T>Disconnect</T>
               </Button>
@@ -1870,9 +2173,7 @@ function VaultEnvironmentPanel({
                 size="xs"
                 variant="outline"
                 disabled={!canManage || saving}
-                onClick={() =>
-                  void runAction({ environmentId, input: { _tag: "protonPassDisconnect" } })
-                }
+                onClick={handleDisconnectProtonPass}
               >
                 <T>Disconnect</T>
               </Button>
@@ -2137,6 +2438,36 @@ function VaultEnvironmentPanel({
                           : gt`2FA authenticator key or otpauth:// URL (optional)`
                       }
                     />
+                    {(() => {
+                      const otpUri = buildOtpAuthQrUri(
+                        draft.twoStepKey,
+                        draft.website,
+                        draft.username,
+                      );
+                      if (!otpUri) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/20 p-2.5 text-xs">
+                          <div className="shrink-0 rounded bg-white p-1.5">
+                            <QRCodeSvg
+                              value={otpUri}
+                              size={96}
+                              title={gt`2FA authenticator setup QR code`}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="font-medium text-foreground">
+                              <T>2FA QR code ready</T>
+                            </p>
+                            <p className="text-muted-foreground">
+                              <T>
+                                Scan this QR code with an authenticator app to back up your two-step
+                                verification key before saving.
+                              </T>
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <Textarea
                       maxLength={OPENBOT_VAULT_NOTES_LIMIT}
                       value={draft.notes}
@@ -2158,14 +2489,32 @@ function VaultEnvironmentPanel({
                       onChange={(event) => setDraft({ ...draft, nameOnCard: event.target.value })}
                       placeholder={gt`Name on card`}
                     />
-                    <Input
+                    <VaultSecretInput
+                      key={`card-number:${draft.id ?? "new"}`}
                       value={draft.number}
-                      onChange={(event) => setDraft({ ...draft, number: event.target.value })}
+                      onChange={(number) => setDraft({ ...draft, number })}
+                      maxLength={32}
+                      saved={draft.id !== null}
+                      onReveal={
+                        draft.id !== null
+                          ? async () => {
+                              const res = await runAction({
+                                environmentId,
+                                input: { _tag: "reveal", id: draft.id!, field: "number" },
+                              });
+                              return res._tag === "Success" && res.value._tag === "secret"
+                                ? res.value.value
+                                : null;
+                            }
+                          : undefined
+                      }
                       placeholder={
                         draft.id ? gt`Leave blank to keep existing number` : gt`Card number`
                       }
+                      showLabel={gt`Show card number`}
+                      hideLabel={gt`Hide card number`}
                     />
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 gap-2">
                       <Input
                         value={draft.expMonth}
                         onChange={(event) => setDraft({ ...draft, expMonth: event.target.value })}
@@ -2176,15 +2525,32 @@ function VaultEnvironmentPanel({
                         onChange={(event) => setDraft({ ...draft, expYear: event.target.value })}
                         placeholder="YYYY"
                       />
-                      <Input
-                        type="password"
-                        value={draft.securityCode}
-                        onChange={(event) =>
-                          setDraft({ ...draft, securityCode: event.target.value })
-                        }
-                        placeholder="CVV"
-                      />
                     </div>
+                    <VaultSecretInput
+                      key={`card-cvv:${draft.id ?? "new"}`}
+                      value={draft.securityCode}
+                      onChange={(securityCode) => setDraft({ ...draft, securityCode })}
+                      maxLength={8}
+                      saved={draft.id !== null}
+                      onReveal={
+                        draft.id !== null
+                          ? async () => {
+                              const res = await runAction({
+                                environmentId,
+                                input: { _tag: "reveal", id: draft.id!, field: "securityCode" },
+                              });
+                              return res._tag === "Success" && res.value._tag === "secret"
+                                ? res.value.value
+                                : null;
+                            }
+                          : undefined
+                      }
+                      placeholder={
+                        draft.id ? gt`Leave blank to keep existing CVV` : gt`Security code (CVV)`
+                      }
+                      showLabel={gt`Show security code`}
+                      hideLabel={gt`Hide security code`}
+                    />
                     {contacts.length > 0
                       ? (() => {
                           const selectedContact = contacts.find(
@@ -2311,11 +2677,31 @@ function VaultEnvironmentPanel({
                       onChange={(event) => setDraft({ ...draft, postalCode: event.target.value })}
                       placeholder={gt`Postal code`}
                     />
-                    <Input
-                      value={draft.country}
-                      onChange={(event) => setDraft({ ...draft, country: event.target.value })}
-                      placeholder={gt`Country (2-letter code, e.g. US)`}
-                    />
+                    <Select
+                      value={draft.country.trim().toUpperCase() || EMPTY_SELECT_VALUE}
+                      onValueChange={(value) =>
+                        setDraft({
+                          ...draft,
+                          country: !value || value === EMPTY_SELECT_VALUE ? "" : value,
+                        })
+                      }
+                    >
+                      <SelectTrigger size="sm" aria-label={gt`Country`}>
+                        <SelectValue>
+                          {draft.country.trim()
+                            ? `${countryDisplayName(draft.country)} (${draft.country.trim().toUpperCase()})`
+                            : gt`Select country`}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="start">
+                        <SelectItem value={EMPTY_SELECT_VALUE}>{gt`Select country`}</SelectItem>
+                        {COUNTRY_OPTIONS.map((entry) => (
+                          <SelectItem key={entry.code} value={entry.code}>
+                            {entry.name} ({entry.code})
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
                   </div>
                 ) : null}
 

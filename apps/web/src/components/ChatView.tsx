@@ -9,8 +9,10 @@ import { BrowserTakeoverCard } from "./preview/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "./chat/BotEmailConfirmCard";
 import { BotFolderDropOverlay } from "./chat/BotFolderDropOverlay";
 import { BotAskUiCard } from "./chat/BotAskUiCard";
+import { BotMobileBridgeCard } from "./chat/BotMobileBridgeCard";
 import { BotNearSignCard } from "./chat/BotNearSignCard";
 import { BotVaultApprovalCard } from "./chat/BotVaultApprovalCard";
+import { useProjectBot } from "../state/botProjects";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -3739,6 +3741,7 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const draftProjectBot = useDraftProjectBot(isDraftHeroState ? activeProjectRef : null);
+  const activeBot = useProjectBot(environmentId, activeProject?.id ?? null);
   const sendBotStarterPrompt = (prompt: string) => {
     const composer = composerRef.current;
     if (!composer) return;
@@ -4503,9 +4506,26 @@ export default function ChatView(props: ChatViewProps) {
                           environmentId={activeThreadRef.environmentId}
                           threadId={activeThreadRef.threadId}
                         />
-                        <BotVaultApprovalCard environmentId={activeThreadRef.environmentId} />
-                        <BotNearSignCard environmentId={activeThreadRef.environmentId} />
-                        <BotEmailConfirmCard environmentId={activeThreadRef.environmentId} />
+                        {activeBot ? (
+                          <>
+                            <BotVaultApprovalCard
+                              environmentId={activeThreadRef.environmentId}
+                              agentId={activeBot.id}
+                            />
+                            <BotNearSignCard
+                              environmentId={activeThreadRef.environmentId}
+                              agentId={activeBot.id}
+                            />
+                            <BotEmailConfirmCard
+                              environmentId={activeThreadRef.environmentId}
+                              agentId={activeBot.id}
+                            />
+                            <BotMobileBridgeCard
+                              environmentId={activeThreadRef.environmentId}
+                              agentId={activeBot.id}
+                            />
+                          </>
+                        ) : null}
                       </>
                     ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />

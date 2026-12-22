@@ -10,11 +10,13 @@ import {
   type OpenBotGoogleAppsUsage,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import { useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
   CalendarIcon,
   CheckCircle2Icon,
+  CoinsIcon,
   ExternalLinkIcon,
   FileSpreadsheetIcon,
   FileTextIcon,
@@ -126,11 +128,18 @@ function GoogleAppsUsageMeter({
   const [dailyLimitDraft, setDailyLimitDraft] = useState<string | null>(null);
 
   const totalCalls = OPENBOT_GOOGLE_APPS.reduce((sum, app) => sum + usage.calls[app], 0);
+  const freeUsed = Math.min(totalCalls, usage.freeCalls);
+  const paidCalls = Math.max(0, totalCalls - usage.freeCalls);
   const maxAllowanceCalls =
     usage.limitCredits === null
       ? Math.max(usage.freeCalls, totalCalls, 1)
       : Math.max(usage.freeCalls + usage.limitCredits * usage.callsPerCredit, 1);
   const monthlyPct = Math.min(100, Math.round((totalCalls / maxAllowanceCalls) * 100));
+  const freeSegmentPct = Math.min(100, Math.round((freeUsed / maxAllowanceCalls) * 100));
+  const paidSegmentPct = Math.min(
+    Math.max(0, 100 - freeSegmentPct),
+    Math.round((paidCalls / maxAllowanceCalls) * 100),
+  );
   const dailyPct = Math.min(
     100,
     Math.round((usage.dailyUsed / Math.max(usage.dailyLimit, 1)) * 100),
@@ -205,23 +214,39 @@ function GoogleAppsUsageMeter({
             </span>
           </div>
           <div
-            className="h-2 w-full overflow-hidden rounded-full bg-muted"
+            className="flex h-2 w-full overflow-hidden rounded-full bg-muted"
             role="progressbar"
             aria-label={gt`Monthly Google Apps calls`}
             aria-valuenow={monthlyPct}
             aria-valuemin={0}
             aria-valuemax={100}
           >
-            <div
-              className="h-full rounded-full bg-primary transition-all"
-              style={{ width: `${monthlyPct}%` }}
-            />
+            {freeSegmentPct > 0 ? (
+              <div
+                className="h-full bg-primary transition-all"
+                style={{ width: `${freeSegmentPct}%` }}
+              />
+            ) : null}
+            {paidSegmentPct > 0 ? (
+              <div
+                className="h-full bg-warning transition-all"
+                style={{ width: `${paidSegmentPct}%` }}
+              />
+            ) : null}
           </div>
-          <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
-            <span>
-              <T>
-                Paid credits used: <Var>{usage.paidCredits}</Var>
-              </T>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
+            <span className="flex items-center gap-2">
+              <span>
+                <T>
+                  Free: <Var>{freeUsed}</Var> / <Var>{usage.freeCalls}</Var>
+                </T>
+              </span>
+              <span>·</span>
+              <span>
+                <T>
+                  Paid credits: <Var>{usage.paidCredits}</Var>
+                </T>
+              </span>
             </span>
             {usage.stopped ? (
               <Badge size="sm" variant="warning">
@@ -506,6 +531,7 @@ function AgentGoogleAppsPolicyRow({
 export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const messages = useMessages();
+  const navigate = useNavigate();
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotGoogleApps({ environmentId, input: {} }),
   );
@@ -790,6 +816,17 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
               </p>
             </div>
           </div>
+          {canManage && snapshot.stopCard.stop === "credits" ? (
+            <Button
+              size="xs"
+              variant="default"
+              disabled={busy}
+              onClick={() => void navigate({ to: "/usage" })}
+            >
+              <CoinsIcon className="size-3" aria-hidden />
+              <T>Buy credits</T>
+            </Button>
+          ) : null}
           {canManage && snapshot.stopCard.stop === "limit" ? (
             <Button
               size="xs"
@@ -797,7 +834,7 @@ export function BotGoogleAppsPanel({ environmentId }: { readonly environmentId: 
               disabled={busy}
               onClick={() =>
                 void handleSetLimit(
-                  snapshot.usage.limitCredits === null ? null : snapshot.usage.limitCredits + 50,
+                  snapshot.usage.limitCredits === null ? 50 : snapshot.usage.limitCredits + 50,
                 )
               }
             >

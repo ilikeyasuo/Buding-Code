@@ -20,6 +20,7 @@ import {
   FilmIcon,
   ImageIcon,
   ImagesIcon,
+  Maximize2Icon,
   UploadIcon,
   XIcon,
 } from "lucide-react";
@@ -118,6 +119,174 @@ export function useWorkflowFiles(environmentId: EnvironmentId) {
   return { allowed: allowed && canRead, run, upload, act };
 }
 
+async function triggerMediaDownload(src: string, name: string, errorTitle: string) {
+  try {
+    await downloadMedia(src, name);
+  } catch {
+    toastManager.add({ type: "error", title: errorTitle });
+  }
+}
+
+export function WorkflowMediaPreview({
+  environmentId,
+  attachmentId,
+  name,
+  media,
+  compact = false,
+  gallery,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly media?: "image" | "video" | "audio" | undefined;
+  readonly compact?: boolean;
+  readonly gallery?: ReadonlyArray<{
+    readonly attachmentId: string;
+    readonly name: string;
+    readonly media?: "image" | "video" | undefined;
+  }>;
+}) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const resource = {
+    _tag: "attachment" as const,
+    attachmentId,
+    fileName: name,
+    disposition: "inline" as const,
+  };
+  const asset = useAssetUrlState(environmentId, resource);
+  const galleryItems = gallery && gallery.length > 1 ? gallery : null;
+  const galleryUrls = useAssetUrls(
+    environmentId,
+    galleryItems
+      ? galleryItems.map((item) => ({
+          _tag: "attachment" as const,
+          attachmentId: item.attachmentId,
+          fileName: item.name,
+          disposition: "inline" as const,
+        }))
+      : [],
+  );
+
+  if (asset._tag === "Failure") {
+    return (
+      <p className="text-2xs text-muted-foreground">
+        <T>File unavailable</T>
+      </p>
+    );
+  }
+  if (asset._tag !== "Success") {
+    return (
+      <div
+        className={
+          compact
+            ? "grid h-20 w-full place-items-center rounded-md bg-muted/60 text-2xs text-muted-foreground"
+            : "grid h-28 w-full place-items-center rounded-md bg-muted/60 text-xs text-muted-foreground"
+        }
+      >
+        <T>Loading…</T>
+      </div>
+    );
+  }
+  const src = asset.url;
+  const downloadError = gt`Could not download this file.`;
+  const resolvedGallery =
+    galleryItems?.flatMap((item, index) => {
+      const url = galleryUrls[index];
+      if (!url) return [];
+      return [
+        {
+          id: item.attachmentId,
+          name: item.name,
+          src: url,
+          ...(item.media === "video" ? { type: "video" as const } : {}),
+        },
+      ];
+    }) ?? [];
+  const lightboxImages =
+    resolvedGallery.length > 0
+      ? resolvedGallery
+      : [{ id: attachmentId, name, src, ...(media === "video" ? { type: "video" as const } : {}) }];
+  const lightboxIndex = Math.max(
+    0,
+    lightboxImages.findIndex((item) => item.id === attachmentId),
+  );
+
+  return (
+    <div
+      className="grid w-full min-w-0 gap-1"
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {media === "audio" ? (
+        <InlineAudioPreview name={name} src={src} />
+      ) : media === "video" ? (
+        <div className="relative overflow-hidden rounded-md bg-muted">
+          <video
+            src={src}
+            controls
+            preload="metadata"
+            playsInline
+            aria-label={name}
+            className={
+              compact ? "max-h-24 w-full object-contain" : "max-h-44 w-full object-contain"
+            }
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label={gt`Preview ${{ name }}`}
+          onClick={() => setOpen(true)}
+          className="grid w-full cursor-zoom-in place-items-center overflow-hidden rounded-md bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <img
+            src={src}
+            alt={name}
+            draggable={false}
+            className={compact ? "max-h-24 w-full object-cover" : "max-h-44 w-full object-contain"}
+          />
+        </button>
+      )}
+      <div className="flex items-center justify-end gap-1">
+        {media !== "audio" ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            type="button"
+            aria-label={gt`Expand ${{ name }}`}
+            onClick={() => setOpen(true)}
+          >
+            <Maximize2Icon aria-hidden />
+          </Button>
+        ) : null}
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          type="button"
+          aria-label={gt`Download ${{ name }}`}
+          onClick={() => void triggerMediaDownload(src, name, downloadError)}
+        >
+          <DownloadIcon aria-hidden />
+        </Button>
+      </div>
+      {open ? (
+        <ExpandedImageDialog
+          onClose={() => setOpen(false)}
+          preview={{
+            index: lightboxIndex,
+            images: lightboxImages.map(({ name: itemName, src: itemSrc, type }) => ({
+              name: itemName,
+              src: itemSrc,
+              ...(type ? { type } : {}),
+            })),
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function AssetPreview({
   environmentId,
   id,
@@ -151,13 +320,7 @@ function AssetPreview({
       </span>
     );
   const src = asset.url;
-  const download = async () => {
-    try {
-      await downloadMedia(src, name);
-    } catch {
-      toastManager.add({ type: "error", title: gt`Could not download this file.` });
-    }
-  };
+  const downloadError = gt`Could not download this file.`;
   return (
     <>
       <div className="w-full min-w-0">
@@ -178,7 +341,12 @@ function AssetPreview({
           </button>
         )}
       </div>
-      <Button size="xs" variant="outline" type="button" onClick={() => void download()}>
+      <Button
+        size="xs"
+        variant="outline"
+        type="button"
+        onClick={() => void triggerMediaDownload(src, name, downloadError)}
+      >
         <DownloadIcon aria-hidden /> <T>Download</T>
       </Button>
       {open && (

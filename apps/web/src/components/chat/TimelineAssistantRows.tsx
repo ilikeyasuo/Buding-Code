@@ -19,6 +19,7 @@ import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
@@ -115,10 +116,43 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         return result;
       }
     : undefined;
+  const handleInsertQuote = ctx.threadRef
+    ? (quotedText: string) => {
+        const trimmed = quotedText.trim();
+        if (!trimmed || !ctx.threadRef) return;
+        const store = useComposerDraftStore.getState();
+        const current = store.getComposerDraft(ctx.threadRef)?.prompt ?? "";
+        const prefix = `> ${trimmed.replace(/\n/gu, "\n> ")}\n\n`;
+        const next = current.trimEnd() ? `${current.trimEnd()}\n${prefix}` : prefix;
+        store.setPrompt(ctx.threadRef, next);
+      }
+    : undefined;
+  const handleInsertContext = ctx.threadRef
+    ? (contextText: string) => {
+        const trimmed = contextText.trim();
+        if (!trimmed || !ctx.threadRef) return;
+        const store = useComposerDraftStore.getState();
+        const current = store.getComposerDraft(ctx.threadRef)?.prompt ?? "";
+        const marker = `[visual-context:${row.message.id}]`;
+        const block = `${marker}\n> ${trimmed.replace(/\n/gu, "\n> ")}\n[/visual-context]`;
+        const existingPattern = new RegExp(
+          `\\[visual-context:${row.message.id.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\][\\s\\S]*?\\[/visual-context\\]`,
+          "u",
+        );
+        const next = existingPattern.test(current)
+          ? current.replace(existingPattern, block)
+          : current.trimEnd()
+            ? `${block}\n\n${current.trimStart()}`
+            : `${block}\n\n`;
+        store.setPrompt(ctx.threadRef, next);
+      }
+    : undefined;
   const { cardProps, sidePanel } = useOpenBotMessageCardHandlers({
     environmentId: ctx.activeThreadEnvironmentId,
     botId,
     onReply: handleCardReply,
+    onInsertQuote: handleInsertQuote,
+    onInsertContext: handleInsertContext,
   });
   if (deleted) return null;
   const text = liveText ?? row.message.text;

@@ -71,7 +71,7 @@ export function enqueueOpenBotDeepLink(payload: OpenBotDeepLinkPayload): Pending
   return created!;
 }
 
-function peekOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
+export function peekOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
   kind: K,
 ): PendingOpenBotDeepLink<K> | null {
   return (useOpenBotDeepLinkStore.getState().pending[kind] as PendingOpenBotDeepLink<K>) ?? null;

@@ -27,6 +27,7 @@ import {
   CalendarIcon,
   CheckIcon,
   Code2Icon,
+  CopyIcon,
   CreditCardIcon,
   ExternalLinkIcon,
   FileTextIcon,
@@ -37,6 +38,7 @@ import {
   LockIcon,
   MailIcon,
   MegaphoneIcon,
+  MessageSquareIcon,
   MessageSquarePlusIcon,
   MinusIcon,
   MoreHorizontalIcon,
@@ -61,14 +63,18 @@ import {
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useTheme } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
+import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { type OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
+import { ChatVisualReply } from "../chat/openbot/ChatVisualReply";
+import { useBotDirectMessages } from "./botDirectMessages";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -2250,6 +2256,10 @@ function DashboardPagesSection({
   const askPromptId = useId();
   const pinInputId = useId();
   const renameInputId = useId();
+  const botDms = useBotDirectMessages();
+  const { copyToClipboard, isCopied: isPublicLinkCopied } = useCopyToClipboard({
+    onCopy: () => toastManager.add({ type: "success", title: gt`Public link copied` }),
+  });
   const snapshot = useAtomValue(
     serverEnvironment.openbotDashboardPages({ environmentId, input: {} }),
   );
@@ -2262,6 +2272,7 @@ function DashboardPagesSection({
   const [newBody, setNewBody] = useState("");
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [selectedPageId, setSelectedPageId] = useState<string | null>(initialPageId);
+  const [closedTabIds, setClosedTabIds] = useState<ReadonlySet<string>>(() => new Set());
   const [loadedPage, setLoadedPage] = useState<OpenBotDashboardPage | null>(null);
   const [failedReadPageId, setFailedReadPageId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -2291,7 +2302,14 @@ function DashboardPagesSection({
     readonly context: string;
   } | null>(null);
   const [pinDraftText, setPinDraftText] = useState("");
-  const [dispatchedActions, setDispatchedActions] = useState<ReadonlySet<string>>(() => new Set());
+  const [batchedChoices, setBatchedChoices] = useState<
+    ReadonlyArray<{
+      readonly key: string;
+      readonly actionId: string;
+      readonly label: string;
+      readonly blockContext: string;
+    }>
+  >([]);
   const [updatePrompt, setUpdatePrompt] = useState("");
   const [askingUpdate, setAskingUpdate] = useState(false);
   const [protectionDraft, setProtectionDraft] = useState<{
@@ -2308,11 +2326,14 @@ function DashboardPagesSection({
         ...list.pages.filter((page) => page.id !== list.mainPageId),
       ]
     : [];
+  const openTabPages = orderedPages.filter((page) => !closedTabIds.has(page.id));
+  const closedPages = orderedPages.filter((page) => closedTabIds.has(page.id));
   const selectedSummary =
     (selectedPageId !== null
-      ? orderedPages.find((page) => page.id === selectedPageId)
+      ? (openTabPages.find((page) => page.id === selectedPageId) ??
+        orderedPages.find((page) => page.id === selectedPageId))
       : undefined) ??
-    orderedPages[0] ??
+    openTabPages[0] ??
     null;
   const selectedId = selectedSummary?.id ?? null;
   const selectedUpdatedAt = selectedSummary?.updatedAt ?? null;
@@ -2377,13 +2398,37 @@ function DashboardPagesSection({
   };
 
   const selectTab = (pageId: string) => {
+    setClosedTabIds((current) => {
+      if (!current.has(pageId)) return current;
+      const next = new Set(current);
+      next.delete(pageId);
+      return next;
+    });
     setSelectedPageId(pageId);
     setRenamingPageId(null);
     setPinDraftTarget(null);
     setPinDraftText("");
     setPinnedNotes([]);
-    setDispatchedActions(new Set());
+    setBatchedChoices([]);
     setProtectionDraft(null);
+  };
+
+  const closeTab = (pageId: string) => {
+    const remaining = openTabPages.filter((page) => page.id !== pageId);
+    setClosedTabIds((current) => new Set([...current, pageId]));
+    if (selectedId === pageId) {
+      const nextPage = remaining[0] ?? null;
+      setSelectedPageId(nextPage?.id ?? null);
+      if (!nextPage) {
+        setLoadedPage(null);
+      }
+      setRenamingPageId(null);
+      setPinDraftTarget(null);
+      setPinDraftText("");
+      setPinnedNotes([]);
+      setBatchedChoices([]);
+      setProtectionDraft(null);
+    }
   };
 
   const readPageNow = async (pageId: string) => {
@@ -2456,7 +2501,12 @@ function DashboardPagesSection({
 
   const handleSendFeedback = async (page: OpenBotDashboardPageSummary) => {
     const trimmed = updatePrompt.trim();
-    if ((trimmed.length === 0 && pinnedNotes.length === 0) || askingUpdate) return;
+    if (
+      (trimmed.length === 0 && pinnedNotes.length === 0 && batchedChoices.length === 0) ||
+      askingUpdate
+    ) {
+      return;
+    }
     const ownerBot = bots.find((bot) => bot.id === page.agentId) ?? bots[0];
     if (!ownerBot) {
       toastManager.add({
@@ -2466,6 +2516,11 @@ function DashboardPagesSection({
       return;
     }
     const segments: string[] = [];
+    for (const choice of batchedChoices) {
+      segments.push(
+        `Action "${choice.label}" (action:${choice.actionId}):\n> ${choice.blockContext.replaceAll("\n", "\n> ")}`,
+      );
+    }
     for (const note of pinnedNotes) {
       segments.push(
         `Section "${note.label}":\n> ${note.context.replaceAll("\n", "\n> ")}\nNote: ${note.note}`,
@@ -2475,7 +2530,7 @@ function DashboardPagesSection({
       segments.push(trimmed);
     }
     const prompt =
-      pinnedNotes.length > 0
+      pinnedNotes.length > 0 || batchedChoices.length > 0
         ? `Feedback on dashboard page "${page.title}" (${page.id}):\n\n${segments.join("\n\n")}`
         : `Update the dashboard page "${page.title}" (${page.id}): ${trimmed}`;
     setAskingUpdate(true);
@@ -2486,6 +2541,8 @@ function DashboardPagesSection({
     if (draft) {
       setUpdatePrompt("");
       setPinnedNotes([]);
+      setBatchedChoices([]);
+      setSpatialPins((current) => current.filter((pin) => pin.pageId !== page.id));
       setPinDraftTarget(null);
       setPinDraftText("");
       toastManager.add({
@@ -2496,36 +2553,38 @@ function DashboardPagesSection({
     }
   };
 
-  const handleRunMarkdownAction = async (
-    page: OpenBotDashboardPageSummary,
+  const handleToggleMarkdownAction = (
     action: ParsedActionLink,
     blockContext: string,
     actionKey: string,
   ) => {
-    const ownerBot = bots.find((bot) => bot.id === page.agentId) ?? bots[0];
-    if (!ownerBot) {
-      toastManager.add({
-        type: "error",
-        title: gt`No bot available to run this action`,
-      });
+    setBatchedChoices((current) => {
+      if (current.some((item) => item.key === actionKey)) {
+        return current.filter((item) => item.key !== actionKey);
+      }
+      return [
+        ...current,
+        {
+          key: actionKey,
+          actionId: action.id,
+          label: action.label,
+          blockContext,
+        },
+      ];
+    });
+  };
+
+  const openVisualLink = (url: string) => {
+    const externalLinks = readOpenBotDesktopBridge()?.externalLinks;
+    if (externalLinks) {
+      void externalLinks.open(url).catch(() => undefined);
       return;
     }
-    const confirmed = await requestConfirmDialog(
-      gt`Run "${{ action: action.label }}" with ${{ agent: ownerBot.name }}?`,
-    );
-    if (!confirmed) return;
-    const prompt = `Dashboard page "${page.title}" (${page.id}) action "${action.label}" (action:${action.id})\n\nContext:\n${blockContext}`;
-    const draft = await createThread(scopeProjectRef(environmentId, ownerBot.projectId), {
-      prompt,
-    }).catch(() => null);
-    if (draft) {
-      setDispatchedActions((current) => new Set([...current, actionKey]));
-      toastManager.add({
-        type: "success",
-        title: gt`Dispatched "${{ action: action.label }}" to ${{ agent: ownerBot.name }}`,
-      });
-      close();
+    if (window.desktopBridge?.openExternal) {
+      void window.desktopBridge.openExternal(url).catch(() => undefined);
+      return;
     }
+    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const handleAddPinnedNote = () => {
@@ -2635,7 +2694,7 @@ function DashboardPagesSection({
           aria-label={gt`Dashboard pages`}
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5"
         >
-          {orderedPages.map((page) => {
+          {openTabPages.map((page) => {
             const isSelected = selectedSummary?.id === page.id;
             const isMain = list.mainPageId === page.id;
             return (
@@ -2664,8 +2723,8 @@ function DashboardPagesSection({
                     <GlobeIcon className="size-3 shrink-0 text-success-foreground" aria-hidden />
                   ) : null}
                 </button>
-                {canEdit && isSelected ? (
-                  <div className="flex shrink-0 items-center">
+                <div className="flex shrink-0 items-center">
+                  {canEdit && isSelected ? (
                     <Button
                       type="button"
                       size="icon-micro"
@@ -2679,21 +2738,51 @@ function DashboardPagesSection({
                     >
                       <PencilIcon className="size-3" aria-hidden />
                     </Button>
+                  ) : null}
+                  {openTabPages.length > 1 || closedPages.length > 0 ? (
                     <Button
                       type="button"
                       size="icon-micro"
                       variant="ghost"
-                      disabled={busyAction !== null}
-                      aria-label={gt`Delete ${{ title: page.title }}`}
-                      onClick={() => void handleDelete(page)}
+                      aria-label={gt`Close tab ${{ title: page.title }}`}
+                      onClick={() => closeTab(page.id)}
                     >
                       <XIcon className="size-3" aria-hidden />
                     </Button>
-                  </div>
-                ) : null}
+                  ) : null}
+                </div>
               </div>
             );
           })}
+          {closedPages.length > 0 ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label={gt`Open closed page tab`}
+                  />
+                }
+              >
+                <PlusIcon className="size-3" aria-hidden />
+                <T>Pages</T>
+              </MenuTrigger>
+              <MenuPopup align="start">
+                {orderedPages.map((page) => {
+                  const isOpen = !closedTabIds.has(page.id);
+                  return (
+                    <MenuItem key={page.id} onClick={() => selectTab(page.id)}>
+                      <DashboardPageGlyph icon={page.icon} className="size-3.5 shrink-0" />
+                      <span className="truncate">{page.title}</span>
+                      {isOpen ? <CheckIcon className="ml-auto size-3" aria-hidden /> : null}
+                    </MenuItem>
+                  );
+                })}
+              </MenuPopup>
+            </Menu>
+          ) : null}
           {orderedPages.length === 0 ? (
             <span className="text-xs text-muted-foreground">
               <T>No saved pages yet</T>
@@ -2947,6 +3036,34 @@ function DashboardPagesSection({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {(() => {
+                const ownerBot = bots.find((bot) => bot.id === selectedSummary.agentId);
+                return ownerBot ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      close();
+                      void botDms.open(environmentId, ownerBot);
+                    }}
+                  >
+                    <MessageSquareIcon aria-hidden />
+                    <T>Open chat</T>
+                  </Button>
+                ) : null;
+              })()}
+              {selectedSummary.publicUrl ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => copyToClipboard(selectedSummary.publicUrl!, undefined)}
+                >
+                  {isPublicLinkCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+                  {isPublicLinkCopied ? <T>Copied link</T> : <T>Copy public link</T>}
+                </Button>
+              ) : null}
               {bots.length > 0 && activePage?.html === undefined ? (
                 <Button
                   type="button"
@@ -3114,12 +3231,43 @@ function DashboardPagesSection({
               <T>Could not load this page's content.</T>
             </p>
           ) : activePage.html !== undefined ? (
-            <iframe
-              className="min-h-80 w-full rounded-lg border bg-background"
-              title={activePage.title}
-              sandbox="allow-scripts allow-forms"
-              referrerPolicy="no-referrer"
-              srcDoc={activePage.html}
+            <ChatVisualReply
+              data={{
+                kind: "chat-visual",
+                title: activePage.title,
+                html: activePage.html,
+                height: 480,
+              }}
+              onOpenLink={openVisualLink}
+              onQuote={
+                bots.length > 0
+                  ? (quotedText) => {
+                      const trimmed = quotedText.trim();
+                      if (!trimmed) return;
+                      setPinnedNotes((current) => [
+                        ...current,
+                        {
+                          id: `quote:${Date.now()}:${current.length}`,
+                          partId: `visual:${activePage.id}`,
+                          label: activePage.title,
+                          context: trimmed,
+                          note: gt`Quoted selection`,
+                        },
+                      ]);
+                    }
+                  : undefined
+              }
+              onMessage={
+                bots.length > 0
+                  ? (text) => {
+                      const trimmed = text.trim();
+                      if (!trimmed) return;
+                      setUpdatePrompt((current) =>
+                        current.trim() ? `${current.trimEnd()}\n${trimmed}` : trimmed,
+                      );
+                    }
+                  : undefined
+              }
             />
           ) : (
             <div
@@ -3159,13 +3307,13 @@ function DashboardPagesSection({
                   dark={resolvedTheme === "dark"}
                   annotateMode={annotateMode}
                   pinnedNotes={pinnedNotes}
-                  dispatchedActions={dispatchedActions}
+                  dispatchedActions={new Set(batchedChoices.map((choice) => choice.key))}
                   onPinTarget={(target) => {
                     setPinDraftTarget(target);
                     setPinDraftText("");
                   }}
                   onRunAction={(action, blockContext, actionKey) =>
-                    void handleRunMarkdownAction(selectedSummary, action, blockContext, actionKey)
+                    handleToggleMarkdownAction(action, blockContext, actionKey)
                   }
                 />
               ) : (
@@ -3228,6 +3376,9 @@ function DashboardPagesSection({
                               aria-label={gt`Delete comment pin`}
                               onClick={() => {
                                 setSpatialPins((current) =>
+                                  current.filter((item) => item.id !== pin.id),
+                                );
+                                setPinnedNotes((current) =>
                                   current.filter((item) => item.id !== pin.id),
                                 );
                                 setActiveSpatialPinId(null);
@@ -3355,8 +3506,30 @@ function DashboardPagesSection({
                 </form>
               ) : null}
 
-              {pinnedNotes.length > 0 ? (
+              {pinnedNotes.length > 0 || batchedChoices.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {batchedChoices.map((choice) => (
+                    <span
+                      key={choice.key}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 py-0.5 ps-2.5 pe-1 text-xs"
+                    >
+                      <ZapIcon className="size-3 shrink-0 text-primary" aria-hidden />
+                      <span className="max-w-48 truncate font-medium">{choice.label}</span>
+                      <Button
+                        type="button"
+                        size="icon-micro"
+                        variant="ghost"
+                        aria-label={gt`Remove selected action`}
+                        onClick={() =>
+                          setBatchedChoices((current) =>
+                            current.filter((item) => item.key !== choice.key),
+                          )
+                        }
+                      >
+                        <XIcon className="size-3" aria-hidden />
+                      </Button>
+                    </span>
+                  ))}
                   {pinnedNotes.map((note) => (
                     <span
                       key={note.id}
@@ -3370,9 +3543,14 @@ function DashboardPagesSection({
                         size="icon-micro"
                         variant="ghost"
                         aria-label={gt`Remove pinned note`}
-                        onClick={() =>
-                          setPinnedNotes((current) => current.filter((item) => item.id !== note.id))
-                        }
+                        onClick={() => {
+                          setPinnedNotes((current) =>
+                            current.filter((item) => item.id !== note.id),
+                          );
+                          setSpatialPins((current) =>
+                            current.filter((item) => item.id !== note.id),
+                          );
+                        }}
                       >
                         <XIcon className="size-3" aria-hidden />
                       </Button>
@@ -3382,7 +3560,13 @@ function DashboardPagesSection({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    onClick={() => setPinnedNotes([])}
+                    onClick={() => {
+                      setPinnedNotes([]);
+                      setBatchedChoices([]);
+                      setSpatialPins((current) =>
+                        current.filter((item) => item.pageId !== selectedSummary.id),
+                      );
+                    }}
                   >
                     <T>Clear notes</T>
                   </Button>
@@ -3406,7 +3590,7 @@ function DashboardPagesSection({
                   value={updatePrompt}
                   disabled={askingUpdate}
                   placeholder={
-                    pinnedNotes.length > 0
+                    pinnedNotes.length > 0 || batchedChoices.length > 0
                       ? gt`Add overall feedback for ${{ agent: botNameOf(selectedSummary.agentId) }} (optional)…`
                       : gt`Send feedback or ask ${{ agent: botNameOf(selectedSummary.agentId) }} to update this page…`
                   }
@@ -3434,7 +3618,10 @@ function DashboardPagesSection({
                   type="submit"
                   size="sm"
                   disabled={
-                    askingUpdate || (updatePrompt.trim().length === 0 && pinnedNotes.length === 0)
+                    askingUpdate ||
+                    (updatePrompt.trim().length === 0 &&
+                      pinnedNotes.length === 0 &&
+                      batchedChoices.length === 0)
                   }
                 >
                   <SendIcon className="size-3.5" aria-hidden />

@@ -34,6 +34,7 @@ const PersistedStateSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("manual" as const)),
   ),
   workspaceRailPinned: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  botsExpanded: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 type PersistedState = typeof PersistedStateSchema.Type;
 
@@ -48,6 +49,7 @@ const EMPTY_PERSISTED: PersistedState = {
   hiddenBotKeys: [],
   chatSortOrder: "manual",
   workspaceRailPinned: false,
+  botsExpanded: true,
 };
 
 const decodePersisted = Schema.decodeUnknownSync(PersistedStateSchema);
@@ -146,6 +148,7 @@ interface BotsSidebarStoreState extends PersistedState {
   readonly unhideBot: (key: string) => void;
   readonly setChatSortOrder: (order: SidebarChatSortOrder) => void;
   readonly setWorkspaceRailPinned: (pinned: boolean) => void;
+  readonly setBotsExpanded: (expanded: boolean) => void;
 }
 
 function persistPatch(
@@ -166,6 +169,7 @@ function persistPatch(
     hiddenBotKeys: next.hiddenBotKeys,
     chatSortOrder: next.chatSortOrder,
     workspaceRailPinned: next.workspaceRailPinned,
+    botsExpanded: next.botsExpanded,
   });
 }
 
@@ -331,6 +335,10 @@ export const useBotsSidebarStore = create<BotsSidebarStoreState>((set, get) => (
   setWorkspaceRailPinned: (pinned) => {
     if (get().workspaceRailPinned === pinned) return;
     persistPatch(set, get, { workspaceRailPinned: pinned });
+  },
+  setBotsExpanded: (expanded) => {
+    if (get().botsExpanded === expanded) return;
+    persistPatch(set, get, { botsExpanded: expanded });
   },
 }));
 
