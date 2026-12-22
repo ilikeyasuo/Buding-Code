@@ -100,6 +100,10 @@ import {
   type OpenBotRoutineResultAction,
   type OpenBotRoutineResultResult,
   type OpenBotRoutineResultsSnapshot,
+  type OpenBotRoutineFlowAction,
+  type OpenBotRoutineFlowCanvas,
+  type OpenBotRoutineFlowResult,
+  type OpenBotRoutineFlowsInput,
   type OpenBotLibraryAction,
   type OpenBotLibraryResult,
   type OpenBotLibrarySnapshot,
@@ -159,7 +163,12 @@ import {
   type ChannelMessage,
   type ChannelPage,
   type ChannelTask,
+  type RoutineFlowCanvas,
+  type RoutineFlowStep,
+  RoutineFlowError,
   type RoutineSchedule,
+  WorkflowInputs,
+  isReleasedRoutineSchedule,
   channelFolderCoverage,
   folderInside,
 } from "@t3tools/openbot-vendor";
@@ -405,6 +414,12 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly routineResultsAction: (
       input: OpenBotRoutineResultAction,
     ) => Effect.Effect<OpenBotRoutineResultResult, OpenBotChannelError>;
+    readonly routineFlows: (
+      input: OpenBotRoutineFlowsInput,
+    ) => Stream.Stream<OpenBotRoutineFlowCanvas, OpenBotChannelError>;
+    readonly routineFlowsAction: (
+      input: OpenBotRoutineFlowAction,
+    ) => Effect.Effect<OpenBotRoutineFlowResult, OpenBotChannelError>;
     readonly library: Stream.Stream<OpenBotLibrarySnapshot, OpenBotChannelError>;
     readonly libraryAction: (
       input: OpenBotLibraryAction,
@@ -730,6 +745,92 @@ const make = Effect.gen(function* () {
     channels.safeMode
       .guardOperation(kind)
       .pipe(Effect.mapError((error) => failure("refused", error.message)));
+  const ROUTINE_FLOW_STEP_TEXT_LIMIT = 12_000;
+  const clipFlowText = (text: string) =>
+    text.length > ROUTINE_FLOW_STEP_TEXT_LIMIT ? text.slice(0, ROUTINE_FLOW_STEP_TEXT_LIMIT) : text;
+  const clipFlowStep = (step: RoutineFlowStep): RoutineFlowStep => ({
+    ...step,
+    input: clipFlowText(step.input),
+    output: step.output === null ? null : clipFlowText(step.output),
+    error: step.error === null ? null : clipFlowText(step.error),
+  });
+  const hiddenFlowAgentIds = (viewer: {
+    readonly id: string;
+    readonly admin: boolean;
+  }): Set<string> => {
+    if (viewer.admin) return new Set();
+    const hidden = new Set<string>();
+    for (const bot of channels.bots.all()) {
+      const level = channels.agentAccess.levelForPerson(
+        viewer.id,
+        bot.id,
+        "manage",
+        LOCAL_ACCESS_SERVER_ID,
+        "member",
+      );
+      if (agentAccessRank(level) < agentAccessRank("view")) {
+        hidden.add(bot.id);
+      }
+    }
+    return hidden;
+  };
+  const routineFlowFailure = (error: { readonly cause: unknown }) =>
+    error.cause instanceof RoutineFlowError
+      ? failure("refused", error.cause.message)
+      : failed(error);
+  const filterRoutineFlowCanvas = (
+    canvas: RoutineFlowCanvas,
+    hidden: ReadonlySet<string>,
+    admin: boolean,
+  ): OpenBotRoutineFlowCanvas => {
+    const nodeAgent = (nodeKey: string) =>
+      nodeKey.startsWith("agent:") ? nodeKey.slice("agent:".length) : null;
+    const nodeRoutine = (nodeKey: string) =>
+      nodeKey.startsWith("routine:") ? nodeKey.slice("routine:".length) : null;
+    const visibleRoutineIds = new Set(
+      canvas.routines
+        .filter(
+          ({ routine }) =>
+            (routine.trigger.kind !== "schedule" ||
+              isReleasedRoutineSchedule(routine.trigger.schedule)) &&
+            !hidden.has(routine.agentId) &&
+            canvas.links.every(
+              (link) =>
+                link.routineId !== routine.id ||
+                (!hidden.has(link.fromAgentId) && !hidden.has(link.toAgentId)),
+            ),
+        )
+        .map(({ routine }) => routine.id),
+    );
+    return {
+      agentId: canvas.agentId,
+      routines: canvas.routines
+        .filter(({ routine }) => visibleRoutineIds.has(routine.id))
+        .map((flow) => ({
+          routine:
+            flow.routine.trigger.kind === "webhook" && !admin
+              ? {
+                  ...flow.routine,
+                  trigger: { ...flow.routine.trigger, url: null },
+                }
+              : flow.routine,
+          recentRuns: flow.recentRuns.map(({ agentId, ...rest }) => ({
+            ...rest,
+            botId: agentId,
+          })),
+          upcomingRuns: flow.upcomingRuns,
+          steps: flow.steps.map(clipFlowStep),
+        })),
+      links: canvas.links.filter((link) => visibleRoutineIds.has(link.routineId)),
+      positions: canvas.positions.filter((position) => {
+        const routineId = nodeRoutine(position.nodeKey);
+        return routineId
+          ? visibleRoutineIds.has(routineId)
+          : !hidden.has(nodeAgent(position.nodeKey) ?? "");
+      }),
+      placedAgentIds: canvas.placedAgentIds.filter((agentId) => !hidden.has(agentId)),
+    };
+  };
   const db = channels.database.connection;
   db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_unread (
     member_id TEXT NOT NULL,bot_id TEXT NOT NULL,thread_id TEXT NOT NULL,message_id TEXT NOT NULL,token TEXT NOT NULL,
@@ -983,39 +1084,427 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.map(({ calendar, workflows }) => ({ ...calendar, workflows }))),
       );
     },
-    workflows: changes((event) => event.type == "workflow", channels.workflows.list),
+    workflows: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        const readVisibleList = Effect.fn("OpenBotChannelsApi.readVisibleWorkflows")(function* () {
+          const raw = yield* channels.workflows.list;
+          if (viewer.admin) return raw;
+          const access = {
+            admin: false,
+            agentLevel: (agentId: string) =>
+              channels.agentAccess.levelForPerson(
+                viewer.id,
+                agentId,
+                "manage",
+                LOCAL_ACCESS_SERVER_ID,
+                "member",
+              ),
+          };
+          const knownIds = new Set(channels.bots.all().map((bot) => bot.id));
+          const byId = new Map(
+            channels.workflows.listWithGraphs().map((entry) => [entry.summary.id, entry.graph]),
+          );
+          const visibleItems = raw.items.filter((item) => {
+            const graph = byId.get(item.id);
+            return graph
+              ? channels.workflows.visibility.memberSees(access, graph, knownIds)
+              : false;
+          });
+          const visibleIds = new Set(visibleItems.map((item) => item.id));
+          const placedEntries = Object.entries(raw.folders.placement);
+          const filledFolders = new Set(placedEntries.map(([, folderId]) => folderId));
+          const visiblePlacement = Object.fromEntries(
+            placedEntries.filter(([wfId]) => visibleIds.has(wfId)),
+          );
+          const keptFolders = new Set(Object.values(visiblePlacement));
+          return {
+            ...raw,
+            items: visibleItems,
+            folders: {
+              ...raw.folders,
+              folders: raw.folders.folders.filter(
+                (folder) => !filledFolders.has(folder.id) || keptFolders.has(folder.id),
+              ),
+              placement: visiblePlacement,
+            },
+            notice: raw.notice && visibleIds.has(raw.notice.workflowId) ? raw.notice : null,
+          };
+        });
+        return changes(
+          (event) => event.type == "workflow" || event.type == "access" || event.type == "bots",
+          readVisibleList(),
+        );
+      }),
+    ),
     workflowDetail: (id) =>
-      changes(
-        (event) =>
-          (event.type == "workflow" && event.workflowId == id) || event.type == "webhookDomain",
-        channels.workflows.detail(id),
-      ).pipe(
-        Stream.changesWith(
-          (a, b) =>
-            a.revision == b.revision &&
-            a.summary.title == b.summary.title &&
-            a.summary.paused == b.summary.paused &&
-            a.summary.concurrency?.mode == b.summary.concurrency?.mode &&
-            a.summary.concurrency?.limit == b.summary.concurrency?.limit &&
-            a.versions[0]?.id == b.versions[0]?.id &&
-            a.versions.length == b.versions.length &&
-            a.triggers.length == b.triggers.length &&
-            a.triggers.every(
-              (t, i) =>
-                t.nodeId == b.triggers[i]?.nodeId &&
-                t.nextDueAt == b.triggers[i]?.nextDueAt &&
-                t.webhookUrl == b.triggers[i]?.webhookUrl,
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const viewer = yield* ChannelViewer;
+          const readDetail = Effect.fn("OpenBotChannelsApi.readWorkflowDetail")(function* () {
+            const raw = yield* channels.workflows.detail(id);
+            if (viewer.admin) return raw;
+            const access = {
+              admin: false,
+              agentLevel: (agentId: string) =>
+                channels.agentAccess.levelForPerson(
+                  viewer.id,
+                  agentId,
+                  "manage",
+                  LOCAL_ACCESS_SERVER_ID,
+                  "member",
+                ),
+            };
+            const knownIds = new Set(channels.bots.all().map((bot) => bot.id));
+            if (!channels.workflows.visibility.memberSees(access, raw.graph, knownIds)) {
+              return yield* failure("not-found", "Workflow not found.");
+            }
+            return {
+              ...raw,
+              triggers: raw.triggers.map((trigger) => ({ ...trigger, webhookUrl: null })),
+            };
+          });
+          const sameSpots = (
+            left: Readonly<Record<string, string>> | undefined,
+            right: Readonly<Record<string, string>> | undefined,
+          ) => {
+            const leftKeys = left ? Object.keys(left) : [];
+            const rightKeys = right ? Object.keys(right) : [];
+            if (leftKeys.length !== rightKeys.length) return false;
+            return leftKeys.every((key) => left?.[key] === right?.[key]);
+          };
+          const sameSpotDetails = (
+            left: OpenBotWorkflowDetail["spotDetails"],
+            right: OpenBotWorkflowDetail["spotDetails"],
+          ) => {
+            const a = left ?? [];
+            const b = right ?? [];
+            if (a.length !== b.length) return false;
+            return a.every(
+              (item, idx) =>
+                item.clientId === b[idx]?.clientId &&
+                item.nodeId === b[idx]?.nodeId &&
+                item.x === b[idx]?.x &&
+                item.y === b[idx]?.y &&
+                item.updatedAt === b[idx]?.updatedAt,
+            );
+          };
+          return changes(
+            (event) =>
+              (event.type == "workflow" && event.workflowId == id) ||
+              event.type == "webhookDomain" ||
+              event.type == "access",
+            readDetail(),
+          ).pipe(
+            Stream.changesWith(
+              (a, b) =>
+                a.revision == b.revision &&
+                a.summary.title == b.summary.title &&
+                a.summary.paused == b.summary.paused &&
+                a.summary.concurrency?.mode == b.summary.concurrency?.mode &&
+                a.summary.concurrency?.limit == b.summary.concurrency?.limit &&
+                a.versions[0]?.id == b.versions[0]?.id &&
+                a.versions.length == b.versions.length &&
+                a.triggers.length == b.triggers.length &&
+                a.triggers.every(
+                  (t, i) =>
+                    t.nodeId == b.triggers[i]?.nodeId &&
+                    t.nextDueAt == b.triggers[i]?.nextDueAt &&
+                    t.webhookUrl == b.triggers[i]?.webhookUrl,
+                ) &&
+                sameSpots(a.spots, b.spots) &&
+                sameSpotDetails(a.spotDetails, b.spotDetails),
             ),
-        ),
+            Stream.ensuring(
+              Effect.sync(() => {
+                channels.workflows.clearMemberSpots(viewer.id, id);
+              }),
+            ),
+          );
+        }),
       ),
     workflowRuns: (id) =>
-      changes(
-        (event) => event.type == "workflow" && event.workflowId == id,
-        channels.workflows.runs(id),
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const viewer = yield* ChannelViewer;
+          const checkVisible = Effect.fn("OpenBotChannelsApi.readWorkflowRuns")(function* () {
+            if (!viewer.admin) {
+              const detail = yield* channels.workflows.detail(id);
+              const access = {
+                admin: false,
+                agentLevel: (agentId: string) =>
+                  channels.agentAccess.levelForPerson(
+                    viewer.id,
+                    agentId,
+                    "manage",
+                    LOCAL_ACCESS_SERVER_ID,
+                    "member",
+                  ),
+              };
+              const knownIds = new Set(channels.bots.all().map((bot) => bot.id));
+              if (!channels.workflows.visibility.memberSees(access, detail.graph, knownIds)) {
+                return yield* failure("not-found", "Workflow not found.");
+              }
+            }
+            return yield* channels.workflows.runs(id);
+          });
+          return changes(
+            (event) =>
+              (event.type == "workflow" && event.workflowId == id) || event.type == "access",
+            checkVisible(),
+          );
+        }),
       ),
     workflowAction: Effect.fn("OpenBotChannelsApi.workflowAction")(function* (input) {
-      yield* guardSafeMode("manage");
-      return yield* input._tag == "file" ? files(input.input) : workflowAction(input);
+      const readOnlyTags = new Set([
+        "models",
+        "quote",
+        "version",
+        "older",
+        "settings",
+        "queue",
+        "githubCatalog",
+        "githubOptions",
+        "githubHistory",
+        "builderOpen",
+      ]);
+      if (!readOnlyTags.has(input._tag)) {
+        yield* guardSafeMode(
+          input._tag === "start" ||
+            input._tag === "step" ||
+            input._tag === "stopStep" ||
+            input._tag === "stopRun" ||
+            input._tag === "retry" ||
+            input._tag === "decide" ||
+            input._tag === "setSpot"
+            ? "chat"
+            : "manage",
+        );
+      }
+      const viewer = yield* ChannelViewer;
+      const nonAdminAccess = !viewer.admin
+        ? {
+            admin: false as const,
+            agentLevel: (agentId: string) =>
+              channels.agentAccess.levelForPerson(
+                viewer.id,
+                agentId,
+                "manage",
+                LOCAL_ACCESS_SERVER_ID,
+                "member",
+              ),
+          }
+        : null;
+      const knownIds = nonAdminAccess ? new Set(channels.bots.all().map((bot) => bot.id)) : null;
+      const parseGraphForAccess = (raw: unknown) =>
+        attempt(
+          () =>
+            WorkflowInputs.parseSaveWorkflowGraph({
+              workflowId: "check",
+              baseRevision: 0,
+              graph: raw,
+            }).graph,
+        );
+      if (nonAdminAccess && knownIds) {
+        const access = nonAdminAccess;
+        const allKnownIds = knownIds;
+        const requireVisibleWorkflow = Effect.fn("OpenBotChannelsApi.requireVisibleWorkflow")(
+          function* (workflowId: string) {
+            const wf = yield* channels.workflows.detail(workflowId);
+            if (!channels.workflows.visibility.memberSees(access, wf.graph, allKnownIds)) {
+              return yield* failure("not-found", "Workflow not found.");
+            }
+            return wf;
+          },
+        );
+        const requireUsableWorkflow = Effect.fn("OpenBotChannelsApi.requireUsableWorkflow")(
+          function* (workflowId: string, level: "chat" | "manage") {
+            const wf = yield* requireVisibleWorkflow(workflowId);
+            if (!channels.workflows.visibility.memberCanUse(access, wf.graph, level)) {
+              return yield* failure(
+                "refused",
+                `Requires ${level} access to all bots in this workflow.`,
+              );
+            }
+            return wf;
+          },
+        );
+        const requireRunUsable = Effect.fn("OpenBotChannelsApi.requireWorkflowRunUsable")(
+          function* (ref: { runId: string } | { stepId: string }) {
+            const scope = yield* channels.workflows.runtime
+              .workflowOf(ref)
+              .pipe(Effect.mapError(() => failure("not-found", "Workflow run not found.")));
+            if (!scope) return yield* failure("not-found", "Workflow run not found.");
+            yield* requireUsableWorkflow(scope.workflowId, "chat");
+            for (const agentId of scope.agentIds) {
+              if (
+                !allKnownIds.has(agentId) ||
+                agentAccessRank(access.agentLevel(agentId)) < agentAccessRank("chat")
+              ) {
+                return yield* failure("refused", "Requires chat access to run this workflow.");
+              }
+            }
+          },
+        );
+
+        switch (input._tag) {
+          case "builderOpen":
+          case "builderSend":
+          case "builderRuntime":
+          case "builderReset":
+          case "rotate":
+          case "githubCatalog":
+          case "githubOptions":
+            return yield* failure(
+              "refused",
+              "Only administrators can perform this workflow action.",
+            );
+          case "file":
+            if (input.input._tag === "export") {
+              yield* requireUsableWorkflow(input.input.workflowId, "manage");
+            }
+            break;
+          case "folder": {
+            const current = yield* channels.workflows.list;
+            const touched = new Set<string>();
+            if (input.action._tag === "create") {
+              for (const wfId of input.action.workflowIds ?? []) touched.add(wfId);
+            } else if (input.action._tag === "place") {
+              for (const wfId of input.action.workflowIds) touched.add(wfId);
+            } else if (input.action._tag === "rename" || input.action._tag === "delete") {
+              for (const [wfId, folderId] of Object.entries(current.folders.placement)) {
+                if (folderId === input.action.folderId) touched.add(wfId);
+              }
+            }
+            for (const wfId of touched) {
+              yield* requireUsableWorkflow(wfId, "manage");
+            }
+            break;
+          }
+          case "create":
+            if (input.graph) {
+              const parsedGraph = yield* parseGraphForAccess(input.graph);
+              if (!channels.workflows.visibility.memberCanUse(access, parsedGraph, "manage")) {
+                return yield* failure(
+                  "refused",
+                  "Requires manage access to all bots in this workflow.",
+                );
+              }
+              if (
+                channels.workflows.visibility.changeNeedsAdmin(
+                  { nodes: [], edges: [], strokes: [] },
+                  parsedGraph,
+                )
+              ) {
+                return yield* failure(
+                  "refused",
+                  "Only administrators can configure these workflow nodes.",
+                );
+              }
+            }
+            break;
+          case "copy":
+          case "rename":
+          case "pause":
+          case "delete":
+          case "setConcurrency":
+          case "runQueued":
+          case "removeQueued":
+          case "clearQueue":
+            yield* requireUsableWorkflow(input.workflowId, "manage");
+            break;
+          case "save": {
+            const current = yield* requireUsableWorkflow(input.workflowId, "manage");
+            const parsedGraph = yield* parseGraphForAccess(input.graph);
+            if (!channels.workflows.visibility.memberCanUse(access, parsedGraph, "manage")) {
+              return yield* failure(
+                "refused",
+                "Requires manage access to all bots in this workflow.",
+              );
+            }
+            if (channels.workflows.visibility.changeNeedsAdmin(current.graph, parsedGraph)) {
+              return yield* failure(
+                "refused",
+                "Only administrators can change these workflow nodes.",
+              );
+            }
+            break;
+          }
+          case "restore": {
+            const current = yield* requireUsableWorkflow(input.workflowId, "manage");
+            const targetGraph = yield* channels.workflows.runtime
+              .versionGraph({ workflowId: input.workflowId, versionId: input.versionId })
+              .pipe(Effect.mapError(() => failure("not-found", "Workflow version not found.")));
+            if (!channels.workflows.visibility.memberCanUse(access, targetGraph, "manage")) {
+              return yield* failure(
+                "refused",
+                "Requires manage access to all bots in this version.",
+              );
+            }
+            if (channels.workflows.visibility.changeNeedsAdmin(current.graph, targetGraph)) {
+              return yield* failure(
+                "refused",
+                "Only administrators can restore these workflow nodes.",
+              );
+            }
+            break;
+          }
+          case "start":
+          case "step":
+          case "stopAllRuns":
+          case "githubRunLastEvent":
+            yield* requireUsableWorkflow(input.workflowId, "chat");
+            break;
+          case "stopStep":
+          case "retry":
+          case "decide":
+            yield* requireRunUsable({ stepId: input.stepId });
+            break;
+          case "stopRun":
+            yield* requireRunUsable({ runId: input.runId });
+            break;
+          case "version":
+          case "older":
+          case "queue":
+          case "githubHistory":
+          case "setSpot":
+            yield* requireVisibleWorkflow(input.workflowId);
+            break;
+          case "settings": {
+            const scope = yield* channels.workflows.runtime
+              .workflowOf({ stepId: input.stepId })
+              .pipe(Effect.mapError(() => failure("not-found", "Workflow step not found.")));
+            if (!scope) return yield* failure("not-found", "Workflow step not found.");
+            yield* requireVisibleWorkflow(scope.workflowId);
+            for (const agentId of scope.agentIds) {
+              if (
+                !allKnownIds.has(agentId) ||
+                agentAccessRank(access.agentLevel(agentId)) < agentAccessRank("view")
+              ) {
+                return yield* failure("not-found", "Workflow step not found.");
+              }
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
+      const result = yield* input._tag == "file"
+        ? files(input.input)
+        : workflowAction(input, { memberId: viewer.id });
+      if (nonAdminAccess && knownIds) {
+        if (result._tag === "conflict" || result._tag === "version") {
+          const parsedGraph = yield* parseGraphForAccess(result.graph);
+          if (!channels.workflows.visibility.memberSees(nonAdminAccess, parsedGraph, knownIds)) {
+            return yield* failure(
+              "not-found",
+              result._tag === "version" ? "Workflow version not found." : "Workflow not found.",
+            );
+          }
+        }
+      }
+      return result;
     }),
     vault: changes(
       (event) => event.type == "vault",
@@ -1668,8 +2157,167 @@ const make = Effect.gen(function* () {
       channels.routineResults.snapshot(),
     ),
     routineResultsAction: Effect.fn("OpenBotChannelsApi.routineResultsAction")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (input._tag !== "options" && input._tag !== "destination" && input._tag !== "deliveries") {
+        yield* guardSafeMode("manage");
+      }
       return yield* channels.routineResults.action(input);
+    }),
+    routineFlows: (input) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const viewer = yield* ChannelViewer;
+          const readCanvas = Effect.fn("OpenBotChannelsApi.readRoutineFlowCanvas")(function* () {
+            const hidden = hiddenFlowAgentIds(viewer);
+            if (hidden.has(input.botId) || !channels.bots.get(input.botId)) {
+              return yield* failure("not-found", "Unknown bot.");
+            }
+            const raw = yield* channels.flows.runtime
+              .canvas(input.botId)
+              .pipe(Effect.mapError(routineFlowFailure));
+            return filterRoutineFlowCanvas(raw, hidden, viewer.admin);
+          });
+          const subscription = yield* PubSub.subscribe(channels.events);
+          return Stream.concat(
+            Stream.fromEffect(readCanvas()),
+            Stream.fromSubscription(subscription).pipe(
+              Stream.filter(
+                (event) =>
+                  (event.type == "routineFlows" && event.botIds.includes(input.botId)) ||
+                  (event.type == "botRoutines" && event.botId == input.botId) ||
+                  event.type == "bots" ||
+                  event.type == "access",
+              ),
+              Stream.mapEffect(() => readCanvas()),
+            ),
+          );
+        }),
+      ),
+    routineFlowsAction: Effect.fn("OpenBotChannelsApi.routineFlowsAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const hidden = hiddenFlowAgentIds(viewer);
+      const visible = (agentId: string) =>
+        !hidden.has(agentId) && channels.bots.get(agentId) != null;
+      const requireVisible = Effect.fn("OpenBotChannelsApi.requireVisibleFlowAgent")(function* (
+        ...agentIds: string[]
+      ) {
+        for (const agentId of agentIds) {
+          if (!visible(agentId)) return yield* failure("not-found", "Unknown bot.");
+        }
+      });
+      const requireManage = Effect.fn("OpenBotChannelsApi.requireManageFlowAgent")(function* (
+        agentIds: readonly string[],
+      ) {
+        if (viewer.admin) return;
+        for (const agentId of agentIds) {
+          const level = channels.agentAccess.levelForPerson(
+            viewer.id,
+            agentId,
+            "manage",
+            LOCAL_ACCESS_SERVER_ID,
+            "member",
+          );
+          if (agentAccessRank(level) < agentAccessRank("manage")) {
+            return yield* failure("refused", "Manage access is required for this routine flow.");
+          }
+        }
+      });
+      const requireVisibleFlow = Effect.fn("OpenBotChannelsApi.requireVisibleRoutineFlow")(
+        function* (ref: { routineId: string } | { linkId: string } | { runId: string }) {
+          const touched = yield* channels.flows.runtime
+            .agentsOf(ref)
+            .pipe(Effect.mapError(routineFlowFailure));
+          if (!touched || !touched.every((agentId) => !hidden.has(agentId))) {
+            return yield* failure("not-found", "Routine flow not found.");
+          }
+          yield* requireManage(touched);
+        },
+      );
+      const nodeAgentId = (nodeKey: string) =>
+        nodeKey.startsWith("agent:") ? nodeKey.slice("agent:".length) : null;
+      const nodeRoutineId = (nodeKey: string) =>
+        nodeKey.startsWith("routine:") ? nodeKey.slice("routine:".length) : null;
+      const requireVisibleNode = Effect.fn("OpenBotChannelsApi.requireVisibleFlowNode")(function* (
+        botId: string,
+        nodeKey: string,
+      ) {
+        const keyAgent = nodeAgentId(nodeKey);
+        const agentIds = keyAgent ? [botId, keyAgent] : [botId];
+        yield* requireVisible(...agentIds);
+        yield* requireManage(agentIds);
+        const routineId = nodeRoutineId(nodeKey);
+        if (routineId) yield* requireVisibleFlow({ routineId });
+      });
+
+      if (input._tag === "canvas") {
+        yield* requireVisible(input.botId);
+        const raw = yield* channels.flows.runtime
+          .canvas(input.botId)
+          .pipe(Effect.mapError(routineFlowFailure));
+        return {
+          _tag: "canvas" as const,
+          canvas: filterRoutineFlowCanvas(raw, hidden, viewer.admin),
+        };
+      }
+      yield* guardSafeMode("manage");
+      switch (input._tag) {
+        case "savePosition": {
+          yield* requireVisibleNode(input.botId, input.nodeKey);
+          yield* channels.flows.runtime
+            .savePosition({
+              agentId: input.botId,
+              nodeKey: input.nodeKey,
+              x: input.x,
+              y: input.y,
+            })
+            .pipe(Effect.mapError(routineFlowFailure));
+          return { _tag: "done" as const };
+        }
+        case "removePosition": {
+          yield* requireVisibleNode(input.botId, input.nodeKey);
+          yield* channels.flows.runtime
+            .removePosition({
+              agentId: input.botId,
+              nodeKey: input.nodeKey,
+            })
+            .pipe(Effect.mapError(routineFlowFailure));
+          return { _tag: "done" as const };
+        }
+        case "connect": {
+          yield* requireVisible(input.fromAgentId, input.toAgentId);
+          yield* requireManage([input.fromAgentId, input.toAgentId]);
+          yield* requireVisibleFlow({ routineId: input.routineId });
+          const link = yield* channels.flows.runtime
+            .connect({
+              routineId: input.routineId,
+              fromAgentId: input.fromAgentId,
+              toAgentId: input.toAgentId,
+              ...(input.instruction !== undefined ? { instruction: input.instruction } : {}),
+            })
+            .pipe(Effect.mapError(routineFlowFailure));
+          return { _tag: "link" as const, link };
+        }
+        case "disconnect": {
+          yield* requireVisibleFlow({ linkId: input.linkId });
+          yield* channels.flows.runtime
+            .disconnect({ linkId: input.linkId })
+            .pipe(Effect.mapError(routineFlowFailure));
+          return { _tag: "done" as const };
+        }
+        case "updateLink": {
+          yield* requireVisibleFlow({ linkId: input.linkId });
+          const link = yield* channels.flows.runtime
+            .updateLink({ linkId: input.linkId, instruction: input.instruction })
+            .pipe(Effect.mapError(routineFlowFailure));
+          return { _tag: "link" as const, link };
+        }
+        case "stopRun": {
+          yield* requireVisibleFlow({ runId: input.runId });
+          yield* channels.flows.runtime
+            .stopRun({ routineId: input.routineId, runId: input.runId })
+            .pipe(Effect.mapError(routineFlowFailure));
+          return { _tag: "done" as const };
+        }
+      }
     }),
     library: changes(
       (event) => event.type == "library" || event.type == "bots",
@@ -1680,7 +2328,9 @@ const make = Effect.gen(function* () {
         input._tag !== "snapshot" &&
         input._tag !== "search" &&
         input._tag !== "preview" &&
-        input._tag !== "storage"
+        input._tag !== "storage" &&
+        input._tag !== "storageOverview" &&
+        input._tag !== "storageOpenLocation"
       ) {
         yield* guardSafeMode("manage");
       }
@@ -2161,7 +2811,9 @@ const make = Effect.gen(function* () {
         }),
       ),
     changeWebhook: Effect.fn("OpenBotChannelsApi.changeWebhook")(function* (input) {
-      yield* guardSafeMode("manage");
+      if (input.change._tag !== "status" && input.change._tag !== "activity") {
+        yield* guardSafeMode("manage");
+      }
       return yield* channels.webhooks.change(input);
     }),
     routineAutomation: Effect.fn("OpenBotChannelsApi.routineAutomation")(function* (input) {
@@ -2881,6 +3533,22 @@ const make = Effect.gen(function* () {
         if (!isBot) return yield* failure("refused", "Waits belong to a bot chat.");
         return yield* attempt(() => channels.agentRoutines.waits.cancel(id, change.waitId));
       }
+      if (change._tag == "stopRun") {
+        if (!isBot) {
+          return yield* failure(
+            "refused",
+            "Stopping routine runs is only supported for bot routines.",
+          );
+        }
+        const stopped = yield* channels.agentRoutines
+          .stopRun(id, change.routineId, change.runId)
+          .pipe(Effect.mapError(failed));
+        if (!stopped) {
+          return yield* failure("not-found", "Routine run is not active.");
+        }
+        yield* PubSub.publish(channels.events, { type: "botRoutines", botId: id });
+        return;
+      }
       if (
         "routineId" in change &&
         (isBot ? channels.agentRoutines : channels.routines.records).getRecord(id, change.routineId)
@@ -2892,6 +3560,13 @@ const make = Effect.gen(function* () {
         if (isBot)
           yield* channels.agentRoutines.test(id, change.routineId).pipe(Effect.mapError(failed));
         else yield* channels.routines.test(id, change.routineId).pipe(Effect.mapError(failed));
+        return;
+      }
+      if (change._tag == "delete" && isBot) {
+        yield* channels.agentRoutines
+          .deleteRoutine(id, change.routineId)
+          .pipe(Effect.mapError(failed));
+        yield* PubSub.publish(channels.events, { type: "botRoutines", botId: id });
         return;
       }
       yield* attempt(() => {
@@ -2938,7 +3613,7 @@ const make = Effect.gen(function* () {
         return {
           runs: yield* attempt(() =>
             channels.agentRoutines
-              .listRuns(input.botId, input.routineId, input.limit)
+              .listRuns(input.botId, input.routineId, input.limit, true)
               .map(({ agentId, ...fields }) => ({ ...fields, botId: agentId })),
           ),
         };

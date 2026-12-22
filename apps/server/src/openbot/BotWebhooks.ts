@@ -146,11 +146,44 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
       });
     }),
   );
+  const getStatus = () => {
+    const domain = domains.domain.get();
+    const url = domain
+      ? webhookDomainUrl(domain, "")
+      : origin
+        ? `${origin}${WebhookProtocol.WEBHOOK_EVENTS_PATH}`
+        : null;
+    return {
+      enabled,
+      connected: enabled && (domain !== null || origin !== null),
+      domain,
+      url,
+      mode: "local" as const,
+    };
+  };
+  const connectAgain = Effect.fn("OpenBot.webhooks.connectAgain")(function* () {
+    if (!enabled) return getStatus();
+    const events = yield* open.pipe(
+      Effect.mapError(() => refused("The signing key store is unavailable.")),
+    );
+    yield* events.syncRoutes({ all: true }).pipe(
+      Effect.mapError(
+        (error) =>
+          new OpenBotChannelError({
+            reason: "failed",
+            message: hostEventsFailureMessage(error) ?? "Could not reconnect webhook routes.",
+          }),
+      ),
+    );
+    return getStatus();
+  });
   return {
     enabled,
     keys,
     routines,
     open,
+    getStatus,
+    connectAgain,
     list(target: OpenBotRoutineTarget): OpenBotWebhooks {
       const records = routines.list(ownerOf(target));
       return {
@@ -195,6 +228,13 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
       target,
       change,
     }: OpenBotWebhookInput): Effect.fn.Return<OpenBotWebhookResult, OpenBotChannelError> {
+      if (change._tag === "status") {
+        return { _tag: "status", ...getStatus() };
+      }
+      if (change._tag === "connectAgain") {
+        const status = yield* connectAgain();
+        return { _tag: "status", ...status };
+      }
       if (!enabled) return yield* refused("Webhook tasks are disabled by host policy.");
       const owner = ownerOf(target);
       if (!routines.ownerExists(owner)) return yield* refused("The webhook owner is unavailable.");

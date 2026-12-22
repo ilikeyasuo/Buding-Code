@@ -1,11 +1,14 @@
 import { OpenBotChannelError, type OpenBotMessagingPlatform } from "@t3tools/contracts";
 import type { MessagingPostFailure, OpenBotDatabase } from "@t3tools/openbot-vendor";
+import { WhatsAppPostNeedsConfirmation } from "@t3tools/openbot-vendor/whatsapp";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import {
@@ -55,6 +58,7 @@ export interface FinishedRoutineRun {
   readonly agentId: string;
   readonly routineName: string;
   readonly answer: string | null;
+  readonly deliveryId?: string | null;
   readonly turnId?: string | null;
   readonly quiet?: boolean;
   readonly status?: "completed" | "failed" | "cancelled" | "interrupted";
@@ -191,8 +195,18 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     ended_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS t3_routine_result_answers_turn
-    ON t3_routine_result_answers(agent_id, turn_id);`);
+    ON t3_routine_result_answers(agent_id, turn_id);
+  CREATE TABLE IF NOT EXISTS t3_routine_result_turn_answers (
+    agent_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    answer TEXT,
+    quiet INTEGER NOT NULL DEFAULT 0,
+    ended_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, turn_id)
+  );`);
   const lock = yield* Semaphore.make(1);
+  const sweepScope = Scope.makeUnsafe();
   const nowMs = () => (options.now ?? (() => DateTime.toEpochMillis(DateTime.nowUnsafe())))();
   let sweeping = false;
   let sweepAgain = false;
@@ -484,6 +498,17 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
 
   const persistAnswerSummary = (run: FinishedRoutineRun, isoNow: string): void => {
     const quiet = isQuietRun(run);
+    if (run.turnId) {
+      db.prepare(
+        `INSERT OR REPLACE INTO t3_routine_result_turn_answers
+           (agent_id, turn_id, run_id, answer, quiet, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(run.agentId, run.turnId, run.runId, quiet ? null : run.answer, quiet ? 1 : 0, isoNow);
+    }
+    const owner = routineOwner(run.routineId);
+    if (owner !== null && owner !== run.agentId) {
+      return;
+    }
     db.prepare(
       `INSERT OR REPLACE INTO t3_routine_result_answers
          (run_id, agent_id, turn_id, routine_id, routine_name, answer, quiet, status, ended_at)
@@ -501,38 +526,29 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     );
   };
 
-  const readPersistedAnswer = (
-    runId: string,
+  const readTurnAnswer = (
     agentId: string,
-    turnIds: readonly string[],
+    turnId: string,
   ):
     | { readonly found: true; readonly answer: string | null; readonly quiet: boolean }
     | { readonly found: false } => {
-    const byRun = asSqlRow(
-      db.prepare("SELECT answer, quiet FROM t3_routine_result_answers WHERE run_id = ?").get(runId),
+    const byTurn = asSqlRow(
+      db
+        .prepare(
+          "SELECT answer, quiet FROM t3_routine_result_turn_answers WHERE agent_id = ? AND turn_id = ? LIMIT 1",
+        )
+        .get(agentId, turnId),
     );
-    if (byRun) {
+    if (byTurn) {
       return {
         found: true,
-        answer: nullableString(byRun.answer),
-        quiet: Number(byRun.quiet) === 1,
+        answer: nullableString(byTurn.answer),
+        quiet: Number(byTurn.quiet) === 1,
       };
     }
-    for (const turnId of turnIds) {
-      const byTurn = asSqlRow(
-        db
-          .prepare(
-            "SELECT answer, quiet FROM t3_routine_result_answers WHERE agent_id = ? AND turn_id = ? ORDER BY ended_at DESC LIMIT 1",
-          )
-          .get(agentId, turnId),
-      );
-      if (byTurn) {
-        return {
-          found: true,
-          answer: nullableString(byTurn.answer),
-          quiet: Number(byTurn.quiet) === 1,
-        };
-      }
+    const live = options.turnAnswer?.(agentId, turnId) ?? null;
+    if (live) {
+      return { found: true, answer: live, quiet: false };
     }
     return { found: false };
   };
@@ -548,16 +564,29 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
         if (!waitEndsAt || endsAt < waitEndsAt) waitEndsAt = endsAt;
         continue;
       }
-      const persisted = readPersistedAnswer(run.runId, run.agentId, turns?.turnIds ?? []);
+      let matched = false;
       let output: string | null = null;
-      if (persisted.found) {
-        output = persisted.quiet ? null : persisted.answer;
-      } else if (options.turnAnswer) {
-        for (const turnId of turns?.turnIds ?? []) {
-          output = options.turnAnswer(run.agentId, turnId);
-          if (output) break;
+      for (const turnId of turns?.turnIds ?? []) {
+        const found = readTurnAnswer(run.agentId, turnId);
+        if (!found.found) continue;
+        matched = true;
+        output = found.quiet ? null : found.answer;
+        if (found.quiet || output) break;
+      }
+      if (!matched) {
+        const byRun = asSqlRow(
+          db
+            .prepare(
+              "SELECT answer, quiet FROM t3_routine_result_answers WHERE run_id = ? AND agent_id = ?",
+            )
+            .get(run.runId, run.agentId),
+        );
+        if (byRun) {
+          matched = true;
+          output = Number(byRun.quiet) === 1 ? null : nullableString(byRun.answer);
         }
-      } else {
+      }
+      if (!matched && !options.turnAnswer) {
         continue;
       }
       const answer = output && !isRoutineResultNoUpdate(output) ? output : null;
@@ -583,6 +612,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     const result = yield* options
       .post(item.destination.connectionId, item.destination.placeId, item.text)
       .pipe(
+        Effect.provideService(WhatsAppPostNeedsConfirmation, true),
         Effect.onError((cause) =>
           Effect.sync(() =>
             endDelivery(
@@ -796,6 +826,11 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     });
   });
 
+  const triggerSweep = Effect.fn("OpenBot.routineResultsTriggerSweep")(function* () {
+    if (closed) return;
+    yield* Effect.forkIn(sweep(), sweepScope, { startImmediately: true });
+  });
+
   const resend = Effect.fn("OpenBot.routineResultsResend")(function* (input: {
     readonly agentId: string;
     readonly runId: string;
@@ -820,7 +855,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     });
     if (accepted) {
       options.changed?.([input.agentId]);
-      yield* sweep();
+      yield* triggerSweep();
     }
     return accepted;
   });
@@ -835,6 +870,24 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     });
   });
 
+  const hasPendingFlowOrTeammates = (run: FinishedRoutineRun): boolean => {
+    try {
+      const link = asSqlRow(
+        db
+          .prepare("SELECT 1 AS found FROM routine_flow_links WHERE routine_id = ? LIMIT 1")
+          .get(run.routineId),
+      );
+      if (link) return true;
+    } catch {
+      // Table may not exist in minimal unit-test databases.
+    }
+    if (run.deliveryId && options.runTurns) {
+      const turns = options.runTurns(run.deliveryId);
+      if (turns?.waiting) return true;
+    }
+    return false;
+  };
+
   const onRoutineFinished = Effect.fn("OpenBot.routineResultsOnFinished")(function* (
     run: FinishedRoutineRun,
   ): Effect.fn.Return<OpenBotRoutineResultDelivery | null, OpenBotChannelError> {
@@ -843,6 +896,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
       try: () => persistAnswerSummary(run, isoNow),
       catch: (error) => failed(error, "Could not persist routine result answer."),
     });
+    if (hasPendingFlowOrTeammates(run)) return null;
 
     const dest = yield* Effect.try({
       try: () => readDestination(run.routineId),
@@ -872,7 +926,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     });
 
     if (text === null) return null;
-    yield* sweep();
+    yield* triggerSweep();
     return yield* Effect.try({
       try: () => readDeliveryByRunId(run.runId),
       catch: (error) => failed(error, "Could not read routine result delivery."),
@@ -925,6 +979,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     if (active) {
       yield* Fiber.interrupt(active);
     }
+    yield* Scope.close(sweepScope, Exit.void);
   });
 
   const snapshot = Effect.fn("OpenBot.routineResultsSnapshot")(function* () {
@@ -966,6 +1021,7 @@ export const makeBotRoutineResults = Effect.fn("OpenBot.routineResults")(functio
     onRoutineFinished,
     recover,
     sweep,
+    triggerSweep,
     action,
     close,
   };

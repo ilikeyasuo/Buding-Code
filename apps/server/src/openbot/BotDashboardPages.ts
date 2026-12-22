@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Semaphore from "effect/Semaphore";
 
 import type {
   OpenBotDashboardPage,
@@ -467,6 +468,13 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       ReturnType<DashboardPagePublishing["publish"]>
     >;
 
+  const publishLock = Semaphore.makeUnsafe(1);
+
+  const isDashboardPagePasswordValid = (password: string): boolean => {
+    const length = [...password].length;
+    return length >= 8 && length <= 128;
+  };
+
   const localPublish = Effect.fn("OpenBot.dashboardPagesLocalPublish")(function* (
     pageId: string,
     password?: string | null,
@@ -489,12 +497,11 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
     if (password === null) {
       access = undefined;
     } else if (password !== undefined) {
-      const trimmedPassword = password.trim();
-      if (trimmedPassword.length === 0) {
+      if (!isDashboardPagePasswordValid(password)) {
         return yield* toPublishError(new DashboardPageChangeRefused("content"));
       }
       access = yield* Effect.tryPromise({
-        try: () => createDashboardPageProtection(trimmedPassword),
+        try: () => createDashboardPageProtection(password),
         catch: toPublishError,
       });
     }
@@ -506,6 +513,17 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
     const rendered = renderPublishedPage(page, options.redact);
     const html = rendered.html;
     const contentHash = protectedContentHash(rendered.contentHash, access);
+    if (
+      existingSlug &&
+      previous &&
+      previous.contentHash === contentHash &&
+      password === undefined &&
+      (yield* fs
+        .exists(path.join(publishedDir, slug, "index.html"))
+        .pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      return;
+    }
     const relayHtml = access ? protectedDashboardPageHtml(html, access) : html;
     const relayTitle = access ? DASHBOARD_PAGE_PROTECTED_TITLE : rendered.title;
 
@@ -551,7 +569,7 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
         },
       })
       .pipe(Effect.asVoid, Effect.mapError(toPublishError));
-  });
+  }, publishLock.withPermit);
 
   const localUnpublish = Effect.fn("OpenBot.dashboardPagesLocalUnpublish")(function* (
     pageId: string,
@@ -566,7 +584,7 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
     yield* store
       .mutate({ type: "set-publication", pageId, publication: null })
       .pipe(Effect.asVoid, Effect.mapError(toPublishError));
-  });
+  }, publishLock.withPermit);
 
   const localRemove = Effect.fn("OpenBot.dashboardPagesLocalRemove")(function* (pageId: string) {
     const page = store.getSnapshot().pages.find((candidate) => candidate.id === pageId);
@@ -574,7 +592,7 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       yield* removePublishedSlug(page.published.siteId);
     }
     return yield* store.mutate({ type: "remove", pageId }).pipe(Effect.mapError(toPublishError));
-  });
+  }, publishLock.withPermit);
 
   const localPublisher: DashboardPagePublishing = {
     canPublish: () => true,
@@ -943,9 +961,28 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
   const reconcileAgents = Effect.fn("OpenBot.dashboardPagesReconcileAgents")(function* (
     agentIds: Pick<ReadonlySet<string>, "has">,
   ): Effect.fn.Return<OpenBotDashboardPageList, OpenBotChannelError> {
+    const orphanedSlugs = store
+      .getSnapshot()
+      .pages.filter((page) => !agentIds.has(page.agentId) && page.published?.siteId)
+      .map((page) => page.published!.siteId);
+    for (const slug of orphanedSlugs) {
+      yield* removePublishedSlug(slug);
+    }
     yield* store.reconcileAgents(agentIds).pipe(Effect.mapError(dashboardPageFailure));
     return list();
   });
+
+  const formatRawArtifactUrls = (text: string): string =>
+    text.replaceAll(
+      new RegExp(
+        `${LOCAL_ARTIFACT_URL_PREFIX.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}([a-z0-9-]+)`,
+        "gu",
+      ),
+      (match, slug: string) =>
+        SLUG_PATTERN.test(slug)
+          ? (relayUrlBySlug.get(slug) ?? `${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/${slug}`)
+          : match,
+    );
 
   const runTool = Effect.fn("OpenBot.dashboardPagesRunTool")(function* (
     agentId: string,
@@ -965,7 +1002,7 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       ...(options.redact === undefined ? {} : { redact: options.redact }),
       ...access,
     };
-    return yield* runDashboardPageTool(
+    const response = yield* runDashboardPageTool(
       service.forAgents(),
       agentId,
       parsed.data,
@@ -973,6 +1010,12 @@ export const makeBotDashboardPages = Effect.fn("OpenBot.dashboardPages")(functio
       () => freshId,
       mergedAccess,
     ).pipe(Effect.mapError(dashboardPageFailure));
+    return {
+      ...response,
+      contentItems: response.contentItems.map((item) =>
+        item.type === "inputText" ? { ...item, text: formatRawArtifactUrls(item.text) } : item,
+      ),
+    };
   });
 
   return {

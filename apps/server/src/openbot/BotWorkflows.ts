@@ -30,6 +30,7 @@ import {
   type WorkflowGitHubApi,
   type WorkflowsDependencies,
 } from "@t3tools/openbot-vendor";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -38,7 +39,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { ServerConfig } from "../config.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
-import { makeWorkflowServices } from "./WorkflowServices.ts";
+import { makeWorkflowServices, type WorkflowCreditMediaBridge } from "./WorkflowServices.ts";
 import { toChatAttachment } from "./BotMessages.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import type { BotRoutines } from "./BotRoutines.ts";
@@ -139,8 +140,29 @@ export interface WorkflowGitHubCatalogItem {
   readonly events: ReadonlyArray<string>;
 }
 
+export interface WorkflowBuilderRuntime {
+  readonly provider: string | null;
+  readonly model: string | null;
+  readonly reasoningEffort: string | null;
+}
+
+export interface WorkflowSpotDetail {
+  readonly clientId: string;
+  readonly nodeId: string | null;
+  readonly x?: number;
+  readonly y?: number;
+  readonly updatedAt: string;
+  readonly memberId?: string | null;
+}
+
+const SPOT_TTL_MS = 45_000;
+
 export interface BotWorkflowIntegrations {
   readonly githubApp: () => string | null;
+  readonly watchGitHub?: (repositories: string[]) => void;
+  readonly runEnded?: WorkflowsDependencies["runEnded"];
+  readonly onMediaKept?: () => void;
+  readonly creditMedia?: WorkflowCreditMediaBridge;
   readonly githubApi?: WorkflowGitHubApi;
   readonly github?: {
     readonly catalog: () => Effect.Effect<{
@@ -155,10 +177,13 @@ export interface BotWorkflowIntegrations {
   };
   readonly runBuilderTurn?: (input: {
     readonly workflowId: string;
+    readonly threadId: string;
     readonly graph: OpenBotWorkflowGraph;
     readonly messages: ReadonlyArray<WorkflowBuilderMessage>;
     readonly prompt: string;
     readonly agentId?: string | undefined;
+    readonly attachmentDraftIds?: readonly string[] | undefined;
+    readonly runtime?: WorkflowBuilderRuntime | undefined;
   }) => Effect.Effect<
     { readonly reply: string; readonly graph?: OpenBotWorkflowGraph },
     OpenBotChannelError
@@ -289,10 +314,11 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   integrations?: BotWorkflowIntegrations,
 ) {
   const config = yield* ServerConfig;
+  const clock = yield* Clock.Clock;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const generation = yield* TextGeneration;
-  const media = yield* makeWorkflowServices(mailbox, servers);
+  const media = yield* makeWorkflowServices(mailbox, servers, integrations?.creditMedia);
   const timezone =
     integrations?.timezone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const store = new WorkflowStore({ database, nextDueAt: workflowScheduleDueAt(timezone) });
@@ -367,8 +393,44 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
       ORDER BY started_at DESC, run_id DESC
       LIMIT ?`,
   );
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_openbot_workflow_builder_sessions (
+    workflow_id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    provider TEXT,
+    model TEXT,
+    reasoning_effort TEXT,
+    updated_at TEXT NOT NULL
+  );`);
+  yield* Effect.try({
+    try: () => {
+      const cols = db
+        .prepare("PRAGMA table_info(t3_openbot_workflow_builder_messages)")
+        .all() as Array<{ name?: unknown }>;
+      if (!cols.some((col) => col.name === "attachment_draft_ids")) {
+        db.exec(
+          "ALTER TABLE t3_openbot_workflow_builder_messages ADD COLUMN attachment_draft_ids TEXT",
+        );
+      }
+    },
+    catch: () => undefined,
+  }).pipe(Effect.ignore);
+  const stmtBuilderSessionRead = db.prepare(
+    `SELECT thread_id, provider, model, reasoning_effort
+       FROM t3_openbot_workflow_builder_sessions
+      WHERE workflow_id = ?`,
+  );
+  const stmtBuilderSessionUpsert = db.prepare(
+    `INSERT INTO t3_openbot_workflow_builder_sessions (workflow_id, thread_id, provider, model, reasoning_effort, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(workflow_id) DO UPDATE SET
+       thread_id = excluded.thread_id,
+       provider = excluded.provider,
+       model = excluded.model,
+       reasoning_effort = excluded.reasoning_effort,
+       updated_at = excluded.updated_at`,
+  );
   const stmtBuilderList = db.prepare(
-    `SELECT id, role, text, applied_revision, created_at
+    `SELECT id, role, text, applied_revision, created_at, attachment_draft_ids
        FROM t3_openbot_workflow_builder_messages
       WHERE workflow_id = ?
       ORDER BY seq ASC, rowid ASC`,
@@ -377,25 +439,75 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM t3_openbot_workflow_builder_messages WHERE workflow_id = ?",
   );
   const stmtBuilderInsert = db.prepare(
-    `INSERT INTO t3_openbot_workflow_builder_messages (id, workflow_id, role, text, applied_revision, created_at, seq)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO t3_openbot_workflow_builder_messages (id, workflow_id, role, text, applied_revision, created_at, seq, attachment_draft_ids)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const stmtBuilderDelete = db.prepare(
     "DELETE FROM t3_openbot_workflow_builder_messages WHERE workflow_id = ?",
   );
   const builderRunning = new Set<string>();
   const builderErrors = new Map<string, string>();
-  const clientSpots = new Map<string, Map<string, string>>();
+  const builderConflicts = new Set<string>();
+  interface StoredSpot {
+    readonly nodeId: string | null;
+    readonly x?: number;
+    readonly y?: number;
+    readonly updatedAtMs: number;
+    readonly updatedAt: string;
+    readonly memberId?: string | null;
+  }
+  const clientSpots = new Map<string, Map<string, StoredSpot>>();
 
-  const readBuilderMessages = (workflowId: string): WorkflowBuilderMessage[] =>
-    (stmtBuilderList.all(workflowId) as Array<Record<string, unknown>>).map((row) => ({
-      id: String(row.id),
-      role: row.role === "assistant" ? ("assistant" as const) : ("user" as const),
-      text: String(row.text),
-      createdAt: String(row.created_at),
-      appliedRevision:
-        row.applied_revision == null ? null : Math.trunc(Number(row.applied_revision)),
-    }));
+  const ensureBuilderSession = (
+    workflowId: string,
+  ): { threadId: string; runtime: WorkflowBuilderRuntime } => {
+    const row = stmtBuilderSessionRead.get(workflowId) as
+      | { thread_id?: unknown; provider?: unknown; model?: unknown; reasoning_effort?: unknown }
+      | undefined;
+    if (row && typeof row.thread_id === "string") {
+      return {
+        threadId: row.thread_id,
+        runtime: {
+          provider: typeof row.provider === "string" ? row.provider : null,
+          model: typeof row.model === "string" ? row.model : null,
+          reasoningEffort: typeof row.reasoning_effort === "string" ? row.reasoning_effort : null,
+        },
+      };
+    }
+    const threadId = `workflow-builder:${workflowId}`;
+    const nowIso = DateTime.formatIso(DateTime.nowUnsafe());
+    stmtBuilderSessionUpsert.run(workflowId, threadId, null, null, null, nowIso);
+    return {
+      threadId,
+      runtime: { provider: null, model: null, reasoningEffort: null },
+    };
+  };
+
+  const readBuilderMessages = (
+    workflowId: string,
+  ): Array<WorkflowBuilderMessage & { readonly attachmentDraftIds?: readonly string[] }> =>
+    (stmtBuilderList.all(workflowId) as Array<Record<string, unknown>>).map((row) => {
+      let attachmentDraftIds: string[] | undefined;
+      if (typeof row.attachment_draft_ids === "string" && row.attachment_draft_ids.length > 0) {
+        try {
+          const parsed = JSON.parse(row.attachment_draft_ids) as unknown;
+          if (Array.isArray(parsed)) {
+            attachmentDraftIds = parsed.filter((item): item is string => typeof item === "string");
+          }
+        } catch {
+          attachmentDraftIds = undefined;
+        }
+      }
+      return {
+        id: String(row.id),
+        role: row.role === "assistant" ? ("assistant" as const) : ("user" as const),
+        text: String(row.text),
+        createdAt: String(row.created_at),
+        appliedRevision:
+          row.applied_revision == null ? null : Math.trunc(Number(row.applied_revision)),
+        ...(attachmentDraftIds && attachmentDraftIds.length > 0 ? { attachmentDraftIds } : {}),
+      };
+    });
 
   const appendBuilderMessage = (
     workflowId: string,
@@ -404,24 +516,106 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     text: string,
     createdAt: string,
     appliedRevision: number | null,
+    attachmentDraftIds?: readonly string[],
   ): void => {
     const row = stmtBuilderMaxSeq.get(workflowId) as { max_seq?: unknown } | undefined;
     const seq = Math.trunc(Number(row?.max_seq ?? 0)) + 1;
-    stmtBuilderInsert.run(id, workflowId, role, text, appliedRevision, createdAt, seq);
+    stmtBuilderInsert.run(
+      id,
+      workflowId,
+      role,
+      text,
+      appliedRevision,
+      createdAt,
+      seq,
+      attachmentDraftIds && attachmentDraftIds.length > 0
+        ? JSON.stringify(attachmentDraftIds)
+        : null,
+    );
   };
 
-  const builderStateFor = (workflowId: string) => ({
-    _tag: "builderState" as const,
-    workflowId,
-    messages: readBuilderMessages(workflowId),
-    running: builderRunning.has(workflowId),
-    error: builderErrors.get(workflowId) ?? null,
-  });
+  const builderStateFor = (workflowId: string) => {
+    const session = ensureBuilderSession(workflowId);
+    return {
+      _tag: "builderState" as const,
+      workflowId,
+      messages: readBuilderMessages(workflowId),
+      running: builderRunning.has(workflowId),
+      error: builderErrors.get(workflowId) ?? null,
+      conflict: builderConflicts.has(workflowId),
+      threadId: session.threadId,
+      runtime: session.runtime,
+    };
+  };
+
+  const pruneSpots = (
+    workflowId: string,
+    nowMs = clock.currentTimeMillisUnsafe(),
+  ): Map<string, StoredSpot> | undefined => {
+    const map = clientSpots.get(workflowId);
+    if (!map) return undefined;
+    for (const [clientId, spot] of map) {
+      if (nowMs - spot.updatedAtMs > SPOT_TTL_MS) {
+        map.delete(clientId);
+      }
+    }
+    if (map.size === 0) {
+      clientSpots.delete(workflowId);
+      return undefined;
+    }
+    return map;
+  };
 
   const spots = (workflowId: string): Readonly<Record<string, string>> => {
-    const map = clientSpots.get(workflowId);
+    const map = pruneSpots(workflowId);
     if (!map) return {};
-    return Object.fromEntries(map.entries());
+    const out: Record<string, string> = {};
+    for (const [clientId, spot] of map) {
+      if (spot.nodeId !== null) out[clientId] = spot.nodeId;
+    }
+    return out;
+  };
+
+  const spotDetails = (workflowId: string): WorkflowSpotDetail[] => {
+    const map = pruneSpots(workflowId);
+    if (!map) return [];
+    return [...map.entries()].map(([clientId, spot]) => ({
+      clientId,
+      nodeId: spot.nodeId,
+      ...(spot.x !== undefined ? { x: spot.x } : {}),
+      ...(spot.y !== undefined ? { y: spot.y } : {}),
+      updatedAt: spot.updatedAt,
+      ...(spot.memberId !== undefined ? { memberId: spot.memberId } : {}),
+    }));
+  };
+
+  const clearClientSpots = (clientId: string): void => {
+    for (const [workflowId, map] of clientSpots) {
+      if (!map.delete(clientId)) continue;
+      if (map.size === 0) clientSpots.delete(workflowId);
+      changed(workflowId);
+    }
+  };
+
+  const clearMemberSpots = (memberId: string, onlyWorkflowId?: string): void => {
+    const entries: Iterable<[string, Map<string, StoredSpot>]> =
+      onlyWorkflowId !== undefined
+        ? clientSpots.has(onlyWorkflowId)
+          ? [[onlyWorkflowId, clientSpots.get(onlyWorkflowId)!]]
+          : []
+        : clientSpots;
+    for (const [workflowId, map] of entries) {
+      let removed = false;
+      for (const [clientId, spot] of map) {
+        if (spot.memberId === memberId) {
+          map.delete(clientId);
+          removed = true;
+        }
+      }
+      if (!removed) continue;
+      if (map.size === 0) clientSpots.delete(workflowId);
+      changed(workflowId);
+    }
   };
   const put =
     db.prepare(`INSERT OR REPLACE INTO t3_workflow_answers(step_id, agent_id, turn_id, answer)
@@ -441,6 +635,17 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
       runs,
       github: new WorkflowGitHubStore({ database }),
       githubApp: () => integrations?.githubApp() ?? null,
+      ...(integrations?.watchGitHub ? { watchGitHub: integrations.watchGitHub } : {}),
+      ...(integrations?.runEnded ? { runEnded: integrations.runEnded } : {}),
+      keepPicture: (draftId, types) =>
+        mailbox.resolveAttachment(draftId).pipe(
+          Effect.map((file): string | "missing" | "type" => {
+            if (!file) return "missing";
+            if (types.size > 0 && !types.has(file.mimeType)) return "type";
+            integrations?.onMediaKept?.();
+            return draftId;
+          }),
+        ),
       ...(integrations?.githubApi ? { githubApi: integrations.githubApi } : {}),
       delivery: (id) => mailbox.getDelivery(id)?.delivery ?? null,
       turnAnswer: (id, turnId) => {
@@ -554,10 +759,12 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     const info = yield* runtime.get(workflowId);
     const versions = yield* runtime.versions(workflowId);
     const activeSpots = spots(workflowId);
+    const details = spotDetails(workflowId);
     return {
       ...info,
       versions,
       ...(Object.keys(activeSpots).length > 0 ? { spots: activeSpots } : {}),
+      ...(details.length > 0 ? { spotDetails: details } : {}),
     } satisfies OpenBotWorkflowDetail;
   }, Effect.mapError(failure));
   const page = Effect.fn("OpenBot.workflowRuns")(function* (workflowId: string, before?: string) {
@@ -719,6 +926,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   const action = (webhooks: Webhooks) =>
     Effect.fn("OpenBot.workflowAction")(function* (
       input: Exclude<OpenBotWorkflowAction, { _tag: "file" }>,
+      options?: { readonly memberId?: string | null },
     ): Effect.fn.Return<OpenBotWorkflowResult, OpenBotChannelError> {
       switch (input._tag) {
         case "models":
@@ -1075,6 +1283,28 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
           return builderStateFor(input.workflowId);
         }
+        case "builderRuntime": {
+          yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
+          const currentSession = ensureBuilderSession(input.workflowId);
+          const nowIso = DateTime.formatIso(yield* DateTime.now);
+          const nextProvider =
+            input.provider !== undefined ? input.provider : currentSession.runtime.provider;
+          const nextModel = input.model !== undefined ? input.model : currentSession.runtime.model;
+          const nextEffort =
+            input.reasoningEffort !== undefined
+              ? input.reasoningEffort
+              : currentSession.runtime.reasoningEffort;
+          stmtBuilderSessionUpsert.run(
+            input.workflowId,
+            currentSession.threadId,
+            nextProvider,
+            nextModel,
+            nextEffort,
+            nowIso,
+          );
+          changed(input.workflowId);
+          return builderStateFor(input.workflowId);
+        }
         case "builderSend": {
           const wfDetail = yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
           const promptText = input.text.trim();
@@ -1082,22 +1312,37 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           if (builderRunning.has(input.workflowId)) {
             return yield* refused("The workflow builder is already responding.");
           }
+          const session = ensureBuilderSession(input.workflowId);
           const priorMessages = readBuilderMessages(input.workflowId);
           const userMsgId = yield* random.uuidV4();
           const userNow = DateTime.formatIso(yield* DateTime.now);
-          appendBuilderMessage(input.workflowId, userMsgId, "user", promptText, userNow, null);
+          appendBuilderMessage(
+            input.workflowId,
+            userMsgId,
+            "user",
+            promptText,
+            userNow,
+            null,
+            input.attachmentDraftIds,
+          );
           builderRunning.add(input.workflowId);
           builderErrors.delete(input.workflowId);
+          builderConflicts.delete(input.workflowId);
           changed(input.workflowId);
 
           const turnResult = yield* Effect.ensuring(
             (integrations?.runBuilderTurn
               ? integrations.runBuilderTurn({
                   workflowId: input.workflowId,
+                  threadId: session.threadId,
                   graph: wfDetail.graph,
                   messages: priorMessages,
                   prompt: promptText,
                   ...(input.agentId ? { agentId: input.agentId } : {}),
+                  ...(input.attachmentDraftIds
+                    ? { attachmentDraftIds: input.attachmentDraftIds }
+                    : {}),
+                  runtime: session.runtime,
                 })
               : Effect.gen(function* () {
                   const nextNodeId = `node-${(yield* random.uuidV4()).slice(0, 8)}`;
@@ -1122,6 +1367,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           }
 
           let appliedRevision: number | null = null;
+          let replyText = turnResult.success.reply;
           if (turnResult.success.graph) {
             const parsedSave = yield* parse(() =>
               inputs.parseSaveWorkflowGraph({
@@ -1130,12 +1376,25 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
                 graph: turnResult.success.graph,
               }),
             ).pipe(Effect.result);
-            if (Result.isSuccess(parsedSave)) {
+            if (Result.isFailure(parsedSave)) {
+              const message = `Could not apply workflow update: ${parsedSave.failure.message}`;
+              builderErrors.set(input.workflowId, message);
+              replyText = message;
+            } else {
               const saved = yield* runtime
                 .saveGraph(parsedSave.success)
                 .pipe(Effect.mapError(failure), Effect.result);
-              if (Result.isSuccess(saved) && saved.success.ok) {
+              if (Result.isFailure(saved)) {
+                const message = `Could not save workflow update: ${saved.failure.message}`;
+                builderErrors.set(input.workflowId, message);
+                replyText = message;
+              } else if (saved.success.ok) {
                 appliedRevision = saved.success.revision;
+              } else {
+                const message = `Could not apply workflow update because the canvas changed concurrently (expected revision ${wfDetail.revision}, current revision ${saved.success.conflict.revision}). Please review the latest canvas and retry.`;
+                builderConflicts.add(input.workflowId);
+                builderErrors.set(input.workflowId, message);
+                replyText = message;
               }
             }
           }
@@ -1146,7 +1405,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
             input.workflowId,
             assistantMsgId,
             "assistant",
-            turnResult.success.reply,
+            replyText,
             assistantNow,
             appliedRevision,
           );
@@ -1157,12 +1416,13 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
           stmtBuilderDelete.run(input.workflowId);
           builderErrors.delete(input.workflowId);
+          builderConflicts.delete(input.workflowId);
           changed(input.workflowId);
           return builderStateFor(input.workflowId);
         }
         case "setSpot": {
           let map = clientSpots.get(input.workflowId);
-          if (input.nodeId === null) {
+          if (input.nodeId === null && input.x === undefined && input.y === undefined) {
             map?.delete(input.clientId);
             if (map && map.size === 0) clientSpots.delete(input.workflowId);
           } else {
@@ -1170,7 +1430,16 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
               map = new Map();
               clientSpots.set(input.workflowId, map);
             }
-            map.set(input.clientId, input.nodeId);
+            const nowDt = yield* DateTime.now;
+            const nowMs = DateTime.toEpochMillis(nowDt);
+            map.set(input.clientId, {
+              nodeId: input.nodeId,
+              ...(input.x !== undefined ? { x: input.x } : {}),
+              ...(input.y !== undefined ? { y: input.y } : {}),
+              updatedAtMs: nowMs,
+              updatedAt: DateTime.formatIso(nowDt),
+              ...(options?.memberId !== undefined ? { memberId: options.memberId } : {}),
+            });
           }
           changed(input.workflowId);
           break;
@@ -1261,6 +1530,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
 
   return {
     list,
+    listWithGraphs: () => store.listWithGraphs(),
     detail,
     action,
     runs: page,
@@ -1269,6 +1539,9 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     triggers,
     receiveMessage,
     spots,
+    spotDetails,
+    clearClientSpots,
+    clearMemberSpots,
     visibility: {
       memberSees: memberSeesWorkflow,
       memberCanUse: memberCanUseWorkflow,

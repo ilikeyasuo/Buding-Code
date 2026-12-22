@@ -8,10 +8,16 @@ import {
 } from "@t3tools/contracts";
 import {
   AutomationServer,
+  AgentInstructionsRefusedError,
   AgentSettingsRefused,
+  RoutineInputError,
+  readAgentInstructionsFile,
+  saveAgentInstructionsFile,
   userSendKey,
   channelFailure,
+  type AutomationTeammateInput,
   type MailboxStore,
+  type UpdatedAgent,
   automationRoot,
   automationRunCommand,
   DEFAULT_AGENT_DEFAULTS,
@@ -26,6 +32,26 @@ import type { BotRoutines } from "./BotRoutines.ts";
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 
+const INSTRUCTIONS_REFUSED_MESSAGES = {
+  "too-large": "Instructions file is too large.",
+  outside: "Instructions file must stay inside the agent workspace.",
+  changed: "Instructions changed on disk since you last read them.",
+} as const;
+
+export interface BotRoutineAutomationHooks {
+  readonly onBotRoutinesChanged: (botId: string) => void;
+  readonly effectiveTimezone: () => string;
+  readonly updateProfile: (input: {
+    readonly agentId: string;
+    readonly name?: string | undefined;
+    readonly title?: string | undefined;
+    readonly description?: string | undefined;
+  }) => Effect.Effect<UpdatedAgent, { readonly cause: unknown }>;
+  readonly createTeammate: (
+    input: AutomationTeammateInput,
+  ) => Effect.Effect<UpdatedAgent, { readonly cause: unknown }>;
+}
+
 export const makeBotRoutineAutomation = Effect.fn("OpenBot.routineAutomation")(function* (
   database: OpenBotDatabase,
   bots: BotRegistry,
@@ -36,10 +62,12 @@ export const makeBotRoutineAutomation = Effect.fn("OpenBot.routineAutomation")(f
     id: ProjectId,
     defaults: { modelSelection: ModelSelection },
   ) => Effect.Effect<void, ServerSettingsError>,
+  hooks: BotRoutineAutomationHooks,
 ) {
   const db = database.connection;
   const platform = yield* HostProcess.Platform;
   const root = automationRoot(database.userDataPath);
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   // Keep machine-local access out of cloned bots and exported templates.
   db.exec(`CREATE TABLE IF NOT EXISTS t3_automation_bots (
     bot_id TEXT PRIMARY KEY REFERENCES t3_bots(id) ON DELETE CASCADE
@@ -65,6 +93,22 @@ export const makeBotRoutineAutomation = Effect.fn("OpenBot.routineAutomation")(f
   let takeovers: Effect.Effect<ReadonlyArray<Pick<PreviewTakeover, "threadId" | "requestId">>> =
     Effect.succeed([]);
   const lock = Semaphore.makeUnsafe(1);
+  const mapInstructionsError = (error: unknown): Error => {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "_tag" in error &&
+      error._tag === "AgentInstructionsFileRefused" &&
+      "reason" in error &&
+      typeof error.reason === "string" &&
+      error.reason in INSTRUCTIONS_REFUSED_MESSAGES
+    ) {
+      return new AgentInstructionsRefusedError(
+        INSTRUCTIONS_REFUSED_MESSAGES[error.reason as keyof typeof INSTRUCTIONS_REFUSED_MESSAGES],
+      );
+    }
+    return error instanceof Error ? error : new Error(String(error));
+  };
   const server = new AutomationServer({
     clearAgentContext: Effect.fn("BotRoutineAutomation.clearAgentContext")(function* (agentId) {
       const bot = bots.get(agentId);
@@ -114,6 +158,42 @@ export const makeBotRoutineAutomation = Effect.fn("OpenBot.routineAutomation")(f
       if (!updated) return yield* channelFailure(new AgentSettingsRefused("Unknown bot."));
       return updated;
     }, lock.withPermit),
+    updateProfile: Effect.fn("BotRoutineAutomation.updateProfile")(function* (input) {
+      if (!bots.get(input.agentId) || !enabled(input.agentId)) {
+        return yield* Effect.fail({
+          cause: new AgentSettingsRefused("Local scripts are disabled for this bot."),
+        });
+      }
+      return yield* hooks.updateProfile(input);
+    }, lock.withPermit),
+    readInstructions: async (agentId) => {
+      const bot = bots.get(agentId);
+      if (!bot?.workspacePath) throw new Error("Unknown bot.");
+      try {
+        return await runPromise(readAgentInstructionsFile(bot.workspacePath));
+      } catch (error) {
+        throw mapInstructionsError(error);
+      }
+    },
+    saveInstructions: async (input) => {
+      const bot = bots.get(input.agentId);
+      if (!bot?.workspacePath) throw new Error("Unknown bot.");
+      try {
+        return await runPromise(
+          saveAgentInstructionsFile(bot.workspacePath, input.text, input.expected),
+        );
+      } catch (error) {
+        throw mapInstructionsError(error);
+      }
+    },
+    createTeammate: Effect.fn("BotRoutineAutomation.createTeammate")(function* (input) {
+      if (!bots.get(input.parentId) || !enabled(input.parentId)) {
+        return yield* Effect.fail({
+          cause: new AgentSettingsRefused("Local scripts are disabled for this bot."),
+        });
+      }
+      return yield* hooks.createTeammate(input);
+    }),
     root,
     localAttention: Effect.fn("BotRoutineAutomation.localAttention")(function* (agentId) {
       const bot = bots.get(agentId);
@@ -125,6 +205,29 @@ export const makeBotRoutineAutomation = Effect.fn("OpenBot.routineAutomation")(f
     listAgents: () =>
       bots.all().map(({ id, name }) => ({ id, name, allowAutomation: enabled(id) })),
     listRoutines: (id) => routines.list(id),
+    createRoutine: (input) => {
+      const created = routines.create(input);
+      hooks.onBotRoutinesChanged(input.agentId);
+      return created;
+    },
+    updateRoutine: (input) => {
+      const updated = routines.update(input);
+      hooks.onBotRoutinesChanged(input.agentId);
+      return updated;
+    },
+    deleteRoutine: Effect.fn("BotRoutineAutomation.deleteRoutine")(function* ({
+      agentId,
+      routineId,
+    }) {
+      const deleted = yield* routines
+        .deleteRoutine(agentId, routineId)
+        .pipe(Effect.mapError((cause) => ({ cause })));
+      if (!deleted) {
+        return yield* Effect.fail({ cause: new RoutineInputError("Unknown bot routine.") });
+      }
+      hooks.onBotRoutinesChanged(agentId);
+    }),
+    timezone: hooks.effectiveTimezone,
     agentDefaults: () => DEFAULT_AGENT_DEFAULTS,
     runRoutine: (input) => routines.runFromScript(input),
     sendMessage: Effect.fn("BotRoutineAutomation.sendMessage")(function* ({
@@ -166,6 +269,7 @@ export const makeBotRoutineAutomation = Effect.fn("OpenBot.routineAutomation")(f
     }),
   });
   yield* Effect.addFinalizer(() => server.stop());
+  yield* server.removeStaleFiles();
   yield* server.sync();
   const change = Effect.fn("BotRoutineAutomation.change")(
     function* (input: OpenBotRoutineAutomationInput) {

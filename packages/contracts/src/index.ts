@@ -94,6 +94,7 @@ export * from "./openbotAgentTasks.ts";
 export * from "./openbotMcpAccess.ts";
 export * from "./openbotClientComputer.ts";
 export * from "./openbotRoutineResults.ts";
+export * from "./openbotRoutineFlows.ts";
 export * from "./openbotLibrary.ts";
 export * from "./openbotAdminPolicies.ts";
 export * from "./openbotBrowserProfiles.ts";

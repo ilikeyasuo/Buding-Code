@@ -4273,18 +4273,40 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotWorkflows]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.workflows
+              ? openbotChannels.value.workflows.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotWorkflowDetail]: ({ workflowId }) =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.workflowDetail(workflowId)
+              ? openbotChannels.value.workflowDetail(workflowId).pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotWorkflowRuns]: ({ workflowId }) =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.workflowRuns(workflowId)
+              ? openbotChannels.value.workflowRuns(workflowId).pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotWorkflowAction]: (input) =>
-            withChannelsMutation((api) => api.workflowAction(input), "manage"),
+            input._tag === "models" ||
+            input._tag === "quote" ||
+            input._tag === "version" ||
+            input._tag === "older" ||
+            input._tag === "settings" ||
+            input._tag === "queue" ||
+            input._tag === "githubCatalog" ||
+            input._tag === "githubOptions" ||
+            input._tag === "githubHistory" ||
+            input._tag === "builderOpen"
+              ? withChannels((api) => api.workflowAction(input))
+              : withChannelsMutation(
+                  (api) => api.workflowAction(input),
+                  input._tag === "start" ||
+                    input._tag === "step" ||
+                    input._tag === "stopStep" ||
+                    input._tag === "stopRun" ||
+                    input._tag === "retry" ||
+                    input._tag === "decide" ||
+                    input._tag === "setSpot"
+                    ? "chat"
+                    : "manage",
+                ),
           [WS_METHODS.openbotVault]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.vault
@@ -4395,7 +4417,17 @@ const layerWsRpc = (
               ? openbotChannels.value.routineResults
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotRoutineResultsAction]: (input) =>
-            withChannelsMutation((api) => api.routineResultsAction(input), "manage"),
+            input._tag === "options" || input._tag === "destination" || input._tag === "deliveries"
+              ? withChannels((api) => api.routineResultsAction(input))
+              : withChannelsMutation((api) => api.routineResultsAction(input), "manage"),
+          [WS_METHODS.openbotRoutineFlows]: (input) =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.routineFlows(input).pipe(withChannelViewer)
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotRoutineFlowsAction]: (input) =>
+            input._tag === "canvas"
+              ? withChannels((api) => api.routineFlowsAction(input))
+              : withChannelsMutation((api) => api.routineFlowsAction(input), "manage"),
           [WS_METHODS.openbotLibrary]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.library
@@ -4404,7 +4436,9 @@ const layerWsRpc = (
             input._tag === "snapshot" ||
             input._tag === "search" ||
             input._tag === "preview" ||
-            input._tag === "storage"
+            input._tag === "storage" ||
+            input._tag === "storageOverview" ||
+            input._tag === "storageOpenLocation"
               ? withChannels((api) => api.libraryAction(input))
               : withChannelsMutation((api) => api.libraryAction(input), "manage"),
           [WS_METHODS.openbotAdminPolicies]: () =>

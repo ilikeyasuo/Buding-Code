@@ -429,22 +429,36 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           channelId !== undefined
             ? turns.observe(turnId, item, { channelId, agentId })
             : turns.observe(turnId, item);
-        if (item.type === "approval_request" && channels.approvalAutomation.autoApproves(agentId)) {
-          const bot = bots.get(agentId);
-          if (bot) {
-            const attention = yield* threads
-              .localAttention(bot.projectId, [])
-              .pipe(Effect.orElseSucceed(() => []));
-            const matching = attention.find(
-              (entry) =>
-                entry.kind === "approval" &&
-                entry.id === item.requestId &&
-                entry.threadId === item.threadId,
-            );
-            if (matching && matching.kind === "approval") {
-              yield* matching.respond("accept").pipe(Effect.ignore);
+        if (item.type === "approval_request") {
+          if (channels.approvalAutomation.autoApproves(agentId)) {
+            const bot = bots.get(agentId);
+            if (bot) {
+              const attention = yield* threads
+                .localAttention(bot.projectId, [])
+                .pipe(Effect.orElseSucceed(() => []));
+              const matching = attention.find(
+                (entry) =>
+                  entry.kind === "approval" &&
+                  entry.id === item.requestId &&
+                  entry.threadId === item.threadId,
+              );
+              if (matching && matching.kind === "approval") {
+                yield* matching.respond("accept").pipe(Effect.ignore);
+              }
             }
+          } else if (item.status === "pending") {
+            channels.agentRoutines.markNeedsAttention(turnId);
+          } else {
+            channels.agentRoutines.markRunningForTurn(turnId);
           }
+        } else if (item.type === "user_input_request") {
+          if (item.status === "pending") {
+            channels.agentRoutines.markNeedsAttention(turnId);
+          } else {
+            channels.agentRoutines.markRunningForTurn(turnId);
+          }
+        } else if (item.type === "assistant_message" || item.type === "dynamic_tool") {
+          channels.agentRoutines.markRunningForTurn(turnId);
         }
         if (item.type === "assistant_message") {
           if (item.text.trim().length > 0) {
@@ -1019,6 +1033,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             routineId: delivery.sender.routineId,
             agentId,
             routineName: delivery.sender.routineName,
+            deliveryId: delivery.id,
             turnId: turn.turnId,
             answer: ended.status == "completed" && effectiveAnswer ? effectiveAnswer.text : null,
             quiet: quiet || ended.status !== "completed" || !effectiveAnswer,
@@ -1831,9 +1846,26 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const bot = bots.profile(context.delivery.recipientAgentId);
     const maxAttempts = bot ? limits.failoverBudget(bot, bot.modelSelection) : 1;
     const started = startTurn(context, runIn, tried).pipe(
-      Effect.catch((failure) =>
-        failDelivery(context, reasonOf(failure)).pipe(Effect.as(undefined)),
-      ),
+      Effect.catch((failure) => {
+        const provider = bots.driverOf(context.delivery.recipientAgentId) ?? "codex";
+        if (
+          context.delivery.sender.kind == "routine" &&
+          !context.delivery.turnId &&
+          isEarlyTransientProviderError(reasonOf(failure)) &&
+          channels.agentRoutines.startRetry.schedule(
+            context.delivery.id,
+            context.delivery.recipientAgentId,
+            provider,
+          )
+        ) {
+          mailbox.setStatus(context.delivery.id, "queued", {
+            error: null,
+            turnId: null,
+          });
+          return Effect.undefined;
+        }
+        return failDelivery(context, reasonOf(failure)).pipe(Effect.as(undefined));
+      }),
     );
     return (resumed ? Effect.succeed(resumed) : started).pipe(
       Effect.ensuring(
@@ -1923,8 +1955,12 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           if (context.delivery.sender.kind == "routine") {
             channels.agentRoutines.reconcile(agentId);
             channels.agentRoutines.waitDeliveryEnded(agentId, context.delivery.id);
-            runFork(channels.flows.sweep());
+            runFork(
+              channels.flows.sweep().pipe(Effect.andThen(channels.routineResults.triggerSweep())),
+            );
             runFork(channels.workflows.sweep());
+          } else if (context.delivery.sender.kind == "agent") {
+            runFork(channels.routineResults.triggerSweep());
           }
           const held = lanes.get(agentId);
           held?.delete(laneOf(context, runIn));
@@ -1946,6 +1982,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
 
   const take = Effect.fn("DeliveryRunner.take")((context: DeliveryContext) => {
     if (channels.queueControls.isEditing(context.delivery.id)) return Effect.void;
+    if (channels.agentRoutines.startRetry.waiting(context.delivery.id)) return Effect.void;
     const agentId = context.delivery.recipientAgentId;
     const sender = context.delivery.sender;
     const runIn =

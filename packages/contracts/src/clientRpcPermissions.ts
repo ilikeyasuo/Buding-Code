@@ -145,6 +145,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotMcpAccessAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotClientComputerAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineResultsAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotRoutineFlowsAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotLibraryAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotAdminPoliciesAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotBrowserProfilesAction]: AuthAccessWriteScope,

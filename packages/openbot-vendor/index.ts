@@ -31,10 +31,23 @@ export {
 export { type ChannelRoutineToolPort } from "./src/backend/channel-management";
 export {
   RoutineStore,
+  ROUTINE_HOLD_RESTART_LIMIT_MS,
+  type RoutineHoldWindow,
   type DueRoutine,
   type OwnedRoutine,
   type OwnedRoutineRun,
 } from "./src/backend/routine-store";
+export {
+  ROUTINE_MISSED_COUNT_LIMIT,
+  isReleasedRoutineSchedule,
+} from "./packages/contracts/src/ipc-routines";
+export {
+  type RoutineFlowCanvas,
+  type RoutineFlowLink,
+  type RoutineFlowPosition,
+  type RoutineFlowRoutine,
+  type RoutineFlowStep,
+} from "./packages/contracts/src/ipc-routine-flows";
 export { RoutineFlowStore, RoutineFlowError } from "./src/backend/routine-flows/routine-flow-store";
 export { routineFlowRoutines } from "./src/backend/routine-flows/routine-flow-routines";
 export {
@@ -60,9 +73,12 @@ export {
 export {
   AutomationServer,
   type AutomationSettings,
+  type AutomationTeammateInput,
   type LocalRuntime,
   type LocalAttentionRequest,
+  type UpdatedAgent,
 } from "./src/main/automation-server";
+export { AgentInstructionsRefusedError } from "./src/main/agent-instructions-files";
 export { automationRoot, automationRunCommand } from "./src/backend/automation-command";
 export { DEFAULT_AGENT_DEFAULTS } from "./packages/contracts/src/ipc-agents";
 export { RoutineFeedServer } from "./src/main/routine-feed-server";

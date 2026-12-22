@@ -21,6 +21,7 @@ import {
   type CustomWidgetToolContext,
   type StoredCustomWidget,
 } from "@t3tools/openbot-vendor/widgets";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -252,6 +253,8 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
     return true;
   };
 
+  const envOpt = yield* Effect.serviceOption(HostProcess.Environment);
+  const launchPath = envOpt._tag === "Some" ? (envOpt.value.PATH ?? null) : null;
   let syncRefresher: (() => void) | undefined;
   const refresher = new CustomWidgetRefresher({
     store: {
@@ -269,7 +272,7 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
           throw new Error("Custom widget refresh permission was revoked.");
         }
         const cwd = options.workspaceForAgent?.(agentId);
-        return { cwd, env: dashboardCommandEnvironment(null) };
+        return { cwd, env: dashboardCommandEnvironment(launchPath) };
       }),
     ...(options.runCommand === undefined ? {} : { runCommand: options.runCommand }),
   });
@@ -382,9 +385,32 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
     }
   });
 
+  const MAX_WIDGET_PICTURE_BYTES = 20 * 1024 * 1024;
   const defaultReadPicture = Effect.fn("OpenBot.widgetsReadPictureFile")(function* (
     filePath: string,
   ): Effect.fn.Return<Uint8Array, CustomWidgetInputFailed> {
+    const stat = yield* fs.stat(filePath).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("openbot.widgets.stat-picture-failed", { filePath, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new CustomWidgetInputFailed({
+            reason: `Could not read widget picture file: ${filePath}.`,
+          }),
+      ),
+    );
+    const size = Number(stat.size);
+    if (size <= 0) {
+      return yield* new CustomWidgetInputFailed({
+        reason: `Widget picture file is empty: ${filePath}.`,
+      });
+    }
+    if (size > MAX_WIDGET_PICTURE_BYTES) {
+      return yield* new CustomWidgetInputFailed({
+        reason: `Widget picture file is too large: ${filePath}. Make a smaller copy first.`,
+      });
+    }
     return yield* fs.readFile(filePath).pipe(
       Effect.tapError((cause) =>
         Effect.logWarning("openbot.widgets.read-picture-failed", { filePath, cause }),

@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Routine hold persistence runs synchronously in constructor/finalizer hooks matching upstream.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { MessageId, type OpenBotRoutineCard, type ThreadId } from "@t3tools/contracts";
 import {
   AgentRoutineStore,
@@ -7,14 +10,262 @@ import {
   deliveryPromptInput,
   redactRoutineError,
   routineListInstruction,
+  ROUTINE_HOLD_RESTART_LIMIT_MS,
   ROUTINE_LIST_TRUNCATION_NOTE,
+  ROUTINE_MISSED_COUNT_LIMIT,
   RoutineInputError,
   type MailboxStore,
   type OpenBotDatabase,
   type ReceivedWebhookEvent,
+  type RoutineHoldWindow,
 } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+
+export const ROUTINE_HOLD_FILE = "routine-hold.json";
+
+const PROVIDER_FAILURE_WARNING_AT = 3;
+const START_RETRY_DELAYS_MS: readonly number[] = [5 * 60_000, 15 * 60_000, 30 * 60_000];
+const SKIPPED_WITHOUT_KNOWN_CAUSE =
+  "Skipped: OpenBot did not start the routine at the scheduled time. OpenBot does not know why.";
+const QUEUED_RUN_REASONS: Record<string, string> = {
+  "active-turn":
+    "Waiting: another turn still runs in the same chat. This run starts when that turn ends.",
+  "provider-start":
+    "Waiting: the provider did not start a new chat in time. OpenBot tries again later.",
+  "usage-limit":
+    "Waiting: the provider usage limit is reached. This run starts when the limit resets.",
+  "sign-in":
+    "Waiting: the provider needs sign-in on the computer that runs OpenBot. This run starts after sign-in.",
+  "stopped-turn":
+    "Waiting: the provider restarts when its running tasks end. This run starts after the other agents finish their turns.",
+};
+
+function queuedRunReason(hold: string): string {
+  return QUEUED_RUN_REASONS[hold] ?? `Waiting in the agent's queue (${hold}).`;
+}
+
+function skippedRuns(scheduledFor: string, missed: { count: number; until?: string | null }) {
+  return {
+    scheduledFor,
+    ...(missed.until ? { until: missed.until } : {}),
+    ...(missed.count > ROUTINE_MISSED_COUNT_LIMIT
+      ? { moreThan: ROUTINE_MISSED_COUNT_LIMIT }
+      : { count: missed.count }),
+  };
+}
+
+function parseRoutineHold(text: string): RoutineHoldWindow | undefined {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      parsed.version !== 1 ||
+      typeof parsed.since !== "string" ||
+      typeof parsed.until !== "string"
+    ) {
+      return undefined;
+    }
+    const sinceUtc = DateTime.make(parsed.since);
+    const untilUtc = DateTime.make(parsed.until);
+    if (sinceUtc._tag === "None" || untilUtc._tag === "None") return undefined;
+    const since = DateTime.toDateUtc(sinceUtc.value);
+    const until = DateTime.toDateUtc(untilUtc.value);
+    return parsed.restart === true ? { since, until, restart: true } : { since, until };
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeRoutineHold(filePath: string, window: RoutineHoldWindow): void {
+  let earlier: RoutineHoldWindow | undefined;
+  try {
+    earlier = parseRoutineHold(NodeFS.readFileSync(filePath, "utf8"));
+  } catch {
+    earlier = undefined;
+  }
+  const restart = window.restart === true || earlier?.restart === true;
+  NodeFS.writeFileSync(
+    filePath,
+    JSON.stringify({
+      version: 1,
+      since: window.since.toISOString(),
+      until: window.until.toISOString(),
+      ...(restart ? { restart: true } : {}),
+    }),
+  );
+}
+
+export function clearRoutineHold(filePath: string): void {
+  NodeFS.rmSync(filePath, { force: true });
+}
+
+export function holdRoutinesOverRestart(filePath: string, now: Date): void {
+  let earlier: RoutineHoldWindow | undefined;
+  try {
+    earlier = parseRoutineHold(NodeFS.readFileSync(filePath, "utf8"));
+  } catch {
+    earlier = undefined;
+  }
+  const since =
+    earlier && now.getTime() - earlier.until.getTime() <= ROUTINE_HOLD_RESTART_LIMIT_MS
+      ? earlier.since
+      : now;
+  writeRoutineHold(filePath, { since, until: now, restart: true });
+}
+
+export function takeRoutineHold(filePath: string): RoutineHoldWindow | undefined {
+  let text: string;
+  try {
+    text = NodeFS.readFileSync(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
+  try {
+    clearRoutineHold(filePath);
+  } catch {
+    // Best-effort cleanup of consumed hold marker.
+  }
+  return parseRoutineHold(text);
+}
+
+export class RoutineStartRetry {
+  readonly #retry: (deliveryId: string, agentId: string, provider: string) => void;
+  readonly #waits = new Map<
+    string,
+    {
+      readonly agentId: string;
+      readonly provider: string;
+      readonly attempts: number;
+      timer: ReturnType<typeof setTimeout> | null;
+    }
+  >();
+
+  constructor(retry: (deliveryId: string, agentId: string, provider: string) => void) {
+    this.#retry = retry;
+  }
+
+  schedule(deliveryId: string, agentId: string, provider: string, repeatLast = false): boolean {
+    const current = this.#waits.get(deliveryId);
+    if (current?.timer) clearTimeout(current.timer);
+    const attempts = current?.attempts ?? 0;
+    const delayMs =
+      START_RETRY_DELAYS_MS[attempts] ?? (repeatLast ? START_RETRY_DELAYS_MS.at(-1) : undefined);
+    if (delayMs === undefined) {
+      if (current) current.timer = null;
+      return false;
+    }
+    // oxlint-disable-next-line effecttsgo/global-timers -- RoutineStartRetry mirrors upstream backoff timer coordinator outside Effect fibers.
+    const timer = setTimeout(() => {
+      const wait = this.#waits.get(deliveryId);
+      if (wait?.timer !== timer) return;
+      wait.timer = null;
+      this.#retry(deliveryId, agentId, provider);
+    }, delayMs);
+    timer.unref?.();
+    this.#waits.set(deliveryId, { agentId, provider, attempts: attempts + 1, timer });
+    return true;
+  }
+
+  waiting(deliveryId: string, provider?: string): boolean {
+    const wait = this.#waits.get(deliveryId);
+    return Boolean(wait?.timer) && (provider === undefined || wait?.provider === provider);
+  }
+
+  agentWaits(agentId: string): boolean {
+    for (const wait of this.#waits.values())
+      if (wait.agentId === agentId && wait.timer) return true;
+    return false;
+  }
+
+  providerResumed(provider: string): void {
+    for (const wait of this.#waits.values()) {
+      if (wait.provider !== provider || !wait.timer) continue;
+      clearTimeout(wait.timer);
+      wait.timer = null;
+    }
+  }
+
+  forget(deliveryId: string): void {
+    const wait = this.#waits.get(deliveryId);
+    if (wait?.timer) clearTimeout(wait.timer);
+    this.#waits.delete(deliveryId);
+  }
+
+  forgetAgent(agentId: string): void {
+    for (const [deliveryId, wait] of this.#waits)
+      if (wait.agentId === agentId) this.forget(deliveryId);
+  }
+
+  dispose(): void {
+    for (const deliveryId of this.#waits.keys()) this.forget(deliveryId);
+  }
+}
+
+export class RoutineWake {
+  readonly #routines: { suspendRoutines(): void; resumeRoutines(): void };
+  readonly #isOnline: () => boolean;
+  readonly #pollMs: number;
+  readonly #onlineReads: number;
+  readonly #maxWaitMs: number;
+  readonly #platform: NodeJS.Platform;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(options: {
+    routines: { suspendRoutines(): void; resumeRoutines(): void };
+    isOnline: () => boolean;
+    pollMs?: number;
+    onlineReads?: number;
+    maxWaitMs?: number;
+    platform?: NodeJS.Platform;
+  }) {
+    this.#routines = options.routines;
+    this.#isOnline = options.isOnline;
+    this.#pollMs = options.pollMs ?? 2_000;
+    this.#onlineReads = options.onlineReads ?? 2;
+    this.#maxWaitMs = options.maxWaitMs ?? 120_000;
+    this.#platform = options.platform ?? "linux";
+  }
+
+  suspend(): void {
+    this.dispose();
+    this.#routines.suspendRoutines();
+    const waitMs = this.#platform === "darwin" ? Number.POSITIVE_INFINITY : this.#maxWaitMs;
+    this.#schedule(10 * 60_000, () => this.#resumeWhenOnline(waitMs));
+  }
+
+  resume(): void {
+    this.#resumeWhenOnline(this.#maxWaitMs);
+  }
+
+  #resumeWhenOnline(maxWaitMs: number): void {
+    this.dispose();
+    const deadline = performance.now() + maxWaitMs;
+    let reads = 0;
+    const check = () => {
+      reads = this.#isOnline() ? reads + 1 : 0;
+      if (reads >= this.#onlineReads || performance.now() >= deadline) {
+        this.#timer = undefined;
+        this.#routines.resumeRoutines();
+        return;
+      }
+      this.#schedule(this.#pollMs, check);
+    };
+    check();
+  }
+
+  #schedule(delay: number, callback: () => void): void {
+    // oxlint-disable-next-line effecttsgo/global-timers -- RoutineWake mirrors upstream suspend/resume polling outside Effect fibers.
+    this.#timer = setTimeout(callback, delay);
+    this.#timer.unref?.();
+  }
+
+  dispose(): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+}
 
 type Run = ReturnType<AgentRoutineStore["pendingRuns"]>[number];
 type Host = {
@@ -38,14 +289,21 @@ type Host = {
   readonly startCheck: (check: Effect.Effect<void>) => Effect.Effect<void>;
   readonly messagesChanged: (botId: string) => void;
   readonly changed: (botId: string) => void;
+  readonly stopDelivery?: (botId: string, deliveryId: string) => Effect.Effect<void>;
+  readonly queueHold?: (botId: string, taskId: string | null) => string | null;
+  readonly onProviderFailureWarning?: (botId: string, run: Run, message: string) => void;
 };
 
 export class BotRoutines extends AgentRoutineStore {
   readonly waits: AgentWaits;
+  readonly startRetry: RoutineStartRetry;
   readonly #host: Host;
   readonly #checking = new Set<string>();
+  readonly #holdFile: string;
+  #suspendedSince: Date | null = null;
 
   waitDeliveryEnded(agentId: string, deliveryId: string) {
+    this.startRetry.forget(deliveryId);
     if (this.waits.wokenBy(deliveryId).length) this.#host.messagesChanged(agentId);
   }
 
@@ -53,9 +311,45 @@ export class BotRoutines extends AgentRoutineStore {
     return this.#host.canCheck(botId);
   }
 
+  get suspended(): boolean {
+    return this.#suspendedSince !== null;
+  }
+
+  suspendRoutines(now = DateTime.toDateUtc(DateTime.nowUnsafe())): void {
+    if (!this.#suspendedSince) this.#suspendedSince = now;
+  }
+
+  resumeRoutines(now = DateTime.toDateUtc(DateTime.nowUnsafe())): void {
+    const since = this.#suspendedSince;
+    this.#suspendedSince = null;
+    if (since) {
+      this.skipMissed(now, { since, until: now });
+    }
+  }
+
+  takeHold(): RoutineHoldWindow | undefined {
+    return takeRoutineHold(this.#holdFile);
+  }
+
+  holdOverRestart(now = DateTime.toDateUtc(DateTime.nowUnsafe())): void {
+    try {
+      holdRoutinesOverRestart(this.#holdFile, now);
+    } catch {
+      // Best-effort hold marker persistence during shutdown.
+    }
+  }
+
+  dispose(): void {
+    this.startRetry.dispose();
+  }
+
   constructor(database: OpenBotDatabase, host: Host) {
     super(database);
     this.#host = host;
+    this.#holdFile = NodePath.join(database.userDataPath, ROUTINE_HOLD_FILE);
+    this.startRetry = new RoutineStartRetry((_deliveryId, agentId) => {
+      this.#host.schedule(agentId);
+    });
     // Retrying an interrupted script dispatch must not wake every wait on the routine.
     database.connection.exec(`CREATE TABLE IF NOT EXISTS t3_routine_wait_target (
       run_id TEXT PRIMARY KEY REFERENCES projection_routine_runs(run_id) ON DELETE CASCADE,
@@ -185,23 +479,42 @@ export class BotRoutines extends AgentRoutineStore {
     return true;
   }
 
+  #lastRun(agentId: string, routineId: string) {
+    const run = this.listRuns(agentId, routineId, 1, true)[0];
+    if (!run) return null;
+    const reason = run.error
+      ? redactRoutineError(run.error)
+      : run.missed
+        ? SKIPPED_WITHOUT_KNOWN_CAUSE
+        : this.#queuedRunHold(agentId, run);
+    return {
+      status: run.status,
+      at: run.updatedAt,
+      ...(run.missed ? { skipped: skippedRuns(run.scheduledFor, run.missed) } : {}),
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  #queuedRunHold(
+    agentId: string,
+    run: ReturnType<AgentRoutineStore["listRuns"]>[number],
+  ): string | null {
+    if (run.status !== "queued" || !run.deliveryId) return null;
+    const ctx = this.#host.mailbox.getDelivery(run.deliveryId);
+    if (ctx?.delivery.status !== "queued") return null;
+    if (this.startRetry.waiting(run.deliveryId)) return queuedRunReason("provider-start");
+    if (this.#host.limited(agentId)) return queuedRunReason("usage-limit");
+    const hold = this.#host.queueHold?.(agentId, ctx.taskId ?? null) ?? null;
+    return hold ? queuedRunReason(hold) : null;
+  }
+
   describe(agentId: string, routineId?: string) {
     const saved = this.list(agentId).filter((row) => routineId == null || row.id == routineId);
-    const routines = saved.map((routine) => {
-      const run = this.listRuns(agentId, routine.id, 1, true)[0];
-      return {
-        ...routine,
-        ...(routineId == null ? routineListInstruction(routine.instruction) : {}),
-        lastRun: run
-          ? {
-              status: run.status,
-              at: run.updatedAt,
-              ...(run.error ? { reason: redactRoutineError(run.error) } : {}),
-              ...(run.missed ? { skipped: run.missed } : {}),
-            }
-          : null,
-      };
-    });
+    const routines = saved.map((routine) => ({
+      ...routine,
+      ...(routineId == null ? routineListInstruction(routine.instruction) : {}),
+      lastRun: this.#lastRun(agentId, routine.id),
+    }));
     const webhookRoutines = this.listRecords(agentId).flatMap(
       ({ trigger, id, name, active, instruction }) =>
         trigger.kind == "webhook" && (!routineId || id == routineId)
@@ -214,6 +527,7 @@ export class BotRoutines extends AgentRoutineStore {
                 filters: trigger.filters,
                 url: trigger.url,
                 ...(routineId ? { instruction } : {}),
+                lastRun: this.#lastRun(agentId, id),
               },
             ]
           : [],
@@ -227,6 +541,30 @@ export class BotRoutines extends AgentRoutineStore {
         ? { truncatedInstructions: ROUTINE_LIST_TRUNCATION_NOTE }
         : {}),
     };
+  }
+
+  markNeedsAttention(turnId: string | null): void {
+    if (!turnId) return;
+    const delivery = this.#host.mailbox
+      .unfinished()
+      .find((ctx) => ctx.delivery.turnId === turnId && ctx.delivery.sender.kind === "routine");
+    if (!delivery) return;
+    const run = this.runForDelivery(delivery.delivery.id);
+    if (!run || run.status === "needs-attention" || run.status === "cancelled") return;
+    this.updateRunStatus(run.id, "needs-attention", run.error);
+    this.#host.changed(run.agentId);
+  }
+
+  markRunningForTurn(turnId: string | null): void {
+    if (!turnId) return;
+    const delivery = this.#host.mailbox
+      .unfinished()
+      .find((ctx) => ctx.delivery.turnId === turnId && ctx.delivery.sender.kind === "routine");
+    if (!delivery) return;
+    const run = this.runForDelivery(delivery.delivery.id);
+    if (run?.status !== "needs-attention") return;
+    this.updateRunStatus(run.id, "running", null);
+    this.#host.changed(run.agentId);
   }
 
   reconcile(botId: string) {
@@ -244,21 +582,113 @@ export class BotRoutines extends AgentRoutineStore {
             : delivery.status;
       if (status == run.status || (status == "running" && run.status == "needs-attention"))
         continue;
-      this.updateRunStatus(run.id, status, delivery.error);
+      const fullRun = this.run(run.id);
+      const providerFailures =
+        status === "failed" && delivery.turnId && fullRun
+          ? this.nextProviderFailureCount(fullRun)
+          : 0;
+      this.updateRunStatus(run.id, status, delivery.error, providerFailures);
+      if (providerFailures === PROVIDER_FAILURE_WARNING_AT && fullRun) {
+        const name = redactRoutineError(fullRun.routineName);
+        this.#host.onProviderFailureWarning?.(
+          botId,
+          fullRun,
+          `Routine "${name}" failed ${PROVIDER_FAILURE_WARNING_AT} times in a row due to provider errors.`,
+        );
+      }
       this.#host.changed(botId);
     }
   }
 
+  #removeRoutineQueue(botId: string, routineId: string): void {
+    for (const deliveryId of this.#host.mailbox.queuedDeliveryIds(botId)) {
+      const ctx = this.#host.mailbox.getDelivery(deliveryId);
+      const sender = ctx?.delivery.sender;
+      if (sender?.kind !== "routine" || sender.routineId !== routineId) continue;
+      this.startRetry.forget(deliveryId);
+      this.#host.mailbox.cancelNow(botId, deliveryId);
+    }
+  }
+
+  readonly stopRun = Effect.fn("BotRoutines.stopRun")(function* (
+    this: BotRoutines,
+    botId: string,
+    routineId: string,
+    runId: string,
+  ) {
+    const run = this.activeRuns(botId, routineId).find((row) => row.id === runId);
+    if (!run) return false;
+    if (run.deliveryId) {
+      this.startRetry.forget(run.deliveryId);
+      if (this.#host.stopDelivery) {
+        yield* this.#host.stopDelivery(botId, run.deliveryId);
+      } else if (this.#host.mailbox.getDelivery(run.deliveryId)?.delivery.status === "queued") {
+        this.#host.mailbox.cancelNow(botId, run.deliveryId);
+      }
+    }
+    const current = this.run(runId);
+    if (
+      current &&
+      current.status !== "succeeded" &&
+      current.status !== "failed" &&
+      current.status !== "cancelled"
+    ) {
+      this.updateRunStatus(runId, "cancelled");
+    }
+    this.#host.changed(botId);
+    this.#host.schedule(botId);
+    return true;
+  }, Effect.uninterruptible);
+
+  #deleteRow(botId: string, routineId: string): void {
+    super.delete(botId, routineId);
+  }
+
+  readonly deleteRoutine = Effect.fn("BotRoutines.deleteRoutine")(function* (
+    this: BotRoutines,
+    botId: string,
+    routineId: string,
+  ) {
+    const existing = this.getRecord(botId, routineId);
+    if (!existing) return false;
+    const pending = this.activeRuns(botId, routineId);
+    for (const run of pending) {
+      if (!run.deliveryId) continue;
+      this.startRetry.forget(run.deliveryId);
+      if (this.#host.stopDelivery) {
+        yield* this.#host.stopDelivery(botId, run.deliveryId);
+      }
+    }
+    this.#removeRoutineQueue(botId, routineId);
+    for (const run of pending) {
+      const current = this.run(run.id);
+      if (
+        current &&
+        current.status !== "succeeded" &&
+        current.status !== "failed" &&
+        current.status !== "cancelled"
+      ) {
+        this.updateRunStatus(run.id, "cancelled");
+      }
+    }
+    this.#deleteRow(botId, routineId);
+    this.#host.messagesChanged(botId);
+    this.#host.changed(botId);
+    this.#host.schedule(botId);
+    return true;
+  }, Effect.uninterruptible);
+
   override delete(botId: string, routineId: string) {
     const pending = this.activeRuns(botId, routineId);
+    this.#removeRoutineQueue(botId, routineId);
     super.delete(botId, routineId);
     this.#host.messagesChanged(botId);
     for (const run of pending) {
-      if (
-        run.deliveryId &&
-        this.#host.mailbox.getDelivery(run.deliveryId)?.delivery.status == "queued"
-      ) {
-        this.#host.mailbox.cancelNow(botId, run.deliveryId);
+      if (run.deliveryId) {
+        this.startRetry.forget(run.deliveryId);
+        if (this.#host.mailbox.getDelivery(run.deliveryId)?.delivery.status == "queued") {
+          this.#host.mailbox.cancelNow(botId, run.deliveryId);
+        }
       }
     }
   }
@@ -476,22 +906,40 @@ export class BotRoutines extends AgentRoutineStore {
     yield* this.#dispatch(run);
   });
 
+  #hasLiveRun(agentId: string, routineId: string): boolean {
+    return this.activeRuns(agentId, routineId).some((run) => {
+      if (this.#checking.has(run.id)) return true;
+      if (!run.deliveryId) return false;
+      const status = this.#host.mailbox.getDelivery(run.deliveryId)?.delivery.status;
+      return status === "queued" || status === "starting" || status === "running";
+    });
+  }
+
   readonly processDue = Effect.fn("BotRoutines.processDue")(function* (
     this: BotRoutines,
     now: Date,
   ) {
+    if (this.#suspendedSince !== null) return;
+    const agentsWithOpenRuns = new Set<string>();
     for (const { routine } of this.due(now)) {
       const id = routine.agentId;
       if (!this.#host.known(id)) continue;
-      const reason =
-        this.activeRuns(id, routine.id).length > 0
-          ? "A previous run is still active."
-          : routine.limitPolicy == "skip" && this.#host.limited(id)
-            ? "The bot has reached its usage limit."
-            : null;
+      if (routine.trigger.schedule.kind === "once") {
+        this.recordDue(routine, now, null);
+        this.#host.changed(id);
+        continue;
+      }
+      const runOpen = this.#hasLiveRun(id, routine.id);
+      if (runOpen) agentsWithOpenRuns.add(id);
+      const reason = runOpen
+        ? "A previous run is still active."
+        : routine.limitPolicy == "skip" && this.#host.limited(id)
+          ? "The bot has reached its usage limit."
+          : null;
       this.recordDue(routine, now, reason);
       this.#host.changed(id);
     }
+    for (const id of agentsWithOpenRuns) this.#host.schedule(id);
     // Runs without a delivery survive a restart. The mailbox key makes re-enqueueing safe.
     for (const run of this.pendingRuns()) {
       if (!this.#host.known(run.agentId) || this.#checking.has(run.id)) continue;

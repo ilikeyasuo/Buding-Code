@@ -559,8 +559,10 @@ const make = Effect.gen(function* () {
           Effect.catch((error) =>
             Effect.logWarning("Could not forget the deleted bot’s folder.", error),
           ),
+          Effect.andThen(channels.dashboard.service.removeAgent(bot.id).pipe(Effect.ignore)),
           Effect.andThen(channels.dashboardPages.removeAgent(bot.id).pipe(Effect.ignore)),
           Effect.andThen(channels.widgets.removeAgent(bot.id).pipe(Effect.ignore)),
+          Effect.andThen(channels.library.removeAgent(bot.id).pipe(Effect.ignore)),
           Effect.andThen(removePictures(config.attachmentsDir, pictureKey(bot.id))),
           Effect.andThen(changed),
         );
@@ -959,6 +961,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(failed("Could not remove this bot's dashboard cards")));
       yield* channels.dashboardPages.removeAgent(botId).pipe(Effect.ignore);
       yield* channels.widgets.removeAgent(botId).pipe(Effect.ignore);
+      yield* channels.library.removeAgent(botId).pipe(Effect.ignore);
       bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
       yield* channels.adminPolicies
         .appendAudit({
@@ -1134,8 +1137,10 @@ const make = Effect.gen(function* () {
     );
     yield* channels.service.settleAgentDeliveries(id).pipe(Effect.ignore);
     yield* channels.webhooks.forget(id);
+    yield* channels.dashboard.service.removeAgent(id).pipe(Effect.ignore);
     yield* channels.dashboardPages.removeAgent(id).pipe(Effect.ignore);
     yield* channels.widgets.removeAgent(id).pipe(Effect.ignore);
+    yield* channels.library.removeAgent(id).pipe(Effect.ignore);
     yield* removePictures(config.attachmentsDir, pictureKey(id));
     yield* fs
       .remove(path.join(config.stateDir, "bots", id), { recursive: true, force: true })
@@ -1174,6 +1179,8 @@ const make = Effect.gen(function* () {
           duties: input.description,
           ...(input.avatarSeed ? { avatarSeed: input.avatarSeed } : {}),
           ...(input.avatarHue !== undefined ? { avatarHue: input.avatarHue } : {}),
+          ...(input.sectionId !== undefined ? { sectionId: input.sectionId } : {}),
+          ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
           runtimeMode: input.workspaceOnly === false ? "full-access" : "approval-required",
         })
         .pipe(

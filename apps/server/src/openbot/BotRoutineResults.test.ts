@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import { OpenBotDatabase, type MessagingPostFailure } from "@t3tools/openbot-vendor";
+import { WhatsAppPostNeedsConfirmation } from "@t3tools/openbot-vendor/whatsapp";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
@@ -503,6 +504,215 @@ describe("BotRoutineResults", () => {
             expect(deliveries[0]?.status).toBe("sent");
           } finally {
             yield* restarted.close();
+          }
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.effect(
+    "defers premature delivery rows when flow links or teammate turns are active and provides WhatsAppPostNeedsConfirmation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-routine-results-flow-" });
+          const database = yield* Effect.acquireRelease(
+            Effect.sync(() => new OpenBotDatabase(dir)),
+            (db) => Effect.sync(() => db.close()),
+          );
+          yield* database.initialize();
+
+          seedRoutineAndRun(database, {
+            routineId: "routine-flow",
+            agentId: "bot-ops",
+            routineName: "Flow Digest",
+            runIds: ["run-flow-1"],
+          });
+          database.connection
+            .prepare(
+              `UPDATE projection_routine_runs
+                  SET delivery_id = 'del-flow-1', updated_at = '2026-12-17T10:02:00.000Z'
+                WHERE run_id = 'run-flow-1'`,
+            )
+            .run();
+          database.connection
+            .prepare(
+              `INSERT INTO routine_flow_links (link_id, routine_id, from_agent_id, to_agent_id, instruction, created_at)
+               VALUES ('link-1', 'routine-flow', 'bot-ops', 'bot-review', 'Review draft', '2026-12-17T10:00:00.000Z')`,
+            )
+            .run();
+
+          let waiting = true;
+          let seenConfirmFlag: boolean | null = null;
+          const posted: Array<string> = [];
+          const results = yield* makeBotRoutineResults(database, {
+            listConnections: () => [
+              { id: "conn-wa", platform: "whatsapp", name: "Ops WA", enabled: true },
+            ],
+            post: (_conn, _place, markdown) =>
+              Effect.gen(function* () {
+                seenConfirmFlag = yield* WhatsAppPostNeedsConfirmation;
+                posted.push(markdown);
+                return { posted: true as const };
+              }),
+            runTurns: (deliveryId) =>
+              deliveryId === "del-flow-1"
+                ? { turnIds: ["turn-root", "turn-step-2"], waiting }
+                : null,
+            now: () => Date.parse("2026-12-17T10:01:00.000Z"),
+          });
+
+          try {
+            yield* results.setDestination({
+              agentId: "bot-ops",
+              routineId: "routine-flow",
+              destination: {
+                connectionId: "conn-wa",
+                placeId: "123@g.us",
+                placeName: "Ops Group",
+              },
+            });
+
+            // Root routine turn finishes while flow is active -> MUST NOT create delivery row yet.
+            const premature = yield* results.onRoutineFinished({
+              runId: "run-flow-1",
+              routineId: "routine-flow",
+              agentId: "bot-ops",
+              routineName: "Flow Digest",
+              deliveryId: "del-flow-1",
+              turnId: "turn-root",
+              answer: "Initial draft before flow review.",
+              status: "completed",
+            });
+            expect(premature).toBeNull();
+            expect(
+              yield* results.deliveries({ agentId: "bot-ops", routineId: "routine-flow" }),
+            ).toEqual([]);
+            expect(posted).toEqual([]);
+
+            // While waiting=true, sweep still defers delivery.
+            yield* results.sweep();
+            expect(posted).toEqual([]);
+
+            // Once waiting=false, sweep delivers and sets WhatsAppPostNeedsConfirmation = true.
+            waiting = false;
+            yield* results.sweep();
+            expect(seenConfirmFlag).toBe(true);
+            expect(posted).toEqual([
+              formatRoutineResultText("Flow Digest", "Initial draft before flow review."),
+            ]);
+          } finally {
+            yield* results.close();
+          }
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.effect(
+    "prefers newest turnAnswer (teammate follow-up) over persisted earlier start turn in recordPendingAnswers",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-routine-results-teammate-" });
+          const database = yield* Effect.acquireRelease(
+            Effect.sync(() => new OpenBotDatabase(dir)),
+            (db) => Effect.sync(() => db.close()),
+          );
+          yield* database.initialize();
+
+          seedRoutineAndRun(database, {
+            routineId: "routine-team",
+            agentId: "bot-ops",
+            routineName: "Team Digest",
+            runIds: ["run-team-quiet", "run-team-prelim"],
+          });
+          database.connection
+            .prepare(
+              `UPDATE projection_routine_runs
+                  SET delivery_id = 'del-team-quiet', updated_at = '2026-12-17T10:02:00.000Z'
+                WHERE run_id = 'run-team-quiet'`,
+            )
+            .run();
+          database.connection
+            .prepare(
+              `UPDATE projection_routine_runs
+                  SET delivery_id = 'del-team-prelim', updated_at = '2026-12-17T10:02:30.000Z'
+                WHERE run_id = 'run-team-prelim'`,
+            )
+            .run();
+
+          let waiting = true;
+          const posted: Array<string> = [];
+          const results = yield* makeBotRoutineResults(database, {
+            listConnections: () => [
+              { id: "conn-slack", platform: "slack", name: "Acme", enabled: true },
+            ],
+            post: (_conn, _place, markdown) =>
+              Effect.sync(() => {
+                posted.push(markdown);
+                return { posted: true as const };
+              }),
+            runTurns: (deliveryId) => {
+              if (deliveryId === "del-team-quiet") {
+                return { turnIds: ["turn-teammate-1", "turn-start-quiet"], waiting };
+              }
+              if (deliveryId === "del-team-prelim") {
+                return { turnIds: ["turn-teammate-2", "turn-start-prelim"], waiting };
+              }
+              return null;
+            },
+            turnAnswer: (_agentId, turnId) => {
+              if (turnId === "turn-teammate-1") return "Final synthesis after quiet start.";
+              if (turnId === "turn-teammate-2") return "Final synthesis after prelim start.";
+              return null;
+            },
+            now: () => Date.parse("2026-12-17T10:01:00.000Z"),
+          });
+
+          try {
+            yield* results.setDestination({
+              agentId: "bot-ops",
+              routineId: "routine-team",
+              destination: {
+                connectionId: "conn-slack",
+                placeId: "C-TEAM",
+                placeName: "#team",
+              },
+            });
+
+            // Persist the earlier start turns (one quiet, one preliminary) while waiting=true.
+            yield* results.onRoutineFinished({
+              runId: "run-team-quiet",
+              routineId: "routine-team",
+              agentId: "bot-ops",
+              routineName: "Team Digest",
+              deliveryId: "del-team-quiet",
+              turnId: "turn-start-quiet",
+              answer: "[[no-update]]",
+              status: "completed",
+            });
+            yield* results.onRoutineFinished({
+              runId: "run-team-prelim",
+              routineId: "routine-team",
+              agentId: "bot-ops",
+              routineName: "Team Digest",
+              deliveryId: "del-team-prelim",
+              turnId: "turn-start-prelim",
+              answer: "Asking teammate...",
+              status: "completed",
+            });
+            expect(posted).toEqual([]);
+
+            // Once teammate turns complete, newest turnId from options.turnAnswer wins over persisted startTurnId.
+            waiting = false;
+            yield* results.sweep();
+            expect(posted).toEqual([
+              formatRoutineResultText("Team Digest", "Final synthesis after prelim start."),
+              formatRoutineResultText("Team Digest", "Final synthesis after quiet start."),
+            ]);
+          } finally {
+            yield* results.close();
           }
         }).pipe(Effect.provide(NodeServices.layer)),
       ),

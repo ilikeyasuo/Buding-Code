@@ -107,9 +107,13 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.openbotFollowUps,
       WS_METHODS.openbotOutlook,
       WS_METHODS.openbotArchivedThreads,
+      WS_METHODS.openbotRoutineFlows,
     ]) {
       expect(clientRpcRequiredScopes(method, {})).toEqual([]);
     }
+    expect(clientRpcRequiredScopes(WS_METHODS.openbotRoutineFlowsAction, {})).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
   });
   it("requires an administrator with file and thread access for OpenBot marketplace sessions and imports", () => {
     for (const method of [WS_METHODS.openbotImport, WS_METHODS.openbotMarketplace])

@@ -99,7 +99,7 @@ import { makeBotTables } from "./BotTables.ts";
 import { makeBotDashboard } from "./BotDashboard.ts";
 import { makeBotFolders } from "./BotFolders.ts";
 import { makeBotSkills } from "./BotSkills.ts";
-import { makeBotMessages } from "./BotMessages.ts";
+import { makeBotMessages, toChatAttachment } from "./BotMessages.ts";
 import { BotMemoryStore } from "./BotMemories.ts";
 import { type BotBrowsingStore, createBotBrowsingStore } from "./BotMemoryReviews.ts";
 import { BotRegistry } from "./BotRegistry.ts";
@@ -327,6 +327,8 @@ export class OpenBotChannels extends Context.Service<
         readonly avatarSeed?: string | undefined;
         readonly avatarHue?: OpenBotAvatarHue | null | undefined;
         readonly workspaceOnly?: boolean | undefined;
+        readonly sectionId?: string | null | undefined;
+        readonly modelSelection?: ModelSelection | undefined;
       }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
       readonly update: (input: {
         readonly agentId: string;
@@ -681,6 +683,7 @@ const make = Effect.gen(function* () {
     bots,
     fullAccessAllowed,
     () => runSync(PubSub.publish(events, { type: "dashboard" })),
+    config.cwd,
   );
   const sidebar = new SidebarLayoutStore(path.join(config.stateDir, "openbot-sidebar-layout.json"));
   yield* sidebar.initialize();
@@ -892,6 +895,17 @@ const make = Effect.gen(function* () {
     mailbox,
     known: (id) => bots.get(id) != null,
     schedule: (id) => delivery.schedule(id),
+    stopDelivery: (botId, deliveryId) => flows.stopDelivery(botId, deliveryId).pipe(Effect.ignore),
+    onProviderFailureWarning: (botId, run, message) => {
+      runSync(
+        Effect.logWarning(message, {
+          botId,
+          routineId: run.routineId,
+          runId: run.id,
+        }),
+      );
+      runSync(PubSub.publish(events, { type: "botMessages", botId }));
+    },
     limited: (id) => {
       const bot = bots.profile(id);
       return bot != null && limits.limited(bot);
@@ -1139,6 +1153,7 @@ const make = Effect.gen(function* () {
     externalImBridge.handleInteractiveAction(action),
   );
   yield* Effect.addFinalizer(() => Effect.sync(unregisterInteractive));
+  const watchedGitHubRepositories = new Set<string>();
   const workflows = yield* makeBotWorkflows(
     database,
     service,
@@ -1151,6 +1166,18 @@ const make = Effect.gen(function* () {
     () => settings.mcpServers,
     {
       githubApp: github.login,
+      watchGitHub: (repositories) => {
+        watchedGitHubRepositories.clear();
+        for (const repo of repositories) watchedGitHubRepositories.add(repo);
+      },
+      runEnded: () => {
+        libraryHandle?.invalidateCache();
+        runSync(PubSub.publish(events, { type: "library" }));
+      },
+      onMediaKept: () => {
+        libraryHandle?.invalidateCache();
+        runSync(PubSub.publish(events, { type: "library" }));
+      },
       githubApi: github.workflowApi,
       isPaused: () => safeMode.isActive(),
       github: {
@@ -1158,15 +1185,29 @@ const make = Effect.gen(function* () {
         options: (repo) => github.options(repo),
       },
       runBuilderTurn: Effect.fn("OpenBot.workflowBuilderTurn")(function* (builderInput) {
-        let selectedModel: { instanceId: string; model: string } | null = null;
-        const pickModelForBotId = (botId: string | undefined) => {
+        let selectedModel: ModelSelection | null = null;
+        if (builderInput.runtime?.provider || builderInput.runtime?.model) {
+          const matched = bots.workflowSelection({
+            provider: (builderInput.runtime.provider ?? null) as Parameters<
+              BotRegistry["workflowSelection"]
+            >[0]["provider"],
+            model: builderInput.runtime.model ?? null,
+            effort: builderInput.runtime.reasoningEffort ?? null,
+          });
+          if (matched) {
+            selectedModel = matched;
+          }
+        }
+        const pickModelForBotId = (botId: string | undefined): ModelSelection | null => {
           if (!botId) return null;
           const profile = bots.profile(botId);
           if (!profile) return null;
           const choice = limits.choose(profile);
           return choice._tag === "own" || choice._tag === "backup" ? choice.selection : null;
         };
-        selectedModel = pickModelForBotId(builderInput.agentId);
+        if (selectedModel === null) {
+          selectedModel = pickModelForBotId(builderInput.agentId);
+        }
         if (selectedModel === null) {
           for (const node of builderInput.graph.nodes) {
             if (node.kind !== "agent") continue;
@@ -1199,6 +1240,21 @@ const make = Effect.gen(function* () {
               "No AI model is configured for Workflow AI Builder. Configure a model on any bot or provider first.",
           });
         }
+        const resolvedAttachments = builderInput.attachmentDraftIds?.length
+          ? (yield* Effect.forEach(builderInput.attachmentDraftIds, (draftId) =>
+              mailbox.resolveAttachment(draftId).pipe(Effect.orElseSucceed(() => null)),
+            )).filter((item): item is NonNullable<typeof item> => item !== null)
+          : [];
+        const imageAttachments = mailbox
+          .attachmentsForPaths(
+            resolvedAttachments
+              .filter((item) => item.mimeType.startsWith("image/"))
+              .map((item) => item.path),
+          )
+          .map(toChatAttachment);
+        const attachmentNotes = resolvedAttachments
+          .filter((item) => !item.mimeType.startsWith("image/"))
+          .map((item) => `- ${item.name} (${item.mimeType})`);
         const availableBots = bots
           .all()
           .map((bot) => ({ id: bot.id, name: bot.name, title: bot.title }));
@@ -1216,6 +1272,7 @@ const make = Effect.gen(function* () {
           ANSWER_FRAME +
           [
             "You are the OpenBot Visual Workflow AI Builder.",
+            `Builder session thread: ${builderInput.threadId}`,
             "Given the current workflow graph JSON, conversation history, available bots, and the user's request, compose a JSON object:",
             '{"reply": "<concise explanation of what you changed or answered>", "graph": <optional full updated workflow graph object>}',
             "Rules for the optional `graph` object (only omit `graph` if the user only asked a question):",
@@ -1226,6 +1283,9 @@ const make = Effect.gen(function* () {
             "- Preserve existing nodes/edges unless the user asked to modify or remove them. Express your entire answer as that JSON object (no extra commentary around it).",
             `Available bots: ${availableBotsJson}`,
             `Current workflow graph: ${currentGraphJson}`,
+            ...(attachmentNotes.length > 0
+              ? [`Attached files:\n${attachmentNotes.join("\n")}`]
+              : []),
             ...(historyTranscript ? [`Recent conversation:\n${historyTranscript}`] : []),
             `User request: ${builderInput.prompt}`,
           ].join("\n\n");
@@ -1233,9 +1293,8 @@ const make = Effect.gen(function* () {
           .generateTranscriptionPostProcessing({
             cwd: config.cwd,
             prompt: builderPrompt,
-            modelSelection: selectedModel as Parameters<
-              typeof textGeneration.generateTranscriptionPostProcessing
-            >[0]["modelSelection"],
+            ...(imageAttachments.length > 0 ? { attachments: imageAttachments } : {}),
+            modelSelection: selectedModel,
           })
           .pipe(
             Effect.timeout("90 seconds"),
@@ -1405,7 +1464,7 @@ const make = Effect.gen(function* () {
   const crm = yield* makeBotCrm(database, config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "crm" })),
   );
-  const tables = yield* makeBotTables(path.join(config.stateDir, "openbot-shared"));
+  const tables = yield* makeBotTables(folders.sharedRoot);
   const computerUse = yield* makeBotComputerUse(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "computerUse" })),
@@ -1488,30 +1547,24 @@ const make = Effect.gen(function* () {
     }>;
     placement: Record<string, string>;
   } = { revision: 0, folders: [], placement: {} };
-  const refreshCachedLibrary = () => {
-    if (!libraryHandle) return Effect.void;
-    return libraryHandle.snapshot().pipe(
-      Effect.tap((snap) =>
-        Effect.sync(() => {
-          const nowIso = DateTime.formatIso(DateTime.nowUnsafe());
-          cachedLibrarySnapshot = {
-            revision: snap.revision,
-            folders: snap.folders.map((folder) => ({
-              id: folder.id,
-              agentId: folder.ownerId,
-              name: folder.name,
-              ...(folder.parentId !== undefined ? { parentId: folder.parentId } : {}),
-              createdAt: nowIso,
-              updatedAt: nowIso,
-            })),
-            placement: { ...snap.placement },
-          };
-        }),
-      ),
-      Effect.asVoid,
-      Effect.ignore,
-    );
+  const refreshCachedLibrarySync = () => {
+    if (!libraryHandle) return;
+    const snap = libraryHandle.folderState();
+    const nowIso = DateTime.formatIso(DateTime.nowUnsafe());
+    cachedLibrarySnapshot = {
+      revision: snap.revision,
+      folders: snap.folders.map((folder) => ({
+        id: folder.id,
+        agentId: folder.ownerId,
+        name: folder.name,
+        ...(folder.parentId !== undefined ? { parentId: folder.parentId } : {}),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })),
+      placement: { ...snap.placement },
+    };
   };
+  const refreshCachedLibrary = () => Effect.sync(refreshCachedLibrarySync);
   let codeScreenAskHandler:
     | ((input: {
         readonly prompt: string;
@@ -1531,6 +1584,8 @@ const make = Effect.gen(function* () {
       readonly avatarSeed?: string | undefined;
       readonly avatarHue?: OpenBotAvatarHue | null | undefined;
       readonly workspaceOnly?: boolean | undefined;
+      readonly sectionId?: string | null | undefined;
+      readonly modelSelection?: ModelSelection | undefined;
     }) => Effect.Effect<ReturnType<BotRegistry["list"]>[number], OpenBotChannelError>;
     readonly update: (input: {
       readonly agentId: string;
@@ -2710,7 +2765,10 @@ const make = Effect.gen(function* () {
     tables: {
       listTables: () => tables.listShared().pipe(Effect.mapError((cause) => ({ cause }))),
       query: (sql, parameters, maxResultBytes) => tables.query(sql, parameters, maxResultBytes),
-      execute: (agentId, sql, parameters) => tables.execute(agentId, sql, parameters),
+      execute: (agentId, sql, parameters) =>
+        tables
+          .execute(agentId, sql, parameters)
+          .pipe(Effect.tap(() => PubSub.publish(events, { type: "sharedTables" }))),
     },
     dashboard: {
       snapshot: () => dashboard.service.snapshot(),
@@ -2748,7 +2806,66 @@ const make = Effect.gen(function* () {
               _tag: "createFolder",
               ownerId: change.agentId,
               name: change.name,
+              ...(change.id ? { folderId: change.id } : {}),
               ...(change.parentId ? { parentId: change.parentId } : {}),
+              ...(change.fileIds && change.fileIds.length > 0
+                ? { fileIds: [...change.fileIds] }
+                : {}),
+            })
+            .pipe(Effect.mapError((error) => ({ cause: error })));
+        } else if (change.type === "move") {
+          const folder = snap.folders.find((f) => f.id === change.folderId);
+          if (!folder) return yield* Effect.fail({ cause: new Error("Folder not found.") });
+          assert?.({ agentIds: new Set([folder.ownerId]) });
+          yield* libraryHandle
+            .action({
+              _tag: "moveFolder",
+              folderId: change.folderId,
+              parentId: change.parentId,
+              ...(change.beforeFolderId !== undefined
+                ? { beforeFolderId: change.beforeFolderId }
+                : {}),
+            })
+            .pipe(Effect.mapError((error) => ({ cause: error })));
+        } else if (change.type === "place") {
+          const targetFolder =
+            change.folderId === null ? null : snap.folders.find((f) => f.id === change.folderId);
+          if (change.folderId !== null && !targetFolder) {
+            return yield* Effect.fail({ cause: new Error("Folder not found.") });
+          }
+          const touchedAgents = new Set<string>();
+          if (targetFolder) touchedAgents.add(targetFolder.ownerId);
+          for (const fileId of change.fileIds) {
+            const existingFolderId = snap.placement[fileId];
+            const existingFolder = existingFolderId
+              ? snap.folders.find((f) => f.id === existingFolderId)
+              : undefined;
+            if (existingFolder) touchedAgents.add(existingFolder.ownerId);
+          }
+          if (touchedAgents.size > 0) assert?.({ agentIds: touchedAgents });
+          yield* libraryHandle
+            .action({
+              _tag: "placeFile",
+              fileIds: [...change.fileIds],
+              folderId: change.folderId,
+            })
+            .pipe(Effect.mapError((error) => ({ cause: error })));
+        } else if (change.type === "restore") {
+          const restoreFolders = change.folders.map((entry) => ({
+            id: entry.folder.id,
+            ownerId: entry.folder.agentId,
+            name: entry.folder.name,
+            ...(entry.folder.parentId !== undefined ? { parentId: entry.folder.parentId } : {}),
+          }));
+          const touchedAgents = new Set(restoreFolders.map((folder) => folder.ownerId));
+          if (touchedAgents.size > 0) assert?.({ agentIds: touchedAgents });
+          const rootId = restoreFolders[0]?.id;
+          if (!rootId) return yield* Effect.fail({ cause: new Error("No folders to restore.") });
+          yield* libraryHandle
+            .restoreFolder({
+              folderId: rootId,
+              folders: restoreFolders,
+              placement: change.placement,
             })
             .pipe(Effect.mapError((error) => ({ cause: error })));
         } else if (change.type === "delete") {
@@ -3137,14 +3254,20 @@ const make = Effect.gen(function* () {
           ),
       post: (connectionId, placeId, markdown) => messaging.post(connectionId, placeId, markdown),
       runTurns: (deliveryId) => {
+        const base = mailbox.routineRunTurns(deliveryId);
+        if (!base) return null;
         const ctx = mailbox.getDelivery(deliveryId);
-        if (!ctx) return null;
-        const turnIds = ctx.delivery.turnId ? [ctx.delivery.turnId] : [];
-        const waiting =
-          ctx.delivery.status === "queued" ||
-          ctx.delivery.status === "starting" ||
-          ctx.delivery.status === "running";
-        return { turnIds, waiting };
+        const runId = ctx?.delivery.sender.kind === "routine" ? ctx.delivery.sender.runId : null;
+        if (!runId) return base;
+        const runningStep = database.connection
+          .prepare(
+            "SELECT 1 FROM routine_flow_steps WHERE run_id = ? AND status = 'running' LIMIT 1",
+          )
+          .get(runId);
+        return {
+          turnIds: base.turnIds,
+          waiting: base.waiting || runningStep != null,
+        };
       },
       turnAnswer: resolveTurnAnswer,
       changed: (agentIds) => runSync(PubSub.publish(events, { type: "routineResults", agentIds })),
@@ -3164,7 +3287,7 @@ const make = Effect.gen(function* () {
       {
         ownerId: "shared",
         label: "Shared",
-        path: path.join(config.stateDir, "openbot-shared"),
+        path: folders.sharedRoot,
         source: "generated" as const,
       },
       ...bots
@@ -3175,11 +3298,18 @@ const make = Effect.gen(function* () {
           label: bot.name,
           path: bot.workspacePath,
           source: "workspace" as const,
+          ...(bot.excludedFolders?.length ? { excludedFolders: bot.excludedFolders } : {}),
         })),
     ],
-    changed: () => runSync(PubSub.publish(events, { type: "library" })),
+    changed: () => {
+      refreshCachedLibrarySync();
+      runSync(PubSub.publish(events, { type: "library" }));
+    },
   });
   libraryHandle = library;
+  yield* library
+    .reconcileAgents(new Set(["code", "attachments", "shared", ...bots.all().map((b) => b.id)]))
+    .pipe(Effect.ignore);
   yield* refreshCachedLibrary();
   const webhooks = yield* makeBotWebhooks(
     database,
@@ -3203,6 +3333,7 @@ const make = Effect.gen(function* () {
     vault.items,
   );
   yield* webhooks.keys.syncVault().pipe(Effect.ignore);
+  const automationTeammateOps = new Map<string, string>();
   const routineAutomation = yield* makeBotRoutineAutomation(
     database,
     bots,
@@ -3210,6 +3341,108 @@ const make = Effect.gen(function* () {
     mailbox,
     () => delivery,
     placeProject,
+    {
+      onBotRoutinesChanged: (botId) => {
+        runSync(PubSub.publish(events, { type: "botRoutines", botId }));
+      },
+      effectiveTimezone: () => adminPolicies.effectiveTimezone(),
+      updateProfile: Effect.fn("OpenBot.automationUpdateProfile")(function* (input) {
+        if (!mcpBotMutator) {
+          const existing = bots.get(input.agentId);
+          if (!existing) {
+            return yield* Effect.fail({ cause: new Error("Unknown agent.") });
+          }
+          const next = {
+            ...existing,
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+          };
+          bots.upsert(next);
+          const summary = bots.list().find((entry) => entry.id === next.id);
+          if (!summary) {
+            return yield* Effect.fail({ cause: new Error("Unknown agent.") });
+          }
+          return summary;
+        }
+        return yield* mcpBotMutator
+          .update({
+            agentId: input.agentId,
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+          })
+          .pipe(Effect.mapError((cause) => ({ cause })));
+      }),
+      createTeammate: Effect.fn("OpenBot.automationCreateTeammate")(function* (input) {
+        if (!mcpBotMutator) {
+          return yield* Effect.fail({
+            cause: new Error("Agent creation is not bound on this host."),
+          });
+        }
+        if (input.operationId) {
+          const existingId = automationTeammateOps.get(input.operationId);
+          if (existingId) {
+            const existing = bots.list().find((entry) => entry.id === existingId);
+            if (existing) return existing;
+          }
+        }
+        const parent = bots.profile(input.parentId);
+        if (!parent) {
+          return yield* Effect.fail({ cause: new Error("Unknown parent agent.") });
+        }
+        let modelSelection = parent.modelSelection ?? undefined;
+        if (
+          input.runtime.provider !== undefined ||
+          input.runtime.model !== undefined ||
+          input.runtime.reasoningEffort !== undefined
+        ) {
+          modelSelection = yield* Effect.try({
+            try: () =>
+              bots.scriptSelection(parent, {
+                runtime: input.runtime,
+                providerAccountId: undefined,
+              }),
+            catch: (cause) => ({ cause }),
+          });
+        }
+        const sectionId = sidebar.getSnapshot().agentAssignments[parent.id] ?? null;
+        const created = yield* mcpBotMutator
+          .create({
+            name: input.name,
+            title: input.title ?? "",
+            description: input.description,
+            workspaceOnly: parent.access !== "full",
+            sectionId,
+            ...(modelSelection ? { modelSelection } : {}),
+          })
+          .pipe(Effect.mapError((cause) => ({ cause })));
+        if (input.operationId) {
+          automationTeammateOps.set(input.operationId, created.id);
+        }
+        const parentAutoApprove = approvalAutomation.autoApproves(parent.id);
+        yield* approvalAutomation
+          .action({ _tag: "setAgent", agentId: created.id, autoApprove: parentAutoApprove })
+          .pipe(Effect.ignore);
+        if (input.initialMessage.trim().length > 0) {
+          yield* mailbox
+            .enqueue({
+              localScript: true,
+              recipientAgentIds: [created.id],
+              sender: { kind: "user" },
+              text: input.initialMessage,
+              idempotencyKey: userSendKey(
+                undefined,
+                created.id,
+                input.operationId ?? `teammate-init:${created.id}`,
+              ),
+            })
+            .pipe(Effect.mapError((cause) => ({ cause })));
+          delivery.schedule(created.id);
+        }
+        return created;
+      }),
+    },
   );
   // Reconcile open routine runs and pending handoff returns whenever a channel changes.
   const channelChanges = yield* PubSub.subscribe(events);
@@ -3224,12 +3457,23 @@ const make = Effect.gen(function* () {
           ? Effect.sync(() => {
               dashboard.permissionsChanged();
               widgets.permissionsChanged();
+              library.invalidateCache();
             }).pipe(Effect.andThen(routineAutomation.sync()))
-          : event.type == "vault"
-            ? webhooks.keys.syncVault().pipe(Effect.ignore)
-            : Effect.void,
+          : event.type == "library"
+            ? refreshCachedLibrary()
+            : event.type == "vault"
+              ? webhooks.keys.syncVault().pipe(Effect.ignore)
+              : Effect.void,
     ),
     Effect.forkScoped,
+  );
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      watchedGitHubRepositories.clear();
+      agentRoutines.holdOverRestart(DateTime.toDateUtc(DateTime.nowUnsafe()));
+      agentRoutines.dispose();
+    }),
   );
 
   const scheduler = yield* Effect.serviceOption(Scheduler.Scheduler);
@@ -3241,7 +3485,7 @@ const make = Effect.gen(function* () {
         if (safeMode.isActive()) return;
         const now = DateTime.toDateUtc(yield* DateTime.now);
         if (!botRoutinesRecovered) {
-          agentRoutines.skipMissed(now);
+          agentRoutines.skipMissed(now, agentRoutines.takeHold());
           for (const bot of bots.all()) agentRoutines.reconcile(bot.id);
           yield* flows.sweep();
           yield* workflows.sweep();

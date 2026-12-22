@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -19,6 +20,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { makeBotWorkflows } from "./BotWorkflows.ts";
+import { makeWorkflowServices } from "./WorkflowServices.ts";
 import { idleDeliveryPort } from "./channelHooks.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
@@ -270,9 +272,12 @@ describe("BotWorkflows (Batch 3 Stream A)", () => {
             expect(opened).toEqual({
               _tag: "builderState",
               workflowId,
+              threadId: `workflow-builder:${workflowId}`,
+              runtime: { provider: null, model: null, reasoningEffort: null },
               messages: [],
               running: false,
               error: null,
+              conflict: false,
             });
 
             const afterSend = yield* act({
@@ -296,9 +301,12 @@ describe("BotWorkflows (Batch 3 Stream A)", () => {
             expect(resetRes).toEqual({
               _tag: "builderState",
               workflowId,
+              threadId: `workflow-builder:${workflowId}`,
+              runtime: { provider: null, model: null, reasoningEffort: null },
               messages: [],
               running: false,
               error: null,
+              conflict: false,
             });
 
             // 5. setSpot tracks focus per client and clears when nodeId is null
@@ -642,6 +650,253 @@ describe("BotWorkflows (Batch 3 Stream A)", () => {
               }),
             ),
           );
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "persists builder runtime/attachments, surfaces saveGraph conflicts, expires/clears cursor spots, and bridges openbot credit media",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-workflows-m4-" });
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+
+            let shouldRaceEdit = false;
+            let raceSave:
+              | ((workflowId: string, graph: OpenBotWorkflowGraph) => Effect.Effect<void>)
+              | null = null;
+            const workflows = yield* makeBotWorkflows(
+              channels.database,
+              channels.service,
+              channels.agentRoutines,
+              channels.mailbox,
+              channels.bots,
+              () => idleDeliveryPort,
+              () => Effect.void,
+              () => {},
+              () => ({}),
+              {
+                githubApp: () => null,
+                connectionOn: () => false,
+                post: () => Effect.succeed({ posted: true as const }),
+                runBuilderTurn: (input) =>
+                  Effect.gen(function* () {
+                    if (shouldRaceEdit && raceSave) {
+                      yield* raceSave(input.workflowId, input.graph);
+                    }
+                    return {
+                      reply: "Updated the workflow.",
+                      graph: {
+                        ...input.graph,
+                        nodes: [
+                          ...input.graph.nodes,
+                          {
+                            id: "out-builder",
+                            kind: "output",
+                            at: { x: 480, y: 0 },
+                            fields: { target: "notify" },
+                          },
+                        ],
+                        edges: [{ id: "e-bld", from: "trig-1", to: "out-builder", type: "text" }],
+                      },
+                    };
+                  }),
+              },
+            );
+            const act = workflows.action(channels.webhooks);
+            raceSave = (workflowId, graph) =>
+              Effect.gen(function* () {
+                const latest = yield* workflows.detail(workflowId);
+                yield* act({
+                  _tag: "save",
+                  workflowId,
+                  baseRevision: latest.revision,
+                  graph: {
+                    ...graph,
+                    nodes: [
+                      ...graph.nodes,
+                      {
+                        id: "out-concurrent",
+                        kind: "output",
+                        at: { x: 240, y: 0 },
+                        fields: { target: "notify" },
+                      },
+                    ],
+                    edges: [{ id: "e-conc", from: "trig-1", to: "out-concurrent", type: "text" }],
+                  },
+                });
+              }).pipe(Effect.ignore);
+
+            const created = yield* act({
+              _tag: "create",
+              title: "Builder Conflict & Presence",
+              graph: {
+                nodes: [
+                  {
+                    id: "trig-1",
+                    kind: "trigger",
+                    at: { x: 0, y: 0 },
+                    fields: { trigger: "manual" },
+                  },
+                ],
+                edges: [],
+                strokes: [],
+              },
+            });
+            expect(created._tag).toBe("created");
+            if (created._tag !== "created") return;
+            const wfId = created.workflowId;
+
+            // 1. Builder runtime persists and builderSend records attachmentDraftIds.
+            const runtimeState = yield* act({
+              _tag: "builderRuntime",
+              workflowId: wfId,
+              provider: "claudeAgent",
+              model: "claude-sonnet-4-6",
+              reasoningEffort: "high",
+            });
+            expect(runtimeState._tag).toBe("builderState");
+            if (runtimeState._tag === "builderState") {
+              expect(runtimeState.runtime).toEqual({
+                provider: "claudeAgent",
+                model: "claude-sonnet-4-6",
+                reasoningEffort: "high",
+              });
+            }
+
+            // 2. Concurrent edit conflict must be surfaced (never falsely reply "Updated the workflow.").
+            shouldRaceEdit = true;
+            const conflictState = yield* act({
+              _tag: "builderSend",
+              workflowId: wfId,
+              text: "Add a builder note",
+              attachmentDraftIds: ["draft-1"],
+            });
+            expect(conflictState._tag).toBe("builderState");
+            if (conflictState._tag === "builderState") {
+              expect(conflictState.conflict).toBe(true);
+              expect(conflictState.error).toContain("concurrently");
+              expect(conflictState.messages[0]?.attachmentDraftIds).toEqual(["draft-1"]);
+              const assistantMsg = conflictState.messages.at(-1);
+              expect(assistantMsg?.appliedRevision).toBeNull();
+              expect(assistantMsg?.text).not.toBe("Updated the workflow.");
+              expect(assistantMsg?.text).toContain("concurrently");
+            }
+
+            // 3. setSpot cursor coordinates, TTL expiry, and disconnect cleanup.
+            yield* act(
+              {
+                _tag: "setSpot",
+                workflowId: wfId,
+                nodeId: "trig-1",
+                clientId: "client-a",
+                x: 120,
+                y: 240,
+              },
+              { memberId: "member-a" },
+            );
+            yield* act(
+              {
+                _tag: "setSpot",
+                workflowId: wfId,
+                nodeId: null,
+                clientId: "client-b",
+                x: 320,
+                y: 480,
+              },
+              { memberId: "member-b" },
+            );
+            expect(workflows.spotDetails(wfId)).toEqual([
+              expect.objectContaining({
+                clientId: "client-a",
+                nodeId: "trig-1",
+                x: 120,
+                y: 240,
+                memberId: "member-a",
+              }),
+              expect.objectContaining({
+                clientId: "client-b",
+                nodeId: null,
+                x: 320,
+                y: 480,
+                memberId: "member-b",
+              }),
+            ]);
+            workflows.clearClientSpots("client-a");
+            expect(workflows.spotDetails(wfId).map((s) => s.clientId)).toEqual(["client-b"]);
+
+            // Spot expires after 45s TTL.
+            yield* TestClock.adjust("46 seconds");
+            expect(workflows.spotDetails(wfId)).toEqual([]);
+
+            // 4. WorkflowServices bridges provider === "openbot" credit media.
+            const services = yield* makeWorkflowServices(channels.mailbox, () => ({}), {
+              available: () => true,
+              catalog: () =>
+                Effect.succeed({
+                  models: [
+                    {
+                      id: "openbot-flux",
+                      provider: "openbot",
+                      providerModel: "flux",
+                      name: "OpenBot Flux",
+                      maker: "OpenBot",
+                      kinds: ["image"],
+                      aspects: ["1:1"],
+                      durations: [],
+                      resolutions: ["1K"],
+                      transparent: false,
+                    },
+                  ],
+                }),
+              credits: () => Effect.succeed({ available: 42, quota: 100 }),
+              price: () => Effect.succeed({ credits: 2 }),
+              generate: () => Effect.succeed("att-credit-1"),
+            });
+            const providers = services.ports.mediaProviders();
+            expect(providers.openbot).toBe(true);
+            const catalog = yield* services.ports.mediaCatalog("openbot");
+            expect(catalog.models[0]?.id).toBe("openbot-flux");
+            const credits = yield* services.ports.mediaCredits("openbot");
+            expect(credits.openbot).toEqual({ available: 42, quota: 100 });
+            expect(
+              yield* services.ports.mediaPrice({
+                kind: "image",
+                model: "openbot-flux",
+                aspect: "1:1",
+                duration: 0,
+                resolution: "1K",
+                transparent: false,
+              }),
+            ).toEqual({ credits: 2 });
+            expect(
+              yield* services.ports.generateMedia({
+                jobId: "job-credit-1",
+                earlierJobIds: [],
+                provider: "openbot",
+                account: null,
+                kind: "image",
+                model: "openbot-flux",
+                catalogId: "flux",
+                prompt: "A red circle",
+                images: [],
+                voice: null,
+                specs: {
+                  aspect: "1:1",
+                  size: { width: 1024, height: 1024 },
+                  duration: 0,
+                  resolution: "1K",
+                  transparent: false,
+                  options: [],
+                },
+              }),
+            ).toBe("att-credit-1");
+          }).pipe(Effect.scoped, Effect.provide(workflowDepsAt(baseDir)));
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

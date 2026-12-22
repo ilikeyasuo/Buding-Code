@@ -883,25 +883,117 @@ const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unkn
   return { sent: true, ...sent };
 });
 
+const isExternalImTurn = (caller: ThreadCallerContext): boolean => {
+  if (!caller.isBot) return false;
+  const deliveries = caller.channels.mailbox.findDeliveriesByTurn(caller.callerId, caller.turnId);
+  return deliveries.some(
+    ({ delivery }) =>
+      caller.channels.externalImBridge.statusMessageIdFor(`delivery:${delivery.id}`) !== null ||
+      delivery.id.startsWith("messaging:"),
+  );
+};
+
+const isDelegatedAgentTurn = (caller: ThreadCallerContext): boolean =>
+  caller.isBot &&
+  caller.channels.mailbox
+    .findDeliveriesByTurn(caller.callerId, caller.turnId)
+    .some(({ delivery }) => delivery.sender.kind === "agent");
+
 const dashboardPageTool = Effect.fn("OpenBotTools.dashboardPage")(function* (input: unknown) {
   const caller = yield* currentThreadCaller();
+  if (caller.inChannel || caller.scope.client?.linked === true || isExternalImTurn(caller)) {
+    return yield* invalid("Dashboard pages are private to OpenBot. Ask in a direct OpenBot chat.");
+  }
+  const mayPublish = () =>
+    !caller.inChannel &&
+    caller.scope.client?.linked !== true &&
+    !isRoutineTurn(caller) &&
+    !isDelegatedAgentTurn(caller) &&
+    isRequestedByPerson(caller.channels, caller.scope, caller.callerId, caller.turnId);
+
+  const argsRecord =
+    typeof input === "object" && input !== null ? (input as Record<string, unknown>) : null;
+  const action = typeof argsRecord?.action === "string" ? argsRecord.action : null;
+  const pageId = typeof argsRecord?.pageId === "string" ? argsRecord.pageId : null;
+  if (pageId && (action === "publish" || action === "unpublish" || action === "remove")) {
+    const target = caller.channels.dashboardPages.store
+      .getSnapshot()
+      .pages.find((page) => page.id === pageId);
+    if (
+      target?.agentId === caller.callerId &&
+      ((action === "publish" && mayPublish()) ||
+        action === "remove" ||
+        (target.published && action === "unpublish"))
+    ) {
+      const safeTitle = redactSecrets(target.title);
+      const protectedPage =
+        argsRecord?.password === undefined
+          ? target.published?.access !== undefined
+          : argsRecord.password !== null;
+      const actionDescription =
+        action === "remove"
+          ? `delete Dashboard page "${safeTitle}"`
+          : action === "unpublish"
+            ? `unpublish Dashboard page "${safeTitle}"`
+            : protectedPage
+              ? `publish password-protected Dashboard page "${safeTitle}"`
+              : `publish Dashboard page "${safeTitle}"`;
+      yield* requireOwnerApproval(caller.channels, caller, {
+        actionDescription,
+        title:
+          action === "remove"
+            ? "Delete Dashboard page?"
+            : action === "unpublish"
+              ? "Unpublish Dashboard page?"
+              : "Publish Dashboard page?",
+        message: `Allow ${caller.callerName} to ${actionDescription}?`,
+        danger: action === "remove",
+      });
+      const current = caller.channels.dashboardPages.store
+        .getSnapshot()
+        .pages.find((page) => page.id === target.id);
+      if (
+        current?.agentId !== target.agentId ||
+        current.createdAt !== target.createdAt ||
+        current.updatedAt !== target.updatedAt ||
+        (current.published?.publishedAt ?? null) !== (target.published?.publishedAt ?? null) ||
+        (current.published?.contentHash ?? null) !== (target.published?.contentHash ?? null)
+      ) {
+        return yield* invalid("The Dashboard changed. Review the page again before you retry.");
+      }
+    }
+  }
+
+  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
   const result = yield* caller.channels.dashboardPages
     .runTool(caller.callerId, input, {
-      mayPublish: () => !caller.inChannel && caller.scope.client?.linked !== true,
+      mayPublish,
       redact: redactSecrets,
+      onSaved: (saved) => {
+        if (caller.inChannel || caller.scope.client?.linked === true) return false;
+        if (saved.action === "updated" && isRoutineTurn(caller)) return false;
+        runSync(PubSub.publish(caller.channels.events, { type: "dashboardPages" }));
+        return true;
+      },
     })
     .pipe(Effect.mapError((error) => invalid(error.message)));
   return yield* readToolResult(result);
 });
 
+const READ_WIDGET_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+
 const homeScreenWidgetTool = Effect.fn("OpenBotTools.homeScreenWidget")(function* (input: unknown) {
   const caller = yield* currentThreadCaller();
+  const refreshValue =
+    typeof input === "object" && input !== null && "refresh" in input
+      ? (input as { refresh?: unknown }).refresh
+      : undefined;
   const hasRefreshCommand =
-    typeof input === "object" &&
-    input !== null &&
-    "refresh" in input &&
-    input.refresh !== null &&
-    input.refresh !== undefined;
+    typeof refreshValue === "object" &&
+    refreshValue !== null &&
+    "command" in refreshValue &&
+    typeof (refreshValue as { command?: unknown }).command === "string" &&
+    (refreshValue as { command: string }).command.trim().length > 0;
   if (hasRefreshCommand) {
     const accessCaller = yield* loadCaller();
     yield* assertNotLinked(accessCaller, "schedule a custom widget refresh");
@@ -914,39 +1006,138 @@ const homeScreenWidgetTool = Effect.fn("OpenBotTools.homeScreenWidget")(function
   }
   const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathOpt = yield* Effect.serviceOption(Path.Path);
-  const readPicture =
-    Option.isSome(fsOpt) && Option.isSome(pathOpt) && caller.workspacePath.length > 0
-      ? (filePath: string) =>
-          Effect.gen(function* () {
-            const pathApi = pathOpt.value;
-            const fsApi = fsOpt.value;
-            const target = pathApi.isAbsolute(filePath)
-              ? filePath
-              : pathApi.resolve(caller.workspacePath, filePath);
-            if (!isPathWithin(pathApi, caller.workspacePath, target)) {
-              return yield* new CustomWidgetInputFailed({
-                reason: `Widget picture path escapes workspace: ${filePath}.`,
-              });
-            }
-            return yield* fsApi.readFile(target).pipe(
-              Effect.tapError((cause) =>
-                Effect.logWarning("openbot.widgets.read-picture-failed", { filePath, cause }),
-              ),
-              Effect.mapError(
-                () =>
-                  new CustomWidgetInputFailed({
-                    reason: `Could not read widget picture file: ${filePath}.`,
-                  }),
-              ),
-            );
-          })
-      : undefined;
+  const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const readPicture = Effect.fn("OpenBotTools.readWidgetPicture")(function* (filePath: string) {
+    if (Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+      return yield* new CustomWidgetInputFailed({
+        reason: "Widget picture loading is unavailable on this host.",
+      });
+    }
+    const pathApi = pathOpt.value;
+    const fsApi = fsOpt.value;
+    const trimmed = filePath.trim();
+    if (!trimmed) {
+      return yield* new CustomWidgetInputFailed({ reason: "Widget picture path is empty." });
+    }
+    const allowedRoots: string[] = [];
+    if (caller.workspacePath.length > 0) allowedRoots.push(caller.workspacePath);
+    if (caller.channels.folders.sharedRoot) allowedRoots.push(caller.channels.folders.sharedRoot);
+    if (Option.isSome(configOpt)) allowedRoots.push(configOpt.value.attachmentsDir);
+
+    if (allowedRoots.length === 0) {
+      return yield* new CustomWidgetInputFailed({
+        reason: `Widget picture path cannot be verified without a workspace: ${trimmed}.`,
+      });
+    }
+
+    const candidate = pathApi.isAbsolute(trimmed)
+      ? trimmed
+      : caller.workspacePath.length > 0
+        ? pathApi.resolve(caller.workspacePath, trimmed)
+        : pathApi.resolve(allowedRoots[0]!, trimmed);
+
+    const resolvedTarget = yield* fsApi.realPath(candidate).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("openbot.widgets.resolve-picture-failed", { filePath: trimmed, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new CustomWidgetInputFailed({
+            reason: `${trimmed} was not found. Give a file in your workspace, the OpenBot shared folder, or a file from this chat such as a generate_image result.`,
+          }),
+      ),
+    );
+
+    let insideAllowedRoot = false;
+    for (const root of allowedRoots) {
+      const resolvedRoot = yield* fsApi.realPath(root).pipe(Effect.orElseSucceed(() => root));
+      if (isPathWithin(pathApi, resolvedRoot, resolvedTarget)) {
+        insideAllowedRoot = true;
+        break;
+      }
+    }
+    if (!insideAllowedRoot) {
+      const storedAttachment = yield* caller.channels.mailbox
+        .resolveAttachment(trimmed)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (storedAttachment && storedAttachment.path === resolvedTarget) {
+        insideAllowedRoot = true;
+      }
+    }
+    if (!insideAllowedRoot) {
+      return yield* new CustomWidgetInputFailed({
+        reason: `${trimmed} is outside allowed widget picture folders. Give a file in your workspace, the OpenBot shared folder, or a file from this chat such as a generate_image result.`,
+      });
+    }
+    const stat = yield* fsApi.stat(resolvedTarget).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("openbot.widgets.stat-picture-failed", { filePath: trimmed, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new CustomWidgetInputFailed({
+            reason: `Could not read widget picture file: ${trimmed}.`,
+          }),
+      ),
+    );
+    const size = Number(stat.size);
+    if (size <= 0) {
+      return yield* new CustomWidgetInputFailed({ reason: `${trimmed} is empty.` });
+    }
+    if (size > READ_WIDGET_IMAGE_MAX_BYTES) {
+      return yield* new CustomWidgetInputFailed({
+        reason: `${trimmed} is too large. Make a smaller copy first.`,
+      });
+    }
+    return yield* fsApi.readFile(resolvedTarget).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("openbot.widgets.read-picture-failed", { filePath: trimmed, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new CustomWidgetInputFailed({
+            reason: `Could not read widget picture file: ${trimmed}.`,
+          }),
+      ),
+    );
+  });
+
+  const routineTurn = isRoutineTurn(caller);
+  const isTaskThread = caller.channels.agentTasks.get(caller.threadId) !== null;
+  const requestedByPerson = isRequestedByPerson(
+    caller.channels,
+    caller.scope,
+    caller.callerId,
+    caller.turnId,
+  );
+  const createRefusal =
+    caller.inChannel || caller.scope.client?.linked === true || isExternalImTurn(caller)
+      ? "Only a turn in your own OpenBot chat can create a Home Screen widget."
+      : isTaskThread
+        ? "Create a Home Screen widget from your own chat, not from a task thread."
+        : !requestedByPerson || routineTurn
+          ? "Only a person's message in your own OpenBot chat can create a Home Screen widget."
+          : null;
+  const ownerId = caller.scope.client?.sessionId?.trim() || "local";
+  const ownerIds = requestedByPerson ? [ownerId] : [];
+  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+
   const result = yield* caller.channels.widgets
     .runTool(input, {
       agentId: caller.callerId,
       threadId: caller.threadId,
-      routineTurn: isRoutineTurn(caller),
-      ...(readPicture ? { readPicture } : {}),
+      ownerIds,
+      createRefusal,
+      routineTurn,
+      mayUse: (widget) =>
+        routineTurn ||
+        ownerIds.length === 0 ||
+        ownerIds.some((id) => widget.ownerIds.includes(id)) ||
+        widget.ownerIds.includes("local"),
+      onSaved: () => {
+        runSync(PubSub.publish(caller.channels.events, { type: "widgets" }));
+      },
+      readPicture,
     })
     .pipe(Effect.mapError((error) => invalid(error.message)));
   return yield* readToolResult(result);
@@ -1118,6 +1309,15 @@ const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, i
         return yield* invalid("This bot cannot run routine check scripts.");
     }
   }
+  if (command.name == "delete_routine") {
+    const { routineId } = command.input;
+    const deleted = yield* store
+      .deleteRoutine(agentId, routineId)
+      .pipe(Effect.mapError((error) => invalid(stated(error))));
+    if (!deleted) return yield* invalid("No such routine for this bot.");
+    yield* PubSub.publish(channels.events, { type: "botRoutines", botId: agentId });
+    return { deleted: true, agentId, routineId };
+  }
   const request =
     agentId == botId &&
     openbotRunId &&
@@ -1127,12 +1327,6 @@ const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, i
   const result = yield* Effect.try({
     try: () => {
       if (command.name == "list_routines") return store.describe(agentId, command.input.routineId);
-      if (command.name == "delete_routine") {
-        const { routineId } = command.input;
-        if (!store.get(agentId, routineId)) throw new Error("No such routine for this bot.");
-        store.delete(agentId, routineId);
-        return { deleted: true, agentId, routineId };
-      }
       const { name, instruction, schedule, active, limitPolicy, missedPolicy, runIn, checkScript } =
         command.input;
       const options = {
@@ -2530,7 +2724,15 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   query_data: McpToolAccess.readsAsCaller((input) => dataTool("query_data", input)),
   execute_data: McpToolAccess.actsAsCaller((input) => dataTool("execute_data", input)),
   delete_table: McpToolAccess.actsAsCaller((input) => dataTool("delete_table", input)),
-  dashboard: McpToolAccess.actsAsCaller(dashboardTool),
+  dashboard: McpToolAccess.either(
+    (input) =>
+      typeof input === "object" &&
+      input !== null &&
+      "action" in input &&
+      (input as { action?: unknown }).action === "list",
+    McpToolAccess.readsAsCaller(dashboardTool),
+    McpToolAccess.actsAsCaller(dashboardTool),
+  ),
   create_skill: McpToolAccess.actsAsCaller((input) => skillTool("create_skill", input)),
   revise_skill: McpToolAccess.actsAsCaller((input) => skillTool("revise_skill", input)),
   list_local_skills: McpToolAccess.readsAsCaller((input) => skillTool("list_local_skills", input)),
@@ -5214,151 +5416,238 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       }),
     ),
   ),
-  library_folders: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const { channels, callerId } = yield* currentThreadCaller();
-      const snap = yield* channels.library.snapshot();
-      const ownerFolders = snap.folders.filter((folder) => folder.ownerId === callerId);
-      const folderPathOf = (folderId: string): string => {
-        const parts: string[] = [];
-        let cursor: string | null = folderId;
-        const seen = new Set<string>();
-        while (cursor && !seen.has(cursor)) {
-          seen.add(cursor);
-          const found = ownerFolders.find((f) => f.id === cursor);
-          if (!found) break;
-          parts.unshift(found.name);
-          cursor = found.parentId ?? null;
-        }
-        return parts.join("/");
-      };
-      const findFolder = () => {
-        if (input.folderId) {
-          return ownerFolders.find((entry) => entry.id === input.folderId);
-        }
-        const byPath = (input.path ?? input.name ?? "").trim();
-        if (!byPath) return undefined;
-        return ownerFolders.find(
-          (entry) =>
-            folderPathOf(entry.id).toLowerCase() === byPath.toLowerCase() ||
-            entry.name.toLowerCase() === byPath.toLowerCase(),
-        );
-      };
-      if (input.action === "list") {
-        const placedByFolder = new Map<string, number>();
-        for (const folderId of Object.values(snap.placement)) {
-          placedByFolder.set(folderId, (placedByFolder.get(folderId) ?? 0) + 1);
-        }
-        return {
-          folders: ownerFolders.map((folder) => ({
-            id: folder.id,
-            name: folder.name,
-            parentId: folder.parentId ?? null,
-            path: folderPathOf(folder.id),
-            fileCount: placedByFolder.get(folder.id) ?? 0,
-          })),
-        };
-      }
-      if (input.action === "create" || input.action === "add") {
-        const folderName = (input.name ?? input.path ?? "").trim();
-        if (!folderName) {
-          return yield* invalid("Pass `name` (or virtual `path`) to create a library folder.");
-        }
-        const segments = folderName
-          .split("/")
-          .map((seg) => seg.trim())
-          .filter((seg) => seg.length > 0);
-        if (segments.length === 0) {
-          return yield* invalid("Invalid virtual library folder name.");
-        }
-        let parentId: string | undefined = input.parentId ?? undefined;
-        let currentSnap = snap;
-        let createdFolderId: string | null = null;
-        for (const segment of segments) {
-          const existing = currentSnap.folders.find(
-            (entry) =>
-              entry.ownerId === callerId &&
-              (entry.parentId ?? undefined) === parentId &&
-              entry.name.toLowerCase() === segment.toLowerCase(),
-          );
-          if (existing) {
-            parentId = existing.id;
-            createdFolderId = existing.id;
-            continue;
+  library_folders: McpToolAccess.either(
+    (input) => input.action === "list" || input.action === "list_files",
+    McpToolAccess.readsAsCaller((input) =>
+      Effect.gen(function* () {
+        const { channels, callerId } = yield* currentThreadCaller();
+        const snap = yield* channels.library.snapshot();
+        const ownerFolders = snap.folders.filter((folder) => folder.ownerId === callerId);
+        const folderPathOf = (folderId: string): string => {
+          const parts: string[] = [];
+          let cursor: string | null = folderId;
+          const seen = new Set<string>();
+          while (cursor && !seen.has(cursor)) {
+            seen.add(cursor);
+            const found = ownerFolders.find((f) => f.id === cursor);
+            if (!found) break;
+            parts.unshift(found.name);
+            cursor = found.parentId ?? null;
           }
+          return parts.join("/");
+        };
+        const findFolder = () => {
+          if (input.folderId) {
+            return ownerFolders.find((entry) => entry.id === input.folderId);
+          }
+          const byPath = (input.path ?? input.name ?? "").trim();
+          if (!byPath) return undefined;
+          return ownerFolders.find(
+            (entry) =>
+              folderPathOf(entry.id).toLowerCase() === byPath.toLowerCase() ||
+              entry.name.toLowerCase() === byPath.toLowerCase(),
+          );
+        };
+        if (input.action === "list") {
+          const placedByFolder = new Map<string, number>();
+          for (const folderId of Object.values(snap.placement)) {
+            placedByFolder.set(folderId, (placedByFolder.get(folderId) ?? 0) + 1);
+          }
+          const unfiledEntries = snap.entries.filter(
+            (entry) => entry.ownerId === callerId && entry.folderId === null,
+          );
+          const workflowEntries = snap.entries.filter(
+            (entry) =>
+              (entry.ownerId === "shared" || entry.source === "generated") &&
+              entry.folderId === null,
+          );
+          return {
+            folders: ownerFolders.map((folder) => ({
+              id: folder.id,
+              name: folder.name,
+              parentId: folder.parentId ?? null,
+              path: folderPathOf(folder.id),
+              fileCount: placedByFolder.get(folder.id) ?? 0,
+            })),
+            unfiled: {
+              fileCount: unfiledEntries.length,
+              files: unfiledEntries.slice(0, LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT).map((entry) => ({
+                id: entry.id,
+                name: entry.name,
+                path: entry.relativePath,
+              })),
+            },
+            ...(workflowEntries.length > 0
+              ? {
+                  workflowFiles: workflowEntries
+                    .slice(0, LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT)
+                    .map((entry) => ({
+                      id: entry.id,
+                      name: entry.name,
+                      path: entry.relativePath,
+                    })),
+                }
+              : {}),
+          };
+        }
+        const target = findFolder();
+        if (!target) {
+          return yield* invalid("Virtual library folder not found.");
+        }
+        const limit = input.limit ?? LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT;
+        const matchedIds = Object.entries(snap.placement)
+          .filter(([, fid]) => fid === target.id)
+          .map(([fileId]) => fileId);
+        const filesById = new Map(snap.entries.map((file) => [file.id, file] as const));
+        const entries = matchedIds.slice(0, limit).map((fileId) => {
+          const info = filesById.get(fileId);
+          return {
+            id: fileId,
+            name: info?.name ?? fileId,
+            mimeType: info?.mimeType ?? "application/octet-stream",
+            size: info?.sizeBytes ?? null,
+          };
+        });
+        return {
+          folderId: target.id,
+          name: target.name,
+          path: folderPathOf(target.id),
+          entries,
+          total: matchedIds.length,
+          truncated: matchedIds.length > entries.length,
+        };
+      }),
+    ),
+    McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const { channels, callerId } = yield* currentThreadCaller();
+        const snap = yield* channels.library.snapshot();
+        const ownerFolders = snap.folders.filter((folder) => folder.ownerId === callerId);
+        const folderPathOf = (folderId: string): string => {
+          const parts: string[] = [];
+          let cursor: string | null = folderId;
+          const seen = new Set<string>();
+          while (cursor && !seen.has(cursor)) {
+            seen.add(cursor);
+            const found = ownerFolders.find((f) => f.id === cursor);
+            if (!found) break;
+            parts.unshift(found.name);
+            cursor = found.parentId ?? null;
+          }
+          return parts.join("/");
+        };
+        const findFolder = () => {
+          if (input.folderId) {
+            return ownerFolders.find((entry) => entry.id === input.folderId);
+          }
+          const byPath = (input.path ?? input.name ?? "").trim();
+          if (!byPath) return undefined;
+          return ownerFolders.find(
+            (entry) =>
+              folderPathOf(entry.id).toLowerCase() === byPath.toLowerCase() ||
+              entry.name.toLowerCase() === byPath.toLowerCase(),
+          );
+        };
+        if (input.action === "create" || input.action === "add") {
+          const folderName = (input.name ?? input.path ?? "").trim();
+          if (!folderName) {
+            return yield* invalid("Pass `name` (or virtual `path`) to create a library folder.");
+          }
+          const segments = folderName
+            .split("/")
+            .map((seg) => seg.trim())
+            .filter((seg) => seg.length > 0);
+          if (segments.length === 0) {
+            return yield* invalid("Invalid virtual library folder name.");
+          }
+          let parentId: string | undefined = input.parentId ?? undefined;
+          let currentSnap = snap;
+          let createdFolderId: string | null = null;
+          for (const segment of segments) {
+            const existing = currentSnap.folders.find(
+              (entry) =>
+                entry.ownerId === callerId &&
+                (entry.parentId ?? undefined) === parentId &&
+                entry.name.toLowerCase() === segment.toLowerCase(),
+            );
+            if (existing) {
+              parentId = existing.id;
+              createdFolderId = existing.id;
+              continue;
+            }
+            const res = yield* channels.library
+              .action({
+                _tag: "createFolder",
+                ownerId: callerId,
+                name: segment,
+                ...(parentId ? { parentId } : {}),
+              })
+              .pipe(Effect.mapError((error) => invalid(error.message)));
+            currentSnap =
+              res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+            const newlyCreated = currentSnap.folders.find(
+              (entry) =>
+                entry.ownerId === callerId &&
+                (entry.parentId ?? undefined) === parentId &&
+                entry.name === segment,
+            );
+            parentId = newlyCreated?.id;
+            createdFolderId = newlyCreated?.id ?? createdFolderId;
+          }
+          const created = currentSnap.folders.find((entry) => entry.id === createdFolderId);
+          return {
+            created: true,
+            folder: created ?? null,
+            folders: currentSnap.folders.filter((entry) => entry.ownerId === callerId),
+          };
+        }
+        if (input.action === "rename") {
+          const target = findFolder();
+          if (!target) return yield* invalid("Virtual library folder not found.");
+          const nextName = yield* required(input.name, "name");
+          const res = yield* channels.library
+            .action({ _tag: "renameFolder", folderId: target.id, name: nextName })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          const nextSnap =
+            res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+          return {
+            renamed: true,
+            folder: nextSnap.folders.find((entry) => entry.id === target.id) ?? null,
+            folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
+          };
+        }
+        if (input.action === "move") {
+          const target = findFolder();
+          if (!target) return yield* invalid("Virtual library folder not found.");
           const res = yield* channels.library
             .action({
-              _tag: "createFolder",
-              ownerId: callerId,
-              name: segment,
-              ...(parentId ? { parentId } : {}),
+              _tag: "moveFolder",
+              folderId: target.id,
+              parentId: input.parentId ?? null,
             })
             .pipe(Effect.mapError((error) => invalid(error.message)));
-          currentSnap = res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
-          const newlyCreated = currentSnap.folders.find(
-            (entry) =>
-              entry.ownerId === callerId &&
-              (entry.parentId ?? undefined) === parentId &&
-              entry.name === segment,
-          );
-          parentId = newlyCreated?.id;
-          createdFolderId = newlyCreated?.id ?? createdFolderId;
+          const nextSnap =
+            res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+          return {
+            moved: true,
+            folder: nextSnap.folders.find((entry) => entry.id === target.id) ?? null,
+            folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
+          };
         }
-        const created = currentSnap.folders.find((entry) => entry.id === createdFolderId);
-        return {
-          created: true,
-          folder: created ?? null,
-          folders: currentSnap.folders.filter((entry) => entry.ownerId === callerId),
-        };
-      }
-      if (input.action === "rename") {
-        const target = findFolder();
-        if (!target) return yield* invalid("Virtual library folder not found.");
-        const nextName = yield* required(input.name, "name");
-        const res = yield* channels.library
-          .action({ _tag: "renameFolder", folderId: target.id, name: nextName })
-          .pipe(Effect.mapError((error) => invalid(error.message)));
-        const nextSnap =
-          res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
-        return {
-          renamed: true,
-          folder: nextSnap.folders.find((entry) => entry.id === target.id) ?? null,
-          folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
-        };
-      }
-      if (input.action === "move") {
-        const target = findFolder();
-        if (!target) return yield* invalid("Virtual library folder not found.");
-        const res = yield* channels.library
-          .action({
-            _tag: "moveFolder",
-            folderId: target.id,
-            parentId: input.parentId ?? null,
-          })
-          .pipe(Effect.mapError((error) => invalid(error.message)));
-        const nextSnap =
-          res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
-        return {
-          moved: true,
-          folder: nextSnap.folders.find((entry) => entry.id === target.id) ?? null,
-          folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
-        };
-      }
-      if (input.action === "delete" || input.action === "remove") {
-        const target = findFolder();
-        if (!target) return yield* invalid("Virtual library folder not found.");
-        const res = yield* channels.library
-          .action({ _tag: "deleteFolder", folderId: target.id })
-          .pipe(Effect.mapError((error) => invalid(error.message)));
-        const nextSnap =
-          res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
-        return {
-          removed: true,
-          folder: target,
-          folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
-        };
-      }
-      if (input.action === "place") {
+        if (input.action === "delete" || input.action === "remove") {
+          const target = findFolder();
+          if (!target) return yield* invalid("Virtual library folder not found.");
+          const res = yield* channels.library
+            .action({ _tag: "deleteFolder", folderId: target.id })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          const nextSnap =
+            res._tag === "snapshot" ? res.snapshot : yield* channels.library.snapshot();
+          return {
+            removed: true,
+            folder: target,
+            folders: nextSnap.folders.filter((entry) => entry.ownerId === callerId),
+          };
+        }
         const fileIds = input.fileIds ?? [];
         if (fileIds.length === 0) {
           return yield* invalid("Pass `fileIds` to place files into a virtual library folder.");
@@ -5381,35 +5670,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           folderId: target ? target.id : null,
           placement: nextSnap.placement,
         };
-      }
-      // action === "list_files"
-      const target = findFolder();
-      if (!target) {
-        return yield* invalid("Virtual library folder not found.");
-      }
-      const limit = input.limit ?? LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT;
-      const matchedIds = Object.entries(snap.placement)
-        .filter(([, fid]) => fid === target.id)
-        .map(([fileId]) => fileId);
-      const filesById = new Map(snap.entries.map((file) => [file.id, file] as const));
-      const entries = matchedIds.slice(0, limit).map((fileId) => {
-        const info = filesById.get(fileId);
-        return {
-          id: fileId,
-          name: info?.name ?? fileId,
-          mimeType: info?.mimeType ?? "application/octet-stream",
-          size: info?.sizeBytes ?? null,
-        };
-      });
-      return {
-        folderId: target.id,
-        name: target.name,
-        path: folderPathOf(target.id),
-        entries,
-        total: matchedIds.length,
-        truncated: matchedIds.length > entries.length,
-      };
-    }),
+      }),
+    ),
   ),
   openbot_pin_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_react_to_user_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),

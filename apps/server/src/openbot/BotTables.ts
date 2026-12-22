@@ -106,9 +106,26 @@ export const makeBotTables = Effect.fn("OpenBot.tables")(function* (sharedRoot: 
       },
     };
   };
+  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
   const tables = yield* Effect.acquireRelease(
     Effect.sync(
-      () => new AgentTables({ sharedRoot, supervisor: new AgentDatabaseSupervisor({ spawnHost }) }),
+      () =>
+        new AgentTables({
+          sharedRoot,
+          supervisor: new AgentDatabaseSupervisor({
+            spawnHost,
+            onHostStartFailed: (failure) => {
+              runSync(
+                Effect.logWarning("OpenBot SQLite database host failed to start.", {
+                  reason: failure.reason,
+                  output: failure.output,
+                  consecutiveFailures: failure.consecutiveFailures,
+                  retryAfterMs: failure.retryAfterMs,
+                }),
+              );
+            },
+          }),
+        }),
     ),
     (tables) => Effect.sync(() => tables.dispose()),
   );

@@ -231,4 +231,112 @@ describe("BotLibrary", () => {
         }).pipe(Effect.provide(testLayer)),
       ),
   );
+
+  it.effect(
+    "supports nested placeInPath, duplicate sibling checks, bot placement of shared/attachment entries, restoreFolder, unhideEntry, removeAgent, excludedFolders, and storageOverview",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-library-m4-" });
+          const workRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-library-work-" });
+          const botDir = path.join(workRoot, "bot-alpha");
+          const sharedDir = path.join(workRoot, "shared");
+          const excludedDir = path.join(botDir, "ignored-dir");
+          yield* fs.makeDirectory(excludedDir, { recursive: true });
+          yield* fs.makeDirectory(sharedDir, { recursive: true });
+
+          const botDoc = path.join(botDir, "summary.md");
+          const sharedDoc = path.join(sharedDir, "team-plan.md");
+          const ignoredDoc = path.join(excludedDir, "skip.txt");
+          yield* fs.writeFileString(botDoc, "# Summary");
+          yield* fs.writeFileString(sharedDoc, "# Team plan");
+          yield* fs.writeFileString(ignoredDoc, "ignored");
+
+          const library = yield* makeBotLibrary({
+            stateDir,
+            roots: [
+              {
+                ownerId: "bot-alpha",
+                path: botDir,
+                source: "workspace",
+                excludedFolders: [excludedDir],
+              },
+              { ownerId: "shared", path: sharedDir, source: "generated" },
+            ],
+          });
+
+          // 1. excludedFolders are skipped during scan.
+          const initial = yield* library.snapshot();
+          expect(initial.entries.map((e) => e.name).sort()).toEqual(["summary.md", "team-plan.md"]);
+          const botEntry = initial.entries.find((e) => e.name === "summary.md")!;
+          const sharedEntry = initial.entries.find((e) => e.name === "team-plan.md")!;
+
+          // 2. Nested placeInPath creates Reports -> Q4 and places both bot & shared files.
+          const placedResult = yield* library.placeInPath("bot-alpha", "Reports/Q4", [
+            botEntry.id,
+            sharedEntry.id,
+          ]);
+          const placed = placedResult.snapshot;
+          expect(placed.folders.map((f) => f.name)).toEqual(["Reports", "Q4"]);
+          const q4Folder = placed.folders.find((f) => f.name === "Q4")!;
+          expect(placed.placement[botEntry.id]).toBe(q4Folder.id);
+          expect(placed.placement[sharedEntry.id]).toBe(q4Folder.id);
+
+          // 3. Duplicate sibling folder name is rejected.
+          const dupErr = yield* library
+            .action({ _tag: "createFolder", ownerId: "bot-alpha", name: "reports" })
+            .pipe(Effect.flip);
+          expect(dupErr.reason).toBe("refused");
+
+          // 4. Delete + restoreFolder restores folder and file placements.
+          const reportsFolder = placed.folders.find((f) => f.name === "Reports")!;
+          yield* library.action({ _tag: "deleteFolder", folderId: reportsFolder.id });
+          expect((yield* library.snapshot()).folders).toEqual([]);
+          const restored = yield* library.action({
+            _tag: "restoreFolder",
+            folderId: reportsFolder.id,
+          });
+          expect(restored._tag).toBe("snapshot");
+          if (restored._tag === "snapshot") {
+            expect(restored.snapshot.folders.map((f) => f.name).sort()).toEqual(["Q4", "Reports"]);
+            expect(restored.snapshot.placement[botEntry.id]).toBe(q4Folder.id);
+          }
+
+          // 5. Hide (removeEntry) + unhideEntry round-trip.
+          yield* library.action({ _tag: "removeEntry", fileId: botEntry.id });
+          expect((yield* library.snapshot()).entries.some((e) => e.id === botEntry.id)).toBe(false);
+          yield* library.action({ _tag: "unhideEntry", fileId: botEntry.id });
+          expect((yield* library.snapshot()).entries.some((e) => e.id === botEntry.id)).toBe(true);
+
+          // 6. Newly written files inside the 60s scan cache window succeed on createFolder & placeFile via automatic cache refresh.
+          yield* library.snapshot();
+          yield* fs.writeFileString(path.join(botDir, "fresh-create.md"), "# Fresh create");
+          yield* fs.writeFileString(path.join(botDir, "fresh-place.md"), "# Fresh place");
+          const freshCreateId = "bot-alpha:workspace:fresh-create.md";
+          const freshPlaceId = "bot-alpha:workspace:fresh-place.md";
+          const createdFresh = yield* library.createFolder({
+            ownerId: "bot-alpha",
+            folderId: "f-fresh",
+            name: "Fresh",
+            fileIds: [freshCreateId],
+          });
+          expect(createdFresh.placement[freshCreateId]).toBe("f-fresh");
+          const placedFresh = yield* library.placeFile({
+            fileId: freshPlaceId,
+            folderId: "f-fresh",
+          });
+          expect(placedFresh.placement[freshPlaceId]).toBe("f-fresh");
+
+          // 7. storageOverview reports buckets and removeAgent cleans agent folders/placements.
+          const overview = yield* library.action({ _tag: "storageOverview" });
+          expect(overview._tag).toBe("storageOverview");
+          yield* library.removeAgent("bot-alpha");
+          const afterRemove = yield* library.snapshot();
+          expect(afterRemove.folders).toEqual([]);
+          expect(afterRemove.placement).toEqual({});
+        }).pipe(Effect.provide(testLayer)),
+      ),
+  );
 });

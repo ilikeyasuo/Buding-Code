@@ -898,6 +898,12 @@ const OpenBotChannelRoutineRunFields = {
   instruction: Schema.String,
   status: OpenBotChannelRoutineRunStatus,
   error: Schema.NullOr(Schema.String),
+  missed: Schema.optional(
+    Schema.Struct({
+      count: Schema.Int,
+      until: Schema.NullOr(Schema.String),
+    }),
+  ),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 };
@@ -1005,6 +1011,8 @@ export const OpenBotWebhookInput = Schema.Struct({
     Schema.TaggedStruct("test", WebhookRef),
     Schema.TaggedStruct("activity", WebhookRef),
     Schema.TaggedStruct("delete", WebhookRef),
+    Schema.TaggedStruct("status", {}),
+    Schema.TaggedStruct("connectAgain", {}),
   ]),
 });
 export type OpenBotWebhookInput = typeof OpenBotWebhookInput.Type;
@@ -1033,6 +1041,13 @@ export const OpenBotWebhookResult = Schema.Union([
         occurredAt: Schema.String,
       }),
     ),
+  }),
+  Schema.TaggedStruct("status", {
+    enabled: Schema.Boolean,
+    connected: Schema.Boolean,
+    domain: Schema.NullOr(Schema.String),
+    url: Schema.NullOr(Schema.String),
+    mode: Schema.Literals(["local", "relay"]),
   }),
   Schema.TaggedStruct("done", {}),
 ]);
@@ -1064,6 +1079,10 @@ const OpenBotChannelRoutineInputFields = {
     }),
     Schema.TaggedStruct("delete", { routineId: TrimmedNonEmptyString }),
     Schema.TaggedStruct("test", { routineId: TrimmedNonEmptyString }),
+    Schema.TaggedStruct("stopRun", {
+      routineId: TrimmedNonEmptyString,
+      runId: TrimmedNonEmptyString,
+    }),
     Schema.TaggedStruct("cancelWait", {
       /** Open wait to cancel on the selected bot. */
       waitId: TrimmedNonEmptyString,

@@ -1983,6 +1983,16 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotRoutineFlows: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-routine-flows",
+      tag: WS_METHODS.openbotRoutineFlows,
+    }),
+    openbotRoutineFlowsAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-routine-flows.action",
+      tag: WS_METHODS.openbotRoutineFlowsAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotLibrary: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-library",
       tag: WS_METHODS.openbotLibrary,

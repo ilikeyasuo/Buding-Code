@@ -339,6 +339,60 @@ describe("BotWidgets", () => {
             } finally {
               yield* sandboxedWidgets.close();
             }
+
+            // defaultReadPicture rejects empty files and accepts valid PNGs; onSaved fires via runTool
+            const savedWidgetIds: string[] = [];
+            const emptyPng = `${stateDir}/empty.png`;
+            const validPng = `${stateDir}/valid.png`;
+            yield* fs.writeFile(emptyPng, new Uint8Array());
+            yield* fs.writeFile(validPng, Buffer.from(ONE_PIXEL_PNG_BASE64, "base64"));
+            const pictureDesign = () => ({
+              ...sampleDesign(),
+              background: { picture: "bg", tone: "dark" as const, dim: 0.5 },
+            });
+            const checkedWidgets = yield* makeBotWidgets({ stateDir });
+            try {
+              checkedWidgets.bindCapture(() =>
+                Effect.succeed(`data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`),
+              );
+              const emptyRes = yield* checkedWidgets.runTool(
+                {
+                  action: "preview",
+                  design: pictureDesign(),
+                  pictures: { bg: emptyPng },
+                },
+                { agentId: "bot-alpha", threadId: "thread-empty" },
+              );
+              expect(emptyRes.success).toBe(false);
+              const validPreview = yield* checkedWidgets.runTool(
+                {
+                  action: "preview",
+                  design: pictureDesign(),
+                  pictures: { bg: validPng },
+                },
+                { agentId: "bot-alpha", threadId: "thread-valid" },
+              );
+              expect(validPreview.success).toBe(true);
+              const savedRes = yield* checkedWidgets.runTool(
+                {
+                  action: "create",
+                  name: "Callback Metric",
+                  layout: "number",
+                  value: "99",
+                },
+                {
+                  agentId: "bot-alpha",
+                  threadId: "thread-valid",
+                  onSaved: (savedAction) => {
+                    savedWidgetIds.push(savedAction);
+                  },
+                },
+              );
+              expect(savedRes.success).toBe(true);
+              expect(savedWidgetIds).toHaveLength(1);
+            } finally {
+              yield* checkedWidgets.close();
+            }
           } finally {
             yield* widgets.close();
           }

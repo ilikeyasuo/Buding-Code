@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem does not expose statfs for disk capacity queries.
+import * as NodeFSP from "node:fs/promises";
 import {
   OPENBOT_LIBRARY_LIMITS,
   OpenBotChannelError,
@@ -11,6 +13,8 @@ import {
   type OpenBotLibrarySearchResult,
   type OpenBotLibrarySnapshot,
   type OpenBotLibraryStorageBreakdown,
+  type OpenBotStorageCategory,
+  type OpenBotStorageOverview,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -49,6 +53,7 @@ export interface BotLibraryRoot {
   readonly label?: string;
   readonly path: string;
   readonly source?: OpenBotLibraryFileSource;
+  readonly excludedFolders?: readonly string[] | undefined;
 }
 
 export interface BotLibraryOptions {
@@ -290,7 +295,11 @@ interface ResolvedRoot {
   readonly source: OpenBotLibraryFileSource;
   readonly configuredPath: string;
   readonly realPath: string;
+  readonly excludedRealPaths: readonly string[];
 }
+
+const SCAN_CACHE_TTL_MS = 60_000;
+const SHARED_OWNER_IDS = new Set(["attachments", "shared"]);
 
 export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: BotLibraryOptions) {
   const fs = yield* FileSystem.FileSystem;
@@ -298,10 +307,28 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
   const random = yield* SecureRandom.SecureRandom;
   const lock = yield* Semaphore.make(1);
   const statePath = path.join(options.stateDir, BOT_LIBRARY_FILE);
-  const nowIso = () =>
-    isoFromMs((options.now ?? (() => DateTime.toEpochMillis(DateTime.nowUnsafe())))());
+  const nowMs = () => (options.now ?? (() => DateTime.toEpochMillis(DateTime.nowUnsafe())))();
+  const nowIso = () => isoFromMs(nowMs());
 
   let state: PersistedLibraryState = EMPTY_STATE;
+  const deletedBranches = new Map<
+    string,
+    {
+      readonly folders: readonly OpenBotLibraryFolder[];
+      readonly placement: Readonly<Record<string, string>>;
+    }
+  >();
+  let scanCache: {
+    readonly atMs: number;
+    readonly revision: number;
+    readonly rootsKey: string;
+    readonly allowedRoots: readonly ResolvedRoot[];
+    readonly entries: OpenBotLibraryEntry[];
+    readonly entriesById: Map<string, OpenBotLibraryEntry>;
+  } | null = null;
+  const invalidateScanCache = () => {
+    scanCache = null;
+  };
 
   if (yield* fs.exists(statePath).pipe(Effect.orElseSucceed(() => false))) {
     const raw = yield* fs.readFileString(statePath).pipe(Effect.orElseSucceed(() => ""));
@@ -330,6 +357,7 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
       Effect.mapError((error) => failed(error, "Could not commit library state.")),
     );
     state = next;
+    invalidateScanCache();
     options.changed?.();
   });
 
@@ -346,12 +374,20 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
         .realPath(configuredPath)
         .pipe(Effect.orElseSucceed(() => null as string | null));
       if (!real) continue;
+      const excludedRealPaths: string[] = [];
+      for (const excluded of root.excludedFolders ?? []) {
+        const resolvedExcluded = yield* fs
+          .realPath(path.resolve(excluded))
+          .pipe(Effect.orElseSucceed(() => path.resolve(excluded)));
+        excludedRealPaths.push(resolvedExcluded);
+      }
       resolved.push({
         ownerId: root.ownerId,
         label: root.label ?? (root.ownerId === "code" ? "Code" : root.ownerId),
         source: root.source ?? "workspace",
         configuredPath,
         realPath: real,
+        excludedRealPaths,
       });
     }
     return resolved;
@@ -401,78 +437,107 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     return null;
   });
 
-  const scanEntries = Effect.fn("OpenBot.libraryScanEntries")(function* () {
+  const scanEntries = Effect.fn("OpenBot.libraryScanEntries")(function* (forceRefresh = false) {
+    const rootsSignature = currentRoots()
+      .map(
+        (root) =>
+          `${root.ownerId}|${root.path}|${root.source ?? "workspace"}|${(root.excludedFolders ?? []).join(",")}`,
+      )
+      .join(";");
+    const currentMs = nowMs();
+    if (
+      !forceRefresh &&
+      scanCache !== null &&
+      scanCache.revision === state.revision &&
+      scanCache.rootsKey === rootsSignature &&
+      currentMs - scanCache.atMs < SCAN_CACHE_TTL_MS
+    ) {
+      return {
+        allowedRoots: scanCache.allowedRoots,
+        entries: scanCache.entries,
+        entriesById: scanCache.entriesById,
+      };
+    }
     const allowedRoots = yield* resolveAllowedRoots();
     const starredSet = new Set(state.starredIds);
     const hiddenSet = new Set(state.hiddenIds);
     const validFolderIds = new Set(state.folders.map((folder) => folder.id));
     const entriesById = new Map<string, OpenBotLibraryEntry>();
-    let scannedCount = 0;
 
-    const walk: (root: ResolvedRoot, dirPath: string, depth: number) => Effect.Effect<void> =
-      Effect.fn("OpenBot.libraryWalk")(function* (
-        root: ResolvedRoot,
-        dirPath: string,
-        depth: number,
-      ) {
-        if (depth > MAX_SCAN_DEPTH || scannedCount >= MAX_SCAN_FILES) return;
-        const names = yield* fs
-          .readDirectory(dirPath)
-          .pipe(Effect.orElseSucceed(() => [] as string[]));
-        for (const name of names) {
-          if (scannedCount >= MAX_SCAN_FILES) return;
-          if (SKIPPED_DIRECTORY_NAMES.has(name)) continue;
-          const full = path.join(dirPath, name);
-          if (!isPathWithin(path, root.realPath, full)) continue;
-          const real = yield* fs
-            .realPath(full)
-            .pipe(Effect.orElseSucceed(() => null as string | null));
-          if (!real || !isPathWithin(path, root.realPath, real)) continue;
-          const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => null));
-          if (!info) continue;
-          if (info.type === "Directory") {
-            if (isPathWithin(path, stateRealDir, real)) {
-              const rel = toPosixRelative(path, path.relative(stateRealDir, real));
-              const topSegment = rel.split("/")[0] ?? "";
-              if (rel && !SAFE_STATE_SUBDIRECTORIES.has(topSegment)) continue;
-            }
-            yield* walk(root, real, depth + 1);
-            continue;
+    const isExcluded = (root: ResolvedRoot, realPath: string): boolean =>
+      root.excludedRealPaths.some((excluded) => isPathWithin(path, excluded, realPath));
+
+    const walk: (
+      root: ResolvedRoot,
+      dirPath: string,
+      depth: number,
+      budget: { count: number },
+    ) => Effect.Effect<void> = Effect.fn("OpenBot.libraryWalk")(function* (
+      root: ResolvedRoot,
+      dirPath: string,
+      depth: number,
+      budget: { count: number },
+    ) {
+      if (depth > MAX_SCAN_DEPTH || budget.count >= MAX_SCAN_FILES) return;
+      const names = yield* fs
+        .readDirectory(dirPath)
+        .pipe(Effect.orElseSucceed(() => [] as string[]));
+      for (const name of names) {
+        if (budget.count >= MAX_SCAN_FILES) return;
+        if (SKIPPED_DIRECTORY_NAMES.has(name)) continue;
+        const full = path.join(dirPath, name);
+        if (!isPathWithin(path, root.realPath, full)) continue;
+        const real = yield* fs
+          .realPath(full)
+          .pipe(Effect.orElseSucceed(() => null as string | null));
+        if (!real || !isPathWithin(path, root.realPath, real)) continue;
+        if (isExcluded(root, real)) continue;
+        const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => null));
+        if (!info) continue;
+        if (info.type === "Directory") {
+          if (isPathWithin(path, stateRealDir, real)) {
+            const rel = toPosixRelative(path, path.relative(stateRealDir, real));
+            const topSegment = rel.split("/")[0] ?? "";
+            if (rel && !SAFE_STATE_SUBDIRECTORIES.has(topSegment)) continue;
           }
-          if (info.type !== "File") continue;
-          if (isRestrictedInternalPath(real)) continue;
-          const relPosix = toPosixRelative(path, path.relative(root.realPath, real));
-          if (!relPosix || relPosix.startsWith("..")) continue;
-          const fileId = `${root.ownerId}:${root.source}:${relPosix}`;
-          if (hiddenSet.has(fileId)) continue;
-          scannedCount += 1;
-          const rawFolderId = state.placement[fileId] ?? null;
-          const folderId = rawFolderId && validFolderIds.has(rawFolderId) ? rawFolderId : null;
-          const updatedAt = info.mtime._tag === "Some" ? info.mtime.value.toISOString() : nowIso();
-          entriesById.set(fileId, {
-            id: fileId,
-            ownerId: root.ownerId,
-            name,
-            relativePath: relPosix,
-            absolutePath: real,
-            source: root.source,
-            mimeType: inferMimeType(name),
-            sizeBytes: Number(info.size),
-            updatedAt,
-            folderId,
-            starred: starredSet.has(fileId),
-          });
+          yield* walk(root, real, depth + 1, budget);
+          continue;
         }
-      });
+        if (info.type !== "File") continue;
+        if (isRestrictedInternalPath(real)) continue;
+        const relPosix = toPosixRelative(path, path.relative(root.realPath, real));
+        if (!relPosix || relPosix.startsWith("..")) continue;
+        const fileId = `${root.ownerId}:${root.source}:${relPosix}`;
+        if (hiddenSet.has(fileId)) continue;
+        budget.count += 1;
+        const rawFolderId = state.placement[fileId] ?? null;
+        const folderId = rawFolderId && validFolderIds.has(rawFolderId) ? rawFolderId : null;
+        const updatedAt = info.mtime._tag === "Some" ? info.mtime.value.toISOString() : nowIso();
+        entriesById.set(fileId, {
+          id: fileId,
+          ownerId: root.ownerId,
+          name,
+          relativePath: relPosix,
+          absolutePath: real,
+          source: root.source,
+          mimeType: inferMimeType(name),
+          sizeBytes: Number(info.size),
+          updatedAt,
+          folderId,
+          starred: starredSet.has(fileId),
+        });
+      }
+    });
 
     for (const root of allowedRoots) {
-      yield* walk(root, root.realPath, 0);
+      yield* walk(root, root.realPath, 0, { count: 0 });
     }
 
     for (const registered of state.registeredEntries) {
       if (hiddenSet.has(registered.id)) continue;
       const resolved = yield* resolveWithinAllowedRoots(registered.absolutePath, allowedRoots);
       if (!resolved) continue;
+      if (isExcluded(resolved.root, resolved.realTarget)) continue;
       const info = yield* fs.stat(resolved.realTarget).pipe(Effect.orElseSucceed(() => null));
       if (!info || info.type !== "File") continue;
       const rawFolderId = state.placement[registered.id] ?? null;
@@ -501,6 +566,15 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
       }
       return left.relativePath.localeCompare(right.relativePath);
     });
+
+    scanCache = {
+      atMs: currentMs,
+      revision: state.revision,
+      rootsKey: rootsSignature,
+      allowedRoots,
+      entries,
+      entriesById,
+    };
 
     return { allowedRoots, entries, entriesById };
   });
@@ -569,6 +643,46 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     },
   );
 
+  const checkDuplicateSibling = (
+    folders: readonly OpenBotLibraryFolder[],
+    ownerId: string,
+    parentId: string | undefined,
+    name: string,
+    excludeFolderId?: string,
+  ): OpenBotChannelError | null => {
+    const wanted = name.toLowerCase();
+    const conflict = folders.find(
+      (folder) =>
+        folder.id !== excludeFolderId &&
+        folder.ownerId === ownerId &&
+        (folder.parentId ?? undefined) === parentId &&
+        folder.name.toLowerCase() === wanted,
+    );
+    return conflict
+      ? refused(`A library folder named "${conflict.name}" already exists here.`)
+      : null;
+  };
+
+  const canPlaceEntryInFolder = (
+    entry: OpenBotLibraryEntry,
+    targetOwnerId: string,
+    folders: readonly OpenBotLibraryFolder[],
+    placement: Readonly<Record<string, string>>,
+  ): boolean => {
+    if (entry.ownerId === targetOwnerId) return true;
+    if (
+      SHARED_OWNER_IDS.has(entry.ownerId) ||
+      entry.source === "attachment" ||
+      entry.source === "generated"
+    ) {
+      const currentFolderId = placement[entry.id];
+      if (!currentFolderId) return true;
+      const currentFolder = folders.find((f) => f.id === currentFolderId);
+      return !currentFolder || currentFolder.ownerId === targetOwnerId;
+    }
+    return false;
+  };
+
   const createFolder = Effect.fn("OpenBot.libraryCreateFolder")(function* (input: {
     readonly ownerId: string;
     readonly name: string;
@@ -600,6 +714,8 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
             );
           }
         }
+        const dup = checkDuplicateSibling(state.folders, input.ownerId, input.parentId, name);
+        if (dup) return yield* dup;
         const folder: OpenBotLibraryFolder =
           input.parentId === undefined
             ? { id, ownerId: input.ownerId, name }
@@ -607,11 +723,15 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
 
         const nextPlacement: Record<string, string> = { ...state.placement };
         if (input.fileIds && input.fileIds.length > 0) {
-          const { entriesById } = yield* scanEntries();
-          for (const fileId of new Set(input.fileIds)) {
+          const uniqueFileIds = [...new Set(input.fileIds)];
+          let { entriesById } = yield* scanEntries();
+          if (uniqueFileIds.some((fileId) => !entriesById.has(fileId))) {
+            ({ entriesById } = yield* scanEntries(true));
+          }
+          for (const fileId of uniqueFileIds) {
             const entry = entriesById.get(fileId);
             if (!entry) return yield* notFound(`File "${fileId}" not found.`);
-            if (entry.ownerId !== input.ownerId) {
+            if (!canPlaceEntryInFolder(entry, input.ownerId, state.folders, state.placement)) {
               return yield* refused("Cannot place a file into another owner's folder.");
             }
             nextPlacement[fileId] = id;
@@ -646,6 +766,14 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
         if (name === existing.name) {
           return yield* buildSnapshot();
         }
+        const dup = checkDuplicateSibling(
+          state.folders,
+          existing.ownerId,
+          existing.parentId,
+          name,
+          existing.id,
+        );
+        if (dup) return yield* dup;
         yield* persistState({
           ...state,
           revision: state.revision + 1,
@@ -689,6 +817,14 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
             );
           }
         }
+        const dup = checkDuplicateSibling(
+          state.folders,
+          moved.ownerId,
+          input.parentId ?? undefined,
+          moved.name,
+          moved.id,
+        );
+        if (dup) return yield* dup;
         const beforeId = input.beforeFolderId ?? null;
         if (beforeId !== null && beforeId !== moved.id) {
           const before = state.folders.find((folder) => folder.id === beforeId);
@@ -732,6 +868,18 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
           return yield* notFound(`Folder "${input.folderId}" not found.`);
         }
         const gone = folderBranch(state.folders, input.folderId);
+        const deletedFolders = state.folders.filter((folder) => gone.has(folder.id));
+        const deletedPlacement = Object.fromEntries(
+          Object.entries(state.placement).filter(([, folderId]) => gone.has(folderId)),
+        );
+        deletedBranches.set(input.folderId, {
+          folders: deletedFolders,
+          placement: deletedPlacement,
+        });
+        if (deletedBranches.size > 50) {
+          const oldestKey = deletedBranches.keys().next().value;
+          if (oldestKey !== undefined) deletedBranches.delete(oldestKey);
+        }
         const folders = state.folders.filter((folder) => !gone.has(folder.id));
         const placement = Object.fromEntries(
           Object.entries(state.placement).filter(([, folderId]) => !gone.has(folderId)),
@@ -741,6 +889,45 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
           revision: state.revision + 1,
           folders,
           placement,
+        });
+        return yield* buildSnapshot();
+      }),
+    );
+  });
+
+  const restoreFolder = Effect.fn("OpenBot.libraryRestoreFolder")(function* (input: {
+    readonly folderId: string;
+    readonly folders?: readonly OpenBotLibraryFolder[];
+    readonly placement?: Readonly<Record<string, string>>;
+  }) {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const saved =
+          input.folders !== undefined
+            ? { folders: input.folders, placement: input.placement ?? {} }
+            : deletedBranches.get(input.folderId);
+        if (!saved || saved.folders.length === 0) {
+          return yield* notFound(`Deleted folder "${input.folderId}" cannot be restored.`);
+        }
+        const existingIds = new Set(state.folders.map((f) => f.id));
+        const toAdd = saved.folders.filter((folder) => !existingIds.has(folder.id));
+        if (state.folders.length + toAdd.length > OPENBOT_LIBRARY_LIMITS.folders) {
+          return yield* refused("Library folder limit reached.");
+        }
+        const nextFolders = [...state.folders, ...toAdd];
+        const validIds = new Set(nextFolders.map((f) => f.id));
+        const nextPlacement: Record<string, string> = { ...state.placement };
+        for (const [fileId, folderId] of Object.entries(saved.placement)) {
+          if (validIds.has(folderId) && !(fileId in nextPlacement)) {
+            nextPlacement[fileId] = folderId;
+          }
+        }
+        deletedBranches.delete(input.folderId);
+        yield* persistState({
+          ...state,
+          revision: state.revision + 1,
+          folders: nextFolders,
+          placement: nextPlacement,
         });
         return yield* buildSnapshot();
       }),
@@ -776,11 +963,16 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
           if (!targetFolder) {
             return yield* notFound(`Folder "${input.folderId}" not found.`);
           }
-          const { entriesById } = yield* scanEntries();
+          let { entriesById } = yield* scanEntries();
+          if (ids.some((id) => !entriesById.has(id))) {
+            ({ entriesById } = yield* scanEntries(true));
+          }
           for (const id of ids) {
             const entry = entriesById.get(id);
             if (!entry) return yield* notFound(`File "${id}" not found.`);
-            if (entry.ownerId !== targetFolder.ownerId) {
+            if (
+              !canPlaceEntryInFolder(entry, targetFolder.ownerId, state.folders, state.placement)
+            ) {
               return yield* refused("Cannot place a file into another owner's folder.");
             }
             nextPlacement[id] = targetFolder.id;
@@ -795,6 +987,213 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
           placement: nextPlacement,
         });
         return yield* buildSnapshot();
+      }),
+    );
+  });
+
+  const placeInPath = Effect.fn("OpenBot.libraryPlaceInPath")(function* (
+    ownerId: string,
+    folderPathInput: string | readonly string[],
+    fileIds: readonly string[],
+  ) {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const rawSegments =
+          typeof folderPathInput === "string" ? folderPathInput.split("/") : [...folderPathInput];
+        const segments: string[] = [];
+        for (const raw of rawSegments) {
+          const trimmed = raw.trim();
+          if (!trimmed) continue;
+          const valid = yield* validateFolderName(trimmed);
+          segments.push(valid);
+        }
+        if (segments.length === 0) {
+          return yield* refused("Folder path cannot be empty.");
+        }
+        if (segments.length > OPENBOT_LIBRARY_LIMITS.levels) {
+          return yield* refused(
+            `Library folders can be nested at most ${OPENBOT_LIBRARY_LIMITS.levels} levels deep.`,
+          );
+        }
+        const nextFolders = [...state.folders];
+        let parentId: string | undefined = undefined;
+        const createdNames: string[] = [];
+        const resolvedNames: string[] = [];
+        for (const segment of segments) {
+          const existing = nextFolders.find(
+            (folder) =>
+              folder.ownerId === ownerId &&
+              (folder.parentId ?? undefined) === parentId &&
+              folder.name.toLowerCase() === segment.toLowerCase(),
+          );
+          if (existing) {
+            parentId = existing.id;
+            resolvedNames.push(existing.name);
+            continue;
+          }
+          if (nextFolders.length >= OPENBOT_LIBRARY_LIMITS.folders) {
+            return yield* refused("Library folder limit reached.");
+          }
+          const id = yield* random.uuidV4();
+          const folder: OpenBotLibraryFolder =
+            parentId === undefined
+              ? { id, ownerId, name: segment }
+              : { id, ownerId, name: segment, parentId };
+          nextFolders.push(folder);
+          parentId = id;
+          createdNames.push(segment);
+          resolvedNames.push(segment);
+        }
+        const leafFolderId = parentId!;
+        const nextPlacement: Record<string, string> = { ...state.placement };
+        const uniqueFileIds = [...new Set(fileIds)];
+        if (uniqueFileIds.length > 0) {
+          const { entriesById } = yield* scanEntries(true);
+          for (const fileId of uniqueFileIds) {
+            const entry = entriesById.get(fileId);
+            if (!entry) return yield* notFound(`File "${fileId}" not found.`);
+            if (!canPlaceEntryInFolder(entry, ownerId, nextFolders, state.placement)) {
+              return yield* refused("Cannot place a file into another owner's folder.");
+            }
+            nextPlacement[fileId] = leafFolderId;
+          }
+          if (Object.keys(nextPlacement).length > OPENBOT_LIBRARY_LIMITS.placements) {
+            return yield* refused("Library placement limit reached.");
+          }
+        }
+        yield* persistState({
+          ...state,
+          revision: state.revision + 1,
+          folders: nextFolders,
+          placement: nextPlacement,
+        });
+        return {
+          folderId: leafFolderId,
+          path: resolvedNames.join("/"),
+          created: createdNames,
+          snapshot: yield* buildSnapshot(),
+        };
+      }),
+    );
+  });
+
+  const unhideEntry = Effect.fn("OpenBot.libraryUnhideEntry")(function* (input: {
+    readonly fileId: string;
+  }) {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        if (!state.hiddenIds.includes(input.fileId)) {
+          return yield* buildSnapshot();
+        }
+        yield* persistState({
+          ...state,
+          revision: state.revision + 1,
+          hiddenIds: state.hiddenIds.filter((id) => id !== input.fileId),
+        });
+        return yield* buildSnapshot();
+      }),
+    );
+  });
+
+  const removeAgent = Effect.fn("OpenBot.libraryRemoveAgent")(function* (agentId: string) {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const removedFolderIds = new Set(
+          state.folders.filter((folder) => folder.ownerId === agentId).map((folder) => folder.id),
+        );
+        const folders = state.folders.filter((folder) => folder.ownerId !== agentId);
+        const registeredEntries = state.registeredEntries.filter(
+          (entry) => entry.ownerId !== agentId,
+        );
+        const removedEntryIds = new Set(
+          state.registeredEntries
+            .filter((entry) => entry.ownerId === agentId)
+            .map((entry) => entry.id),
+        );
+        const prefix = `${agentId}:`;
+        const isOwnedFile = (fileId: string) =>
+          removedEntryIds.has(fileId) || fileId.startsWith(prefix);
+        const placement = Object.fromEntries(
+          Object.entries(state.placement).filter(
+            ([fileId, folderId]) => !removedFolderIds.has(folderId) && !isOwnedFile(fileId),
+          ),
+        );
+        const starredIds = state.starredIds.filter((fileId) => !isOwnedFile(fileId));
+        const hiddenIds = state.hiddenIds.filter((fileId) => !isOwnedFile(fileId));
+        if (
+          folders.length === state.folders.length &&
+          registeredEntries.length === state.registeredEntries.length &&
+          Object.keys(placement).length === Object.keys(state.placement).length &&
+          starredIds.length === state.starredIds.length &&
+          hiddenIds.length === state.hiddenIds.length
+        ) {
+          return;
+        }
+        yield* persistState({
+          ...state,
+          revision: state.revision + 1,
+          folders,
+          placement,
+          starredIds,
+          registeredEntries,
+          hiddenIds,
+        });
+      }),
+    );
+  });
+
+  const reconcileAgents = Effect.fn("OpenBot.libraryReconcileAgents")(function* (
+    validAgentIds: Pick<ReadonlySet<string>, "has">,
+  ) {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const folders = state.folders.filter((folder) => validAgentIds.has(folder.ownerId));
+        const validFolderIds = new Set(folders.map((folder) => folder.id));
+        const placement = Object.fromEntries(
+          Object.entries(state.placement).filter(([, folderId]) => validFolderIds.has(folderId)),
+        );
+        const registeredEntries = state.registeredEntries.filter((entry) =>
+          validAgentIds.has(entry.ownerId),
+        );
+        if (
+          folders.length === state.folders.length &&
+          Object.keys(placement).length === Object.keys(state.placement).length &&
+          registeredEntries.length === state.registeredEntries.length
+        ) {
+          return;
+        }
+        yield* persistState({
+          ...state,
+          revision: state.revision + 1,
+          folders,
+          placement,
+          registeredEntries,
+        });
+      }),
+    );
+  });
+
+  const removeFiles = Effect.fn("OpenBot.libraryRemoveFiles")(function* (
+    fileIds: readonly string[],
+  ) {
+    if (fileIds.length === 0) return;
+    const gone = new Set(fileIds);
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const placement = Object.fromEntries(
+          Object.entries(state.placement).filter(([fileId]) => !gone.has(fileId)),
+        );
+        const starredIds = state.starredIds.filter((id) => !gone.has(id));
+        const registeredEntries = state.registeredEntries.filter((entry) => !gone.has(entry.id));
+        const hiddenIds = state.hiddenIds.filter((id) => !gone.has(id));
+        yield* persistState({
+          ...state,
+          revision: state.revision + 1,
+          placement,
+          starredIds,
+          registeredEntries,
+          hiddenIds,
+        });
       }),
     );
   });
@@ -970,6 +1369,140 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     return buildStorageBreakdown(entries);
   });
 
+  const storageOverview = Effect.fn("OpenBot.libraryStorageOverview")(function* (input?: {
+    readonly scope?: string | undefined;
+    readonly refresh?: boolean | undefined;
+  }): Effect.fn.Return<OpenBotStorageOverview> {
+    const scope = input?.scope?.trim() || "host";
+    const { allowedRoots, entries } = yield* scanEntries(input?.refresh === true);
+    const filtered =
+      scope === "host" ? entries : entries.filter((entry) => entry.ownerId === scope);
+    const rootByOwner = new Map<string, ResolvedRoot>();
+    for (const root of allowedRoots) {
+      if (!rootByOwner.has(root.ownerId)) rootByOwner.set(root.ownerId, root);
+    }
+    const categoryBuckets = new Map<
+      string,
+      { label: string; bytes: number; fileCount: number; clearable: boolean; path: string | null }
+    >();
+    for (const entry of filtered) {
+      const categoryId =
+        entry.ownerId === "attachments"
+          ? "attachments"
+          : entry.ownerId === "shared"
+            ? "shared"
+            : `agent:${entry.ownerId}`;
+      const existing = categoryBuckets.get(categoryId) ?? {
+        label:
+          entry.ownerId === "attachments"
+            ? "Attachments & Generated Media"
+            : entry.ownerId === "shared"
+              ? "Shared Files"
+              : (rootByOwner.get(entry.ownerId)?.label ?? entry.ownerId),
+        bytes: 0,
+        fileCount: 0,
+        clearable: entry.ownerId === "attachments",
+        path: rootByOwner.get(entry.ownerId)?.realPath ?? null,
+      };
+      existing.bytes += entry.sizeBytes;
+      existing.fileCount += 1;
+      categoryBuckets.set(categoryId, existing);
+    }
+    const categories: OpenBotStorageCategory[] = [...categoryBuckets.entries()].map(
+      ([id, bucket]) => ({
+        id,
+        label: bucket.label,
+        bytes: bucket.bytes,
+        fileCount: bucket.fileCount,
+        clearable: bucket.clearable,
+        path: bucket.path,
+      }),
+    );
+    const disk = yield* Effect.tryPromise({
+      try: () => NodeFSP.statfs(options.stateDir),
+      catch: (cause) => failed(cause, "Could not inspect disk space."),
+    }).pipe(
+      Effect.map((stats) => ({
+        totalBytes: Math.trunc(Number(stats.bsize) * Number(stats.blocks)),
+        freeBytes: Math.trunc(Number(stats.bsize) * Number(stats.bfree)),
+        availableBytes: Math.trunc(Number(stats.bsize) * Number(stats.bavail)),
+      })),
+      Effect.orElseSucceed(() => null),
+    );
+    return {
+      scannedAt: nowIso(),
+      scope,
+      totalBytes: filtered.reduce((sum, entry) => sum + entry.sizeBytes, 0),
+      totalFiles: filtered.length,
+      categories,
+      disk,
+    };
+  });
+
+  const storageClear = Effect.fn("OpenBot.libraryStorageClear")(function* (input: {
+    readonly categoryId: string;
+    readonly scope?: string | undefined;
+  }) {
+    if (input.categoryId !== "attachments") {
+      return yield* refused(
+        `Storage category "${input.categoryId}" cannot be cleared automatically.`,
+      );
+    }
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const { allowedRoots, entries } = yield* scanEntries(true);
+        const targets = entries.filter((entry) => entry.ownerId === "attachments");
+        let removedFiles = 0;
+        let freedBytes = 0;
+        const removedIds: string[] = [];
+        for (const entry of targets) {
+          const verified = yield* resolveWithinAllowedRoots(entry.absolutePath, allowedRoots);
+          if (!verified) continue;
+          const removed = yield* fs.remove(verified.realTarget, { force: true }).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+          if (removed) {
+            removedFiles += 1;
+            freedBytes += entry.sizeBytes;
+            removedIds.push(entry.id);
+          }
+        }
+        if (removedIds.length > 0) {
+          const gone = new Set(removedIds);
+          yield* persistState({
+            ...state,
+            revision: state.revision + 1,
+            placement: Object.fromEntries(
+              Object.entries(state.placement).filter(([fileId]) => !gone.has(fileId)),
+            ),
+            starredIds: state.starredIds.filter((id) => !gone.has(id)),
+            registeredEntries: state.registeredEntries.filter((entry) => !gone.has(entry.id)),
+            hiddenIds: state.hiddenIds.filter((id) => !gone.has(id)),
+          });
+        } else {
+          invalidateScanCache();
+        }
+        return { categoryId: input.categoryId, removedFiles, freedBytes };
+      }),
+    );
+  });
+
+  const storageOpenLocation = Effect.fn("OpenBot.libraryStorageOpenLocation")(function* (input: {
+    readonly categoryId: string;
+    readonly scope?: string | undefined;
+  }) {
+    const allowedRoots = yield* resolveAllowedRoots();
+    const targetOwner = input.categoryId.startsWith("agent:")
+      ? input.categoryId.slice("agent:".length)
+      : input.categoryId;
+    const match = allowedRoots.find((root) => root.ownerId === targetOwner);
+    if (!match) {
+      return yield* notFound(`Storage location "${input.categoryId}" is not available.`);
+    }
+    return { path: match.realPath };
+  });
+
   const previewFile = Effect.fn("OpenBot.libraryPreviewFile")(function* (input: {
     readonly fileId?: string;
     readonly path?: string;
@@ -978,18 +1511,21 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
     if (!input.fileId && !input.path) {
       return yield* refused("Either fileId or path is required to preview a file.");
     }
-    const { allowedRoots, entriesById } = yield* scanEntries();
+    let allowedRoots: readonly ResolvedRoot[];
     let candidatePath: string;
     let fileId: string | null = null;
     let ownerIdOverride: string | null = null;
 
     if (input.fileId) {
-      const entry = entriesById.get(input.fileId);
+      const scanned = yield* scanEntries();
+      allowedRoots = scanned.allowedRoots;
+      const entry = scanned.entriesById.get(input.fileId);
       if (!entry) return yield* notFound(`File "${input.fileId}" not found.`);
       candidatePath = entry.absolutePath;
       fileId = entry.id;
       ownerIdOverride = entry.ownerId;
     } else {
+      allowedRoots = yield* resolveAllowedRoots();
       candidatePath = input.path ?? "";
     }
 
@@ -1072,16 +1608,26 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
         return { _tag: "snapshot", snapshot: yield* moveFolder(input) };
       case "deleteFolder":
         return { _tag: "snapshot", snapshot: yield* deleteFolder(input) };
+      case "restoreFolder":
+        return { _tag: "snapshot", snapshot: yield* restoreFolder(input) };
       case "placeFile":
         return { _tag: "snapshot", snapshot: yield* placeFile(input) };
       case "toggleStar":
         return { _tag: "snapshot", snapshot: yield* toggleStar(input) };
       case "removeEntry":
         return { _tag: "snapshot", snapshot: yield* removeEntry(input) };
+      case "unhideEntry":
+        return { _tag: "snapshot", snapshot: yield* unhideEntry(input) };
       case "search":
         return { _tag: "search", result: yield* search(input) };
       case "storage":
         return { _tag: "storage", storage: yield* storageBreakdown() };
+      case "storageOverview":
+        return { _tag: "storageOverview", overview: yield* storageOverview(input) };
+      case "storageClear":
+        return { _tag: "storageCleared", ...(yield* storageClear(input)) };
+      case "storageOpenLocation":
+        return { _tag: "storageLocation", ...(yield* storageOpenLocation(input)) };
       case "preview":
         return { _tag: "preview", preview: yield* previewFile(input) };
     }
@@ -1089,16 +1635,31 @@ export const makeBotLibrary = Effect.fn("OpenBot.library")(function* (options: B
 
   return {
     snapshot: buildSnapshot,
+    folderState: () => ({
+      revision: state.revision,
+      folders: state.folders.map((folder) => ({ ...folder })),
+      placement: { ...state.placement },
+    }),
     createFolder,
     renameFolder,
     moveFolder,
     deleteFolder,
+    restoreFolder,
     placeFile,
+    placeInPath,
     toggleStar,
     removeEntry,
+    unhideEntry,
     registerEntry,
+    removeAgent,
+    reconcileAgents,
+    removeFiles,
+    invalidateCache: invalidateScanCache,
     search,
     storageBreakdown,
+    storageOverview,
+    storageClear,
+    storageOpenLocation,
     previewFile,
     action,
   };

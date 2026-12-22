@@ -636,6 +636,12 @@ import {
   OpenBotRoutineResultsSnapshot,
 } from "./openbotRoutineResults.ts";
 import {
+  OpenBotRoutineFlowAction,
+  OpenBotRoutineFlowCanvas,
+  OpenBotRoutineFlowResult,
+  OpenBotRoutineFlowsInput,
+} from "./openbotRoutineFlows.ts";
+import {
   OpenBotLibraryAction,
   OpenBotLibraryResult,
   OpenBotLibrarySnapshot,
@@ -1003,6 +1009,8 @@ export const WS_METHODS = {
   openbotClientComputerAction: "openbot.clientComputer.action",
   openbotRoutineResults: "openbot.routineResults",
   openbotRoutineResultsAction: "openbot.routineResults.action",
+  openbotRoutineFlows: "openbot.routineFlows",
+  openbotRoutineFlowsAction: "openbot.routineFlows.action",
   openbotLibrary: "openbot.library.snapshot",
   openbotLibraryAction: "openbot.library.action",
   openbotAdminPolicies: "openbot.adminPolicies.snapshot",
@@ -3459,6 +3467,17 @@ const WsOpenBotRoutineResultsActionRpc = Rpc.make(WS_METHODS.openbotRoutineResul
   success: OpenBotRoutineResultResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotRoutineFlowsRpc = Rpc.make(WS_METHODS.openbotRoutineFlows, {
+  payload: OpenBotRoutineFlowsInput,
+  success: OpenBotRoutineFlowCanvas,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotRoutineFlowsActionRpc = Rpc.make(WS_METHODS.openbotRoutineFlowsAction, {
+  payload: OpenBotRoutineFlowAction,
+  success: OpenBotRoutineFlowResult,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotLibraryRpc = Rpc.make(WS_METHODS.openbotLibrary, {
   payload: Schema.Struct({}),
   success: OpenBotLibrarySnapshot,
@@ -4065,6 +4084,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotClientComputerActionRpc,
   WsOpenBotRoutineResultsRpc,
   WsOpenBotRoutineResultsActionRpc,
+  WsOpenBotRoutineFlowsRpc,
+  WsOpenBotRoutineFlowsActionRpc,
   WsOpenBotLibraryRpc,
   WsOpenBotLibraryActionRpc,
   WsOpenBotAdminPoliciesRpc,

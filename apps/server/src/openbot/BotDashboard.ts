@@ -4,6 +4,7 @@ import {
   DashboardStore,
   dashboardCommandEnvironment,
 } from "@t3tools/openbot-vendor";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import type { BotRegistry } from "./BotRegistry.ts";
 
@@ -12,17 +13,21 @@ export const makeBotDashboard = Effect.fn("OpenBot.dashboard")(function* (
   bots: BotRegistry,
   fullAccessAllowed: () => boolean,
   changed: () => void,
+  codeWorkspace?: string,
 ) {
+  const envOpt = yield* Effect.serviceOption(HostProcess.Environment);
+  const launchPath = envOpt._tag === "Some" ? (envOpt.value.PATH ?? null) : null;
   const store = new DashboardStore(file);
   yield* store.initialize();
-  yield* store.reconcileAgents(new Set(bots.all().map((bot) => bot.id)));
+  yield* store.reconcileAgents(new Set(["code", ...bots.all().map((bot) => bot.id)]));
   store.onChanged(changed);
 
   // The upstream refresher launches a host shell without a provider's sandbox or approval prompt.
   const workspace = (id: string) => {
+    if (!fullAccessAllowed()) return;
+    if (id === "code") return codeWorkspace || undefined;
     const bot = bots.profile(id);
     if (
-      !fullAccessAllowed() ||
       bot?.runtimeMode != "full-access" ||
       bot.access == "workspace" ||
       bot.excludedFolders?.length ||
@@ -52,7 +57,7 @@ export const makeBotDashboard = Effect.fn("OpenBot.dashboard")(function* (
       Effect.sync(() => {
         const cwd = workspace(id);
         if (!cwd) throw new Error("Dashboard refresh permission was revoked.");
-        return { cwd, env: dashboardCommandEnvironment(null) };
+        return { cwd, env: dashboardCommandEnvironment(launchPath) };
       }),
   });
   yield* Effect.acquireRelease(

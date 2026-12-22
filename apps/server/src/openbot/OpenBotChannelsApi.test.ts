@@ -15,11 +15,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import {
   MessageId,
+  OpenBotChannelRoutineRun,
   ThreadId,
   ChatAttachmentId,
   ProjectId,
@@ -37,6 +39,8 @@ import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
 import { makeWorkflowMedia } from "./WorkflowMedia.ts";
+
+const encodeOpenBotChannelRoutineRun = Schema.encodeEffect(OpenBotChannelRoutineRun);
 
 import { AgentWaitStore, automationRoot, INPUT_LIMITS } from "@t3tools/openbot-vendor";
 import {
@@ -3258,5 +3262,618 @@ describe("OpenBotChannelsApi", () => {
           }
         }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "covers Module 4 parity: routineFlows RBAC, 6 AutomationServer routes, workflow visibility & spot streaming, code dashboard survival, library MCP cache/mutations, routine stopRun/once/skipped, and webhook status",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-m4-parity-" });
+        const botWorkspace = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-ws-" });
+        const botWithWorkspace = { ...designBot, workspacePath: botWorkspace };
+        const reviewerBot = {
+          ...designBot,
+          id: "bot-reviewer",
+          name: "Reviewer",
+          projectId: "project-reviewer",
+        };
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          channels.bots.upsert(botWithWorkspace);
+          channels.bots.upsert(reviewerBot);
+
+          const adminViewer = { id: "admin-1", name: "Admin", admin: true };
+          const viewViewer = { id: "viewer-1", name: "Viewer", admin: false };
+          const noneViewer = { id: "outsider-1", name: "Outsider", admin: false };
+          yield* api
+            .accessAction({
+              _tag: "saveAccess",
+              revision: 0,
+              everyone: { [designBot.id]: "none", [reviewerBot.id]: "none" },
+              roles: [
+                {
+                  id: "viewers",
+                  name: "Viewers",
+                  memberIds: [viewViewer.id],
+                  agents: { [designBot.id]: "view" },
+                },
+              ],
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+
+          // 1. [BE-11] BotRoutineFlows stream & actions with per-agent RBAC.
+          const routine = channels.agentRoutines.create({
+            agentId: designBot.id,
+            name: "Daily Digest",
+            instruction: "Summarize updates",
+            timezone: "UTC",
+            active: true,
+            schedule: { kind: "daily", time: "09:00" },
+          });
+          const noneCanvasErr = yield* api
+            .routineFlowsAction({ _tag: "canvas", botId: designBot.id })
+            .pipe(Effect.provideService(ChannelViewer, noneViewer), Effect.flip);
+          expect(noneCanvasErr.reason).toBe("not-found");
+
+          const viewCanvas = yield* api
+            .routineFlowsAction({ _tag: "canvas", botId: designBot.id })
+            .pipe(Effect.provideService(ChannelViewer, viewViewer));
+          expect(viewCanvas._tag).toBe("canvas");
+
+          const viewMutateErr = yield* api
+            .routineFlowsAction({
+              _tag: "savePosition",
+              botId: designBot.id,
+              nodeKey: `routine:${routine.id}`,
+              x: 100,
+              y: 200,
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewViewer), Effect.flip);
+          expect(viewMutateErr.reason).toBe("refused");
+
+          const positioned = yield* api
+            .routineFlowsAction({
+              _tag: "savePosition",
+              botId: designBot.id,
+              nodeKey: `routine:${routine.id}`,
+              x: 100,
+              y: 200,
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(positioned).toEqual({ _tag: "done" });
+
+          const afterPos = yield* api
+            .routineFlowsAction({ _tag: "canvas", botId: designBot.id })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(afterPos._tag).toBe("canvas");
+          if (afterPos._tag === "canvas") {
+            expect(afterPos.canvas.positions).toContainEqual({
+              nodeKey: `routine:${routine.id}`,
+              x: 100,
+              y: 200,
+            });
+          }
+
+          const connected = yield* api
+            .routineFlowsAction({
+              _tag: "connect",
+              routineId: routine.id,
+              fromAgentId: designBot.id,
+              toAgentId: reviewerBot.id,
+              instruction: "Review summary",
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(connected._tag).toBe("link");
+          if (connected._tag === "link") {
+            const linkId = connected.link.id;
+            const updatedLink = yield* api
+              .routineFlowsAction({
+                _tag: "updateLink",
+                linkId,
+                instruction: "Review carefully",
+              })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            expect(updatedLink._tag).toBe("link");
+            if (updatedLink._tag === "link") {
+              expect(updatedLink.link.instruction).toBe("Review carefully");
+            }
+            const disconnected = yield* api
+              .routineFlowsAction({ _tag: "disconnect", linkId })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            expect(disconnected).toEqual({ _tag: "done" });
+          }
+
+          const removedPos = yield* api
+            .routineFlowsAction({
+              _tag: "removePosition",
+              botId: designBot.id,
+              nodeKey: `routine:${routine.id}`,
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(removedPos).toEqual({ _tag: "done" });
+
+          const flowStreamCanvas = Option.getOrThrow(
+            yield* Stream.runHead(
+              api
+                .routineFlows({ botId: designBot.id })
+                .pipe(Stream.provideService(ChannelViewer, adminViewer)),
+            ),
+          );
+          expect(flowStreamCanvas.agentId).toBe(designBot.id);
+          expect(flowStreamCanvas.positions).toEqual([]);
+          expect(flowStreamCanvas.links).toEqual([]);
+
+          // 2. [BE-12] 6 restored local-script AutomationServer routes.
+          yield* api.routineAutomation({ _tag: "configure", botId: designBot.id, enabled: true });
+          const root = automationRoot(channels.database.userDataPath);
+          const token = yield* fs.readFileString(NodePath.join(root, "token"));
+          const url = yield* fs.readFileString(NodePath.join(root, "url"));
+          const headers = { authorization: `Bearer ${token}` };
+          const agentBase = `${url}/v1/agents/${designBot.id}`;
+
+          const profileRes = yield* HttpClient.post(`${agentBase}/profile`, {
+            headers,
+            body: HttpBody.text(JSON.stringify({ title: "Lead Designer" }), "application/json"),
+          });
+          expect(profileRes.status).toBe(200);
+          expect(channels.bots.get(designBot.id)?.title).toBe("Lead Designer");
+
+          const instGet = yield* HttpClient.get(`${agentBase}/instructions`, { headers });
+          expect(instGet.status).toBe(200);
+          const instPost = yield* HttpClient.post(`${agentBase}/instructions`, {
+            headers,
+            body: HttpBody.text(
+              JSON.stringify({ text: "# Rules\nAlways keep designs clean." }),
+              "application/json",
+            ),
+          });
+          expect(instPost.status).toBe(200);
+          const instVerify = yield* HttpClient.get(`${agentBase}/instructions`, { headers }).pipe(
+            Effect.flatMap((r) => r.json),
+          );
+          expect(instVerify).toMatchObject({
+            text: "# Rules\nAlways keep designs clean.",
+          });
+
+          const listRoutinesRes = yield* HttpClient.get(`${agentBase}/routines`, { headers });
+          expect(listRoutinesRes.status).toBe(200);
+          const createdRoutineRes = yield* HttpClient.post(`${agentBase}/routines`, {
+            headers,
+            body: HttpBody.text(
+              JSON.stringify({
+                name: "Script Routine",
+                instruction: "Run check",
+                schedule: { kind: "daily", time: "10:00" },
+              }),
+              "application/json",
+            ),
+          });
+          expect(createdRoutineRes.status).toBe(201);
+          const createdRoutineBody = (yield* createdRoutineRes.json) as { id: string };
+          const updatedRoutineRes = yield* HttpClient.post(
+            `${agentBase}/routines/${createdRoutineBody.id}`,
+            {
+              headers,
+              body: HttpBody.text(
+                JSON.stringify({ name: "Script Routine v2", active: false }),
+                "application/json",
+              ),
+            },
+          );
+          expect(updatedRoutineRes.status).toBe(200);
+          const deletedRoutineRes = yield* HttpClient.post(
+            `${agentBase}/routines/${createdRoutineBody.id}/delete`,
+            { headers },
+          );
+          expect(deletedRoutineRes.status).toBe(200);
+          const missingDeleteRes = yield* HttpClient.post(
+            `${agentBase}/routines/nonexistent-routine-id/delete`,
+            { headers },
+          );
+          expect(missingDeleteRes.status).toBe(400);
+
+          // 3. [BE-13] & [BE-38] Workflow visibility RBAC + spot streaming + webhooks status.
+          const createdWf = yield* api
+            .workflowAction({
+              _tag: "create",
+              title: "Restricted Bot Flow",
+              graph: {
+                nodes: [
+                  {
+                    id: "trig-1",
+                    kind: "trigger",
+                    at: { x: 0, y: 0 },
+                    fields: { trigger: "manual" },
+                  },
+                  {
+                    id: "bot-1",
+                    kind: "agent",
+                    at: { x: 240, y: 0 },
+                    fields: { agentId: designBot.id, prompt: "Summarize" },
+                  },
+                ],
+                edges: [{ id: "e1", from: "trig-1", to: "bot-1", type: "text" }],
+                strokes: [],
+              },
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          const secondWf = yield* api
+            .workflowAction({
+              _tag: "create",
+              title: "Second Workflow",
+              graph: {
+                nodes: [
+                  {
+                    id: "trig-2",
+                    kind: "trigger",
+                    at: { x: 0, y: 0 },
+                    fields: { trigger: "manual" },
+                  },
+                ],
+                edges: [],
+                strokes: [],
+              },
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(createdWf._tag).toBe("created");
+          if (createdWf._tag === "created" && secondWf._tag === "created") {
+            const wfId = createdWf.workflowId;
+            const wf2Id = secondWf.workflowId;
+            const outsiderList = Option.getOrThrow(
+              yield* Stream.runHead(
+                api.workflows.pipe(Stream.provideService(ChannelViewer, noneViewer)),
+              ),
+            );
+            expect(outsiderList.items.some((w) => w.id === wfId)).toBe(false);
+            const outsiderDetailErr = yield* api
+              .workflowDetail(wfId)
+              .pipe(Stream.provideService(ChannelViewer, noneViewer), Stream.runHead, Effect.flip);
+            expect(outsiderDetailErr.reason).toBe("not-found");
+
+            // Non-admin cannot export or place hidden workflows into folders.
+            const outsiderExportErr = yield* api
+              .workflowAction({
+                _tag: "file",
+                input: { _tag: "export", workflowId: wfId },
+              })
+              .pipe(Effect.provideService(ChannelViewer, noneViewer), Effect.flip);
+            expect(outsiderExportErr.reason).toBe("not-found");
+
+            const outsiderFolderErr = yield* api
+              .workflowAction({
+                _tag: "folder",
+                action: { _tag: "create", id: "f-steal", name: "Steal", workflowIds: [wfId] },
+              })
+              .pipe(Effect.provideService(ChannelViewer, noneViewer), Effect.flip);
+            expect(outsiderFolderErr.reason).toBe("not-found");
+
+            // Folder containing hidden workflow cannot be renamed/deleted by non-admin and is hidden from list.
+            yield* api
+              .workflowAction({
+                _tag: "folder",
+                action: { _tag: "create", id: "f-secret", name: "Secret", workflowIds: [wfId] },
+              })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            const outsiderListAfterFolder = Option.getOrThrow(
+              yield* Stream.runHead(
+                api.workflows.pipe(Stream.provideService(ChannelViewer, noneViewer)),
+              ),
+            );
+            expect(outsiderListAfterFolder.folders.folders.some((f) => f.id === "f-secret")).toBe(
+              false,
+            );
+            const outsiderRenameFolderErr = yield* api
+              .workflowAction({
+                _tag: "folder",
+                action: { _tag: "rename", folderId: "f-secret", name: "Hacked" },
+              })
+              .pipe(Effect.provideService(ChannelViewer, noneViewer), Effect.flip);
+            expect(outsiderRenameFolderErr.reason).toBe("not-found");
+
+            // View-only member cannot export (needs manage), cannot read hidden historical version, CAN read step settings.
+            const viewerExportErr = yield* api
+              .workflowAction({
+                _tag: "file",
+                input: { _tag: "export", workflowId: wfId },
+              })
+              .pipe(Effect.provideService(ChannelViewer, viewViewer), Effect.flip);
+            expect(viewerExportErr.reason).toBe("refused");
+
+            const initialDetail = yield* channels.workflows.detail(wfId);
+            const savedHidden = yield* api
+              .workflowAction({
+                _tag: "save",
+                workflowId: wfId,
+                baseRevision: initialDetail.revision,
+                graph: {
+                  nodes: [
+                    ...initialDetail.graph.nodes,
+                    {
+                      id: "bot-hidden",
+                      kind: "agent",
+                      at: { x: 480, y: 0 },
+                      fields: { agentId: reviewerBot.id, prompt: "Secret" },
+                    },
+                  ],
+                  edges: initialDetail.graph.edges,
+                  strokes: [],
+                },
+              })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            expect(savedHidden._tag).toBe("saved");
+            const hiddenRev = savedHidden._tag === "saved" ? savedHidden.revision : 0;
+            // Revert back so current workflow is visible to viewViewer, while the intermediate version contains hiddenBot.
+            yield* api
+              .workflowAction({
+                _tag: "save",
+                workflowId: wfId,
+                baseRevision: hiddenRev,
+                graph: initialDetail.graph,
+              })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            const revertedDetail = yield* channels.workflows.detail(wfId);
+            const hiddenVersion = revertedDetail.versions.find((v) => v.revision === hiddenRev);
+            if (hiddenVersion) {
+              const hiddenVersionErr = yield* api
+                .workflowAction({
+                  _tag: "version",
+                  workflowId: wfId,
+                  versionId: hiddenVersion.id,
+                })
+                .pipe(Effect.provideService(ChannelViewer, viewViewer), Effect.flip);
+              expect(hiddenVersionErr.reason).toBe("not-found");
+            }
+
+            // Start a manual run as admin so a step exists, then verify view-only member can read step settings.
+            yield* api
+              .workflowAction({
+                _tag: "start",
+                workflowId: wfId,
+                requestId: "req-wf-settings-1",
+              })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            const wfRuns = yield* channels.workflows.runs(wfId);
+            const stepId = wfRuns.runs[0]?.steps[0]?.id;
+            if (stepId) {
+              const settingsRes = yield* api
+                .workflowAction({ _tag: "settings", stepId })
+                .pipe(Effect.provideService(ChannelViewer, viewViewer));
+              expect(settingsRes._tag).toBe("settings");
+            }
+
+            // Spot streaming + per-workflow disconnect cleanup (closing wfId must NOT wipe wf2Id spots).
+            yield* api
+              .workflowAction({
+                _tag: "setSpot",
+                workflowId: wfId,
+                nodeId: "trig-1",
+                clientId: "cli-stream",
+                x: 42,
+                y: 84,
+              })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            yield* api
+              .workflowAction({
+                _tag: "setSpot",
+                workflowId: wf2Id,
+                nodeId: "trig-2",
+                clientId: "cli-stream-2",
+                x: 10,
+                y: 20,
+              })
+              .pipe(Effect.provideService(ChannelViewer, adminViewer));
+            const adminDetail = Option.getOrThrow(
+              yield* Stream.runHead(
+                api.workflowDetail(wfId).pipe(Stream.provideService(ChannelViewer, adminViewer)),
+              ),
+            );
+            expect(adminDetail.spots).toEqual({ "cli-stream": "trig-1" });
+            expect(adminDetail.spotDetails?.[0]).toMatchObject({
+              clientId: "cli-stream",
+              nodeId: "trig-1",
+              x: 42,
+              y: 84,
+            });
+            // Stream.runHead closed wfId stream -> wfId spots cleared, wf2Id spots preserved!
+            expect(channels.workflows.spots(wfId)).toEqual({});
+            expect(channels.workflows.spots(wf2Id)).toEqual({ "cli-stream-2": "trig-2" });
+          }
+
+          const webhookStatus = yield* api.changeWebhook({
+            target: { botId: designBot.id },
+            change: { _tag: "status" },
+          });
+          expect(webhookStatus._tag).toBe("status");
+
+          // 4. [BE-15] "code" dashboard cards survive startup reconcileAgents across restarts.
+          yield* channels.dashboard.service.forAgents().mutate({
+            type: "add",
+            card: {
+              id: "code-card",
+              agentId: "code",
+              title: "Code Card",
+              body: { kind: "text", text: "Keep me" },
+            },
+          });
+
+          // 5. [BE-16] External MCP library_folders: cachedLibrarySnapshot refreshes on { type: "library" } & rename_library_folder mutates live library.
+          const botDoc = NodePath.join(botWorkspace, "deliverable.md");
+          yield* fs.writeFileString(botDoc, "# Deliverable");
+          channels.library.invalidateCache();
+          const libSnap = yield* channels.library.snapshot();
+          const docEntry = libSnap.entries.find((e) => e.name === "deliverable.md")!;
+          const createdRes = yield* channels.library.action({
+            _tag: "createFolder",
+            ownerId: designBot.id,
+            name: "Deliverables",
+            fileIds: [docEntry.id],
+          });
+          expect(createdRes._tag).toBe("snapshot");
+          const createdFolder =
+            createdRes._tag === "snapshot"
+              ? createdRes.snapshot.folders.find((f) => f.name === "Deliverables")
+              : undefined;
+          expect(createdFolder).toBeDefined();
+          // Yield to let the { type: "library" } PubSub event refresh cachedLibrarySnapshot.
+          yield* TestClock.adjust("50 millis");
+
+          const createdKey = yield* channels.mcpAccess.action({
+            _tag: "createKey",
+            name: "lib-key",
+            agentIds: [designBot.id],
+            actions: ["library"],
+            resourceIds: [createdFolder!.id],
+          });
+          expect(createdKey._tag).toBe("keyCreated");
+          yield* channels.mcpAccess.action({ _tag: "setEnabled", enabled: true });
+          const apiKey =
+            createdKey._tag === "keyCreated" ? (createdKey.connection?.apiKey ?? "") : "";
+          const callMcp = (body: unknown, sessionId?: string) =>
+            channels.mcpAccess.proxyHttpRequest({
+              method: "POST",
+              targetPath: "/mcp",
+              headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                authorization: `Bearer ${apiKey}`,
+                ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+              },
+              body: new TextEncoder().encode(JSON.stringify(body)),
+            });
+          const init = yield* callMcp({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "test", version: "1.0.0" },
+            },
+          });
+          expect(init.status).toBe(200);
+          const sessionId = init.headers["mcp-session-id"];
+          const listFoldersRes = yield* callMcp(
+            {
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: {
+                name: "list_library_folders",
+                arguments: { agentId: designBot.id },
+              },
+            },
+            sessionId,
+          );
+          expect(listFoldersRes.status).toBe(200);
+          expect(new TextDecoder().decode(listFoldersRes.body)).toContain("Deliverables");
+
+          const renameFolderRes = yield* callMcp(
+            {
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: {
+                name: "rename_library_folder",
+                arguments: {
+                  requestId: "req-rename-1",
+                  agentId: designBot.id,
+                  folderId: createdFolder!.id,
+                  name: "Final Deliverables",
+                },
+              },
+            },
+            sessionId,
+          );
+          expect(renameFolderRes.status).toBe(200);
+          expect(new TextDecoder().decode(renameFolderRes.body)).toContain("Final Deliverables");
+          expect(
+            (yield* channels.library.snapshot()).folders.some(
+              (f) => f.id === createdFolder!.id && f.name === "Final Deliverables",
+            ),
+          ).toBe(true);
+
+          // 6. [BE-38] BotRoutines: once schedule is never skipped by skipMissed, and stopRun RPC works.
+          const onceRoutine = channels.agentRoutines.create({
+            agentId: designBot.id,
+            name: "One-off Release",
+            instruction: "Deploy once",
+            timezone: "UTC",
+            active: true,
+            schedule: { kind: "once", date: "2027-01-01", time: "00:00" },
+          });
+          channels.agentRoutines.skipMissed(
+            DateTime.toDateUtc(DateTime.makeUnsafe("2027-01-02T12:00:00.000Z")),
+          );
+          expect(channels.agentRoutines.listRuns(designBot.id, onceRoutine.id, 10, true)).toEqual(
+            [],
+          );
+          const stopMissing = yield* api
+            .routine({
+              botId: designBot.id,
+              change: { _tag: "stopRun", routineId: routine.id, runId: "nonexistent-run" },
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer), Effect.flip);
+          expect(stopMissing.reason).toBe("not-found");
+
+          yield* api
+            .routine({
+              botId: designBot.id,
+              change: { _tag: "test", routineId: routine.id },
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          const triggeredRun = channels.agentRoutines.listRuns(
+            designBot.id,
+            routine.id,
+            10,
+            true,
+          )[0]!;
+          yield* api
+            .routine({
+              botId: designBot.id,
+              change: { _tag: "stopRun", routineId: routine.id, runId: triggeredRun.id },
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          expect(
+            channels.agentRoutines
+              .listRuns(designBot.id, routine.id, 10, true)
+              .find((r) => r.id === triggeredRun.id)?.status,
+          ).toBe("cancelled");
+
+          // Verify OpenBotChannelRoutineRun preserves `missed` metadata on skipped runs.
+          const encodedSkippedRun = yield* encodeOpenBotChannelRoutineRun({
+            botId: designBot.id,
+            deliveryId: null,
+            id: "run-skipped-1",
+            routineId: routine.id,
+            triggerId: null,
+            kind: "scheduled",
+            scheduledFor: "2027-01-01T00:00:00.000Z",
+            routineName: "Daily Check",
+            instruction: "Check status",
+            status: "cancelled",
+            error: null,
+            missed: { count: 3, until: "2027-01-04T00:00:00.000Z" },
+            createdAt: "2027-01-04T00:00:00.000Z",
+            updatedAt: "2027-01-04T00:00:00.000Z",
+          });
+          expect(encodedSkippedRun.missed).toEqual({
+            count: 3,
+            until: "2027-01-04T00:00:00.000Z",
+          });
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+
+        // Reopen host to verify "code" dashboard card survived startup reconcileAgents.
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          expect(
+            channels.dashboard.service.snapshot().cards.some((c) => c.id === "code-card"),
+          ).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(FetchHttpClient.layer, NodeServices.layer)),
+      ),
   );
 });

@@ -200,6 +200,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openbotClientComputerAction]: "openbot",
   [WS_METHODS.openbotRoutineResults]: "openbot",
   [WS_METHODS.openbotRoutineResultsAction]: "openbot",
+  [WS_METHODS.openbotRoutineFlows]: "openbot",
+  [WS_METHODS.openbotRoutineFlowsAction]: "openbot",
   [WS_METHODS.openbotLibrary]: "openbot",
   [WS_METHODS.openbotLibraryAction]: "openbot",
   [WS_METHODS.openbotAdminPolicies]: "openbot",

@@ -768,6 +768,98 @@ export class MailboxStore {
     });
   }).bind(this);
 
+  routineRunTurns(deliveryId: string): { turnIds: string[]; waiting: boolean } | null {
+    const start = this.#stored(deliveryId)?.context;
+    if (!start) return null;
+    const isActive = (status: QueueDeliveryStatus) =>
+      status === "queued" || status === "starting" || status === "running";
+    if (!start.delivery.turnId) {
+      return isActive(start.delivery.status) ? { turnIds: [], waiting: true } : null;
+    }
+    const agentId = start.delivery.recipientAgentId;
+    const all = this.#rows("");
+    const deliveriesOf = new Map<string, DeliveryContext[]>();
+    const answersTo = new Map<string, DeliveryContext[]>();
+    const add = <T>(map: Map<string, T[]>, key: string, value: T) => {
+      const list = map.get(key);
+      if (list) list.push(value);
+      else map.set(key, [value]);
+    };
+    for (const row of all) {
+      const ctx = row.context;
+      add(deliveriesOf, ctx.delivery.messageId, ctx);
+      if (ctx.delivery.replyToMessageId) {
+        add(answersTo, ctx.delivery.replyToMessageId, ctx);
+      }
+    }
+    const turns = new Set<string>([
+      start.delivery.turnId,
+      ...(start.resumeAfterUsageLimit?.previousTurnIds ?? []),
+    ]);
+    const taskIds = new Set<string>(start.taskId ? [start.taskId] : []);
+    const read: Array<{ turnId: string; createdAt: string }> = [];
+    const checked = new Set<string>();
+    let waiting = isActive(start.delivery.status);
+    let found = true;
+    while (found) {
+      found = false;
+      for (const row of all) {
+        const request = row.context;
+        const msgId = request.delivery.messageId;
+        if (
+          checked.has(msgId) ||
+          request.delivery.sender.kind !== "agent" ||
+          request.delivery.sender.agentId !== agentId
+        ) {
+          continue;
+        }
+        if (request.delivery.expectsReply === false) continue;
+        const matchesTask =
+          request.senderTaskId !== undefined &&
+          taskIds.has(request.senderTaskId) &&
+          request.delivery.createdAt >= start.delivery.createdAt;
+        if (!matchesTask) continue;
+        checked.add(msgId);
+        found = true;
+        for (const sent of deliveriesOf.get(msgId) ?? []) {
+          if (sent.delivery.recipientAgentId === agentId) continue;
+          const teammate = sent.delivery.recipientAgentId;
+          const replies = (answersTo.get(msgId) ?? []).filter(
+            (answer) =>
+              answer.delivery.recipientAgentId === agentId &&
+              answer.delivery.sender.kind === "agent" &&
+              answer.delivery.sender.agentId === teammate,
+          );
+          if (
+            replies.length === 0 &&
+            (isActive(sent.delivery.status) || sent.delivery.status === "completed")
+          ) {
+            waiting = true;
+          }
+          for (const answer of replies) {
+            if (isActive(answer.delivery.status)) waiting = true;
+            if (
+              answer.delivery.status !== "completed" ||
+              !answer.delivery.turnId ||
+              turns.has(answer.delivery.turnId)
+            ) {
+              continue;
+            }
+            if (answer.delivery.steeredAt !== undefined) continue;
+            turns.add(answer.delivery.turnId);
+            if (answer.taskId) taskIds.add(answer.taskId);
+            for (const prev of answer.resumeAfterUsageLimit?.previousTurnIds ?? []) {
+              turns.add(prev);
+            }
+            read.push({ turnId: answer.delivery.turnId, createdAt: answer.delivery.createdAt });
+          }
+        }
+      }
+    }
+    read.sort((first, second) => second.createdAt.localeCompare(first.createdAt));
+    return { turnIds: [...read.map((entry) => entry.turnId), start.delivery.turnId], waiting };
+  }
+
   deleteChannelData = Effect.fn("MailboxStore.deleteChannelData")(function* (
     this: MailboxStore,
     channelId: string,

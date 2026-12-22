@@ -3271,40 +3271,55 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         const attached = yield* channels.mailbox
           .prepareImportedAttachments(resolvedPaths, [])
           .pipe(Effect.mapError((error) => invalid(String(error.cause ?? error))));
-        let placedFolderId: string | null = null;
-        if (input.folder && attached.length > 0) {
-          const snap = yield* channels.library.snapshot();
-          const existing = snap.folders.find(
-            (f) => f.ownerId === callerId && f.name.toLowerCase() === input.folder!.toLowerCase(),
-          );
-          if (existing) {
-            placedFolderId = existing.id;
-          } else {
-            const created = yield* channels.library
-              .action({ _tag: "createFolder", ownerId: callerId, name: input.folder })
-              .pipe(Effect.mapError((error) => invalid(error.message)));
-            const nextSnap =
-              created._tag === "snapshot" ? created.snapshot : yield* channels.library.snapshot();
-            placedFolderId =
-              nextSnap.folders.find(
-                (f) =>
-                  f.ownerId === callerId && f.name.toLowerCase() === input.folder!.toLowerCase(),
-              )?.id ?? null;
-          }
-          if (placedFolderId) {
-            yield* channels.library
-              .action({
-                _tag: "placeFile",
-                fileIds: attached.map((item) => item.id),
-                folderId: placedFolderId,
+        const registeredIds: string[] = [];
+        for (const item of attached) {
+          const resolved = yield* channels.mailbox
+            .resolveAttachment(item.id)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (resolved?.path) {
+            const registered = yield* channels.library
+              .registerEntry({
+                id: item.id,
+                ownerId: callerId,
+                name: item.name,
+                absolutePath: resolved.path,
+                source: "attachment",
+                mimeType: item.mimeType,
               })
-              .pipe(Effect.ignore);
+              .pipe(Effect.orElseSucceed(() => item.id));
+            registeredIds.push(registered);
+          } else {
+            registeredIds.push(item.id);
+          }
+        }
+        let placedFolderId: string | null = null;
+        let folderPlacement:
+          | { readonly placed: true; readonly path: string; readonly created: readonly string[] }
+          | { readonly placed: false; readonly reason: string }
+          | undefined;
+        if (input.folder && registeredIds.length > 0) {
+          const placed = yield* channels.library
+            .placeInPath(callerId, input.folder, registeredIds)
+            .pipe(Effect.result);
+          if (placed._tag === "Success") {
+            placedFolderId = placed.success.folderId;
+            folderPlacement = {
+              placed: true,
+              path: placed.success.path,
+              created: placed.success.created,
+            };
+          } else {
+            folderPlacement = {
+              placed: false,
+              reason: placed.failure.message,
+            };
           }
         }
         return {
           status: "attached" as const,
           attachments: attached,
           ...(placedFolderId ? { folderId: placedFolderId } : {}),
+          ...(folderPlacement ? { folder: folderPlacement } : {}),
         };
       }),
     ),

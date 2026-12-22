@@ -397,4 +397,67 @@ describe("BotDashboardPages", () => {
         }),
       ).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "formats publicUrl cleanly in runTool, validates password length without trimming, serializes localPublish, and cleans slugs in reconcileAgents",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pages-m4-" });
+          const pages = yield* makeBotDashboardPages({ stateDir });
+
+          // 1. runTool write + publish formats publicUrl without raw 127.0.0.1/artifacts leak.
+          const created = yield* pages.runTool("bot-alpha", {
+            action: "write",
+            title: "Status Report",
+            markdown: "# Status\n\nAll systems green.",
+          });
+          expect(created.success).toBe(true);
+          const list = pages.list();
+          const pageId = list.pages[0]!.id;
+          const published = yield* pages.runTool(
+            "bot-alpha",
+            {
+              action: "publish",
+              pageId,
+            },
+            { mayPublish: () => true },
+          );
+          expect(published.success).toBe(true);
+          const publishedText = published.contentItems
+            .map((part) => (part.type === "inputText" ? part.text : ""))
+            .join("\n");
+          expect(publishedText).not.toContain("http://127.0.0.1/artifacts/");
+          expect(publishedText).toContain("/api/openbot/pages/");
+
+          // 2. Password length validation rejects <8 chars and accepts 8+ chars with spaces intact.
+          const shortErr = yield* pages
+            .action({ _tag: "setProtection", pageId, password: "1234567" })
+            .pipe(Effect.flip);
+          expect(shortErr.reason).toBe("refused");
+
+          yield* pages.action({ _tag: "setProtection", pageId, password: "  spaces  " });
+          const publicUrl = pages.read(pageId)?.publicUrl ?? "";
+          expect(publicUrl.startsWith(`${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/`)).toBe(true);
+          const slug = publicUrl.slice(`${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/`.length);
+          const lockedRes = makeMockRes();
+          yield* pages.servePublishedPage(slug, { method: "GET" }, lockedRes);
+          expect(lockedRes.statusCode).toBe(401);
+
+          // 3. Concurrent publish calls serialize cleanly.
+          yield* Effect.all(
+            [pages.action({ _tag: "publish", pageId }), pages.action({ _tag: "publish", pageId })],
+            { concurrency: 2 },
+          );
+
+          // 4. reconcileAgents removes published slugs for removed agents.
+          yield* pages.reconcileAgents(new Set(["bot-other"]));
+          expect(pages.list().pages).toEqual([]);
+          const goneRes = makeMockRes();
+          yield* pages.servePublishedPage(slug, { method: "GET" }, goneRes);
+          expect(goneRes.statusCode).toBe(404);
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
 });

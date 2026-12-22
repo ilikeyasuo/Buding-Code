@@ -86,6 +86,32 @@ export const OpenBotLibrarySearchResult = Schema.Struct({
 });
 export type OpenBotLibrarySearchResult = typeof OpenBotLibrarySearchResult.Type;
 
+export const OpenBotStorageCategory = Schema.Struct({
+  id: Id,
+  label: Schema.String.check(Schema.isMaxLength(256)),
+  bytes: Schema.Int,
+  fileCount: Schema.Int,
+  clearable: Schema.Boolean,
+  path: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096)))),
+});
+export type OpenBotStorageCategory = typeof OpenBotStorageCategory.Type;
+
+export const OpenBotStorageOverview = Schema.Struct({
+  scannedAt: Schema.String,
+  scope: Schema.String,
+  totalBytes: Schema.Int,
+  totalFiles: Schema.Int,
+  categories: Schema.Array(OpenBotStorageCategory),
+  disk: Schema.NullOr(
+    Schema.Struct({
+      totalBytes: Schema.Int,
+      freeBytes: Schema.Int,
+      availableBytes: Schema.Int,
+    }),
+  ),
+});
+export type OpenBotStorageOverview = typeof OpenBotStorageOverview.Type;
+
 export const OpenBotLibraryAction = Schema.Union([
   Schema.TaggedStruct("snapshot", {}),
   Schema.TaggedStruct("createFolder", {
@@ -107,6 +133,9 @@ export const OpenBotLibraryAction = Schema.Union([
   Schema.TaggedStruct("deleteFolder", {
     folderId: Id,
   }),
+  Schema.TaggedStruct("restoreFolder", {
+    folderId: Id,
+  }),
   Schema.TaggedStruct("placeFile", {
     fileId: Schema.optionalKey(Id),
     fileIds: Schema.optionalKey(Schema.Array(Id)),
@@ -120,6 +149,9 @@ export const OpenBotLibraryAction = Schema.Union([
     fileId: Id,
     deleteFromDisk: Schema.optionalKey(Schema.Boolean),
   }),
+  Schema.TaggedStruct("unhideEntry", {
+    fileId: Id,
+  }),
   Schema.TaggedStruct("search", {
     query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
     ownerId: Schema.optionalKey(Id),
@@ -128,6 +160,18 @@ export const OpenBotLibraryAction = Schema.Union([
     limit: Schema.optionalKey(Schema.Int),
   }),
   Schema.TaggedStruct("storage", {}),
+  Schema.TaggedStruct("storageOverview", {
+    scope: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+    refresh: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.TaggedStruct("storageClear", {
+    categoryId: Id,
+    scope: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  }),
+  Schema.TaggedStruct("storageOpenLocation", {
+    categoryId: Id,
+    scope: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  }),
   Schema.TaggedStruct("preview", {
     fileId: Schema.optionalKey(Id),
     path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
@@ -145,6 +189,17 @@ export const OpenBotLibraryResult = Schema.Union([
   }),
   Schema.TaggedStruct("storage", {
     storage: OpenBotLibraryStorageBreakdown,
+  }),
+  Schema.TaggedStruct("storageOverview", {
+    overview: OpenBotStorageOverview,
+  }),
+  Schema.TaggedStruct("storageCleared", {
+    categoryId: Id,
+    removedFiles: Schema.Int,
+    freedBytes: Schema.Int,
+  }),
+  Schema.TaggedStruct("storageLocation", {
+    path: Schema.String,
   }),
   Schema.TaggedStruct("preview", {
     preview: OpenBotLibraryFilePreview,

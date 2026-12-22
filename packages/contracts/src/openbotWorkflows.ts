@@ -170,6 +170,19 @@ export const OpenBotWorkflowDetail = Schema.Struct({
   ),
   /** Live collaborative client spots (clientId -> selected nodeId). */
   spots: Schema.optionalKey(Schema.Record(Id, Id)),
+  /** Detailed collaborative presence spots with cursor coordinates & freshness timestamp. */
+  spotDetails: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        clientId: Id,
+        nodeId: Schema.NullOr(Id),
+        x: Schema.optionalKey(Schema.Finite),
+        y: Schema.optionalKey(Schema.Finite),
+        updatedAt: Schema.String,
+        memberId: Schema.optionalKey(Schema.NullOr(Id)),
+      }),
+    ),
+  ),
 });
 export type OpenBotWorkflowDetail = typeof OpenBotWorkflowDetail.Type;
 
@@ -295,12 +308,21 @@ export const OpenBotWorkflowAction = Schema.Union([
     workflowId: Id,
     text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(20_000)),
     agentId: Schema.optionalKey(Id),
+    attachmentDraftIds: Schema.optionalKey(Schema.Array(Id)),
+  }),
+  Schema.TaggedStruct("builderRuntime", {
+    workflowId: Id,
+    provider: Schema.optionalKey(Id),
+    model: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+    reasoningEffort: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(64)))),
   }),
   Schema.TaggedStruct("builderReset", { workflowId: Id }),
   Schema.TaggedStruct("setSpot", {
     workflowId: Id,
     nodeId: Schema.NullOr(Id),
     clientId: Id,
+    x: Schema.optionalKey(Schema.Finite),
+    y: Schema.optionalKey(Schema.Finite),
   }),
 ]);
 export type OpenBotWorkflowAction = typeof OpenBotWorkflowAction.Type;
@@ -424,10 +446,20 @@ export const OpenBotWorkflowResult = Schema.Union([
         text: Schema.String,
         createdAt: Schema.String,
         appliedRevision: Schema.NullOr(Schema.Int),
+        attachmentDraftIds: Schema.optionalKey(Schema.Array(Id)),
       }),
     ),
     running: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
+    conflict: Schema.optionalKey(Schema.Boolean),
+    threadId: Schema.optionalKey(Schema.NullOr(Id)),
+    runtime: Schema.optionalKey(
+      Schema.Struct({
+        provider: Schema.NullOr(Schema.String),
+        model: Schema.NullOr(Schema.String),
+        reasoningEffort: Schema.NullOr(Schema.String),
+      }),
+    ),
   }),
 ]);
 export type OpenBotWorkflowResult = typeof OpenBotWorkflowResult.Type;
