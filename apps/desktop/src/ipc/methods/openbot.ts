@@ -23,6 +23,8 @@ import * as Electron from "electron";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import { MAC_PERMISSION_SETTINGS_URLS } from "../../permissions/MacPermission.ts";
+import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import {
   getActiveBackgroundTray,
   readBackgroundTrayPreference,
@@ -164,17 +166,46 @@ export const clientComputerMachineInfo = DesktopIpc.makeIpcMethod({
   }),
 });
 
+function makeScreenAskPermissionMissingHandler(
+  macPermissions: Option.Option<MacPermissions.MacPermissions["Service"]>,
+  getOwner: () => Electron.BrowserWindow | null,
+): () => void {
+  return () => {
+    void Electron.shell
+      .openExternal(MAC_PERMISSION_SETTINGS_URLS["screen-recording"])
+      .catch(() => undefined);
+    if (Option.isSome(macPermissions)) {
+      const owner = getOwner();
+      Effect.runFork(
+        macPermissions.value
+          .showHelper("screen-recording", owner && !owner.isDestroyed() ? owner : null)
+          .pipe(Effect.ignoreCause),
+      );
+    }
+  };
+}
+
 export const screenAskOpenOverlay = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPENBOT_SCREEN_ASK_OPEN_OVERLAY_CHANNEL,
   payload: Schema.Void,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.openbot.screenAskOpenOverlay")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
     const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
     const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const preloadPath = environment.path.join(environment.dirname, "screen-ask-preload.cjs");
+    const onPermissionMissing = makeScreenAskPermissionMissingHandler(
+      macPermissions,
+      () => targetWindow,
+    );
     yield* Effect.promise(() =>
-      openScreenAskOverlay((payload) => {
-        broadcastScreenAskPayload(targetWindow, payload);
-      }),
+      openScreenAskOverlay(
+        (payload) => {
+          broadcastScreenAskPayload(targetWindow, payload);
+        },
+        { preloadPath, platform: environment.platform, onPermissionMissing },
+      ),
     );
   }),
 });
@@ -187,12 +218,22 @@ export const screenAskSetShortcut = DesktopIpc.makeIpcMethod({
     accelerator: Schema.NullOr(Schema.String),
   }),
   handler: Effect.fn("desktop.ipc.openbot.screenAskSetShortcut")(function* (accelerator) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
     const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
     const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const preloadPath = environment.path.join(environment.dirname, "screen-ask-preload.cjs");
+    const onPermissionMissing = makeScreenAskPermissionMissingHandler(
+      macPermissions,
+      () => targetWindow,
+    );
     return setScreenAskShortcut(accelerator, () => {
-      void openScreenAskOverlay((payload) => {
-        broadcastScreenAskPayload(targetWindow, payload);
-      });
+      void openScreenAskOverlay(
+        (payload) => {
+          broadcastScreenAskPayload(targetWindow, payload);
+        },
+        { preloadPath, platform: environment.platform, onPermissionMissing },
+      );
     });
   }),
 });
@@ -202,7 +243,10 @@ export const screenAskCaptureRegion = DesktopIpc.makeIpcMethod({
   payload: Schema.UndefinedOr(ScreenAskBoundsSchema),
   result: Schema.NullOr(ScreenAskPayloadSchema),
   handler: Effect.fn("desktop.ipc.openbot.screenAskCaptureRegion")(function* (bounds) {
-    return yield* Effect.promise(() => captureScreenRegion(bounds));
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    return yield* Effect.promise(() =>
+      captureScreenRegion(bounds, undefined, environment.platform),
+    );
   }),
 });
 
@@ -238,16 +282,22 @@ export const screenAskShowFloatingReply = DesktopIpc.makeIpcMethod({
   payload: DesktopScreenAskFloatingReplyInputSchema,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.openbot.screenAskShowFloatingReply")(function* (input) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
     const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const preloadPath = environment.path.join(environment.dirname, "screen-ask-preload.cjs");
     return yield* Effect.promise(() =>
-      showScreenAskFloatingReply(input, () => {
-        if (targetWindow && !targetWindow.isDestroyed()) {
-          if (targetWindow.isMinimized()) targetWindow.restore();
-          targetWindow.show();
-          targetWindow.focus();
-        }
-      }),
+      showScreenAskFloatingReply(
+        input,
+        () => {
+          if (targetWindow && !targetWindow.isDestroyed()) {
+            if (targetWindow.isMinimized()) targetWindow.restore();
+            targetWindow.show();
+            targetWindow.focus();
+          }
+        },
+        { preloadPath, platform: environment.platform },
+      ),
     );
   }),
 });
@@ -804,7 +854,11 @@ export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.insta
   function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const platform = yield* HostProcess.Platform;
-    getOpenBotBrowserWindowController().configurePersistence(environment.stateDir);
+    const browserController = getOpenBotBrowserWindowController();
+    browserController.configurePersistence(environment.stateDir);
+    browserController.configurePreload(
+      environment.path.join(environment.dirname, "openbot-browser-preload.cjs"),
+    );
     const savedSelectionSpeech = yield* readSelectionSpeechConfig(environment.stateDir);
     if (savedSelectionSpeech.enabled && savedSelectionSpeech.accelerator) {
       applySelectionSpeechShortcut(savedSelectionSpeech, platform, (payload) => {

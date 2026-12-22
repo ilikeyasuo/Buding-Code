@@ -931,6 +931,8 @@ const remoteDesktopSetActiveSessions = DesktopIpc.makeIpcMethod({
 export const installRemoteDesktopCapturerHandlers = Effect.fn(
   "desktop.ipc.window.installRemoteDesktopCapturer",
 )(function* () {
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  RemoteDesktopCapturer.configurePlatform(environment.platform);
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* ipc.handle(remoteDesktopListDisplays);
   yield* ipc.handle(remoteDesktopGetDisplayStatus);

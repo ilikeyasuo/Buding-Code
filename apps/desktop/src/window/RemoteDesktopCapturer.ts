@@ -134,9 +134,29 @@ function getWebRtcDesktopConstraints(
   };
 }
 
+let activePlatform: NodeJS.Platform | null = null;
+
+export function configurePlatform(platform: NodeJS.Platform): void {
+  activePlatform = platform;
+}
+
+function hasMacScreenRecordingPermission(): boolean {
+  if (activePlatform !== "darwin") return true;
+  try {
+    return typeof Electron.systemPreferences?.getMediaAccessStatus === "function"
+      ? Electron.systemPreferences.getMediaAccessStatus("screen") === "granted"
+      : true;
+  } catch {
+    return true;
+  }
+}
+
 function defaultElectronDeps(): RemoteDesktopCapturerDeps {
   return {
     getSources: (options) => {
+      if (!hasMacScreenRecordingPermission()) {
+        return Promise.resolve([]);
+      }
       if (!Electron.desktopCapturer || typeof Electron.desktopCapturer.getSources !== "function") {
         return Promise.resolve([]);
       }

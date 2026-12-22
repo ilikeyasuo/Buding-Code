@@ -6,6 +6,10 @@ import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import { m } from "../i18n/messages.ts";
+import {
+  OPENBOT_BROWSER_CHROME_ACTION_CHANNEL,
+  OPENBOT_BROWSER_CHROME_STATE_CHANNEL,
+} from "../ipc/channels.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
 import {
   hidePanelFromWindowSwitchers,
@@ -413,9 +417,9 @@ function buildChromeHtml(mode: "pip" | "window"): string {
     }
   </div>
   <script>
+    const bridge = window.__openbotBrowserBridge;
     function emit(action, value) {
-      const encoded = value ? encodeURIComponent(value) : "";
-      window.location.hash = "#action=" + action + (encoded ? "&v=" + encoded : "") + "&t=" + Date.now();
+      bridge?.sendChromeAction(action, value);
     }
     const $ = (id) => document.getElementById(id);
     $("takeover")?.addEventListener("click", () => emit("takeover"));
@@ -432,7 +436,8 @@ function buildChromeHtml(mode: "pip" | "window"): string {
       const input = $("url");
       if (input && input.value.trim()) emit("navigate", input.value.trim());
     });
-    window.__applyOpenBotBrowserChrome = function(state) {
+    function applyState(state) {
+      if (!state || typeof state !== "object") return;
       const bot = $("bot");
       if (bot) bot.textContent = state.botName || state.profileName || ${JSON.stringify(labels.openbotBrowser)};
       const dot = $("dot");
@@ -460,7 +465,8 @@ function buildChromeHtml(mode: "pip" | "window"): string {
           handbackBtn.style.display = "none";
         }
       }
-    };
+    }
+    bridge?.onChromeState(applyState);
   </script>
 </body>
 </html>`;
@@ -504,6 +510,7 @@ interface ManagedBrowserSurface {
 class OpenBotBrowserWindowController {
   #mainWindow: Electron.BrowserWindow | null = null;
   #platform: NodeJS.Platform = "darwin";
+  #preloadPath: string | null = null;
   #onEvent: ((event: OpenBotBrowserWindowEvent) => void) | null = null;
   #pip: ManagedBrowserSurface | null = null;
   #detached: ManagedBrowserSurface | null = null;
@@ -529,6 +536,10 @@ class OpenBotBrowserWindowController {
     pipBounds: null,
     windowBounds: null,
   };
+
+  configurePreload(preloadPath: string): void {
+    this.#preloadPath = preloadPath;
+  }
 
   configurePersistence(stateDir: string): void {
     const nextPath = NodePath.join(stateDir, BROWSER_BOUNDS_STATE_FILE);
@@ -654,6 +665,7 @@ class OpenBotBrowserWindowController {
             : "OpenBot Browser PiP",
           ...(isMac ? { type: "panel" as const } : {}),
           webPreferences: {
+            ...(this.#preloadPath ? { preload: this.#preloadPath } : {}),
             contextIsolation: true,
             sandbox: true,
             nodeIntegration: false,
@@ -778,6 +790,7 @@ class OpenBotBrowserWindowController {
               ? `${this.#state.profileName} · OpenBot Browser`
               : "OpenBot Browser",
           webPreferences: {
+            ...(this.#preloadPath ? { preload: this.#preloadPath } : {}),
             contextIsolation: true,
             sandbox: true,
             nodeIntegration: false,
@@ -1001,8 +1014,29 @@ class OpenBotBrowserWindowController {
     wc.on("did-navigate-in-page", syncFromContent);
     wc.on("page-title-updated", syncFromContent);
 
-    window.webContents.on("did-navigate-in-page", (_event, rawUrl) => {
-      this.#handleChromeHashAction(surface, rawUrl);
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.on("will-navigate", (event) => event.preventDefault());
+
+    const onChromeAction = (event: Electron.IpcMainEvent, payload: unknown) => {
+      if (
+        event.sender !== window.webContents ||
+        event.senderFrame !== window.webContents.mainFrame ||
+        typeof payload !== "object" ||
+        payload === null
+      ) {
+        return;
+      }
+      const record = payload as { action?: unknown; value?: unknown };
+      if (typeof record.action !== "string") return;
+      this.#handleChromeAction(
+        surface,
+        record.action,
+        typeof record.value === "string" ? record.value : null,
+      );
+    };
+    Electron.ipcMain.on(OPENBOT_BROWSER_CHROME_ACTION_CHANNEL, onChromeAction);
+    window.once("closed", () => {
+      Electron.ipcMain.removeListener(OPENBOT_BROWSER_CHROME_ACTION_CHANNEL, onChromeAction);
     });
     window.webContents.on("did-finish-load", () => {
       this.#syncChrome(surface);
@@ -1042,7 +1076,7 @@ class OpenBotBrowserWindowController {
 
   #syncChrome(surface: ManagedBrowserSurface): void {
     if (surface.window.isDestroyed() || surface.window.webContents.isDestroyed()) return;
-    const payload = JSON.stringify({
+    surface.window.webContents.send(OPENBOT_BROWSER_CHROME_STATE_CHANNEL, {
       botName: this.#state.botName,
       profileName: this.#state.profileName,
       url: this.#state.url,
@@ -1052,20 +1086,9 @@ class OpenBotBrowserWindowController {
       canGoBack: this.#state.canGoBack,
       canGoForward: this.#state.canGoForward,
     });
-    void surface.window.webContents
-      .executeJavaScript(
-        `window.__applyOpenBotBrowserChrome && window.__applyOpenBotBrowserChrome(${payload})`,
-        true,
-      )
-      .catch(() => undefined);
   }
 
-  #handleChromeHashAction(surface: ManagedBrowserSurface, rawUrl: string): void {
-    const hashIndex = rawUrl.indexOf("#");
-    if (hashIndex < 0) return;
-    const params = new URLSearchParams(rawUrl.slice(hashIndex + 1));
-    const action = params.get("action");
-    const value = params.get("v");
+  #handleChromeAction(surface: ManagedBrowserSurface, action: string, value: string | null): void {
     const wc = surface.contentView.webContents;
 
     switch (action) {

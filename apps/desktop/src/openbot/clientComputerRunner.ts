@@ -470,10 +470,21 @@ async function loadElectronModule(): Promise<typeof import("electron") | null> {
   }
 }
 
-async function defaultCaptureScreenshot(): Promise<ClientComputerCapturedImage> {
+async function defaultCaptureScreenshot(
+  platform: NodeJS.Platform,
+): Promise<ClientComputerCapturedImage> {
   const electron = await loadElectronModule();
   if (!electron) {
     throw new Error("Electron desktopCapturer is unavailable in this environment.");
+  }
+  if (
+    platform === "darwin" &&
+    typeof electron.systemPreferences?.getMediaAccessStatus === "function" &&
+    electron.systemPreferences.getMediaAccessStatus("screen") !== "granted"
+  ) {
+    throw new Error(
+      "Screen Recording permission is required to capture screenshots. Allow Bud Code in System Settings → Privacy & Security → Screen Recording.",
+    );
   }
   const primary = electron.screen.getPrimaryDisplay();
   const width = Math.max(1, Math.round(primary.size.width * (primary.scaleFactor || 1)));
@@ -1438,8 +1449,9 @@ async function runComputerUseAction(
     const normalized = tool.trim().toLowerCase();
     if (normalized === "screenshot") {
       try {
-        const capture = deps.captureScreenshot ?? defaultCaptureScreenshot;
-        const image = await capture();
+        const image = deps.captureScreenshot
+          ? await deps.captureScreenshot()
+          : await defaultCaptureScreenshot(platform);
         const dims = image.width > 0 && image.height > 0 ? ` (${image.width}x${image.height})` : "";
         return { ok: true, text: `Screenshot of the main display${dims}`, image: image.base64 };
       } catch (error) {
@@ -2034,8 +2046,9 @@ export async function executeClientComputerCommand(
 
     case "screenshot": {
       try {
-        const capture = deps.captureScreenshot ?? defaultCaptureScreenshot;
-        const image = await capture();
+        const image = deps.captureScreenshot
+          ? await deps.captureScreenshot()
+          : await defaultCaptureScreenshot(platform);
         const dims = image.width > 0 && image.height > 0 ? ` (${image.width}x${image.height})` : "";
         return {
           ok: true,

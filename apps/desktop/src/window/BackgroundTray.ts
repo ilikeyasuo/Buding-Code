@@ -21,6 +21,8 @@ import {
   OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL,
 } from "../ipc/channels.ts";
 import { openScreenAskOverlay } from "../openbot/screenAskWindow.ts";
+import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
+import * as MacPermissions from "../permissions/MacPermissions.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
@@ -169,7 +171,7 @@ function resizeTrayIcon(
   platform: NodeJS.Platform,
   options?: { readonly template?: boolean },
 ): Electron.NativeImage {
-  const size = platform === "linux" ? 32 : 16;
+  const size = platform === "linux" ? 32 : platform === "darwin" ? 20 : 16;
   const icon = source.resize({ width: size, height: size, quality: "best" });
   try {
     const retina = source.resize({ width: size * 2, height: size * 2, quality: "best" });
@@ -204,6 +206,27 @@ function loadTrayIconFromAssetPath(
       const loaded = Electron.nativeImage.createFromPath(assetPath);
       if (!loaded.isEmpty()) {
         const isTemplate = /template/i.test(assetPath);
+        if (platform === "darwin" && isTemplate) {
+          try {
+            const scales =
+              typeof loaded.getScaleFactors === "function" ? loaded.getScaleFactors() : [];
+            if (!scales.includes(2) && typeof loaded.addRepresentation === "function") {
+              const retinaPath = assetPath.replace(/(\.[^.]+)$/, "@2x$1");
+              if (retinaPath !== assetPath) {
+                const retina = Electron.nativeImage.createFromPath(retinaPath);
+                if (!retina.isEmpty()) {
+                  loaded.addRepresentation({ scaleFactor: 2, buffer: retina.toPNG() });
+                }
+              }
+            }
+          } catch {
+            // Ignore optional @2x representation loading failures.
+          }
+          if (typeof loaded.setTemplateImage === "function") {
+            loaded.setTemplateImage(true);
+          }
+          return loaded;
+        }
         return resizeTrayIcon(loaded, platform, { template: isTemplate });
       }
     } catch {
@@ -711,22 +734,29 @@ export const installBackgroundTray: Effect.Effect<
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const assets = yield* Effect.serviceOption(DesktopAssets.DesktopAssets);
   const updates = yield* Effect.serviceOption(DesktopUpdates.DesktopUpdates);
+  const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
   const context = yield* Effect.context<BackgroundTrayRuntimeServices>();
   const runFork = Effect.runForkWith(context);
   const runSync = Effect.runSyncWith(context);
 
   const trayIconAssetPath = Option.isSome(assets)
-    ? yield* assets.value.resolveResourcePath("trayTemplate.png").pipe(
-        Effect.filterOrElse(Option.isSome, () =>
-          assets.value.iconPaths.pipe(Effect.map((paths) => paths.png)),
-        ),
-        Effect.orElseSucceed(() => Option.none<string>()),
-      )
+    ? environment.platform === "darwin"
+      ? yield* assets.value.resolveResourcePath("trayTemplate.png").pipe(
+          Effect.filterOrElse(Option.isSome, () =>
+            assets.value.iconPaths.pipe(Effect.map((paths) => paths.png)),
+          ),
+          Effect.orElseSucceed(() => Option.none<string>()),
+        )
+      : yield* assets.value.iconPaths.pipe(
+          Effect.map((paths) => paths.png),
+          Effect.orElseSucceed(() => Option.none<string>()),
+        )
     : Option.none<string>();
   const resolvedTrayIcon = loadTrayIconFromAssetPath(
     Option.getOrNull(trayIconAssetPath),
     environment.platform,
   );
+  const screenAskPreloadPath = environment.path.join(environment.dirname, "screen-ask-preload.cjs");
 
   const currentMain = (): Electron.BrowserWindow | null => {
     const main = runSync(electronWindow.main);
@@ -740,6 +770,21 @@ export const installBackgroundTray: Effect.Effect<
   };
 
   const isQuitting = (): boolean => runSync(Ref.get(state.quitting));
+
+  const handleScreenAskPermissionMissing = () => {
+    runFork(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Electron.shell
+            .openExternal(MAC_PERMISSION_SETTINGS_URLS["screen-recording"])
+            .catch(() => undefined),
+        );
+        if (Option.isSome(macPermissions)) {
+          yield* macPermissions.value.showHelper("screen-recording", currentMain());
+        }
+      }).pipe(Effect.ignoreCause),
+    );
+  };
 
   const controller = createBackgroundTray({
     platform: environment.platform,
@@ -765,21 +810,36 @@ export const installBackgroundTray: Effect.Effect<
     },
     onAskScreen: () => {
       const targetWindow = currentMain();
-      void openScreenAskOverlay((payload) => {
-        const win =
-          targetWindow && !targetWindow.isDestroyed()
-            ? targetWindow
-            : (currentMain() ??
-              Electron.BrowserWindow.getAllWindows().find(
-                (candidate) => !candidate.isDestroyed(),
-              ) ??
-              null);
-        if (!win) return;
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-        win.webContents.send(OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, payload);
-      }).catch((error) => {
+      void openScreenAskOverlay(
+        (payload) => {
+          const win = targetWindow && !targetWindow.isDestroyed() ? targetWindow : currentMain();
+          if (win) {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+            win.webContents.send(OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, payload);
+            return;
+          }
+          runFork(
+            desktopWindow.revealOrCreateMain.pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  const recreated = currentMain();
+                  if (recreated && !recreated.isDestroyed()) {
+                    recreated.webContents.send(OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, payload);
+                  }
+                }),
+              ),
+              Effect.ignoreCause,
+            ),
+          );
+        },
+        {
+          preloadPath: screenAskPreloadPath,
+          platform: environment.platform,
+          onPermissionMissing: handleScreenAskPermissionMissing,
+        },
+      ).catch((error) => {
         runFork(
           logTrayWarning("tray ask screen failed", {
             message: error instanceof Error ? error.message : String(error),

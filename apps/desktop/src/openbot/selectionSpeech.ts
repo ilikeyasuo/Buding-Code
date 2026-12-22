@@ -144,6 +144,16 @@ async function isMacFocusedElementSecure(signal?: AbortSignal): Promise<boolean>
 
 async function readMacSelectedText(signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) return "";
+  try {
+    if (
+      typeof Electron.systemPreferences?.isTrustedAccessibilityClient === "function" &&
+      !Electron.systemPreferences.isTrustedAccessibilityClient(false)
+    ) {
+      return "";
+    }
+  } catch {
+    // Continue if Accessibility check is unavailable in mocked environments.
+  }
   if (await isMacFocusedElementSecure(signal)) return "";
   if (signal?.aborted) return "";
 

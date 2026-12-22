@@ -196,6 +196,14 @@ export const OPENBOT_SCREEN_ASK_PUBLISH_REPLIES_CHANNEL =
   "desktop:openbot-screen-ask-publish-replies";
 export const OPENBOT_SCREEN_ASK_CLOSE_FLOATING_REPLY_CHANNEL =
   "desktop:openbot-screen-ask-close-floating-reply";
+export const OPENBOT_SCREEN_ASK_OVERLAY_ACTION_CHANNEL =
+  "desktop:openbot-screen-ask-overlay-action";
+export const OPENBOT_SCREEN_ASK_OVERLAY_FREEZE_CHANNEL =
+  "desktop:openbot-screen-ask-overlay-freeze";
+export const OPENBOT_SCREEN_ASK_FLOATING_ACTION_CHANNEL =
+  "desktop:openbot-screen-ask-floating-action";
+export const OPENBOT_SCREEN_ASK_FLOATING_REPLIES_CHANNEL =
+  "desktop:openbot-screen-ask-floating-replies";
 export const OPENBOT_LOGIN_ITEM_GET_CHANNEL = "desktop:openbot-login-item-get";
 export const OPENBOT_LOGIN_ITEM_SET_CHANNEL = "desktop:openbot-login-item-set";
 export const OPENBOT_KEEP_AWAKE_GET_CHANNEL = "desktop:openbot-keep-awake-get";
@@ -233,3 +241,5 @@ export const OPENBOT_BROWSER_WINDOW_NAVIGATE_CHANNEL = "desktop:openbot-browser-
 export const OPENBOT_BROWSER_WINDOW_UPDATE_CHANNEL = "desktop:openbot-browser-window-update";
 export const OPENBOT_BROWSER_WINDOW_GET_STATE_CHANNEL = "desktop:openbot-browser-window-get-state";
 export const OPENBOT_BROWSER_WINDOW_EVENT_CHANNEL = "desktop:openbot-browser-window-event";
+export const OPENBOT_BROWSER_CHROME_ACTION_CHANNEL = "desktop:openbot-browser-chrome-action";
+export const OPENBOT_BROWSER_CHROME_STATE_CHANNEL = "desktop:openbot-browser-chrome-state";
