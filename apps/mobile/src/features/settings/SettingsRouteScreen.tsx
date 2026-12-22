@@ -261,6 +261,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         page("SettingsNavigation", "line.3.horizontal", gt`Navigation tabs`),
         page("SettingsKeyboard", "keyboard", gt`Keyboard`),
         page("SettingsVoice", "mic", gt`Voice`),
+        page("SettingsHomeWidgets", "square.grid.2x2", gt`Home Screen widgets`),
       ],
     },
     {

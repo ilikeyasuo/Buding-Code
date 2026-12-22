@@ -19,6 +19,7 @@ import {
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
   type OpenBotChannelStepKind,
+  type OpenBotChannelTask,
   type OpenBotChannelTaskAction,
   type OpenBotChannelTaskWait,
   type OpenBotChannelWorkStep,
@@ -157,6 +158,8 @@ import {
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
+
+const MAX_JUMP_OLDER_PAGES = 20;
 
 type ChannelListRows = {
   older: {
@@ -349,6 +352,14 @@ function ChannelView(props: {
     readonly key: string;
     readonly nonce: number;
   } | null>(null);
+  const [expandedRoutineGroups, setExpandedRoutineGroups] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
+  const jumpNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const jumpRequestRef = useRef(0);
+  const pendingJumpMessageIdRef = useRef<string | null>(null);
   const autoMentionRef = useRef<((agentId: string, name: string) => void) | null>(null);
   const citeRef = useRef<((citation: AssistantCitation) => void) | null>(null);
   // The unread count when the channel opened marks where the divider goes; reading clears it.
@@ -397,10 +408,51 @@ function ChannelView(props: {
         : null,
     [rawRows, unreadAtOpen],
   );
-  const rows = useMemo(
+  const foldedRows = useMemo(
     () => foldConsecutiveRoutineRuns(rawRows, unreadFromId),
     [rawRows, unreadFromId],
   );
+  const rows = useMemo<ReadonlyArray<DisplayChannelRow>>(() => {
+    if (expandedRoutineGroups.size === 0) return foldedRows;
+    const next: DisplayChannelRow[] = [];
+    for (const row of foldedRows) {
+      if (row.kind === "routine-group" && expandedRoutineGroups.has(row.key)) {
+        next.push(...row.items);
+      } else {
+        next.push(row);
+      }
+    }
+    return next;
+  }, [foldedRows, expandedRoutineGroups]);
+  const latestRowsRef = useRef(rows);
+  const latestAllMessagesRef = useRef(allMessages);
+  const latestOlderCursorRef = useRef(olderCursor);
+  const latestHistoryTasksRef = useRef(history?.tasks ?? []);
+  const latestPageTasksRef = useRef(page.tasks);
+  const latestLoadingOlderRef = useRef(loadingOlder);
+  useLayoutEffect(() => {
+    latestRowsRef.current = rows;
+    latestAllMessagesRef.current = allMessages;
+    latestOlderCursorRef.current = olderCursor;
+    latestHistoryTasksRef.current = history?.tasks ?? [];
+    latestPageTasksRef.current = page.tasks;
+    latestLoadingOlderRef.current = loadingOlder;
+  });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
+    };
+  }, []);
+  const showJumpNotice = useEffectEvent((message: string) => {
+    setJumpNotice(message);
+    if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
+    jumpNoticeTimerRef.current = setTimeout(() => {
+      setJumpNotice(null);
+      jumpNoticeTimerRef.current = null;
+    }, 3200);
+  });
   const memberIds = useMemo(
     () => channel.members.map((member) => member.agentId),
     [channel.members],
@@ -413,24 +465,32 @@ function ChannelView(props: {
     id === null ? m(msg("A member")) : (bots.find((bot) => bot.id === id)?.name ?? id);
   const listOf = (names: ReadonlyArray<string>) => new Intl.ListFormat(locale).format(names);
 
-  const loadOlder = async () => {
-    if (olderCursor === null || loadingOlder) return;
+  const fetchOlderPage = async (beforeSequence: number) => {
     setLoadingOlder(true);
     const result = await runAtomCommand(
       appAtomRegistry,
       serverEnvironment.readOpenBotChannelOlder,
-      { environmentId, input: { channelId: channel.id, beforeSequence: olderCursor } },
-    ).finally(() => setLoadingOlder(false));
+      { environmentId, input: { channelId: channel.id, beforeSequence } },
+    ).finally(() => {
+      if (mountedRef.current) setLoadingOlder(false);
+    });
     if (result._tag !== "Success") {
       reportOpenBotFailure(m(msg("Could not load older messages.")), result, m);
-      return;
+      return null;
     }
+    return result.value;
+  };
+
+  const loadOlder = async () => {
+    if (olderCursor === null || loadingOlder) return;
+    const loaded = await fetchOlderPage(olderCursor);
+    if (!loaded || !mountedRef.current) return;
     const ids = new Set(allMessages.map((entry) => entry.id));
-    const added = result.value.messages.filter((entry) => !ids.has(entry.id));
+    const added = loaded.messages.filter((entry) => !ids.has(entry.id));
     setOlder({
-      ...result.value,
+      ...loaded,
       messages: [...added, ...allMessages],
-      tasks: [...result.value.tasks, ...(history?.tasks ?? [])].filter(
+      tasks: [...loaded.tasks, ...(history?.tasks ?? [])].filter(
         (task) =>
           (task.state == "completed" || task.state == "cancelled") &&
           !page.tasks.some((current) => current.id == task.id),
@@ -669,9 +729,119 @@ function ChannelView(props: {
     return { waits: waitMap, notes: noteSet };
   }, [channel.archived, page.waits, page.tasks, rows, members, waitText, theme.secondary, m]);
 
-  const jumpToMessage = (messageId: string) => {
-    if (!rows.some((row) => row.key === messageId)) return;
-    setJumpTarget((prev) => ({ key: messageId, nonce: (prev?.nonce ?? 0) + 1 }));
+  const jumpToMessage = async (messageId: string) => {
+    const existingRow = latestRowsRef.current.find(
+      (row) =>
+        row.key === messageId ||
+        (row.kind === "routine-group" && row.items.some((item) => item.key === messageId)),
+    );
+    if (existingRow) {
+      if (existingRow.kind === "routine-group") {
+        pendingJumpMessageIdRef.current = messageId;
+        setExpandedRoutineGroups((prev) => {
+          if (prev.has(existingRow.key)) return prev;
+          const next = new Set(prev);
+          next.add(existingRow.key);
+          return next;
+        });
+        return;
+      }
+      pendingJumpMessageIdRef.current = null;
+      setJumpTarget((prev) => ({ key: messageId, nonce: (prev?.nonce ?? 0) + 1 }));
+      return;
+    }
+    if (latestOlderCursorRef.current === null) {
+      showJumpNotice(m(msg("Quoted message is no longer in this channel.")));
+      return;
+    }
+    if (latestLoadingOlderRef.current) {
+      showJumpNotice(m(msg("Quoted message isn't loaded yet.")));
+      return;
+    }
+    const requestToken = jumpRequestRef.current + 1;
+    jumpRequestRef.current = requestToken;
+
+    let cursor: number | null = latestOlderCursorRef.current;
+    const baseMessages = latestAllMessagesRef.current;
+    const baseHistoryTasks = latestHistoryTasksRef.current;
+    const seenIds = new Set(baseMessages.map((entry) => entry.id));
+    const prependedChunks: Array<ReadonlyArray<OpenBotChannelMessage>> = [];
+    const prependedTaskChunks: Array<ReadonlyArray<OpenBotChannelTask>> = [];
+    let latestLoadedPage: OpenBotChannelPage | null = null;
+    let found = false;
+    let failed = false;
+    let pagesLoaded = 0;
+
+    while (cursor !== null && pagesLoaded < MAX_JUMP_OLDER_PAGES) {
+      pagesLoaded += 1;
+      const loaded = await fetchOlderPage(cursor);
+      if (!mountedRef.current || jumpRequestRef.current !== requestToken) return;
+      if (!loaded) {
+        failed = true;
+        break;
+      }
+      latestLoadedPage = loaded;
+      const added: OpenBotChannelMessage[] = [];
+      for (const entry of loaded.messages) {
+        if (!seenIds.has(entry.id)) {
+          seenIds.add(entry.id);
+          added.push(entry);
+        }
+      }
+      if (added.length > 0) {
+        prependedChunks.unshift(added);
+      }
+      if (loaded.tasks.length > 0) {
+        prependedTaskChunks.unshift(loaded.tasks);
+      }
+      if (seenIds.has(messageId)) {
+        found = true;
+        break;
+      }
+      if (loaded.olderCursor === cursor && added.length === 0) {
+        failed = true;
+        break;
+      }
+      cursor = loaded.olderCursor;
+    }
+
+    if (!mountedRef.current || jumpRequestRef.current !== requestToken) return;
+    if (latestLoadedPage) {
+      const mergedMessages: OpenBotChannelMessage[] = [];
+      for (const chunk of prependedChunks) {
+        mergedMessages.push(...chunk);
+      }
+      mergedMessages.push(...baseMessages);
+
+      const mergedTasks: OpenBotChannelTask[] = [];
+      for (const chunk of prependedTaskChunks) {
+        mergedTasks.push(...chunk);
+      }
+      mergedTasks.push(...baseHistoryTasks);
+      const filteredTasks = mergedTasks.filter(
+        (task) =>
+          (task.state == "completed" || task.state == "cancelled") &&
+          !latestPageTasksRef.current.some((current) => current.id == task.id),
+      );
+      setOlder({
+        ...latestLoadedPage,
+        messages: mergedMessages,
+        tasks: filteredTasks,
+      });
+    }
+    if (found) {
+      pendingJumpMessageIdRef.current = messageId;
+      return;
+    }
+    showJumpNotice(
+      failed || cursor !== null
+        ? m(msg("Quoted message isn't loaded yet."))
+        : m(msg("Quoted message is no longer in this channel.")),
+    );
+  };
+
+  const triggerJumpToMessage = (messageId: string) => {
+    void jumpToMessage(messageId);
   };
 
   const handleReply = (entry: OpenBotChannelMessage) => {
@@ -690,7 +860,7 @@ function ChannelView(props: {
     onCite: handleCite,
     onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
     onTogglePin: togglePin,
-    onJumpToMessage: jumpToMessage,
+    onJumpToMessage: triggerJumpToMessage,
     loadOlder: () => void loadOlder(),
   });
   useLayoutEffect(() => {
@@ -699,7 +869,7 @@ function ChannelView(props: {
       onCite: handleCite,
       onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
       onTogglePin: togglePin,
-      onJumpToMessage: jumpToMessage,
+      onJumpToMessage: triggerJumpToMessage,
       loadOlder: () => void loadOlder(),
     };
   });
@@ -777,6 +947,30 @@ function ChannelView(props: {
       }
     }
     listDataSource.replaceData(items);
+    const pendingTargetId = pendingJumpMessageIdRef.current;
+    if (pendingTargetId) {
+      const directMatch = rows.find((row) => row.key === pendingTargetId);
+      if (directMatch) {
+        pendingJumpMessageIdRef.current = null;
+        setJumpTarget((prev) => ({ key: pendingTargetId, nonce: (prev?.nonce ?? 0) + 1 }));
+      } else {
+        const groupMatch = rows.find(
+          (row) =>
+            row.kind === "routine-group" && row.items.some((item) => item.key === pendingTargetId),
+        );
+        if (groupMatch) {
+          setExpandedRoutineGroups((prev) => {
+            if (prev.has(groupMatch.key)) return prev;
+            const next = new Set(prev);
+            next.add(groupMatch.key);
+            return next;
+          });
+        } else if (allMessages.some((entry) => entry.id === pendingTargetId)) {
+          pendingJumpMessageIdRef.current = null;
+          showJumpNotice(m(msg("Quoted message is no longer in this channel.")));
+        }
+      }
+    }
   }, [
     allMessages,
     bots,
@@ -1228,7 +1422,7 @@ function ChannelView(props: {
                   stopping,
                   onStopTask: (taskId) => void stop([taskId]),
                   onContinueTask: (taskId) => void onTask(taskId, "resume"),
-                  onJumpToMessage: jumpToMessage,
+                  onJumpToMessage: triggerJumpToMessage,
                 })
               }
             />
@@ -1241,7 +1435,7 @@ function ChannelView(props: {
               onPress={() =>
                 openChannelPinsSheet({
                   pinnedMessages,
-                  onJumpToMessage: jumpToMessage,
+                  onJumpToMessage: triggerJumpToMessage,
                   onUnpin: unpinMessage,
                 })
               }
@@ -1342,7 +1536,7 @@ function ChannelView(props: {
                       stopping,
                       onStopTask: (taskId) => void stop([taskId]),
                       onContinueTask: (taskId) => void onTask(taskId, "resume"),
-                      onJumpToMessage: jumpToMessage,
+                      onJumpToMessage: triggerJumpToMessage,
                     });
                     return;
                   }
@@ -1356,6 +1550,27 @@ function ChannelView(props: {
               }
         }
       />
+
+      {jumpNotice ? (
+        <View
+          layout={{
+            paddingLeft: contentSides.left + 16,
+            paddingRight: contentSides.right + 16,
+            paddingTop: 6,
+            paddingBottom: 6,
+            alignItems: "center",
+          }}
+        >
+          <View
+            layout={{ paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6 }}
+            style={{ background: theme.groupedCard, cornerRadius: 999 }}
+          >
+            <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
+              {jumpNotice}
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       <List
         dataSource={listDataSource}
@@ -1389,7 +1604,7 @@ function ChannelView(props: {
           stopping={stopping}
           onStop={() => void stop(activeRuns)}
           onCancelReply={() => setReplyTo(null)}
-          onJumpToMessage={jumpToMessage}
+          onJumpToMessage={triggerJumpToMessage}
           autoMentionRef={autoMentionRef}
           citeRef={citeRef}
           left={contentSides.left + 12}

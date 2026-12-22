@@ -18,6 +18,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.service.ExpoFirebaseMessagingService
 import java.security.MessageDigest
+import org.json.JSONObject
 
 class AgentMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -265,6 +266,69 @@ object AgentNotifications {
     showActivity(context, scheme, data, data["active"] == "true", RUNNING_LIFETIME_MS)
   }
 
+  /**
+   * Publishes a local Android Live Updates / ongoing promoted notification directly from JS
+   * (e.g. OpenBot runs and voice sessions), matching iOS ActivityKit payloads.
+   */
+  @Synchronized
+  fun publishLocalActivity(
+    context: Context,
+    scheme: String,
+    propsJson: String,
+    staleDateMs: Double
+  ) {
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+    val parsed = runCatching { JSONObject(propsJson) }.getOrNull() ?: return
+    channels(context)
+    val activeCount = parsed.optInt("activeCount", 0)
+    val activities = parsed.optJSONArray("activities")
+    val first = activities?.optJSONObject(0)
+    val phase = first?.optString("phase").orEmpty()
+    val active = activeCount > 0 && phase != "completed" && phase != "failed"
+    val now = System.currentTimeMillis()
+    val remainingMs = if (staleDateMs > now) {
+      (staleDateMs.toLong() - now).coerceIn(15_000L, MAX_LIFETIME_MS)
+    } else if (active) {
+      RUNNING_LIFETIME_MS
+    } else {
+      60_000L
+    }
+
+    val data = LinkedHashMap<String, String>()
+    data["active"] = if (active) "true" else "false"
+    data["activity_active_count"] = activeCount.toString()
+    data["activity_title"] = parsed.optString("title", "")
+    data["activity_body"] = parsed.optString("subtitle", "")
+    if (phase.isNotBlank()) data["activity_phase"] = phase
+    val deepLink = first?.optString("deepLink").orEmpty()
+    if (deepLink.isNotBlank()) data["activity_path"] = deepLink
+    if (activities != null) {
+      for (index in 0 until minOf(activities.length(), 5)) {
+        val row = activities.optJSONObject(index) ?: continue
+        val rowPhase = row.optString("phase", "")
+        val rowStatus = when (rowPhase) {
+          "starting" -> ActivityPhase.STARTING.status
+          "running" -> ActivityPhase.RUNNING.status
+          "waiting_for_approval" -> ActivityPhase.APPROVAL.status
+          "waiting_for_input" -> ActivityPhase.INPUT.status
+          "stale" -> ActivityPhase.STALE.status
+          "completed" -> ActivityPhase.COMPLETED.status
+          "failed" -> ActivityPhase.FAILED.status
+          else -> rowPhase
+        }
+        val rowTitle = row.optString("threadTitle", "").ifBlank { row.optString("status", "") }
+        val rowProject = row.optString("projectTitle", "")
+        data["activity_line_$index"] = "$rowStatus\t$rowTitle\t$rowProject"
+      }
+    }
+    showActivity(context, scheme, data, active, remainingMs)
+  }
+
+  @Synchronized
+  fun endLocalActivity(context: Context) {
+    cancelActivity(context)
+  }
+
   private fun updateActivity(
     context: Context,
     prefs: SharedPreferences,
@@ -426,11 +490,15 @@ object AgentNotifications {
     path: String?,
     id: Int
   ): PendingIntent? {
-    val threadPath = path?.takeIf { it.startsWith("/threads/") }
-    val route = threadPath?.takeUnless { it.contains('?') || it.contains('#') } ?: "/"
+    val safePath = path?.takeIf {
+      (it.startsWith("/threads/") || it.startsWith("/settings/bots/") || it.startsWith("/openbot/")) &&
+        !it.contains('?') && !it.contains('#')
+    }
+    val directUri = path?.takeIf { it.startsWith("$scheme://") }
+    val uri = directUri?.let { Uri.parse(it) } ?: Uri.parse("$scheme:/${safePath ?: "/"}")
     val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
       ?: return null
-    intent.setAction(Intent.ACTION_VIEW).setData(Uri.parse("$scheme:/$route"))
+    intent.setAction(Intent.ACTION_VIEW).setData(uri)
       .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     return PendingIntent.getActivity(
       context,

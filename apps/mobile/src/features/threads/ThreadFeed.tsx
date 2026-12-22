@@ -1,10 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { parseOpenBotMessageCards } from "@t3tools/shared/openbotChatCards";
 import {
   BotMessageActions,
   BotRoutineCards,
   useDeletedBotMessageIds,
 } from "../openbot/BotMessageActions";
+import { OpenBotChatCardList } from "../openbot/OpenBotChatCards";
 import { Atom } from "effect/reactivity";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react-native";
@@ -345,6 +347,7 @@ import {
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
+import { HomeWidgetCard } from "./HomeWidgetCard";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
@@ -1838,19 +1841,6 @@ function OpenSenderThreadButton(props: {
   );
 }
 
-function ThreadHomeWidgetUnsupported() {
-  return (
-    <View className="mb-3 gap-1 rounded-[20px] border border-border bg-card-alt p-4">
-      <Text className="font-t3-medium text-sm text-foreground">
-        <T>Home Screen widget</T>
-      </Text>
-      <Text className="text-xs text-foreground-secondary">
-        <T>Home Screen widgets aren't supported in this app.</T>
-      </Text>
-    </View>
-  );
-}
-
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 function ThreadAutomationMessageRow(props: {
   readonly environmentId: EnvironmentId;
@@ -2166,8 +2156,10 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
     return null;
   }
 
+  const parsedCards = parseOpenBotMessageCards(renderedText);
+  const bodyMarkdown = parsedCards.text;
   // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
-  const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
+  const hasWideBlock = hasWideMarkdownBlock(bodyMarkdown, WIDE_MARKDOWN_BLOCK_OPTIONS);
   const readAloudId = `${props.environmentId}:${props.threadId}:${message.id}`;
   const enterAnimated = isFreshTimestamp(message.createdAt);
   const content = (
@@ -2178,10 +2170,10 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       )}
       {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
     >
-      {renderedText.trim().length > 0 ? (
+      {bodyMarkdown.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
-            markdown={renderedText}
+            markdown={bodyMarkdown}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: message.id }}
             onCiteAssistantText={props.onCiteAssistantText}
@@ -2195,6 +2187,13 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
             readAloudReadable={showAssistantMeta}
           />
         </MarkdownImageAvailableWidthContext>
+      ) : null}
+      {parsedCards.cards.length > 0 ? (
+        <OpenBotChatCardList
+          environmentId={props.environmentId}
+          cards={parsedCards.cards}
+          onOpenLink={props.markdownLinkHandlers.onLinkPress}
+        />
       ) : null}
       <MessageAttachmentList
         attachments={attachments}
@@ -2453,7 +2452,9 @@ function renderFeedEntry(
     );
   }
 
-  if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
+  if (entry.type === "home-widget") {
+    return <HomeWidgetCard environmentId={props.environmentId} widgetId={entry.widgetId} />;
+  }
 
   if (entry.type === "sent-message") {
     return (

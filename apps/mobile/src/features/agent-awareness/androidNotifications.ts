@@ -8,6 +8,8 @@ interface AndroidAgentNotifications {
   setThreadOnScreen?(path: string | null): void;
   openLiveUpdateSettings?(): boolean;
   showShowcaseActivity?(scheme: string, data: Record<string, string>): void;
+  publishLocalActivity?(scheme: string, propsJson: string, staleDateMs: number): void;
+  endLocalActivity?(): void;
 }
 
 const native =
@@ -31,6 +33,16 @@ export function showAndroidShowcaseAgentActivity(data: Record<string, string>): 
   if (!native?.showShowcaseActivity) return false;
   native.showShowcaseActivity(appScheme(), data);
   return true;
+}
+
+export function publishAndroidLocalAgentActivity(propsJson: string, staleDateMs: number): boolean {
+  if (!native?.publishLocalActivity) return false;
+  native.publishLocalActivity(appScheme(), propsJson, staleDateMs);
+  return true;
+}
+
+export function endAndroidLocalAgentActivity(): void {
+  native?.endLocalActivity?.();
 }
 
 export function clearAndroidAgentNotifications(): void {

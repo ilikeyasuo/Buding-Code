@@ -38,6 +38,7 @@ type ExtendedAskUiField = OpenBotAskUiField & {
   readonly kind?: string;
   readonly secret?: boolean;
   readonly isSecret?: boolean;
+  readonly sensitive?: boolean;
   readonly multiline?: boolean;
   readonly multiple?: boolean;
   readonly placeholder?: string;
@@ -62,7 +63,7 @@ interface RequestAllowance {
 function resolveFieldKind(field: OpenBotAskUiField): string {
   const ext = field as ExtendedAskUiField;
   const raw = typeof ext.kind === "string" ? ext.kind.trim().toLowerCase() : "";
-  if (ext.secret === true || ext.isSecret === true) return "password";
+  if (ext.secret === true || ext.isSecret === true || ext.sensitive === true) return "password";
   if (raw === "secret" || raw === "password") return "password";
   if (raw === "textarea" || raw === "multiline" || ext.multiline === true) return "textarea";
   if (raw === "date") return "date";

@@ -151,6 +151,7 @@ let openbotTargetsReader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null = 
 let openbotShortcutActionHandler:
   | ((action: QuickActions.Action, navigate: (href: string) => void) => boolean)
   | null = null;
+let openbotIntentsInstaller: ((navigate: (href: string) => void) => () => void) | null = null;
 
 export function registerOpenBotShortcutTargetsReader(
   reader: (() => ReadonlyArray<OpenBotShortcutTarget>) | null,
@@ -162,6 +163,12 @@ export function registerOpenBotShortcutActionHandler(
   handler: ((action: QuickActions.Action, navigate: (href: string) => void) => boolean) | null,
 ): void {
   openbotShortcutActionHandler = handler;
+}
+
+export function registerOpenBotIntentsInstaller(
+  installer: ((navigate: (href: string) => void) => () => void) | null,
+): void {
+  openbotIntentsInstaller = installer;
 }
 
 /**
@@ -212,9 +219,11 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
       navigate(href);
     }
   });
+  const disposeOpenBotIntents = openbotIntentsInstaller?.(navigate) ?? (() => {});
   if (Platform.OS !== "android") {
     return () => {
       disposed = true;
+      disposeOpenBotIntents();
       subscription.remove();
     };
   }
@@ -243,6 +252,7 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
   return () => {
     disposed = true;
     if (installedRecents === recents) installedRecents = null;
+    disposeOpenBotIntents();
     subscription.remove();
     unsubscribe();
     unsubscribeCatalog();

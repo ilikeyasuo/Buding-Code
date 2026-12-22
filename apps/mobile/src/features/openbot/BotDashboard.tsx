@@ -4,6 +4,8 @@ import type {
   OpenBotBot,
   OpenBotCustomWidget,
   OpenBotCustomWidgetAction,
+  OpenBotCustomWidgetBody,
+  OpenBotCustomWidgetPicture,
   OpenBotCustomWidgetRefreshMinutes,
   OpenBotDashboardAction,
   OpenBotDashboardCard,
@@ -20,10 +22,10 @@ import {
 } from "@t3tools/shared/openbotDashboard";
 import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
 import { AsyncResult } from "effect/reactivity";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
-import { Pressable, TextInput, View } from "react-native";
+import { Image, Pressable, TextInput, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -40,6 +42,7 @@ import {
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import { OpenBotShareCardButton } from "./OpenBotShareCard";
 
 type DashboardTab = "cards" | "pages" | "widgets";
 
@@ -138,94 +141,112 @@ function Cards({ environmentId, bots, menu }: Props) {
   const cards = snapshot.value.cards;
   if (!cards.length)
     return <Text>{m(msg("Ask a bot to add a number, note or chart to your dashboard."))}</Text>;
-  return dashboardRows(cards).map((row) => (
-    <View key={row[0]!.id} className="flex-row gap-2">
-      {row.map((card) => {
-        const bot = bots.find((candidate) => candidate.id == card.agentId);
-        const { body } = card;
-        const height = card.rows >= 3 ? 280 : 200;
-        const actions = () =>
-          menu(card.title, [
-            ...(bot
-              ? [{ title: m(msg("Ask bot to update")), run: () => void ask(bot, card) }]
-              : []),
-            ...dashboardActions(cards, card, m).map(({ label, input }) => ({
-              title: label,
-              run: () => void change(input, card),
-              destructive: input.type == "remove",
-            })),
-          ]);
-        return (
-          <View key={card.id} className="flex-1 gap-1.5 rounded-xl border border-border p-2.5">
-            <View className="flex-row items-center">
-              <Text className="flex-1 font-t3-medium text-sm text-foreground">{card.title}</Text>
-              {allowed ? actions() : null}
-            </View>
-            {body.kind == "stat" ? (
-              <View>
-                <Text
-                  selectable
-                  className="font-t3-semibold text-2xl text-foreground"
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                >
-                  {body.value}
-                </Text>
-                {body.caption ? (
-                  <Text className="text-sm text-foreground-muted">{body.caption}</Text>
-                ) : null}
-              </View>
-            ) : body.kind == "numbers" ? (
-              <View className="flex-row flex-wrap gap-3">
-                {body.items.map((item) => (
-                  <View key={`${item.label}:${item.value}`} className="min-w-[44%]">
-                    <Text selectable className="font-t3-semibold text-xl text-foreground">
-                      {item.value}
+  return (
+    <View className="gap-2.5">
+      <View className="flex-row justify-end">
+        <OpenBotShareCardButton
+          target={{
+            kind: "dashboard",
+            label: m(msg("Dashboard")),
+            cardCount: cards.length,
+            highlights: cards.slice(0, 4).map((card) => card.title),
+          }}
+        />
+      </View>
+      {dashboardRows(cards).map((row) => (
+        <View key={row[0]!.id} className="flex-row gap-2">
+          {row.map((card) => {
+            const bot = bots.find((candidate) => candidate.id == card.agentId);
+            const { body } = card;
+            const height = card.rows >= 3 ? 280 : 200;
+            const actions = () =>
+              menu(card.title, [
+                ...(bot
+                  ? [{ title: m(msg("Ask bot to update")), run: () => void ask(bot, card) }]
+                  : []),
+                ...dashboardActions(cards, card, m).map(({ label, input }) => ({
+                  title: label,
+                  run: () => void change(input, card),
+                  destructive: input.type == "remove",
+                })),
+              ]);
+            return (
+              <View key={card.id} className="flex-1 gap-1.5 rounded-xl border border-border p-2.5">
+                <View className="flex-row items-center">
+                  <Text className="flex-1 font-t3-medium text-sm text-foreground">
+                    {card.title}
+                  </Text>
+                  {allowed ? actions() : null}
+                </View>
+                {body.kind == "stat" ? (
+                  <View>
+                    <Text
+                      selectable
+                      className="font-t3-semibold text-2xl text-foreground"
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                    >
+                      {body.value}
                     </Text>
-                    <Text className="text-xs text-foreground-muted">{item.label}</Text>
+                    {body.caption ? (
+                      <Text className="text-sm text-foreground-muted">{body.caption}</Text>
+                    ) : null}
                   </View>
-                ))}
+                ) : body.kind == "numbers" ? (
+                  <View className="flex-row flex-wrap gap-3">
+                    {body.items.map((item) => (
+                      <View key={`${item.label}:${item.value}`} className="min-w-[44%]">
+                        <Text selectable className="font-t3-semibold text-xl text-foreground">
+                          {item.value}
+                        </Text>
+                        <Text className="text-xs text-foreground-muted">{item.label}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : body.kind == "text" ? (
+                  <Text selectable className="text-base text-foreground">
+                    {body.text}
+                  </Text>
+                ) : (
+                  <View
+                    accessible
+                    accessibilityRole="image"
+                    accessibilityLabel={card.title}
+                    style={{ height }}
+                  >
+                    <WebView
+                      source={{
+                        html: dashboardChart(
+                          body.source,
+                          card.title,
+                          height,
+                          locale,
+                          themeAppearance == "dark",
+                        ),
+                      }}
+                      originWhitelist={["*"]}
+                      scrollEnabled={false}
+                      domStorageEnabled={false}
+                      onShouldStartLoadWithRequest={(request) => request.url == "about:blank"}
+                    />
+                  </View>
+                )}
+                <Text
+                  className={
+                    card.refresh?.failure
+                      ? "text-xs text-destructive"
+                      : "text-xs text-foreground-muted"
+                  }
+                >
+                  {[bot?.name, dashboardStatus(card, m, locale)].filter(Boolean).join(" · ")}
+                </Text>
               </View>
-            ) : body.kind == "text" ? (
-              <Text selectable className="text-base text-foreground">
-                {body.text}
-              </Text>
-            ) : (
-              <View
-                accessible
-                accessibilityRole="image"
-                accessibilityLabel={card.title}
-                style={{ height }}
-              >
-                <WebView
-                  source={{
-                    html: dashboardChart(
-                      body.source,
-                      card.title,
-                      height,
-                      locale,
-                      themeAppearance == "dark",
-                    ),
-                  }}
-                  originWhitelist={["*"]}
-                  scrollEnabled={false}
-                  domStorageEnabled={false}
-                  onShouldStartLoadWithRequest={(request) => request.url == "about:blank"}
-                />
-              </View>
-            )}
-            <Text
-              className={
-                card.refresh?.failure ? "text-xs text-destructive" : "text-xs text-foreground-muted"
-              }
-            >
-              {[bot?.name, dashboardStatus(card, m, locale)].filter(Boolean).join(" · ")}
-            </Text>
-          </View>
-        );
-      })}
+            );
+          })}
+        </View>
+      ))}
     </View>
-  ));
+  );
 }
 
 function Pages({
@@ -663,6 +684,124 @@ function Pages({
   );
 }
 
+function DesignWidgetPreview({
+  environmentId,
+  widgetId,
+  widgetName,
+  design,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly widgetId: string;
+  readonly widgetName: string;
+  readonly design: Extract<OpenBotCustomWidgetBody, { readonly layout: "design" }>["design"];
+}) {
+  const gt = useGT();
+  const runWidgetsAction = useAtomCommand(serverEnvironment.openbotWidgetsAction, {
+    reportFailure: false,
+  });
+  const pictures = design.pictures ?? [];
+  const defaultPicture = pictures.find((entry) => entry.key === "preview") ?? pictures[0] ?? null;
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const activePicture =
+    (selectedKey ? pictures.find((entry) => entry.key === selectedKey) : null) ?? defaultPicture;
+  const pictureKey = activePicture?.key ?? null;
+  const pictureHash = activePicture?.hash ?? "";
+  const cacheKey = pictureKey ? `${widgetId}:${pictureKey}:${pictureHash}` : null;
+
+  const [loaded, setLoaded] = useState<{
+    readonly cacheKey: string;
+    readonly picture: OpenBotCustomWidgetPicture | null;
+  } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch custom widget preview picture bytes via RPC whenever widget picture key or hash changes.
+  useEffect(() => {
+    if (!pictureKey || !cacheKey) return;
+    let cancelled = false;
+    void runWidgetsAction({
+      environmentId,
+      input: { _tag: "readPicture", widgetId, key: pictureKey },
+    }).then((res) => {
+      if (cancelled) return;
+      if (res._tag === "Success" && res.value._tag === "picture" && res.value.picture) {
+        setLoaded({ cacheKey, picture: res.value.picture });
+      } else {
+        setFailedKey(cacheKey);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey, environmentId, pictureKey, runWidgetsAction, widgetId]);
+
+  const pictureSwitcher =
+    pictures.length > 1 ? (
+      <View className="flex-row flex-wrap gap-1.5">
+        {pictures.map((entry) => (
+          <Button
+            key={entry.key}
+            size="compact"
+            tone={pictureKey === entry.key ? "primary" : "secondary"}
+            label={entry.key}
+            onPress={() => setSelectedKey(entry.key)}
+          />
+        ))}
+      </View>
+    ) : null;
+
+  if (cacheKey && loaded?.cacheKey === cacheKey && loaded.picture) {
+    const src = `data:${loaded.picture.type};base64,${loaded.picture.data}`;
+    return (
+      <View className="gap-2">
+        {pictureSwitcher}
+        <Image
+          source={{ uri: src }}
+          accessibilityLabel={gt`${{ widget: widgetName }} preview`}
+          className="h-44 w-full rounded-lg bg-subtle"
+          resizeMode="contain"
+        />
+      </View>
+    );
+  }
+
+  if (cacheKey && failedKey !== cacheKey) {
+    return (
+      <View className="gap-2">
+        {pictureSwitcher}
+        <Text className="text-xs text-foreground-muted">
+          <T>Loading widget preview…</T>
+        </Text>
+      </View>
+    );
+  }
+
+  const valueEntries = design.values ? Object.entries(design.values).slice(0, 4) : [];
+  if (valueEntries.length > 0) {
+    return (
+      <View className="gap-1 rounded-lg bg-subtle p-2">
+        {valueEntries.map(([key, val]) => (
+          <View key={key} className="flex-row items-baseline justify-between gap-2">
+            <Text numberOfLines={1} className="flex-1 text-xs text-foreground-muted">
+              {key}
+            </Text>
+            <Text className="font-t3-medium text-xs text-foreground">
+              {typeof val === "string" || typeof val === "number" || typeof val === "boolean"
+                ? String(val)
+                : JSON.stringify(val)}
+            </Text>
+          </View>
+        ))}
+      </View>
+    );
+  }
+
+  return (
+    <Text className="text-xs text-foreground-muted">
+      <T>Custom design widget</T>
+    </Text>
+  );
+}
+
 function Widgets({
   environmentId,
   bots,
@@ -807,9 +946,12 @@ function Widgets({
                 ))}
               </View>
             ) : (
-              <Text className="text-xs text-foreground-muted">
-                <T>Custom design widget</T>
-              </Text>
+              <DesignWidgetPreview
+                environmentId={environmentId}
+                widgetId={widget.id}
+                widgetName={widget.name}
+                design={widget.body.design}
+              />
             )}
 
             <View className="flex-row flex-wrap gap-2">

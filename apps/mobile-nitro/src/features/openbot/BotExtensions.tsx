@@ -18,6 +18,7 @@ import {
   type OpenBotMcpAccessConnection,
   type OpenBotMcpAccessPermissionAction,
   type OpenBotNearNetwork,
+  type OpenBotNearSignRequestKind,
   type OpenBotOrgEdition,
   type OpenBotOrgRole,
 } from "@t3tools/contracts";
@@ -55,8 +56,42 @@ const DEFAULT_MCP_ACTIONS: readonly OpenBotMcpAccessPermissionAction[] = ["tasks
 
 const SITE_VISIBILITIES: readonly OpenBotHostedSiteVisibility[] = ["public", "org", "private"];
 const NEAR_NETWORKS: readonly OpenBotNearNetwork[] = ["testnet", "mainnet"];
+const NEAR_RULE_CAPS = [5, 10, 25, 50, 100] as const;
+const NEAR_SIGN_KINDS: readonly OpenBotNearSignRequestKind[] = [
+  "transfer",
+  "functionCall",
+  "signMessage",
+];
 const ORG_EDITIONS: readonly OpenBotOrgEdition[] = ["personal", "team", "enterprise"];
 const ORG_ROLES: readonly OpenBotOrgRole[] = ["owner", "admin", "member", "viewer"];
+
+interface ParsedNearRule {
+  readonly domain: string;
+  readonly recipients: readonly string[];
+  readonly dailyUsd: number;
+}
+
+function parseNearRules(raw: readonly unknown[] | undefined): readonly ParsedNearRule[] {
+  if (!raw) return [];
+  const out: ParsedNearRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const domain = typeof record.domain === "string" ? record.domain : "";
+    if (!domain) continue;
+    const recipients = Array.isArray(record.recipients)
+      ? record.recipients.filter((entry): entry is string => typeof entry === "string")
+      : [];
+    const dailyUsd = typeof record.dailyUsd === "number" ? record.dailyUsd : 25;
+    out.push({ domain, recipients, dailyUsd });
+  }
+  return out;
+}
+
+function parsePositiveNumber(raw: string): number | undefined {
+  const value = Number(raw.trim());
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
 
 type DispatchAction = (
   input: OpenBotExtensionsAction,
@@ -191,7 +226,12 @@ function ExtensionsContent({
         <HostedSitesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
       ) : null}
       {tab === "near" ? (
-        <NearWalletSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+        <NearWalletSection
+          environmentId={environmentId}
+          snapshot={snapshot}
+          canManage={canManage}
+          dispatch={dispatch}
+        />
       ) : null}
       {tab === "processes" ? (
         <ProcessesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
@@ -728,10 +768,12 @@ function HostedSitesSection({
 }
 
 function NearWalletSection({
+  environmentId,
   snapshot,
   canManage,
   dispatch,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly snapshot: OpenBotExtensionsSnapshot;
   readonly canManage: boolean;
   readonly dispatch: DispatchAction;
@@ -739,8 +781,13 @@ function NearWalletSection({
   const m = useMessages();
   const theme = useTheme();
   const wallet = snapshot.nearWallet;
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const [busy, setBusy] = useState(false);
   const [formKey, setFormKey] = useState(0);
+  const [ruleFormKey, setRuleFormKey] = useState(0);
+  const [sigFormKey, setSigFormKey] = useState(0);
+  const [signRequestFormKey, setSignRequestFormKey] = useState(0);
   const [networkDraft, setNetworkDraft] = useState<OpenBotNearNetwork | null>(null);
   const [accountIdDraft, setAccountIdDraft] = useState<string | null>(null);
   const [privateKey, setPrivateKey] = useState("");
@@ -749,14 +796,90 @@ function NearWalletSection({
   const [quoteAmount, setQuoteAmount] = useState("1000000000000000000000000");
   const [dailyBudgetUsd, setDailyBudgetUsd] = useState(wallet.dailyBudgetUsd ?? "25");
   const [ruleDomain, setRuleDomain] = useState("");
+  const [ruleRecipients, setRuleRecipients] = useState("");
+  const [ruleDailyUsd, setRuleDailyUsd] = useState<5 | 10 | 25 | 50 | 100>(25);
   const [depositAssetId, setDepositAssetId] = useState("nep141:usdc.near");
   const [depositAddress, setDepositAddress] = useState<string | null>(null);
+  const [sigNonceDraft, setSigNonceDraft] = useState("");
+  const [sigDataDraft, setSigDataDraft] = useState("");
+  const [signKind, setSignKind] = useState<OpenBotNearSignRequestKind>("transfer");
+  const [signReceiverId, setSignReceiverId] = useState("");
+  const [signAmountNear, setSignAmountNear] = useState("");
+  const [signMethodName, setSignMethodName] = useState("");
+  const [signMessage, setSignMessage] = useState("");
+  const [signReason, setSignReason] = useState("");
   const isFrozen = wallet.frozen === true || wallet.intentsState === "frozen";
   const [quoteSummary, setQuoteSummary] = useState<string | null>(null);
 
   const network = networkDraft ?? wallet.network;
   const accountId = accountIdDraft ?? wallet.accountId ?? "";
   const pendingRequests = wallet.pendingRequests.filter((req) => req.status === "pending");
+  const parsedRules = parseNearRules(wallet.rules);
+  const allAgentsAllowed = wallet.allAgents !== false;
+  const allowedAgentIds = wallet.agentIds ?? [];
+
+  const signKindLabel = (kind: OpenBotNearSignRequestKind): string => {
+    switch (kind) {
+      case "transfer":
+        return m(msg("Transfer"));
+      case "functionCall":
+        return m(msg("Function call"));
+      case "signMessage":
+        return m(msg("Sign message"));
+    }
+  };
+
+  const setAgentsPolicy = async (nextAllAgents: boolean, nextAgentIds: readonly string[]) => {
+    setBusy(true);
+    await dispatch({
+      _tag: "nearWalletSetAgents",
+      allAgents: nextAllAgents,
+      agentIds: [...nextAgentIds],
+    });
+    setBusy(false);
+  };
+
+  const submitSignature = async () => {
+    const cleanNonce = (sigNonceDraft.trim() || wallet.signingNonce || "").trim();
+    const cleanData = sigDataDraft.trim();
+    if (!cleanNonce || !cleanData) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "submitNearSignature",
+      nonce: cleanNonce,
+      data: cleanData,
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setSigNonceDraft("");
+      setSigDataDraft("");
+      setSigFormKey((k) => k + 1);
+    }
+  };
+
+  const createSignRequest = async () => {
+    const cleanReason = signReason.trim();
+    if (!cleanReason) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "requestNearSign",
+      kind: signKind,
+      ...(signReceiverId.trim() ? { receiverId: signReceiverId.trim() } : {}),
+      ...(signAmountNear.trim() ? { amountNear: signAmountNear.trim() } : {}),
+      ...(signMethodName.trim() ? { methodName: signMethodName.trim() } : {}),
+      ...(signMessage.trim() ? { message: signMessage.trim() } : {}),
+      reason: cleanReason,
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setSignReceiverId("");
+      setSignAmountNear("");
+      setSignMethodName("");
+      setSignMessage("");
+      setSignReason("");
+      setSignRequestFormKey((k) => k + 1);
+    }
+  };
 
   const runQuote = async (dryRun: boolean) => {
     if (!originAsset.trim() || !destinationAsset.trim() || !quoteAmount.trim()) return;
@@ -873,6 +996,17 @@ function NearWalletSection({
               />
               <Button
                 compact
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Sync Policy"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "nearWalletRefresh" });
+                  setBusy(false);
+                }}
+              />
+              <Button
+                compact
                 tone="danger"
                 disabled={busy || !canManage}
                 label={m(msg("Disconnect"))}
@@ -908,30 +1042,153 @@ function NearWalletSection({
                 }}
               />
             </View>
-            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <View layout={{ gap: 8, paddingTop: 4 }}>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+                  {m(msg("Allowed bots"))}
+                </Text>
+                <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Text color={theme.secondary} fontSize={12}>
+                    {m(msg("All bots"))}
+                  </Text>
+                  <Switch
+                    value={allAgentsAllowed}
+                    disabled={busy || !canManage}
+                    onChange={(checked) => {
+                      void setAgentsPolicy(checked, allowedAgentIds);
+                    }}
+                  />
+                </View>
+              </View>
+              {!allAgentsAllowed && bots.length > 0 ? (
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {bots.map((bot) => {
+                    const included = allowedAgentIds.includes(bot.id);
+                    return (
+                      <Button
+                        key={bot.id}
+                        compact
+                        tone={included ? "primary" : "secondary"}
+                        disabled={busy || !canManage}
+                        label={bot.name}
+                        onPress={() => {
+                          const next = included
+                            ? allowedAgentIds.filter((id) => id !== bot.id)
+                            : [...allowedAgentIds, bot.id];
+                          void setAgentsPolicy(false, next);
+                        }}
+                      />
+                    );
+                  })}
+                </View>
+              ) : null}
+            </View>
+            <View key={`near-rule-${ruleFormKey}`} layout={{ gap: 8, paddingTop: 4 }}>
+              <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+                {m(msg("Domain spending rules"))}
+              </Text>
+              {parsedRules.length > 0 ? (
+                <View layout={{ gap: 6 }}>
+                  {parsedRules.map((rule) => (
+                    <View
+                      key={rule.domain}
+                      layout={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: 8,
+                      }}
+                      style={{ background: theme.groupedCard, cornerRadius: 8 }}
+                    >
+                      <View layout={{ flex: 1, gap: 2 }}>
+                        <Text
+                          color={theme.foreground}
+                          fontSize={12}
+                          fontWeight="medium"
+                          numberOfLines={1}
+                        >
+                          {m(msg`${{ domain: rule.domain }} · $${{ dailyUsd: rule.dailyUsd }}/day`)}
+                        </Text>
+                        {rule.recipients.length > 0 ? (
+                          <Text color={theme.secondary} fontSize={11} numberOfLines={1}>
+                            {rule.recipients.join(", ")}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Button
+                        compact
+                        tone="danger"
+                        disabled={busy || !canManage}
+                        label={m(msg("Remove"))}
+                        onPress={async () => {
+                          setBusy(true);
+                          await dispatch({ _tag: "nearWalletRemoveRule", domain: rule.domain });
+                          setBusy(false);
+                        }}
+                      />
+                    </View>
+                  ))}
+                </View>
+              ) : null}
               <TextInput
                 defaultValue={ruleDomain}
                 onTextChanged={(event) => setRuleDomain(event.text)}
                 placeholder={m(msg("Rule domain (e.g. api.example.com)"))}
-                layout={{ flex: 1, minHeight: 34 }}
+                layout={{ minHeight: 34 }}
               />
-              <Button
-                compact
-                tone="secondary"
-                disabled={busy || !canManage || !ruleDomain.trim()}
-                label={m(msg("Add rule"))}
-                onPress={async () => {
-                  setBusy(true);
-                  const res = await dispatch({
-                    _tag: "nearWalletSaveRule",
-                    domain: ruleDomain.trim(),
-                    recipients: [],
-                    dailyUsd: 25,
-                  });
-                  setBusy(false);
-                  if (res._tag === "Success") setRuleDomain("");
-                }}
+              <TextInput
+                defaultValue={ruleRecipients}
+                onTextChanged={(event) => setRuleRecipients(event.text)}
+                placeholder={m(msg("Recipients (comma-separated)"))}
+                layout={{ minHeight: 34 }}
               />
+              <View
+                layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}
+              >
+                {NEAR_RULE_CAPS.map((cap) => (
+                  <Button
+                    key={cap}
+                    compact
+                    tone={ruleDailyUsd === cap ? "primary" : "secondary"}
+                    disabled={busy || !canManage}
+                    label={`$${cap}`}
+                    onPress={() => setRuleDailyUsd(cap)}
+                  />
+                ))}
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={busy || !canManage || !ruleDomain.trim()}
+                  label={m(msg("Add rule"))}
+                  onPress={async () => {
+                    const recipients = ruleRecipients
+                      .split(",")
+                      .map((entry) => entry.trim())
+                      .filter(Boolean);
+                    setBusy(true);
+                    const res = await dispatch({
+                      _tag: "nearWalletSaveRule",
+                      domain: ruleDomain.trim(),
+                      recipients,
+                      dailyUsd: ruleDailyUsd,
+                    });
+                    setBusy(false);
+                    if (res._tag === "Success") {
+                      setRuleDomain("");
+                      setRuleRecipients("");
+                      setRuleFormKey((k) => k + 1);
+                    }
+                  }}
+                />
+              </View>
             </View>
             <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <TextInput
@@ -989,26 +1246,69 @@ function NearWalletSection({
             />
           </View>
         )}
-        {wallet.signing || wallet.signingPageUrl ? (
-          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {wallet.signingPageUrl ? (
+        {wallet.signing || wallet.signingPageUrl || wallet.signingNonce ? (
+          <View key={`near-sig-${sigFormKey}`} layout={{ gap: 8, paddingTop: 4 }}>
+            <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+              {wallet.signing?.action
+                ? m(msg`Pending Passkey Signature (${{ action: wallet.signing.action }})`)
+                : m(msg("Pending Passkey Signature"))}
+            </Text>
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {wallet.signingPageUrl ? (
+                <Button
+                  compact
+                  tone="primary"
+                  label={m(msg("Open signing page"))}
+                  onPress={() => openUrl(wallet.signingPageUrl!)}
+                />
+              ) : (
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={busy || !canManage}
+                  label={m(msg("Open signing page"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    await dispatch({ _tag: "nearWalletOpenSigning" });
+                    setBusy(false);
+                  }}
+                />
+              )}
               <Button
                 compact
-                tone="primary"
-                label={m(msg("Open signing page"))}
-                onPress={() => openUrl(wallet.signingPageUrl!)}
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Cancel signing"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "nearWalletCancelSigning" });
+                  setBusy(false);
+                }}
               />
-            ) : null}
+            </View>
+            <TextInput
+              defaultValue={sigNonceDraft}
+              onTextChanged={(event) => setSigNonceDraft(event.text)}
+              placeholder={wallet.signingNonce ?? m(msg("Signature nonce"))}
+              layout={{ minHeight: 34 }}
+            />
+            <TextInput
+              defaultValue={sigDataDraft}
+              onTextChanged={(event) => setSigDataDraft(event.text)}
+              placeholder={m(msg("Signed payload data"))}
+              layout={{ minHeight: 34 }}
+            />
             <Button
               compact
-              tone="secondary"
-              disabled={busy || !canManage}
-              label={m(msg("Cancel signing"))}
-              onPress={async () => {
-                setBusy(true);
-                await dispatch({ _tag: "nearWalletCancelSigning" });
-                setBusy(false);
-              }}
+              tone="primary"
+              disabled={
+                busy ||
+                !canManage ||
+                !(sigNonceDraft.trim() || wallet.signingNonce) ||
+                !sigDataDraft.trim()
+              }
+              label={m(msg("Submit Signature"))}
+              onPress={() => void submitSignature()}
             />
           </View>
         ) : null}
@@ -1070,6 +1370,70 @@ function NearWalletSection({
           ))}
         </View>
       ) : null}
+
+      <View
+        key={`near-sign-req-${signRequestFormKey}`}
+        layout={{ gap: 8, padding: 12 }}
+        style={{ background: theme.subtle, cornerRadius: 10 }}
+      >
+        <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+          {m(msg("Create Sign / Payment Request"))}
+        </Text>
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {NEAR_SIGN_KINDS.map((kind) => (
+            <Button
+              key={kind}
+              compact
+              tone={signKind === kind ? "primary" : "secondary"}
+              label={signKindLabel(kind)}
+              onPress={() => setSignKind(kind)}
+            />
+          ))}
+        </View>
+        {signKind !== "signMessage" ? (
+          <TextInput
+            defaultValue={signReceiverId}
+            onTextChanged={(event) => setSignReceiverId(event.text)}
+            placeholder={m(msg("Receiver account ID"))}
+            layout={{ minHeight: 34 }}
+          />
+        ) : (
+          <TextInput
+            defaultValue={signMessage}
+            onTextChanged={(event) => setSignMessage(event.text)}
+            placeholder={m(msg("Message to sign"))}
+            layout={{ minHeight: 34 }}
+          />
+        )}
+        {signKind === "transfer" ? (
+          <TextInput
+            defaultValue={signAmountNear}
+            onTextChanged={(event) => setSignAmountNear(event.text)}
+            placeholder={m(msg("Amount (NEAR)"))}
+            layout={{ minHeight: 34 }}
+          />
+        ) : signKind === "functionCall" ? (
+          <TextInput
+            defaultValue={signMethodName}
+            onTextChanged={(event) => setSignMethodName(event.text)}
+            placeholder={m(msg("Method name"))}
+            layout={{ minHeight: 34 }}
+          />
+        ) : null}
+        <TextInput
+          defaultValue={signReason}
+          onTextChanged={(event) => setSignReason(event.text)}
+          placeholder={m(msg("Reason for payment or signature"))}
+          layout={{ minHeight: 34 }}
+        />
+        <Button
+          compact
+          tone="secondary"
+          disabled={busy || !canManage || !signReason.trim()}
+          label={m(msg("Request Approval"))}
+          onPress={() => void createSignRequest()}
+        />
+      </View>
 
       <View
         key={`near-form-${formKey}`}
@@ -1641,6 +2005,13 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
     useState<readonly OpenBotMcpAccessPermissionAction[]>(DEFAULT_MCP_ACTIONS);
   const [selectedAgentIds, setSelectedAgentIds] = useState<readonly string[]>([]);
   const [createdKey, setCreatedKey] = useState<CreatedMcpKeyBanner | null>(null);
+  const [editingKeyName, setEditingKeyName] = useState<string | null>(null);
+  const [editFormKey, setEditFormKey] = useState(0);
+  const [editActions, setEditActions] = useState<readonly OpenBotMcpAccessPermissionAction[]>([]);
+  const [editAgentIds, setEditAgentIds] = useState<readonly string[]>([]);
+  const [editRunsPerHour, setEditRunsPerHour] = useState("");
+  const [editMaxConcurrent, setEditMaxConcurrent] = useState("");
+  const [editBudgetUsd, setEditBudgetUsd] = useState("");
 
   if (AsyncResult.isFailure(stateResult)) {
     return (
@@ -1708,6 +2079,62 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
     setSelectedAgentIds((prev) =>
       prev.includes(agentId) ? prev.filter((item) => item !== agentId) : [...prev, agentId],
     );
+  };
+
+  const toggleEditAction = (action: OpenBotMcpAccessPermissionAction) => {
+    setEditActions((prev) =>
+      prev.includes(action) ? prev.filter((item) => item !== action) : [...prev, action],
+    );
+  };
+
+  const toggleEditAgent = (agentId: string) => {
+    setEditAgentIds((prev) =>
+      prev.includes(agentId) ? prev.filter((item) => item !== agentId) : [...prev, agentId],
+    );
+  };
+
+  const beginEditKey = (grant: (typeof state.grants)[number]) => {
+    if (editingKeyName === grant.name) {
+      setEditingKeyName(null);
+      return;
+    }
+    setEditingKeyName(grant.name);
+    setEditActions([...grant.actions]);
+    setEditAgentIds([...grant.agentIds]);
+    setEditRunsPerHour(String(grant.runsPerHour));
+    setEditMaxConcurrent(grant.maxConcurrent != null ? String(grant.maxConcurrent) : "");
+    setEditBudgetUsd(grant.budgetUsd != null ? String(grant.budgetUsd) : "");
+    setEditFormKey((k) => k + 1);
+  };
+
+  const editRunsPerHourParsed = editRunsPerHour.trim()
+    ? parsePositiveInt(editRunsPerHour)
+    : undefined;
+  const editMaxConcurrentParsed = editMaxConcurrent.trim()
+    ? parsePositiveInt(editMaxConcurrent)
+    : undefined;
+  const editBudgetUsdParsed = editBudgetUsd.trim() ? parsePositiveNumber(editBudgetUsd) : undefined;
+  const editFieldsValid =
+    editActions.length > 0 &&
+    (editRunsPerHour.trim() === "" || editRunsPerHourParsed !== undefined) &&
+    (editMaxConcurrent.trim() === "" || editMaxConcurrentParsed !== undefined) &&
+    (editBudgetUsd.trim() === "" || editBudgetUsdParsed !== undefined);
+
+  const handleUpdateKey = async (grant: (typeof state.grants)[number]) => {
+    if (!editFieldsValid) return;
+    const res = await dispatch({
+      _tag: "updateKey",
+      name: grant.name,
+      agentIds: [...editAgentIds],
+      actions: [...editActions],
+      resourceIds: [...grant.resourceIds],
+      ...(editRunsPerHourParsed !== undefined ? { runsPerHour: editRunsPerHourParsed } : {}),
+      maxConcurrent: editMaxConcurrent.trim() ? (editMaxConcurrentParsed ?? null) : null,
+      budgetUsd: editBudgetUsd.trim() ? (editBudgetUsdParsed ?? null) : null,
+    });
+    if (res._tag === "Success") {
+      setEditingKeyName(null);
+    }
   };
 
   const handleCreateKey = async () => {
@@ -2014,6 +2441,15 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
                     label={showStdio ? m(msg("Hide JSON")) : m(msg("View JSON"))}
                     onPress={() => setExpandedStdioGrant(showStdio ? null : grant.name)}
                   />
+                  {canManage ? (
+                    <Button
+                      compact
+                      tone="secondary"
+                      disabled={busy}
+                      label={editingKeyName === grant.name ? m(msg("Cancel")) : m(msg("Edit"))}
+                      onPress={() => beginEditKey(grant)}
+                    />
+                  ) : null}
                   <Button
                     compact
                     tone="danger"
@@ -2022,6 +2458,71 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
                     onPress={() => void handleRevokeKey(grant.name)}
                   />
                 </View>
+                {editingKeyName === grant.name ? (
+                  <View
+                    key={`mcp-edit-${grant.name}-${editFormKey}`}
+                    layout={{ gap: 8, padding: 10 }}
+                    style={{ background: theme.groupedCard, cornerRadius: 8 }}
+                  >
+                    <Text color={theme.secondary} fontSize={12} fontWeight="medium">
+                      {m(msg("Permissions"))}
+                    </Text>
+                    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      {availableActions.map((action) => (
+                        <Button
+                          key={action}
+                          compact
+                          tone={editActions.includes(action) ? "primary" : "secondary"}
+                          label={action}
+                          onPress={() => toggleEditAction(action)}
+                        />
+                      ))}
+                    </View>
+                    {state.agents.length > 0 ? (
+                      <View layout={{ gap: 6 }}>
+                        <Text color={theme.secondary} fontSize={12} fontWeight="medium">
+                          {m(msg("Authorized bots"))}
+                        </Text>
+                        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                          {state.agents.map((agent) => (
+                            <Button
+                              key={agent.id}
+                              compact
+                              tone={editAgentIds.includes(agent.id) ? "primary" : "secondary"}
+                              label={agent.name}
+                              onPress={() => toggleEditAgent(agent.id)}
+                            />
+                          ))}
+                        </View>
+                      </View>
+                    ) : null}
+                    <TextInput
+                      defaultValue={editRunsPerHour}
+                      onTextChanged={(event) => setEditRunsPerHour(event.text)}
+                      placeholder={m(msg("Runs per hour"))}
+                      layout={{ minHeight: 34 }}
+                    />
+                    <TextInput
+                      defaultValue={editMaxConcurrent}
+                      onTextChanged={(event) => setEditMaxConcurrent(event.text)}
+                      placeholder={m(msg("Max concurrent runs (optional)"))}
+                      layout={{ minHeight: 34 }}
+                    />
+                    <TextInput
+                      defaultValue={editBudgetUsd}
+                      onTextChanged={(event) => setEditBudgetUsd(event.text)}
+                      placeholder={m(msg("Budget USD (optional)"))}
+                      layout={{ minHeight: 34 }}
+                    />
+                    <Button
+                      compact
+                      tone="primary"
+                      disabled={busy || !canManage || !editFieldsValid}
+                      label={m(msg("Save changes"))}
+                      onPress={() => void handleUpdateKey(grant)}
+                    />
+                  </View>
+                ) : null}
               </View>
             );
           })

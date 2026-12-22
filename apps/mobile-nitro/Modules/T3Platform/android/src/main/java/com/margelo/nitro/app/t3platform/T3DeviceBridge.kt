@@ -151,9 +151,19 @@ object T3AndroidDeviceBridge {
     }
   }
 
-  suspend fun getCurrentLocation(): String {
+  suspend fun getCurrentLocation(mayAskPermission: Boolean): String {
     val context = AndroidHost.context
     if (!hasLocationPermission(context)) {
+      if (!mayAskPermission) {
+        return JSONObject()
+          .put("ok", false)
+          .put("permissionDenied", true)
+          .put(
+            "error",
+            "Location permission has not been granted yet.",
+          )
+          .toString()
+      }
       val granted = requestLocationPermission()
       if (!granted) {
         return JSONObject()
@@ -199,7 +209,10 @@ object T3AndroidDeviceBridge {
     }.toString()
   }
 
-  fun readHealthData(@Suppress("UNUSED_PARAMETER") optionsJson: String): String {
+  fun readHealthData(
+    @Suppress("UNUSED_PARAMETER") optionsJson: String,
+    @Suppress("UNUSED_PARAMETER") mayAskPermission: Boolean,
+  ): String {
     val available = isHealthConnectAvailable(AndroidHost.context)
     val error = if (available) {
       "Health Connect is installed on this device, but native Health Connect read permissions are not yet authorized in this build."
@@ -212,7 +225,10 @@ object T3AndroidDeviceBridge {
       .toString()
   }
 
-  fun writeHealthData(@Suppress("UNUSED_PARAMETER") samplesJson: String): String {
+  fun writeHealthData(
+    @Suppress("UNUSED_PARAMETER") samplesJson: String,
+    @Suppress("UNUSED_PARAMETER") mayAskPermission: Boolean,
+  ): String {
     val available = isHealthConnectAvailable(AndroidHost.context)
     val error = if (available) {
       "Health Connect is installed on this device, but native Health Connect write permissions are not yet authorized in this build."

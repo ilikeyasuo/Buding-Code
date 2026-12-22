@@ -23,6 +23,7 @@
     "./openbotAvatar": "./src/openbotAvatar.ts",
     "./openbotChannelCitations": "./src/openbotChannelCitations.ts",
     "./openbotChannelPresentation": "./src/openbotChannelPresentation.ts",
+    "./openbotChatCards": "./src/openbotChatCards.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",

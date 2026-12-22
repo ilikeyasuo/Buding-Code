@@ -60,32 +60,55 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
     return res.value;
   };
 
-  const refreshCalls = async (nextIncludeEnded = includeEnded) => {
-    const res = await exec({ _tag: "listCalls", includeEnded: nextIncludeEnded });
-    if (res && res._tag === "calls") {
-      setCalls(res.calls);
-      setModelSettings(res.modelSettings);
-      setLoadedOnce(true);
-      if (selectedCall) {
-        const updated = res.calls.find((call) => call.id === selectedCall.id) ?? null;
-        setSelectedCall(updated);
-      }
+  const refreshModelSettings = async (callId: string | null) => {
+    const res = await exec({ _tag: "getModelSettings", callId });
+    if (res && res._tag === "modelSettings") {
+      setModelSettings(res.settings);
     }
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches active Meet calls when panel mounts or environment changes
+  const refreshCalls = async (nextIncludeEnded = includeEnded, modelCallId?: string | null) => {
+    const targetCallId = modelCallId === undefined ? (selectedCall?.id ?? null) : modelCallId;
+    setBusy(true);
+    const [callsRes, settingsRes] = await Promise.all([
+      runAction({ environmentId, input: { _tag: "listCalls", includeEnded: nextIncludeEnded } }),
+      runAction({ environmentId, input: { _tag: "getModelSettings", callId: targetCallId } }),
+    ]).finally(() => setBusy(false));
+    if (callsRes._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Google Meet")), callsRes);
+    } else if (callsRes.value._tag === "calls") {
+      setCalls(callsRes.value.calls);
+      setModelSettings(callsRes.value.modelSettings);
+      setLoadedOnce(true);
+      if (selectedCall) {
+        const updated = callsRes.value.calls.find((call) => call.id === selectedCall.id) ?? null;
+        setSelectedCall(updated);
+      }
+    }
+    if (settingsRes._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Google Meet")), settingsRes);
+    } else if (settingsRes.value._tag === "modelSettings") {
+      setModelSettings(settingsRes.value.settings);
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches active Meet calls and model settings when panel mounts or environment changes
   useEffect(() => {
     let active = true;
-    void runAction({ environmentId, input: { _tag: "listCalls", includeEnded: false } }).then(
-      (res) => {
-        if (!active) return;
-        if (res._tag === "Success" && res.value._tag === "calls") {
-          setCalls(res.value.calls);
-          setModelSettings(res.value.modelSettings);
-          setLoadedOnce(true);
-        }
-      },
-    );
+    void Promise.all([
+      runAction({ environmentId, input: { _tag: "listCalls", includeEnded: false } }),
+      runAction({ environmentId, input: { _tag: "getModelSettings", callId: null } }),
+    ]).then(([callsRes, settingsRes]) => {
+      if (!active) return;
+      if (callsRes._tag === "Success" && callsRes.value._tag === "calls") {
+        setCalls(callsRes.value.calls);
+        setModelSettings(callsRes.value.modelSettings);
+        setLoadedOnce(true);
+      }
+      if (settingsRes._tag === "Success" && settingsRes.value._tag === "modelSettings") {
+        setModelSettings(settingsRes.value.settings);
+      }
+    });
     return () => {
       active = false;
     };
@@ -104,7 +127,7 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
       setCodeOrUrl("");
       setGuestName("");
       setSelectedCall(res.call);
-      await refreshCalls();
+      await refreshCalls(includeEnded, res.call.id);
     }
   };
 
@@ -112,14 +135,25 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
     const res = await exec({ _tag: "leave", callId: call.id });
     if (res && res._tag === "call") {
       setSelectedCall(res.call);
-      await refreshCalls();
+      await refreshCalls(includeEnded, res.call.id);
     }
   };
 
   const handleRefreshCall = async (callId: string) => {
-    const res = await exec({ _tag: "getCall", callId });
-    if (res && res._tag === "call") {
-      setSelectedCall(res.call);
+    setBusy(true);
+    const [callRes, settingsRes] = await Promise.all([
+      runAction({ environmentId, input: { _tag: "getCall", callId } }),
+      runAction({ environmentId, input: { _tag: "getModelSettings", callId } }),
+    ]).finally(() => setBusy(false));
+    if (callRes._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Google Meet")), callRes);
+    } else if (callRes.value._tag === "call") {
+      setSelectedCall(callRes.value.call);
+    }
+    if (settingsRes._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Google Meet")), settingsRes);
+    } else if (settingsRes.value._tag === "modelSettings") {
+      setModelSettings(settingsRes.value.settings);
     }
   };
 
@@ -318,7 +352,10 @@ export function BotMeetPanel({ environmentId }: { readonly environmentId: Enviro
                 size="compact"
                 tone="secondary"
                 label={m(msg("Close"))}
-                onPress={() => setSelectedCall(null)}
+                onPress={() => {
+                  setSelectedCall(null);
+                  void refreshModelSettings(null);
+                }}
               />
             </View>
           </View>

@@ -1,3 +1,4 @@
+internal import CommonCrypto
 internal import CoreMotion
 internal import CoreText
 internal import CryptoKit
@@ -36,6 +37,10 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     DeviceSignals.shared.lastBackgroundDurationMs
   }
 
+  func wasPhoneLockedSinceLastActive() throws -> Bool {
+    DeviceSignals.shared.wasPhoneLockedSinceLastActive
+  }
+
   func setAppStateListener(listener: (any Callback<(String), Void>)?) throws {
     DeviceSignals.shared.appStateListener = listener
   }
@@ -71,6 +76,51 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     default: throw RuntimeError("Unsupported digest algorithm \(algorithm)")
     }
     return try ArrayBuffer.copy(data: output)
+  }
+
+  func pbkdf2Sha256(password: String, saltHex: String, iterations: Double) throws -> ArrayBuffer {
+    let rounds = max(1, Int(iterations))
+    let passwordBytes = Array(password.utf8)
+    let saltBytes = Self.decodeHexBytes(saltHex)
+    guard !saltBytes.isEmpty else {
+      throw RuntimeError("Invalid PBKDF2 salt")
+    }
+    var derived = [UInt8](repeating: 0, count: 32)
+    let status = derived.withUnsafeMutableBytes { derivedBuf in
+      saltBytes.withUnsafeBytes { saltBuf in
+        passwordBytes.withUnsafeBytes { passBuf in
+          CCKeyDerivationPBKDF(
+            CCPBKDFAlgorithm(kCCPBKDF2),
+            passBuf.bindMemory(to: Int8.self).baseAddress,
+            passwordBytes.count,
+            saltBuf.bindMemory(to: UInt8.self).baseAddress,
+            saltBytes.count,
+            CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+            UInt32(rounds),
+            derivedBuf.bindMemory(to: UInt8.self).baseAddress,
+            derived.count
+          )
+        }
+      }
+    }
+    guard status == kCCSuccess else {
+      throw RuntimeError("PBKDF2 derivation failed with status \(status)")
+    }
+    return try ArrayBuffer.copy(data: Data(derived))
+  }
+
+  private static func decodeHexBytes(_ hex: String) -> [UInt8] {
+    let chars = Array(hex)
+    guard chars.count % 2 == 0 else { return [] }
+    var out: [UInt8] = []
+    out.reserveCapacity(chars.count / 2)
+    var index = 0
+    while index < chars.count {
+      guard let byte = UInt8(String(chars[index..<(index + 2)]), radix: 16) else { return [] }
+      out.append(byte)
+      index += 2
+    }
+    return out
   }
 
   func getSecureItem(key: String) throws -> String? {
@@ -467,21 +517,21 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 
   func requestPinHomeWidget(key: String) throws -> Bool { false }
 
-  func getCurrentLocation() throws -> any Promise<String> {
+  func getCurrentLocation(mayAskPermission: Bool) throws -> any Promise<String> {
     return .async {
-      await T3LocationBridge.shared.captureCurrentLocation()
+      await T3LocationBridge.shared.captureCurrentLocation(mayAskPermission: mayAskPermission)
     }
   }
 
-  func readHealthData(optionsJson: String) throws -> any Promise<String> {
+  func readHealthData(optionsJson: String, mayAskPermission: Bool) throws -> any Promise<String> {
     return .async {
-      await T3HealthBridge.read(optionsJson: optionsJson)
+      await T3HealthBridge.read(optionsJson: optionsJson, mayAskPermission: mayAskPermission)
     }
   }
 
-  func writeHealthData(samplesJson: String) throws -> any Promise<String> {
+  func writeHealthData(samplesJson: String, mayAskPermission: Bool) throws -> any Promise<String> {
     return .async {
-      await T3HealthBridge.write(samplesJson: samplesJson)
+      await T3HealthBridge.write(samplesJson: samplesJson, mayAskPermission: mayAskPermission)
     }
   }
 
@@ -611,6 +661,8 @@ private final class DeviceSignals: @unchecked Sendable {
   private var state = "active"
   private var backgroundedAtMs: Double?
   private var completedBackgroundDurationMs: Double?
+  private var phoneLockedWhileAway = false
+  private var completedPhoneLocked = false
   private var path = NetworkPath(status: "unknown", kind: "none")
   private var onAppState: (any Callback<(String), Void>)?
   private var onNetworkPath: (any Callback<(NetworkPath), Void>)?
@@ -644,6 +696,13 @@ private final class DeviceSignals: @unchecked Sendable {
         self?.update(state: value)
       }
     }
+    center.addObserver(
+      forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.markPhoneLocked()
+    }
     monitor.pathUpdateHandler = { [weak self] update in
       self?.update(path: Self.describe(update))
     }
@@ -652,6 +711,7 @@ private final class DeviceSignals: @unchecked Sendable {
 
   var appState: String { lock.withLock { state } }
   var lastBackgroundDurationMs: Double? { lock.withLock { completedBackgroundDurationMs } }
+  var wasPhoneLockedSinceLastActive: Bool { lock.withLock { completedPhoneLocked } }
   var networkPath: NetworkPath { lock.withLock { path } }
 
   var appStateListener: (any Callback<(String), Void>)? {
@@ -664,6 +724,12 @@ private final class DeviceSignals: @unchecked Sendable {
     set { lock.withLock { onNetworkPath = newValue } }
   }
 
+  private func markPhoneLocked() {
+    lock.withLock {
+      phoneLockedWhileAway = true
+    }
+  }
+
   private func update(state next: String) {
     let nowMs = Date().timeIntervalSince1970 * 1_000
     let listener: (any Callback<(String), Void>)? = lock.withLock {
@@ -672,6 +738,7 @@ private final class DeviceSignals: @unchecked Sendable {
       if next == "background" {
         backgroundedAtMs = nowMs
         completedBackgroundDurationMs = nil
+        completedPhoneLocked = false
       } else if next == "active" {
         if let started = backgroundedAtMs {
           completedBackgroundDurationMs = max(0, nowMs - started)
@@ -679,6 +746,8 @@ private final class DeviceSignals: @unchecked Sendable {
         } else {
           completedBackgroundDurationMs = nil
         }
+        completedPhoneLocked = phoneLockedWhileAway
+        phoneLockedWhileAway = false
       }
       return onAppState
     }

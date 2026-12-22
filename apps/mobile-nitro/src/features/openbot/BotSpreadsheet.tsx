@@ -73,6 +73,12 @@ export function BotSpreadsheet({
   const [newRowAt, setNewRowAt] = useState("");
   const [rowRev, setRowRev] = useState(0);
 
+  // Add column state
+  const [addingColumn, setAddingColumn] = useState(false);
+  const [newColValues, setNewColValues] = useState("");
+  const [newColAt, setNewColAt] = useState("");
+  const [colRev, setColRev] = useState(0);
+
   const exec = async (input: OpenBotSpreadsheetAction) => {
     setBusy(true);
     const res = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotSpreadsheetAction, {
@@ -209,6 +215,62 @@ export function BotSpreadsheet({
     }
   };
 
+  const handleAddColumn = async () => {
+    if (!activeFile || !sheetData) return;
+    const values = newColValues.trim() ? newColValues.split(",").map((part) => part.trim()) : [];
+    const parsedAt = newColAt.trim() ? Number.parseInt(newColAt.trim(), 10) : NaN;
+    const atColumn = Number.isInteger(parsedAt) && parsedAt >= 0 ? parsedAt : undefined;
+    const res = await exec({
+      _tag: "addColumn",
+      file: activeFile,
+      sheet: sheetData.sheet,
+      values,
+      ...(atColumn !== undefined ? { atColumn } : {}),
+    });
+    if (res) {
+      setNewColValues("");
+      setNewColAt("");
+      setAddingColumn(false);
+      setColRev((r) => r + 1);
+      await loadSheet(activeFile, sheetData.sheet);
+    }
+  };
+
+  const handleInsertColumnAt = async (atColumn: number) => {
+    if (!activeFile || !sheetData) return;
+    const res = await exec({
+      _tag: "addColumn",
+      file: activeFile,
+      sheet: sheetData.sheet,
+      values: [],
+      atColumn,
+    });
+    if (res) {
+      await loadSheet(activeFile, sheetData.sheet);
+    }
+  };
+
+  const handleDeleteColumn = async (columnIndex: number) => {
+    if (!activeFile || !sheetData) return;
+    const col = columnLetter(columnIndex);
+    const confirmed = await confirmAlert({
+      title: m(msg`Delete column ${{ col }}?`),
+      message: m(msg("This removes the column from the worksheet.")),
+      confirmTitle: m(msg("Delete")),
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const res = await exec({
+      _tag: "deleteColumn",
+      file: activeFile,
+      sheet: sheetData.sheet,
+      column: columnIndex,
+    });
+    if (res) {
+      await loadSheet(activeFile, sheetData.sheet);
+    }
+  };
+
   const maxCols = sheetData
     ? Math.max(sheetData.columnCount, ...sheetData.rows.map((r) => r.length), 1)
     : 0;
@@ -291,13 +353,28 @@ export function BotSpreadsheet({
               {`${activeFile.path} · ${sheetData.rowCount}×${sheetData.columnCount}`}
             </Text>
             {canManage ? (
-              <Button
-                compact
-                tone="secondary"
-                disabled={busy}
-                label={addingRow ? m(msg("Cancel")) : m(msg("Add row"))}
-                onPress={() => setAddingRow((prev) => !prev)}
-              />
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={busy}
+                  label={addingRow ? m(msg("Cancel")) : m(msg("Add row"))}
+                  onPress={() => {
+                    setAddingRow((prev) => !prev);
+                    setAddingColumn(false);
+                  }}
+                />
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={busy}
+                  label={addingColumn ? m(msg("Cancel")) : m(msg("Add column"))}
+                  onPress={() => {
+                    setAddingColumn((prev) => !prev);
+                    setAddingRow(false);
+                  }}
+                />
+              </View>
             ) : null}
           </View>
 
@@ -340,6 +417,34 @@ export function BotSpreadsheet({
                 disabled={busy}
                 label={m(msg("Insert row"))}
                 onPress={() => void handleAddRow()}
+              />
+            </View>
+          ) : null}
+
+          {addingColumn && canManage ? (
+            <View
+              key={`add-col-${colRev}`}
+              layout={{ gap: 6, padding: 8 }}
+              style={{ background: theme.screen, cornerRadius: 8 }}
+            >
+              <TextInput
+                defaultValue={newColValues}
+                placeholder={m(msg("Comma-separated values (blank = empty column)"))}
+                onTextChanged={(e) => setNewColValues(e.text)}
+                layout={{ minHeight: 34 }}
+              />
+              <TextInput
+                defaultValue={newColAt}
+                placeholder={m(msg("Insert at 0-based column (blank = append)"))}
+                onTextChanged={(e) => setNewColAt(e.text)}
+                layout={{ minHeight: 34 }}
+              />
+              <Button
+                compact
+                tone="primary"
+                disabled={busy}
+                label={m(msg("Insert column"))}
+                onPress={() => void handleAddColumn()}
               />
             </View>
           ) : null}
@@ -388,10 +493,40 @@ export function BotSpreadsheet({
                   </Text>
                 </View>
                 {colIndices.map((col) => (
-                  <View key={`hdr-${col}`} layout={{ width: 96, padding: 4 }}>
+                  <View
+                    key={`hdr-${col}`}
+                    layout={{
+                      width: 96,
+                      padding: 4,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 2,
+                    }}
+                  >
                     <Text color={theme.secondary} fontSize={11} fontWeight="semibold">
                       {columnLetter(col)}
                     </Text>
+                    {canManage ? (
+                      <View layout={{ flexDirection: "row", gap: 2 }}>
+                        <Button
+                          compact
+                          tone="secondary"
+                          disabled={busy}
+                          label="+"
+                          onPress={() => void handleInsertColumnAt(col)}
+                        />
+                        {sheetData.columnCount > 1 ? (
+                          <Button
+                            compact
+                            tone="danger"
+                            disabled={busy}
+                            label="×"
+                            onPress={() => void handleDeleteColumn(col)}
+                          />
+                        ) : null}
+                      </View>
+                    ) : null}
                   </View>
                 ))}
                 {canManage ? <View layout={{ width: 48 }} /> : null}

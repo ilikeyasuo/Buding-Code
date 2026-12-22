@@ -31,11 +31,16 @@ export interface WorkflowFlowCanvasProps {
   readonly graph: WorkflowGraph;
   readonly bots: readonly OpenBotBot[];
   readonly latest?: readonly WorkflowStep[] | undefined;
+  readonly collaboratorSpots?: ReadonlyMap<string, number> | undefined;
   readonly editable?: boolean;
   readonly busy?: boolean;
   readonly actions?: (node: WorkflowNode) => ReactNode;
   readonly onAdd?: (place: GraphPlace) => void;
   readonly onOpenStep?: (node: WorkflowNode) => void;
+  readonly onSelectNode?: (
+    nodeId: string | null,
+    at?: { readonly x: number; readonly y: number },
+  ) => void;
   readonly onRunFrom?: (nodeId: string) => void;
   readonly onRunStep?: (nodeId: string) => void;
 }
@@ -188,11 +193,13 @@ export function WorkflowFlowCanvas({
   graph,
   bots,
   latest,
+  collaboratorSpots,
   editable = false,
   busy = false,
   actions,
   onAdd,
   onOpenStep,
+  onSelectNode,
   onRunFrom,
   onRunStep,
 }: WorkflowFlowCanvasProps) {
@@ -201,6 +208,11 @@ export function WorkflowFlowCanvas({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const zoom = ZOOM_LEVELS[zoomIndex] ?? 1;
   const cardWidth = Math.round(BASE_CARD_WIDTH * zoom);
+
+  const selectNode = (nextId: string | null, at?: { readonly x: number; readonly y: number }) => {
+    setSelectedId(nextId);
+    onSelectNode?.(nextId, nextId ? at : undefined);
+  };
 
   const tree = useMemo(() => workflowFlowTree(graph), [graph]);
   const byId = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph.nodes]);
@@ -247,6 +259,7 @@ export function WorkflowFlowCanvas({
     const status = statuses.get(node.id);
     const badge = kindBadge(node.kind);
     const isSelected = selectedId === node.id;
+    const peerCount = collaboratorSpots?.get(node.id) ?? 0;
     const ringClass = isSelected
       ? "border-2 border-accent"
       : status?.status === "failed"
@@ -255,7 +268,9 @@ export function WorkflowFlowCanvas({
           ? "border-2 border-accent"
           : status?.status === "approval"
             ? "border-2 border-warning"
-            : "border border-border-subtle";
+            : peerCount > 0
+              ? "border-2 border-accent/60"
+              : "border border-border-subtle";
     const quiet = hasRun && (!status || status.status === "skipped" || status.status === "stopped");
     const summary = summarizeNode(node, botsById, m);
     const stepMenu = actions?.(node);
@@ -271,9 +286,11 @@ export function WorkflowFlowCanvas({
             accessibilityLabel={workflowStepName(node, m)}
             onPress={() => {
               if (onAdd && onOpenStep) {
+                onSelectNode?.(node.id, node.at);
                 onOpenStep(node);
               } else {
-                setSelectedId((current) => (current === node.id ? null : node.id));
+                const nextId = selectedId === node.id ? null : node.id;
+                selectNode(nextId, nextId ? node.at : undefined);
               }
             }}
             className="min-w-0 flex-1 flex-row items-start gap-2.5 active:opacity-75"
@@ -291,6 +308,14 @@ export function WorkflowFlowCanvas({
                 >
                   {workflowStepName(node, m)}
                 </Text>
+                {peerCount > 0 ? (
+                  <View className="flex-row items-center gap-1 rounded-full bg-accent/15 px-1.5 py-0.5">
+                    <View className="size-1.5 rounded-full bg-accent" />
+                    <Text className="font-t3-medium text-xs text-primary-text">
+                      {String(peerCount)}
+                    </Text>
+                  </View>
+                ) : null}
                 {status ? <StatusPill step={status} /> : null}
               </View>
               <Text className="text-xs text-foreground-muted" numberOfLines={3}>
@@ -469,7 +494,7 @@ export function WorkflowFlowCanvas({
               size="compact"
               tone="text"
               label={m(msg("Close"))}
-              onPress={() => setSelectedId(null)}
+              onPress={() => selectNode(null)}
             />
           </View>
           {selectedStatus ? (

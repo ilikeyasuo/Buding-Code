@@ -30,10 +30,12 @@ interface AskUiDraft {
 interface ExtendedAskUiField extends Omit<OpenBotAskUiField, "kind"> {
   readonly kind: string;
   readonly secret?: boolean;
+  readonly isSecret?: boolean;
   readonly sensitive?: boolean;
   readonly multiline?: boolean;
   readonly multiple?: boolean;
   readonly placeholder?: string;
+  readonly defaultValue?: string;
 }
 
 interface SettledAskUiSummary {
@@ -69,7 +71,27 @@ function asExtendedField(field: OpenBotAskUiField): ExtendedAskUiField {
 export function isSecretAskUiField(field: OpenBotAskUiField): boolean {
   const ext = asExtendedField(field);
   const kind = ext.kind.trim().toLowerCase();
-  return kind === "password" || kind === "secret" || ext.secret === true || ext.sensitive === true;
+  return (
+    kind === "password" ||
+    kind === "secret" ||
+    ext.secret === true ||
+    ext.isSecret === true ||
+    ext.sensitive === true
+  );
+}
+
+function fieldInitialValue(field: OpenBotAskUiField): string | undefined {
+  const ext = asExtendedField(field);
+  return typeof ext.defaultValue === "string" && ext.defaultValue.length > 0
+    ? ext.defaultValue
+    : undefined;
+}
+
+function effectiveFieldValue(draft: AskUiDraft, field: OpenBotAskUiField): string {
+  if (Object.prototype.hasOwnProperty.call(draft.values, field.id)) {
+    return draft.values[field.id] ?? "";
+  }
+  return fieldInitialValue(field) ?? "";
 }
 
 function isMultiChoiceAskUiField(field: OpenBotAskUiField): boolean {
@@ -107,7 +129,13 @@ function resolvedFieldKind(field: OpenBotAskUiField): string {
   const ext = asExtendedField(field);
   const raw = typeof ext.kind === "string" ? ext.kind.trim() : "";
   const kind = raw.toLowerCase();
-  if (kind === "password" || kind === "secret" || ext.secret === true || ext.sensitive === true) {
+  if (
+    kind === "password" ||
+    kind === "secret" ||
+    ext.secret === true ||
+    ext.isSecret === true ||
+    ext.sensitive === true
+  ) {
     return "password";
   }
   if (kind === "textarea" || kind === "multiline" || ext.multiline === true) return "textarea";
@@ -468,12 +496,12 @@ export function BotAskUiCard({
     });
   };
 
-  const toggleMultiChoiceOption = (requestId: string, fieldId: string, option: string) => {
-    const current = parseMultiValue(draftFor(requestId).values[fieldId] ?? "");
+  const toggleMultiChoiceOption = (requestId: string, field: OpenBotAskUiField, option: string) => {
+    const current = parseMultiValue(effectiveFieldValue(draftFor(requestId), field));
     const next = current.includes(option)
       ? current.filter((item) => item !== option)
       : [...current, option];
-    updateFieldValue(requestId, fieldId, serializeMultiValue(next));
+    updateFieldValue(requestId, field.id, serializeMultiValue(next));
   };
 
   const updateNoteText = (requestId: string, text: string) => {
@@ -512,7 +540,16 @@ export function BotAskUiCard({
     overrideValues?: Readonly<Record<string, string>>,
   ) => {
     const draft = draftFor(req.requestId);
-    const mergedValues = overrideValues ? { ...draft.values, ...overrideValues } : draft.values;
+    const defaultValues: Record<string, string> = {};
+    for (const field of req.fields) {
+      const initial = fieldInitialValue(field);
+      if (initial !== undefined) defaultValues[field.id] = initial;
+    }
+    const mergedValues: Record<string, string> = {
+      ...defaultValues,
+      ...draft.values,
+      ...overrideValues,
+    };
     if (!isCancelAction(action)) {
       const missing = req.fields.find((field) => {
         if (!field.required) return false;
@@ -703,7 +740,7 @@ export function BotAskUiCard({
                 {req.fields.map((field) => {
                   const ext = asExtendedField(field);
                   const kind = resolvedFieldKind(field);
-                  const value = draft.values[field.id] ?? "";
+                  const value = effectiveFieldValue(draft, field);
                   const options = field.options ?? [];
 
                   return (
@@ -877,7 +914,7 @@ export function BotAskUiCard({
                                 disabled={!canRespond || busy}
                                 onPress={() => {
                                   if (multi) {
-                                    toggleMultiChoiceOption(req.requestId, field.id, option);
+                                    toggleMultiChoiceOption(req.requestId, field, option);
                                     return;
                                   }
                                   updateFieldValue(req.requestId, field.id, option);

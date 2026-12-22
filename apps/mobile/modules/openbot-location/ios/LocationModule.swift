@@ -6,6 +6,7 @@ struct NativeLocationFix: Record {
   @Field var longitude: Double = 0
   @Field var accuracyMeters: Double? = nil
   @Field var timestampMs: Double = 0
+  @Field var place: String? = nil
 }
 
 private final class OneShotLocationDelegate: NSObject, CLLocationManagerDelegate {
@@ -54,7 +55,7 @@ private final class OneShotLocationDelegate: NSObject, CLLocationManagerDelegate
     if let cached = manager.location {
       let ageMs = Date().timeIntervalSince(cached.timestamp) * 1000
       if ageMs >= 0, ageMs <= maxAgeMs, cached.horizontalAccuracy >= 0, cached.horizontalAccuracy <= 1000 {
-        promise.resolve(makeFix(cached))
+        resolveWithGeocode(location: cached, promises: [promise])
         return
       }
     }
@@ -71,13 +72,30 @@ private final class OneShotLocationDelegate: NSObject, CLLocationManagerDelegate
     }
   }
 
-  private func makeFix(_ location: CLLocation) -> NativeLocationFix {
+  private func makeFix(_ location: CLLocation, place: String?) -> NativeLocationFix {
     let fix = NativeLocationFix()
     fix.latitude = location.coordinate.latitude
     fix.longitude = location.coordinate.longitude
     fix.accuracyMeters = location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil
     fix.timestampMs = location.timestamp.timeIntervalSince1970 * 1000
+    fix.place = place
     return fix
+  }
+
+  private func resolveWithGeocode(location: CLLocation, promises: [Promise]) {
+    CLGeocoder().reverseGeocodeLocation(location) { [weak self] placemarks, _ in
+      guard let self else { return }
+      let place: String? = placemarks?.first.flatMap { mark in
+        let parts = [mark.locality, mark.administrativeArea, mark.country]
+          .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+          .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+      }
+      let fix = self.makeFix(location, place: place)
+      for promise in promises {
+        promise.resolve(fix)
+      }
+    }
   }
 
   private func resolvePendingFixes(with location: CLLocation?) {
@@ -85,10 +103,10 @@ private final class OneShotLocationDelegate: NSObject, CLLocationManagerDelegate
     timeoutItem = nil
     let pending = fixPromises
     fixPromises = []
-    for promise in pending {
-      if let location {
-        promise.resolve(makeFix(location))
-      } else {
+    if let location {
+      resolveWithGeocode(location: location, promises: pending)
+    } else {
+      for promise in pending {
         promise.resolve(nil)
       }
     }

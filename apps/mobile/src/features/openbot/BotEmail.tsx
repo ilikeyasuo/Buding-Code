@@ -3,25 +3,69 @@ import type {
   EnvironmentId,
   OpenBotEmailMessage,
   OpenBotEmailMessageRef,
+  OpenBotEmailPictureType,
   OpenBotEmailRewrite,
   OpenBotEmailSecurity,
   OpenBotEmailSuggestedReply,
+  OpenBotEmailTemplatePicture,
   OpenBotEmailThreadSummary,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, Switch, TextInput, View } from "react-native";
+import { Image, Pressable, Switch, TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { beginForegroundHandoff } from "../../lib/foreground-handoff";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 const ALL_INBOXES_ID = "__all__";
+const MAX_EMAIL_PICTURE_BASE64_LENGTH = Math.ceil(700_000 / 3) * 4;
+
+async function pickEmailPicture(square: boolean): Promise<{
+  readonly type: OpenBotEmailPictureType;
+  readonly data: string;
+} | null> {
+  const [imagePicker, { ImageManipulator, SaveFormat }] = await Promise.all([
+    import("expo-image-picker"),
+    import("expo-image-manipulator"),
+  ]);
+  const endHandoff = beginForegroundHandoff();
+  const result = await imagePicker
+    .launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: square,
+      ...(square ? { aspect: [1, 1] as [number, number] } : {}),
+      quality: 1,
+      base64: false,
+    })
+    .finally(endHandoff);
+  const asset = result.canceled ? undefined : result.assets[0];
+  if (!asset) return null;
+  const maxEdge = square ? 512 : 1024;
+  const scale = Math.min(1, maxEdge / Math.max(asset.width, asset.height));
+  const context = ImageManipulator.manipulate(asset.uri);
+  if (scale < 1) {
+    context.resize({
+      width: Math.max(1, Math.round(asset.width * scale)),
+      height: Math.max(1, Math.round(asset.height * scale)),
+    });
+  }
+  const image = await context.renderAsync();
+  const saved = await image
+    .saveAsync({ format: SaveFormat.JPEG, compress: 0.85, base64: true })
+    .finally(() => image.release());
+  if (!saved.base64) return null;
+  if (saved.base64.length > MAX_EMAIL_PICTURE_BASE64_LENGTH) {
+    return null;
+  }
+  return { type: "image/jpeg", data: saved.base64 };
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -88,11 +132,15 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
   const [tplName, setTplName] = useState("");
   const [tplSubject, setTplSubject] = useState("");
   const [tplText, setTplText] = useState("");
+  const [tplLogo, setTplLogo] = useState<OpenBotEmailTemplatePicture | null>(null);
+  const [tplPicture, setTplPicture] = useState<OpenBotEmailTemplatePicture | null>(null);
+  const [loadedPictures, setLoadedPictures] = useState<Record<string, string>>({});
   const [sigName, setSigName] = useState("");
   const [sigText, setSigText] = useState("");
   const [cardFullName, setCardFullName] = useState("");
   const [cardJobTitle, setCardJobTitle] = useState("");
   const [cardLines, setCardLines] = useState("");
+  const [cardLogo, setCardLogo] = useState<OpenBotEmailTemplatePicture | null>(null);
   const [editAccountName, setEditAccountName] = useState("");
   const [editAccountCatchAll, setEditAccountCatchAll] = useState(false);
 
@@ -392,6 +440,64 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
     });
   };
 
+  const loadPicture = (picId: string) => {
+    setBusy(true);
+    void runAction({
+      environmentId,
+      input: { _tag: "picture", id: picId },
+    }).then((res) => {
+      setBusy(false);
+      if (
+        res._tag === "Success" &&
+        res.value._tag === "pictureData" &&
+        res.value.ok &&
+        res.value.type &&
+        res.value.dataBase64
+      ) {
+        const uri = `data:${res.value.type};base64,${res.value.dataBase64}`;
+        setLoadedPictures((prev) => ({ ...prev, [picId]: uri }));
+      } else if (res._tag !== "Success") {
+        reportOpenBotFailure(m(msg("Email Center")), res);
+      } else {
+        Dialog.alert(m(msg("Email Center")), m(msg("Could not load image.")));
+      }
+    });
+  };
+
+  const uploadPicture = async (square: boolean): Promise<OpenBotEmailTemplatePicture | null> => {
+    const picked = await pickEmailPicture(square);
+    if (!picked) return null;
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "addPicture", type: picked.type, data: picked.data },
+    }).finally(() => setBusy(false));
+    if (
+      res._tag === "Success" &&
+      res.value._tag === "picture" &&
+      res.value.ok &&
+      res.value.picture
+    ) {
+      const pic = res.value.picture;
+      setLoadedPictures((prev) => ({
+        ...prev,
+        [pic.id]: `data:${picked.type};base64,${picked.data}`,
+      }));
+      return pic;
+    }
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Email Center")), res);
+    } else {
+      Dialog.alert(
+        m(msg("Email Center")),
+        res.value._tag === "picture" && res.value.error
+          ? res.value.error
+          : m(msg("Could not upload picture.")),
+      );
+    }
+    return null;
+  };
+
   const submitAccount = () => {
     if (!accAddress.trim() || !accPassword || !imapHost.trim() || !smtpHost.trim()) return;
     setBusy(true);
@@ -629,44 +735,89 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
 
               {subTab === "templates" ? (
                 <View className="gap-2">
-                  {templates.map((tpl) => (
-                    <View key={tpl.id} className="gap-1.5 rounded-lg border border-border/50 p-2.5">
-                      <Text className="text-xs font-semibold">{tpl.name}</Text>
-                      <Text className="text-xs opacity-75">{tpl.subject}</Text>
-                      <View className="flex-row gap-2">
-                        <Button
-                          size="compact"
-                          tone="secondary"
-                          label={m(msg("Use in compose"))}
-                          onPress={() => {
-                            setSubject(tpl.subject);
-                            setBody(tpl.text);
-                            setSubTab("mail");
-                          }}
-                        />
-                        {canManage ? (
+                  {templates.map((tpl) => {
+                    const logoUri = tpl.logo ? loadedPictures[tpl.logo.id] : undefined;
+                    const pictureUri = tpl.picture ? loadedPictures[tpl.picture.id] : undefined;
+                    return (
+                      <View
+                        key={tpl.id}
+                        className="gap-1.5 rounded-lg border border-border/50 p-2.5"
+                      >
+                        <Text className="text-xs font-semibold">{tpl.name}</Text>
+                        <Text className="text-xs opacity-75">{tpl.subject}</Text>
+                        <View className="flex-row flex-wrap gap-2">
                           <Button
                             size="compact"
-                            tone="danger"
-                            disabled={busy}
-                            label={m(msg("Delete"))}
+                            tone="secondary"
+                            label={m(msg("Use in compose"))}
                             onPress={() => {
-                              setBusy(true);
-                              void runAction({
-                                environmentId,
-                                input: { _tag: "removeTemplate", id: tpl.id },
-                              }).then((res) => {
-                                setBusy(false);
-                                if (res._tag !== "Success") {
-                                  reportOpenBotFailure(m(msg("Email Center")), res);
-                                }
-                              });
+                              setSubject(tpl.subject);
+                              setBody(tpl.text);
+                              setSubTab("mail");
                             }}
+                          />
+                          {tpl.logo ? (
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              disabled={busy}
+                              label={logoUri ? m(msg("Logo loaded")) : m(msg("Read logo"))}
+                              onPress={() => {
+                                if (tpl.logo) loadPicture(tpl.logo.id);
+                              }}
+                            />
+                          ) : null}
+                          {tpl.picture ? (
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              disabled={busy}
+                              label={pictureUri ? m(msg("Image loaded")) : m(msg("Read image"))}
+                              onPress={() => {
+                                if (tpl.picture) loadPicture(tpl.picture.id);
+                              }}
+                            />
+                          ) : null}
+                          {canManage ? (
+                            <Button
+                              size="compact"
+                              tone="danger"
+                              disabled={busy}
+                              label={m(msg("Delete"))}
+                              onPress={() => {
+                                setBusy(true);
+                                void runAction({
+                                  environmentId,
+                                  input: { _tag: "removeTemplate", id: tpl.id },
+                                }).then((res) => {
+                                  setBusy(false);
+                                  if (res._tag !== "Success") {
+                                    reportOpenBotFailure(m(msg("Email Center")), res);
+                                  }
+                                });
+                              }}
+                            />
+                          ) : null}
+                        </View>
+                        {logoUri ? (
+                          <Image
+                            source={{ uri: logoUri }}
+                            accessibilityLabel={m(msg("Template logo"))}
+                            className="h-12 w-28 rounded-md bg-subtle"
+                            resizeMode="contain"
+                          />
+                        ) : null}
+                        {pictureUri ? (
+                          <Image
+                            source={{ uri: pictureUri }}
+                            accessibilityLabel={m(msg("Template picture"))}
+                            className="h-32 w-full rounded-md bg-subtle"
+                            resizeMode="contain"
                           />
                         ) : null}
                       </View>
-                    </View>
-                  ))}
+                    );
+                  })}
                   {canManage ? (
                     <View className="gap-1.5 rounded-lg border border-border/60 p-2.5">
                       <Text className="text-xs font-semibold">{m(msg("New template"))}</Text>
@@ -689,6 +840,64 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                         placeholder={m(msg("Template body"))}
                         className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                       />
+                      <View className="flex-row flex-wrap gap-1.5">
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={busy}
+                          label={tplLogo ? m(msg("Change logo")) : m(msg("Add logo"))}
+                          onPress={() => {
+                            void uploadPicture(true).then((pic) => {
+                              if (pic) setTplLogo(pic);
+                            });
+                          }}
+                        />
+                        {tplLogo ? (
+                          <Button
+                            size="compact"
+                            tone="danger"
+                            disabled={busy}
+                            label={m(msg("Remove logo"))}
+                            onPress={() => setTplLogo(null)}
+                          />
+                        ) : null}
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={busy}
+                          label={tplPicture ? m(msg("Change picture")) : m(msg("Add picture"))}
+                          onPress={() => {
+                            void uploadPicture(false).then((pic) => {
+                              if (pic) setTplPicture(pic);
+                            });
+                          }}
+                        />
+                        {tplPicture ? (
+                          <Button
+                            size="compact"
+                            tone="danger"
+                            disabled={busy}
+                            label={m(msg("Remove picture"))}
+                            onPress={() => setTplPicture(null)}
+                          />
+                        ) : null}
+                      </View>
+                      {tplLogo && loadedPictures[tplLogo.id] ? (
+                        <Image
+                          source={{ uri: loadedPictures[tplLogo.id] }}
+                          accessibilityLabel={m(msg("Template logo"))}
+                          className="h-12 w-28 rounded-md bg-subtle"
+                          resizeMode="contain"
+                        />
+                      ) : null}
+                      {tplPicture && loadedPictures[tplPicture.id] ? (
+                        <Image
+                          source={{ uri: loadedPictures[tplPicture.id] }}
+                          accessibilityLabel={m(msg("Template picture"))}
+                          className="h-32 w-full rounded-md bg-subtle"
+                          resizeMode="contain"
+                        />
+                      ) : null}
                       <Button
                         size="compact"
                         disabled={busy || !tplName.trim()}
@@ -705,6 +914,8 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                               text: tplText,
                               design: "card",
                               color: "#2563eb",
+                              logo: tplLogo,
+                              picture: tplPicture,
                             },
                           }).then((res) => {
                             setBusy(false);
@@ -714,6 +925,8 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                               setTplName("");
                               setTplSubject("");
                               setTplText("");
+                              setTplLogo(null);
+                              setTplPicture(null);
                             }
                           });
                         }}
@@ -853,6 +1066,36 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                         placeholder={m(msg("Extra lines (comma-separated)"))}
                         className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                       />
+                      <View className="flex-row flex-wrap gap-1.5">
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={busy}
+                          label={cardLogo ? m(msg("Change logo")) : m(msg("Add logo"))}
+                          onPress={() => {
+                            void uploadPicture(true).then((pic) => {
+                              if (pic) setCardLogo(pic);
+                            });
+                          }}
+                        />
+                        {cardLogo ? (
+                          <Button
+                            size="compact"
+                            tone="danger"
+                            disabled={busy}
+                            label={m(msg("Remove logo"))}
+                            onPress={() => setCardLogo(null)}
+                          />
+                        ) : null}
+                      </View>
+                      {cardLogo && loadedPictures[cardLogo.id] ? (
+                        <Image
+                          source={{ uri: loadedPictures[cardLogo.id] }}
+                          accessibilityLabel={m(msg("Signature logo"))}
+                          className="h-12 w-28 rounded-md bg-subtle"
+                          resizeMode="contain"
+                        />
+                      ) : null}
                       <Button
                         size="compact"
                         tone="secondary"
@@ -868,7 +1111,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                               name: sigName.trim(),
                               card: {
                                 color: "#2563eb",
-                                logo: null,
+                                logo: cardLogo,
                                 fullName: cardFullName.trim(),
                                 jobTitle: cardJobTitle.trim(),
                                 lines: cardLines
@@ -887,6 +1130,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                               setCardFullName("");
                               setCardJobTitle("");
                               setCardLines("");
+                              setCardLogo(null);
                             }
                           });
                         }}

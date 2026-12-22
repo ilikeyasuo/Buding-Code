@@ -1,8 +1,10 @@
+import { parseOpenBotMessageCards } from "@t3tools/shared/openbotChatCards";
 import {
   BotMessageActions,
   BotRoutineCards,
   useIsBotMessageDeleted,
 } from "../openbot/BotMessageActions.tsx";
+import { OpenBotChatCardList } from "../openbot/OpenBotChatCards.tsx";
 import { ReadAloudButton } from "../voice/ReadAloud.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -876,16 +878,19 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       : noStreamingText,
   );
   const text = liveText ?? message.text;
+  const parsedCards = parseOpenBotMessageCards(text);
+  const bodyMarkdown = parsedCards.text;
   const attachments = message.attachments ?? [];
-  const hasText = text.trim().length > 0;
-  if (!hasText && attachments.length === 0) return null;
+  const hasText = bodyMarkdown.trim().length > 0;
+  const hasCards = parsedCards.cards.length > 0;
+  if (!hasText && !hasCards && attachments.length === 0) return null;
   return (
     <View layout={props.showMeta ? ASSISTANT_OUTER_META : ASSISTANT_OUTER_COMPACT}>
       {hasText ? (
         <MessageMarkdown
           threadRef={threadRef}
           workspaceRoot={workspaceRoot}
-          text={text}
+          text={bodyMarkdown}
           streaming={message.streaming}
           mediaSizes={message.mediaSizes}
           onCite={
@@ -893,6 +898,9 @@ const AssistantMessage = memo(function AssistantMessage(props: {
           }
           reply={message.projectedItem}
         />
+      ) : null}
+      {hasCards ? (
+        <OpenBotChatCardList environmentId={threadRef.environmentId} cards={parsedCards.cards} />
       ) : null}
       {attachments.map((attachment) =>
         isImageAttachment(attachment) ? (

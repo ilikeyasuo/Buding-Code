@@ -70,7 +70,7 @@ export function BotMobileBridgeCard({
 
   const tryAutoGrant = useEffectEvent(async (req: OpenBotMobileBridgeRequest) => {
     if (req.kind === "location") {
-      const captured = await captureNativeLocation();
+      const captured = await captureNativeLocation(false);
       if (!captured.ok || !captured.location) return;
       await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMobileBridgeAction, {
         environmentId,
@@ -84,7 +84,7 @@ export function BotMobileBridgeCard({
       return;
     }
     if (req.kind === "health_read" && req.healthRead) {
-      const readResult = await readNativeHealthData(req.healthRead);
+      const readResult = await readNativeHealthData(req.healthRead, false);
       if (!readResult.ok) return;
       await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMobileBridgeAction, {
         environmentId,
@@ -101,7 +101,7 @@ export function BotMobileBridgeCard({
       return;
     }
     if (req.kind === "health_write" && req.healthWrite && req.healthWrite.samples.length > 0) {
-      const writeResult = await writeNativeHealthData(req.healthWrite);
+      const writeResult = await writeNativeHealthData(req.healthWrite, false);
       if (!writeResult.ok || !writeResult.savedCount || writeResult.savedCount <= 0) return;
       await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMobileBridgeAction, {
         environmentId,

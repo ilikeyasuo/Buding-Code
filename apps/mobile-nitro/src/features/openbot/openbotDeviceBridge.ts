@@ -83,9 +83,11 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-export async function captureNativeLocation(): Promise<NativeLocationResult> {
+export async function captureNativeLocation(
+  mayAskPermission = true,
+): Promise<NativeLocationResult> {
   try {
-    const raw = await t3Platform().getCurrentLocation();
+    const raw = await t3Platform().getCurrentLocation(mayAskPermission);
     const parsed = parseJsonObject(raw);
     if (!parsed) {
       return { ok: false, error: m(msg("Invalid response from native location bridge.")) };
@@ -131,9 +133,10 @@ export async function captureNativeLocation(): Promise<NativeLocationResult> {
 
 export async function readNativeHealthData(
   spec: OpenBotHealthReadSpec,
+  mayAskPermission = true,
 ): Promise<NativeHealthReadResult> {
   try {
-    const raw = await t3Platform().readHealthData(JSON.stringify(spec));
+    const raw = await t3Platform().readHealthData(JSON.stringify(spec), mayAskPermission);
     const parsed = parseJsonObject(raw);
     if (!parsed) {
       return { ok: false, error: m(msg("Invalid response from native health bridge.")) };
@@ -166,9 +169,10 @@ export async function readNativeHealthData(
 
 export async function writeNativeHealthData(
   spec: OpenBotHealthWriteSpec,
+  mayAskPermission = true,
 ): Promise<NativeHealthWriteResult> {
   try {
-    const raw = await t3Platform().writeHealthData(JSON.stringify(spec));
+    const raw = await t3Platform().writeHealthData(JSON.stringify(spec), mayAskPermission);
     const parsed = parseJsonObject(raw);
     if (!parsed) {
       return { ok: false, error: m(msg("Invalid response from native health bridge.")) };

@@ -73,6 +73,9 @@ export declare class T3Platform extends HybridObject {
   /** `MD5`, `SHA-1`, `SHA-256`, `SHA-384` or `SHA-512` of `data`. Throws for other names. */
   digest(algorithm: string, data: ArrayBuffer): ArrayBuffer;
 
+  /** PBKDF2-HMAC-SHA256 key derivation returning a 32-byte digest. */
+  pbkdf2Sha256(password: string, saltHex: string, iterations: number): ArrayBuffer;
+
   /** Reads a secret stored by {@linkcode setSecureItem}, or `undefined` when absent. */
   getSecureItem(key: string): string | undefined;
 
@@ -145,6 +148,12 @@ export declare class T3Platform extends HybridObject {
    * activation did not come from `background` (e.g. Control Center or initial launch).
    */
   getLastBackgroundDurationMs(): number | undefined;
+
+  /**
+   * Whether the device screen/protected data locked while away before the most recent transition
+   * to `active` (`protectedDataWillBecomeUnavailableNotification` on iOS, `ACTION_SCREEN_OFF` on Android).
+   */
+  wasPhoneLockedSinceLastActive(): boolean;
 
   /** Calls `listener` on the main thread with each new app state; `undefined` removes it. */
   setAppStateListener(listener: ((state: string) => void) | undefined): void;
@@ -319,21 +328,24 @@ export declare class T3Platform extends HybridObject {
 
   /**
    * Captures the device's current location via CoreLocation (iOS) or LocationManager (Android).
+   * When `mayAskPermission` is `false`, returns `permissionDenied: true` instead of prompting OS UI.
    * Resolves a JSON string `{ ok, latitude?, longitude?, accuracyMeters?, capturedAt?, place?, error?, permissionDenied? }`.
    */
-  getCurrentLocation(): Promise<string>;
+  getCurrentLocation(mayAskPermission: boolean): Promise<string>;
 
   /**
    * Reads HealthKit (iOS) or checks Health Connect (Android) for the metrics in `optionsJson`
-   * (`{ types, startDate, endDate, groupBy? }`). Resolves JSON `{ ok, healthData?, noData?, error? }`.
+   * (`{ types, startDate, endDate, groupBy? }`). When `mayAskPermission` is `false`, skips OS prompt.
+   * Resolves JSON `{ ok, healthData?, noData?, error?, permissionDenied? }`.
    */
-  readHealthData(optionsJson: string): Promise<string>;
+  readHealthData(optionsJson: string, mayAskPermission: boolean): Promise<string>;
 
   /**
    * Writes samples in `samplesJson` (`{ samples: [...] }`) to HealthKit (iOS) or checks Health
-   * Connect (Android). Resolves JSON `{ ok, savedCount?, results?, error? }`.
+   * Connect (Android). When `mayAskPermission` is `false`, skips OS prompt.
+   * Resolves JSON `{ ok, savedCount?, results?, error?, permissionDenied? }`.
    */
-  writeHealthData(samplesJson: string): Promise<string>;
+  writeHealthData(samplesJson: string, mayAskPermission: boolean): Promise<string>;
 
   /** Detected device unlock method: `faceId`, `touchId`, `biometric`, `passcode`, or `none`. */
   getBiometricType(): string;

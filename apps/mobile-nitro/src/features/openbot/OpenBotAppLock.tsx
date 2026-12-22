@@ -50,7 +50,7 @@ const PIN_KEYS = [
 ] as const;
 
 const LOCK_TIMEOUTS = [
-  { ms: 0, label: msg("On lock only") },
+  { ms: 0, label: msg("Immediately") },
   { ms: 60_000, label: msg("1 min") },
   { ms: 5 * 60_000, label: msg("5 min") },
   { ms: 15 * 60_000, label: msg("15 min") },
@@ -91,12 +91,15 @@ export function OpenBotAppLockCoordinator({ children }: { readonly children?: Re
     return onAppStateChange((nextState) => {
       if (nextState === "active") {
         let awayMs: number | undefined;
+        let phoneLocked = false;
         try {
           awayMs = t3Platform().getLastBackgroundDurationMs();
+          phoneLocked = t3Platform().wasPhoneLockedSinceLastActive();
         } catch {
           awayMs = undefined;
+          phoneLocked = false;
         }
-        lockOpenBotIfAwayTooLong(appAtomRegistry, awayMs);
+        lockOpenBotIfAwayTooLong(appAtomRegistry, awayMs, phoneLocked);
       }
     });
   }, []);
@@ -581,6 +584,21 @@ export function OpenBotAppLockSettings() {
                   persistOpenBotLockConfig(appAtomRegistry, {
                     ...config,
                     privacyCurtain: !config.privacyCurtain,
+                  })
+                }
+              />
+              <Button
+                compact
+                tone={config.lockWithPhone !== false ? "primary" : "secondary"}
+                label={
+                  config.lockWithPhone !== false
+                    ? m(msg("Lock with phone: On"))
+                    : m(msg("Lock with phone: Off"))
+                }
+                onPress={() =>
+                  persistOpenBotLockConfig(appAtomRegistry, {
+                    ...config,
+                    lockWithPhone: config.lockWithPhone === false,
                   })
                 }
               />

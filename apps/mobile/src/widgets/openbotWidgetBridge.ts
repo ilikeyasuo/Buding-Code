@@ -14,6 +14,14 @@ import { appAtomRegistry } from "../state/atom-registry";
 import { serverEnvironment } from "../state/server";
 
 import type { AgentActivityOpenBotEntryProps } from "./AgentActivity";
+import {
+  openbotCustomWidgetEntries,
+  openbotCustomWidgetToElements,
+  openbotTargetsWidgetEntries,
+  type HomeWidgetEntry,
+} from "./homeWidgets";
+
+export { openbotCustomWidgetEntries, openbotCustomWidgetToElements, openbotTargetsWidgetEntries };
 
 const MAX_WIDGET_OPENBOT_ENTRIES = 8;
 
@@ -246,4 +254,39 @@ export function collectOpenBotWidgetSnapshot(m: M): {
 
   entries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   return { entries, activeActivities };
+}
+
+/** Collects Home Screen custom widget entries across all connected environments. */
+export function collectOpenBotHomeWidgetEntries(m: M): ReadonlyArray<HomeWidgetEntry> {
+  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+  const entries: HomeWidgetEntry[] = [];
+
+  for (const [environmentId, presentation] of presentations) {
+    if (presentation.connection.phase !== "connected") continue;
+    const environmentLabel = presentation.entry.target.label;
+
+    const customWidgetsResult = appAtomRegistry.get(
+      serverEnvironment.openbotWidgets({ environmentId, input: {} }),
+    );
+    const customWidgets = AsyncResult.isSuccess(customWidgetsResult)
+      ? customWidgetsResult.value.widgets
+      : [];
+
+    const channelsResult = appAtomRegistry.get(
+      serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
+    );
+    const channels = AsyncResult.isSuccess(channelsResult) ? channelsResult.value.channels : [];
+
+    const botsResult = appAtomRegistry.get(
+      serverEnvironment.openbotBotsLive({ environmentId, input: {} }),
+    );
+    const bots = AsyncResult.isSuccess(botsResult) ? botsResult.value.bots : [];
+
+    entries.push(
+      ...openbotCustomWidgetEntries(environmentId, environmentLabel, customWidgets),
+      ...openbotTargetsWidgetEntries(environmentId, environmentLabel, channels, bots, m),
+    );
+  }
+
+  return entries;
 }

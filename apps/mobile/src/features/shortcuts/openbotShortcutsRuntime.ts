@@ -1,13 +1,33 @@
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { requireOptionalNativeModule, type NativeModule } from "expo";
 import type { Action } from "expo-quick-actions";
 import { getMessages, msg } from "gt-react-native";
+import { Platform } from "react-native";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { openbotShortcutHref, type OpenBotShortcutTarget } from "./appShortcuts";
+import { registerOpenBotIntentsInstaller } from "./appShortcutsRuntime";
+
+type OpenBotIntentsEvents = {
+  onIntentRequest: (event: { readonly envelopeJson: string }) => void;
+};
+
+declare class OpenBotIntentsNativeModule extends NativeModule<OpenBotIntentsEvents> {
+  setCatalog(catalogJson: string): void;
+  resolveIntent(id: string, replyJson: string): void;
+  updateAppShortcutParameters(): void;
+}
+
+const nativeOpenBotIntents =
+  Platform.OS === "ios"
+    ? requireOptionalNativeModule<OpenBotIntentsNativeModule>("OpenBotIntents")
+    : null;
+
+const INTENT_CATALOG_DEBOUNCE_MS = 1_000;
 
 export type OpenBotShortcutIntent =
   | {
@@ -224,3 +244,173 @@ export function handleOpenBotShortcutAction(
   void runOpenBotShortcutIntent(intent, navigate);
   return true;
 }
+
+interface OpenBotIntentCatalogPayload {
+  readonly openbotBots: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly botId: string;
+    readonly name: string;
+    readonly environmentLabel: string;
+  }>;
+  readonly openbotChannels: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly channelId: string;
+    readonly name: string;
+    readonly title: string;
+    readonly environmentLabel: string;
+  }>;
+}
+
+const openbotIntentCatalogAtom = Atom.make((get): OpenBotIntentCatalogPayload => {
+  const openbotBots: Array<OpenBotIntentCatalogPayload["openbotBots"][number]> = [];
+  const openbotChannels: Array<OpenBotIntentCatalogPayload["openbotChannels"][number]> = [];
+  for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+    if (presentation.connection.phase !== "connected") continue;
+    const environmentLabel = presentation.entry.target.label;
+    const bots = get(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+    if (AsyncResult.isSuccess(bots)) {
+      for (const bot of bots.value.bots) {
+        if (bot.hiddenAt != null) continue;
+        openbotBots.push({
+          environmentId: String(environmentId),
+          botId: bot.id,
+          name: bot.name,
+          environmentLabel,
+        });
+      }
+    }
+    const channels = get(serverEnvironment.openbotChannelsLive({ environmentId, input: {} }));
+    if (AsyncResult.isSuccess(channels)) {
+      for (const channel of channels.value.channels) {
+        if (channel.archived) continue;
+        openbotChannels.push({
+          environmentId: String(environmentId),
+          channelId: channel.id,
+          name: channel.name,
+          title: channel.title,
+          environmentLabel,
+        });
+      }
+    }
+  }
+  return { openbotBots, openbotChannels };
+}).pipe(Atom.withLabel("mobile:openbot-intent-catalog"));
+
+function parseNativeIntentRequest(raw: unknown): OpenBotShortcutIntent | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const action = typeof record.action === "string" ? record.action : "";
+  const env = typeof record.environmentId === "string" ? record.environmentId.trim() : "";
+  if (!action || !env) return null;
+  const environmentId = EnvironmentId.make(env);
+  const channelId = typeof record.channelId === "string" ? record.channelId.trim() : "";
+  const botId = typeof record.botId === "string" ? record.botId.trim() : "";
+  if ((action === "openChannel" || action === "openOpenBotChannel") && channelId) {
+    return { action: "openChannel", environmentId, channelId };
+  }
+  if ((action === "openBot" || action === "openOpenBotBot") && botId) {
+    return { action: "openBot", environmentId, botId };
+  }
+  if (
+    (action === "sendChannelMessage" || action === "sendOpenBotChannelMessage") &&
+    channelId &&
+    typeof record.text === "string"
+  ) {
+    return {
+      action: "sendChannelMessage",
+      environmentId,
+      channelId,
+      text: record.text,
+      recipientAgentId:
+        typeof record.recipientAgentId === "string" ? record.recipientAgentId : null,
+    };
+  }
+  if ((action === "startVoice" || action === "startOpenBotVoice") && (channelId || botId)) {
+    return {
+      action: "startVoice",
+      environmentId,
+      ...(channelId ? { channelId } : {}),
+      ...(botId ? { botId } : {}),
+    };
+  }
+  return null;
+}
+
+/**
+ * Connects iOS Siri / Shortcuts App Intents (`OpenBotIntents` native module): syncs the entity
+ * catalog for channels & bots and dispatches incoming intent executions.
+ */
+export function installOpenBotAppIntents(navigate: (href: string) => void): () => void {
+  if (!nativeOpenBotIntents) return () => {};
+
+  const subscription = nativeOpenBotIntents.addListener("onIntentRequest", ({ envelopeJson }) => {
+    let parsed: { id?: string; expiresAt?: number; request?: unknown };
+    try {
+      parsed = JSON.parse(envelopeJson) as typeof parsed;
+    } catch {
+      return;
+    }
+    const id = typeof parsed.id === "string" ? parsed.id : null;
+    if (!id) return;
+    if (typeof parsed.expiresAt === "number" && Date.now() >= parsed.expiresAt) {
+      void getMessages().then((m) => {
+        nativeOpenBotIntents.resolveIntent(
+          id,
+          JSON.stringify({
+            ok: false,
+            message: m(msg("That took too long, so Bud Code didn't do it. Try again.")),
+          }),
+        );
+      });
+      return;
+    }
+    const intent = parseNativeIntentRequest(parsed.request);
+    if (!intent) {
+      void getMessages().then((m) => {
+        nativeOpenBotIntents.resolveIntent(
+          id,
+          JSON.stringify({ ok: false, message: m(msg("Bud Code couldn't do that.")) }),
+        );
+      });
+      return;
+    }
+    void runOpenBotShortcutIntent(intent, navigate)
+      .catch(async () => {
+        const m = await getMessages();
+        return { ok: false, message: m(msg("Bud Code couldn't do that.")) };
+      })
+      .then((reply) => {
+        nativeOpenBotIntents.resolveIntent(id, JSON.stringify(reply));
+      });
+  });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastJson: string | undefined;
+  const publish = () => {
+    timer = undefined;
+    const catalog = appAtomRegistry.get(openbotIntentCatalogAtom);
+    const json = JSON.stringify(catalog);
+    if (json === lastJson) return;
+    lastJson = json;
+    try {
+      nativeOpenBotIntents.setCatalog(
+        JSON.stringify({ ...catalog, updatedAt: new Date().toISOString() }),
+      );
+    } catch {
+      // Ignore transient native failures on backgrounded sessions.
+    }
+  };
+
+  const unsubscribe = appAtomRegistry.subscribe(openbotIntentCatalogAtom, () => {
+    timer ??= setTimeout(publish, INTENT_CATALOG_DEBOUNCE_MS);
+  });
+  timer = setTimeout(publish, INTENT_CATALOG_DEBOUNCE_MS);
+
+  return () => {
+    unsubscribe();
+    if (timer !== undefined) clearTimeout(timer);
+    subscription.remove();
+  };
+}
+
+registerOpenBotIntentsInstaller(installOpenBotAppIntents);
