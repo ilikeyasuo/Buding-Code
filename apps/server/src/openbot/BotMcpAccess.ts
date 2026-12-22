@@ -1051,7 +1051,7 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     }
     const port = yield* ensureDirectoriesAndPort(true);
     rebuildAccess();
-    const nextServer = new OpenBotMcpServer(mcpRoot, buildVendorOptions());
+    const nextServer = new OpenBotMcpServer(mcpRoot, buildVendorOptions(), access);
     yield* nextServer.start();
     server = nextServer;
     boundPort = port;
@@ -1165,6 +1165,8 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
         ...(costUsd !== undefined ? { costUsd } : {}),
         ...(grant.remote !== undefined ? { remote: grant.remote } : {}),
         ...(details?.grant.oauth ? { oauth: true } : {}),
+        ...(grant.url !== undefined ? { url: grant.url } : {}),
+        ...(grant.config !== undefined ? { config: grant.config } : {}),
         keyPreview,
       });
     }
@@ -1484,8 +1486,11 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
 
     yield* access.writes.withPermit(
       fs
-        .writeFileString(existing.grantPath, encodeStoredGrantFile(updatedGrant))
-        .pipe(Effect.mapError(() => failed("Could not persist updated MCP key permissions."))),
+        .writeFileString(existing.grantPath, encodeStoredGrantFile(updatedGrant), { mode: 0o600 })
+        .pipe(
+          Effect.andThen(fs.chmod(existing.grantPath, 0o600).pipe(Effect.ignore)),
+          Effect.mapError(() => failed("Could not persist updated MCP key permissions.")),
+        ),
     );
     access.remote?.invalidate(input.name);
     yield* access.audit(input.name, "update", "ok").pipe(Effect.ignore);
@@ -1973,7 +1978,8 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
       }
     }
     const publicHost = config.publicOrigin ? (URL.parse(config.publicOrigin)?.host ?? null) : null;
-    const incomingHost = headerString(input.headers, "host");
+    const forwardedHost = headerString(input.headers, "x-forwarded-host")?.split(",")[0]?.trim();
+    const incomingHost = forwardedHost || headerString(input.headers, "host");
     const isRemoteOnlyPath =
       normalizedPath.startsWith("/mcp/invite") ||
       normalizedPath.startsWith("/oauth/") ||

@@ -53,6 +53,12 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
     threadScope.openbotChannel === true ||
     (link !== undefined && channels.service.store.channelForThread(link.openbotThreadId) !== null);
   const inExternalChat = channels.externalImBridge.findActiveRun(callerId, threadId) !== null;
+  const turnId = threadScope.openbotRunId ?? null;
+  const deliveries = turnId !== null ? channels.mailbox.findDeliveriesByTurn(callerId, turnId) : [];
+  const requestedByOwnerOrAdmin =
+    !inChannel &&
+    invocation.client?.linked !== true &&
+    !deliveries.some(({ delivery }) => delivery.sender.kind !== "user");
   return {
     channels,
     threadId,
@@ -60,6 +66,7 @@ const resolveCallerContext = Effect.fn("OpenBotWave2Tools.resolveCallerContext")
     callerName,
     inChannel,
     inExternalChat,
+    requestedByOwnerOrAdmin,
   };
 });
 
@@ -132,7 +139,7 @@ const GoogleGmailDraftTool = Tool.make("google_gmail_draft", {
 
 const GoogleGmailSendDraftTool = Tool.make("google_gmail_send_draft", {
   description:
-    "Send an existing Gmail draft by draftId after explicit user confirmation. Not available in external chats without confirmation.",
+    "Send an existing Google Gmail API draft by draftId after explicit owner/admin confirmation with full draft preview and TOCTOU verification. Not available in external chats.",
   parameters: Schema.Struct({
     draftId: TrimmedNonEmptyString,
     accountId: Schema.optional(TrimmedNonEmptyString),
@@ -143,6 +150,56 @@ const GoogleGmailSendDraftTool = Tool.make("google_gmail_send_draft", {
   dependencies: wave2Dependencies,
 })
   .annotate(Tool.Title, "Send Gmail draft")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleGmailListDraftsTool = Tool.make("google_gmail_list_drafts", {
+  description: "List existing drafts in a connected Gmail account. Counts as 10 Google Apps units.",
+  parameters: Schema.Struct({
+    query: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+    maxResults: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "List Gmail drafts")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleGmailUpdateDraftTool = Tool.make("google_gmail_update_draft", {
+  description: "Update an existing Gmail draft by draftId in a connected Google account.",
+  parameters: Schema.Struct({
+    draftId: TrimmedNonEmptyString,
+    to: TrimmedNonEmptyString,
+    subject: Schema.String.check(Schema.isMaxLength(500)),
+    body: Schema.String.check(Schema.isMaxLength(50_000)),
+    cc: Schema.optional(Schema.String),
+    bcc: Schema.optional(Schema.String),
+    threadId: Schema.optional(TrimmedNonEmptyString),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Update Gmail draft")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleGmailDeleteDraftTool = Tool.make("google_gmail_delete_draft", {
+  description: "Delete an existing Gmail draft by draftId in a connected Google account.",
+  parameters: Schema.Struct({
+    draftId: TrimmedNonEmptyString,
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Delete Gmail draft")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const GoogleCalendarListTool = Tool.make("google_calendar_list", {
@@ -184,6 +241,76 @@ const GoogleCalendarCreateTool = Tool.make("google_calendar_create", {
   .annotate(Tool.Title, "Create Google Calendar event")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const GoogleCalendarGetTool = Tool.make("google_calendar_get", {
+  description: "Get a single Google Calendar event by eventId.",
+  parameters: Schema.Struct({
+    eventId: TrimmedNonEmptyString,
+    calendarId: Schema.optional(TrimmedNonEmptyString),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Get Google Calendar event")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleCalendarUpdateTool = Tool.make("google_calendar_update", {
+  description: "Update an existing Google Calendar event by eventId.",
+  parameters: Schema.Struct({
+    eventId: TrimmedNonEmptyString,
+    calendarId: Schema.optional(TrimmedNonEmptyString),
+    summary: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
+    description: Schema.optional(Schema.String.check(Schema.isMaxLength(8_000))),
+    location: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+    start: Schema.optional(TrimmedNonEmptyString),
+    end: Schema.optional(TrimmedNonEmptyString),
+    attendees: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Update Google Calendar event")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleCalendarDeleteTool = Tool.make("google_calendar_delete", {
+  description: "Delete a Google Calendar event by eventId.",
+  parameters: Schema.Struct({
+    eventId: TrimmedNonEmptyString,
+    calendarId: Schema.optional(TrimmedNonEmptyString),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Delete Google Calendar event")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleCalendarFreeBusyTool = Tool.make("google_calendar_freebusy", {
+  description: "Query free/busy availability across one or more Google Calendars.",
+  parameters: Schema.Struct({
+    timeMin: TrimmedNonEmptyString,
+    timeMax: TrimmedNonEmptyString,
+    items: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+    timeZone: Schema.optional(TrimmedNonEmptyString),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Query Google Calendar free/busy")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const GoogleDriveSearchTool = Tool.make("google_drive_search", {
   description: "Search or list files in a connected Google Drive account.",
   parameters: Schema.Struct({
@@ -213,6 +340,57 @@ const GoogleDriveReadTool = Tool.make("google_drive_read", {
   dependencies: wave2Dependencies,
 })
   .annotate(Tool.Title, "Read Google Drive file")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDriveCreateTool = Tool.make("google_drive_create", {
+  description: "Create a new file or folder metadata entry in Google Drive.",
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    mimeType: Schema.optional(TrimmedNonEmptyString),
+    parents: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(10))),
+    description: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Create Google Drive file")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDriveUploadTool = Tool.make("google_drive_upload", {
+  description: "Upload a file with text content to Google Drive via multipart upload.",
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    content: Schema.String.check(Schema.isMaxLength(500_000)),
+    mimeType: Schema.optional(TrimmedNonEmptyString),
+    parents: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(10))),
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Upload Google Drive file")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoogleDriveExportTool = Tool.make("google_drive_export", {
+  description:
+    "Export a Google Workspace document from Drive in a requested MIME type (e.g. text/plain, text/csv, text/markdown).",
+  parameters: Schema.Struct({
+    fileId: TrimmedNonEmptyString,
+    mimeType: TrimmedNonEmptyString,
+    accountId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: wave2Dependencies,
+})
+  .annotate(Tool.Title, "Export Google Drive file")
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
@@ -693,10 +871,20 @@ export const OPENBOT_WAVE2_TOOLS = [
   GoogleGmailReadTool,
   GoogleGmailDraftTool,
   GoogleGmailSendDraftTool,
+  GoogleGmailListDraftsTool,
+  GoogleGmailUpdateDraftTool,
+  GoogleGmailDeleteDraftTool,
   GoogleCalendarListTool,
   GoogleCalendarCreateTool,
+  GoogleCalendarGetTool,
+  GoogleCalendarUpdateTool,
+  GoogleCalendarDeleteTool,
+  GoogleCalendarFreeBusyTool,
   GoogleDriveSearchTool,
   GoogleDriveReadTool,
+  GoogleDriveCreateTool,
+  GoogleDriveUploadTool,
+  GoogleDriveExportTool,
   GoogleDocsGetTool,
   GoogleDocsCreateTool,
   GoogleDocsAppendTool,
@@ -891,7 +1079,37 @@ export const openBotWave2Handlers = {
   ),
   google_gmail_send_draft: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, callerId, callerName, threadId } = yield* resolveCallerContext();
+      const { channels, callerId, callerName, threadId, inExternalChat, requestedByOwnerOrAdmin } =
+        yield* resolveCallerContext();
+      if (inExternalChat) {
+        return yield* refused(
+          "google_gmail_send_draft does not work in an external chat. Ask the user in OpenBot.",
+        );
+      }
+      if (!requestedByOwnerOrAdmin) {
+        return yield* refused("Only an owner or administrator can approve sending a Gmail draft.");
+      }
+      const draft = yield* channels.googleApps
+        .findGmailDraft({
+          draftId: input.draftId,
+          agentId: callerId,
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!draft) {
+        return yield* invalid(
+          "No signed-in Gmail account has a draft with this id. Use the draft id that create_draft returned.",
+        );
+      }
+      const headerLines = [
+        ...(draft.from ? [`From: ${draft.from}`] : []),
+        ...(draft.to ? [`To: ${draft.to}`] : []),
+        ...(draft.cc ? [`Cc: ${draft.cc}`] : []),
+        ...(draft.bcc ? [`Bcc: ${draft.bcc}`] : []),
+        `Subject: ${draft.subject || "(no subject)"}`,
+        ...(draft.attachments.length > 0 ? [`Attachments: ${draft.attachments.join(", ")}`] : []),
+      ];
+      const preview = `${headerLines.join("\n")}\n\n${draft.body}${draft.bodyCut ? "\n\n[truncated]" : ""}`;
       const decision = yield* channels.askUi
         .requestInput({
           kind: "ask_ui",
@@ -899,7 +1117,8 @@ export const openBotWave2Handlers = {
           agentName: callerName,
           threadId,
           title: "Send Gmail draft?",
-          message: `Allow ${callerName} to send Gmail draft ${input.draftId}?`,
+          message: `Allow ${callerName} to send this Gmail draft?`,
+          preview,
           danger: true,
           actions: [
             { id: "confirm", label: "Send draft", style: "danger" },
@@ -911,21 +1130,81 @@ export const openBotWave2Handlers = {
         return { ok: false, cancelled: true, status: decision.status };
       }
       const res = yield* channels.googleApps
-        .googleApiRequest({
-          app: "gmail",
-          method: "POST",
-          url: "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send",
-          body: { id: input.draftId },
-          calls: 1,
+        .sendGmailDraft({
+          draft,
           agentId: callerId,
-          permission: "write",
-          ...(input.accountId ? { accountId: input.accountId } : {}),
         })
         .pipe(Effect.mapError((error) => failed(error.message)));
       if (!res.ok) {
         return { ok: false, error: res.error, stopCard: res.stopCard };
       }
-      return { ok: true, sent: true, accountId: res.accountId, result: res.data };
+      return {
+        ok: true,
+        sent: true,
+        accountId: res.accountId,
+        messageId: res.messageId,
+        threadId: res.threadId,
+      };
+    }),
+  ),
+  google_gmail_list_drafts: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .gmailListDrafts({
+          agentId: callerId,
+          ...(input.maxResults !== undefined ? { maxResults: input.maxResults } : {}),
+          ...(input.query ? { query: input.query } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_gmail_update_draft: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      if (
+        hasHeaderControlChars(input.to) ||
+        hasHeaderControlChars(input.subject) ||
+        hasHeaderControlChars(input.cc) ||
+        hasHeaderControlChars(input.bcc)
+      ) {
+        return yield* invalid("Email headers must not contain CR/LF line breaks.");
+      }
+      const { channels, callerId } = yield* resolveCallerContext();
+      const raw = buildRawRfc2822Email({
+        to: input.to,
+        subject: input.subject,
+        body: input.body,
+        ...(input.cc ? { cc: input.cc } : {}),
+        ...(input.bcc ? { bcc: input.bcc } : {}),
+      });
+      const res = yield* channels.googleApps
+        .gmailUpdateDraft({
+          draftId: input.draftId,
+          raw,
+          agentId: callerId,
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, draft: res.data };
+    }),
+  ),
+  google_gmail_delete_draft: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .gmailDeleteDraft({
+          draftId: input.draftId,
+          agentId: callerId,
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, deleted: true, accountId: res.accountId, draftId: input.draftId };
     }),
   ),
   google_calendar_list: McpToolAccess.readsAsCaller((input) =>
@@ -987,6 +1266,78 @@ export const openBotWave2Handlers = {
       return { ok: true, accountId: res.accountId, event: res.data };
     }),
   ),
+  google_calendar_get: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .calendarGetEvent({
+          eventId: input.eventId,
+          agentId: callerId,
+          ...(input.calendarId ? { calendarId: input.calendarId } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, event: res.data };
+    }),
+  ),
+  google_calendar_update: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const patch: Record<string, unknown> = {};
+      if (input.summary !== undefined) patch.summary = input.summary;
+      if (input.description !== undefined) patch.description = input.description;
+      if (input.location !== undefined) patch.location = input.location;
+      if (input.start !== undefined) patch.start = { dateTime: input.start };
+      if (input.end !== undefined) patch.end = { dateTime: input.end };
+      if (input.attendees !== undefined) {
+        patch.attendees = input.attendees.map((email) => ({ email }));
+      }
+      const res = yield* channels.googleApps
+        .calendarUpdateEvent({
+          eventId: input.eventId,
+          patch,
+          agentId: callerId,
+          ...(input.calendarId ? { calendarId: input.calendarId } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, event: res.data };
+    }),
+  ),
+  google_calendar_delete: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .calendarDeleteEvent({
+          eventId: input.eventId,
+          agentId: callerId,
+          ...(input.calendarId ? { calendarId: input.calendarId } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, deleted: true, accountId: res.accountId, eventId: input.eventId };
+    }),
+  ),
+  google_calendar_freebusy: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .calendarFreeBusy({
+          timeMin: input.timeMin,
+          timeMax: input.timeMax,
+          items: input.items,
+          agentId: callerId,
+          ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
   google_drive_search: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const { channels, callerId } = yield* resolveCallerContext();
@@ -1031,6 +1382,55 @@ export const openBotWave2Handlers = {
       if (!res.ok) {
         return { ok: false, error: res.error, stopCard: res.stopCard };
       }
+      return { ok: true, accountId: res.accountId, result: res.data };
+    }),
+  ),
+  google_drive_create: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .driveCreateFile({
+          name: input.name,
+          agentId: callerId,
+          ...(input.mimeType ? { mimeType: input.mimeType } : {}),
+          ...(input.parents ? { parents: input.parents } : {}),
+          ...(input.description ? { description: input.description } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, file: res.data };
+    }),
+  ),
+  google_drive_upload: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .driveUploadFile({
+          name: input.name,
+          content: input.content,
+          agentId: callerId,
+          ...(input.mimeType ? { mimeType: input.mimeType } : {}),
+          ...(input.parents ? { parents: input.parents } : {}),
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
+      return { ok: true, accountId: res.accountId, file: res.data };
+    }),
+  ),
+  google_drive_export: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      const res = yield* channels.googleApps
+        .driveExportFile({
+          fileId: input.fileId,
+          mimeType: input.mimeType,
+          agentId: callerId,
+          ...(input.accountId ? { accountId: input.accountId } : {}),
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+      if (!res.ok) return { ok: false, error: res.error, stopCard: res.stopCard };
       return { ok: true, accountId: res.accountId, result: res.data };
     }),
   ),

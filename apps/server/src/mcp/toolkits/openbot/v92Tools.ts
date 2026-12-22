@@ -288,13 +288,14 @@ export const openBotV92Handlers = {
   ),
   outlook_mail: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
+      const { channels, callerId } = yield* resolveCallerContext();
       return yield* channels.outlook
         .executeGraphTool({
           app: "mail",
           tool: input.tool,
           args: input.arguments ?? {},
           accountId: input.accountId,
+          agentId: callerId,
         })
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),
@@ -316,13 +317,14 @@ export const openBotV92Handlers = {
   ),
   outlook_calendar: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* resolveCallerContext();
+      const { channels, callerId } = yield* resolveCallerContext();
       return yield* channels.outlook
         .executeGraphTool({
           app: "calendar",
           tool: input.tool,
           args: input.arguments ?? {},
           accountId: input.accountId,
+          agentId: callerId,
         })
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),

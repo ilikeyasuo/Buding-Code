@@ -38,6 +38,8 @@ export const OpenBotMcpAccessKey = Schema.Struct({
   costUsd: Schema.optionalKey(Schema.Number),
   remote: Schema.optionalKey(Schema.Boolean),
   oauth: Schema.optionalKey(Schema.Boolean),
+  url: Schema.optionalKey(Schema.String),
+  config: Schema.optionalKey(Schema.String),
   keyPreview: Schema.String,
 });
 export type OpenBotMcpAccessKey = typeof OpenBotMcpAccessKey.Type;

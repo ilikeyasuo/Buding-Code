@@ -27,10 +27,14 @@ import * as Stream from "effect/Stream";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import { mcpServerVariableRecord } from "@t3tools/contracts";
+import { redactSecrets } from "@t3tools/openbot-vendor";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import type { BotAskUi } from "../../../openbot/BotAskUi.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
+import * as McpClientOAuth from "../../McpClientOAuth.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 
@@ -2373,6 +2377,7 @@ const probeHttpMcpServer = Effect.fn("OpenBotExtraTools.probeHttpMcpServer")(fun
   customFetch: ExtraFetch | undefined,
   rawUrl: string,
   timeoutMs: number,
+  extraHeaders?: Readonly<Record<string, string>>,
 ) {
   const parsed = parseUrlSafe(rawUrl);
   if (parsed === null) {
@@ -2393,10 +2398,29 @@ const probeHttpMcpServer = Effect.fn("OpenBotExtraTools.probeHttpMcpServer")(fun
     };
   }
 
+  const secretHeaderValues: string[] = [];
+  const authHeaders: Record<string, string> = {};
+  for (const [key, value] of Object.entries(extraHeaders ?? {})) {
+    if (!value) continue;
+    authHeaders[key] = value;
+    if (/authorization|token|secret|key|cookie/iu.test(key) && value.length >= 8) {
+      registerSecretValue(value);
+      secretHeaderValues.push(value);
+    }
+  }
+  const sanitizeProbeMessage = (message: string): string => {
+    let out = redactSecrets(message);
+    for (const secret of secretHeaderValues) {
+      if (out.includes(secret)) out = out.split(secret).join("[redacted]");
+    }
+    return out;
+  };
+
   const postOutcome = yield* performHttpCall(customFetch, {
     url: parsed.toString(),
     method: "POST",
     headers: {
+      ...authHeaders,
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     },
@@ -2409,7 +2433,7 @@ const probeHttpMcpServer = Effect.fn("OpenBotExtraTools.probeHttpMcpServer")(fun
     return {
       ok: false,
       status: "unreachable" as const,
-      message: `Could not reach MCP server: ${postOutcome.failure.message}`,
+      message: sanitizeProbeMessage(`Could not reach MCP server: ${postOutcome.failure.message}`),
     };
   }
 
@@ -2431,9 +2455,11 @@ const probeHttpMcpServer = Effect.fn("OpenBotExtraTools.probeHttpMcpServer")(fun
     return {
       ok: true,
       status: "reachable" as const,
-      message: serverName
-        ? `MCP server "${serverName}" responded to initialize (HTTP ${response.status}).`
-        : `MCP server responded to initialize (HTTP ${response.status}).`,
+      message: sanitizeProbeMessage(
+        serverName
+          ? `MCP server "${serverName}" responded to initialize (HTTP ${response.status}).`
+          : `MCP server responded to initialize (HTTP ${response.status}).`,
+      ),
     };
   }
 
@@ -2441,6 +2467,7 @@ const probeHttpMcpServer = Effect.fn("OpenBotExtraTools.probeHttpMcpServer")(fun
     const optOutcome = yield* performHttpCall(customFetch, {
       url: parsed.toString(),
       method: "OPTIONS",
+      headers: authHeaders,
       timeoutMs,
       maxBytes: MAX_MCP_PROBE_BYTES,
     }).pipe(Effect.result);
@@ -2449,7 +2476,7 @@ const probeHttpMcpServer = Effect.fn("OpenBotExtraTools.probeHttpMcpServer")(fun
       return {
         ok: false,
         status: "unreachable" as const,
-        message: `Could not reach MCP server: ${optOutcome.failure.message}`,
+        message: sanitizeProbeMessage(`Could not reach MCP server: ${optOutcome.failure.message}`),
       };
     }
     const optionsResponse = optOutcome.success;
@@ -2715,6 +2742,7 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         const timeoutMs = input.timeoutMs ?? Math.min(defaultTimeoutMs, 5_000);
         let probeUrl = input.url;
         let probeCommand = input.command;
+        let probeHeaders: Record<string, string> | undefined;
 
         if (probeUrl === undefined && probeCommand === undefined && input.serverId !== undefined) {
           const settingsOption = yield* Effect.serviceOption(ServerSettingsService);
@@ -2741,11 +2769,24 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
             probeCommand = server.transport.command;
           } else {
             probeUrl = server.transport.url;
+            probeHeaders = { ...mcpServerVariableRecord(server.transport.headers) };
+            const oauthOpt = yield* Effect.serviceOption(McpClientOAuth.McpClientOAuth);
+            if (Option.isSome(oauthOpt)) {
+              const token = yield* oauthOpt.value
+                .accessToken({
+                  name: input.serverId,
+                  transport: server.transport,
+                })
+                .pipe(Effect.orElseSucceed(() => undefined));
+              if (token) {
+                probeHeaders.Authorization = `Bearer ${token}`;
+              }
+            }
           }
         }
 
         if (probeUrl !== undefined) {
-          return yield* probeHttpMcpServer(customFetch, probeUrl, timeoutMs);
+          return yield* probeHttpMcpServer(customFetch, probeUrl, timeoutMs, probeHeaders);
         }
 
         const command = probeCommand!;
@@ -3723,6 +3764,17 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
           return yield* invalid("Email center is not available on this host.");
         }
         const channels = channelsOpt.value;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const callerId = scope.openbotBotId ?? "code";
+        const threadId = scope.thread?.threadId;
+        if (
+          threadId !== undefined &&
+          channels.externalImBridge?.findActiveRun?.(callerId, threadId) != null
+        ) {
+          return yield* invalid(
+            "Email tools are not available in an external chat. Ask the user in OpenBot.",
+          );
+        }
         const snap = yield* channels.email
           .snapshot()
           .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -3733,34 +3785,36 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
         if (!account) {
           return yield* invalid(`Email account "${input.accountId}" was not found.`);
         }
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const callerId = scope.openbotBotId ?? "code";
-        const threadId = scope.thread?.threadId;
         const autoSend = yield* channels.email.emailTools
           .sendsWithoutAsking(callerId)
           .pipe(Effect.orElseSucceed(() => false));
-        let subject = input.subject;
-        let text = input.text;
-        if (!autoSend) {
-          const confirmation = yield* channels.email
-            .requestSendConfirmation({
-              agentId: callerId,
-              accountId: input.accountId,
-              to: [...input.to],
-              cc: [...(input.cc ?? [])],
-              bcc: [...(input.bcc ?? [])],
-              subject: input.subject,
-              body: input.text,
-              html: null,
-              replyTo: null,
-              ...(threadId !== undefined ? { threadId } : {}),
-            })
-            .pipe(Effect.mapError((error) => invalid(error.message)));
-          if (confirmation.decision === "cancel") {
-            return { sent: false, cancelled: true, accountId: input.accountId, uid: input.uid };
+        const confirmation = yield* channels.email
+          .requestSendConfirmation({
+            agentId: callerId,
+            accountId: input.accountId,
+            to: [...input.to],
+            cc: [...(input.cc ?? [])],
+            bcc: [...(input.bcc ?? [])],
+            subject: input.subject,
+            body: input.text,
+            html: null,
+            replyTo: null,
+            mode: autoSend ? "auto" : "ask",
+            ...(threadId !== undefined ? { threadId } : {}),
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (confirmation.decision === "cancel") {
+          return { sent: false, cancelled: true, accountId: input.accountId, uid: input.uid };
+        }
+        if (autoSend) {
+          const stillAuto = yield* channels.email.emailTools
+            .sendsWithoutAsking(callerId)
+            .pipe(Effect.orElseSucceed(() => false));
+          if (!stillAuto) {
+            return yield* invalid(
+              "Automatic sending was turned off before the countdown ended. The email waits for a person.",
+            );
           }
-          subject = confirmation.subject;
-          text = confirmation.body;
         }
         const result = yield* channels.email
           .action({
@@ -3770,8 +3824,8 @@ function createOpenBotExtraHandlers(deps?: OpenBotExtraDeps) {
             to: [...input.to],
             cc: [...(input.cc ?? [])],
             ...(input.bcc !== undefined ? { bcc: [...input.bcc] } : {}),
-            subject,
-            text,
+            subject: confirmation.subject,
+            text: confirmation.body,
             replyTo: null,
             draft: { folderPath: input.folderPath, uid: input.uid },
           })

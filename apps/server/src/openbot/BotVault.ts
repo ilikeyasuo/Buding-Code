@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Streaming Proton Pass CLI runner mirrors upstream proton-pass-driver.ts.
+import * as NodeChildProcess from "node:child_process";
 import {
   DISCONNECTED_OPENBOT_LINK_ACCOUNT,
   OpenBotChannelError,
@@ -14,9 +16,7 @@ import {
 import {
   BitwardenConnectorService,
   BitwardenConnectorStore,
-  type PasswordVault,
   PasswordVaultError,
-  type VaultLogin,
   VaultService,
   VaultStore,
   decodeVaultSaveInput,
@@ -33,6 +33,8 @@ import {
   PasswordManagerError,
   PasswordManagersService,
   ProtonPassDriver,
+  type OnePasswordClient,
+  type OnePasswordCliRunner,
   type ProtonPassCliResult,
   type ProtonPassCliRunner,
   downloadArchive,
@@ -65,6 +67,56 @@ import { routineCipher } from "./routineCipher.ts";
 const DEFAULT_SECRET_APPROVAL_TIMEOUT_MS = 120_000;
 const VAULT_SECRET_TTL_MS = 30 * 60_000;
 const VAULT_SECRET_CLEANUP_INTERVAL = Duration.minutes(15);
+export const VAULT_CSV_LIMIT = 4 * 1024 * 1024;
+const PROTON_PASS_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+const runProtonPassCliStream = (baseEnv: NodeJS.ProcessEnv): ProtonPassCliRunner => {
+  return (executable, args, runOpts) => {
+    const childEnv: NodeJS.ProcessEnv = {
+      PROTON_PASS_NO_UPDATE_CHECK: "1",
+      PROTON_PASS_DISABLE_TELEMETRY: "1",
+    };
+    for (const name of [
+      "HOME",
+      "USERPROFILE",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "SystemRoot",
+      "TEMP",
+      "TMP",
+      "TMPDIR",
+      "PATH",
+    ]) {
+      if (baseEnv[name]) childEnv[name] = baseEnv[name];
+    }
+    Object.assign(childEnv, runOpts.env);
+    return new Promise<ProtonPassCliResult>((resolve, reject) => {
+      const child = NodeChildProcess.spawn(executable, [...args], {
+        env: childEnv,
+        signal: runOpts.signal,
+        timeout: runOpts.timeoutMs,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const output = { stdout: "", stderr: "" };
+      let size = 0;
+      for (const stream of ["stdout", "stderr"] as const) {
+        child[stream].setEncoding("utf8");
+        child[stream].on("data", (text: string) => {
+          size += text.length;
+          if (size > PROTON_PASS_MAX_OUTPUT_BYTES) {
+            child.kill();
+            return;
+          }
+          output[stream] += text;
+          runOpts.onOutput?.(text);
+        });
+      }
+      child.once("error", (error) => reject(error));
+      child.once("close", (code) => resolve({ code, ...output }));
+    });
+  };
+};
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -352,7 +404,7 @@ const localLoginAutofillOf = (login: unknown): "exact" | "anywhere" | "never" =>
     const policy = (login as { readonly autofill?: unknown }).autofill;
     if (policy === "exact" || policy === "anywhere" || policy === "never") return policy;
   }
-  return "exact";
+  return "anywhere";
 };
 
 const localLoginMatchesOrigin = (
@@ -418,6 +470,10 @@ export interface BotVaultOptions {
     args: readonly string[],
     env: Readonly<Record<string, string>>,
   ) => Effect.Effect<BotVaultCliCommandResult>;
+  readonly onePasswordFindCli?: () => Effect.Effect<string[]>;
+  readonly onePasswordRunCli?: OnePasswordCliRunner;
+  readonly onePasswordCreateClient?: (token: string) => Promise<OnePasswordClient>;
+  readonly onePasswordOpenExternal?: (url: string) => Promise<void>;
   readonly now?: () => number;
 }
 
@@ -592,10 +648,31 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     path.join(stateDir, "openbot-bitwarden.json"),
     cipher,
   );
+  const customBitwardenRunCli = options?.runBitwardenCli
+    ? async (
+        executable: string,
+        args: string[],
+        runEnv: Record<string, string>,
+        _signal: AbortSignal,
+      ): Promise<string> => {
+        const res = await runPromise(options.runBitwardenCli!(executable, args, runEnv));
+        if (res.code !== 0) {
+          throw new Error(
+            res.stderr.trim() || res.stdout.trim() || "Bitwarden CLI command failed.",
+          );
+        }
+        return res.stdout;
+      }
+    : undefined;
+  const customBitwardenFindCli = options?.runBitwardenCli
+    ? () => Effect.succeed({ executable: target ? bitwardenExecutableName(target) : "bw" })
+    : undefined;
   const bitwarden = yield* Effect.acquireRelease(
     Effect.sync(
       () =>
         new BitwardenConnectorService({
+          ...(customBitwardenRunCli ? { runCli: customBitwardenRunCli } : {}),
+          ...(customBitwardenFindCli ? { findCli: customBitwardenFindCli } : {}),
           host: {
             store: bitwardenStore,
             dataDirectory: bitwardenDataDir,
@@ -606,63 +683,6 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     (connector) => connector.dispose().pipe(Effect.ignore),
   );
   yield* bitwarden.load();
-
-  const bitwardenCliSessionPath = path.join(stateDir, "openbot-bitwarden-cli-session.json");
-  let bitwardenCliSession: {
-    readonly sessionKey: string;
-    readonly serverUrl: string;
-  } | null = null;
-  let bitwardenCliError: string | null = null;
-
-  if (yield* fs.exists(bitwardenCliSessionPath).pipe(Effect.orElseSucceed(() => false))) {
-    const rawBwSession = yield* fs
-      .readFileString(bitwardenCliSessionPath)
-      .pipe(Effect.orElseSucceed(() => ""));
-    if (rawBwSession) {
-      bitwardenCliSession = yield* Effect.try({
-        try: () => {
-          const envelope = parseJsonUnknown(rawBwSession) as {
-            version?: number;
-            record?: string;
-          };
-          if (envelope.version !== 1 || typeof envelope.record !== "string") return null;
-          const plain = cipher.decrypt(Buffer.from(envelope.record, "base64"));
-          const parsed = parseJsonUnknown(plain) as {
-            sessionKey?: unknown;
-            serverUrl?: unknown;
-          };
-          if (typeof parsed.sessionKey !== "string" || !parsed.sessionKey.trim()) return null;
-          return {
-            sessionKey: parsed.sessionKey,
-            serverUrl:
-              typeof parsed.serverUrl === "string" && parsed.serverUrl.trim()
-                ? parsed.serverUrl.trim()
-                : "https://vault.bitwarden.com",
-          };
-        },
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-    }
-  }
-
-  const persistBitwardenCliSession = Effect.fn("OpenBot.persistBitwardenCliSession")(function* (
-    next: { readonly sessionKey: string; readonly serverUrl: string } | null,
-  ) {
-    if (next === null) {
-      yield* fs.remove(bitwardenCliSessionPath, { force: true }).pipe(Effect.ignore);
-      bitwardenCliSession = null;
-      return;
-    }
-    const encrypted = cipher.encrypt(encodeJsonUnknown(next)).toString("base64");
-    yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
-    yield* fs
-      .writeFileString(
-        bitwardenCliSessionPath,
-        encodeJsonUnknown({ version: 1, record: encrypted }),
-      )
-      .pipe(Effect.ignore);
-    bitwardenCliSession = next;
-  });
 
   const onePasswordCliDir = path.join(stateDir, "openbot-tools", "1password");
   let onePasswordDesktopError: string | null = null;
@@ -681,7 +701,12 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           installCli: target
             ? (signal) => installOnePasswordCli({ directory: onePasswordCliDir, target, signal })
             : undefined,
-          openExternal,
+          openExternal: options?.onePasswordOpenExternal ?? openExternal,
+          ...(options?.onePasswordFindCli ? { findCli: options.onePasswordFindCli } : {}),
+          ...(options?.onePasswordRunCli ? { runCli: options.onePasswordRunCli } : {}),
+          ...(options?.onePasswordCreateClient
+            ? { createClient: options.onePasswordCreateClient }
+            : {}),
         }),
     ),
     (connector) => connector.dispose().pipe(Effect.ignore),
@@ -798,60 +823,15 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     });
   };
 
-  const protonPassRunCli: ProtonPassCliRunner | undefined =
-    options?.protonPassRunCli !== undefined
-      ? (executable, args, runOpts) => {
-          const resolvedExec = protonPassCustomCliPath ?? executable;
-          const nextEnv = protonPassVaultOverride
-            ? { ...runOpts.env, PROTON_PASS_VAULT_NAME: protonPassVaultOverride }
-            : runOpts.env;
-          const needsVaultFlag =
-            protonPassVaultOverride !== null &&
-            args[0] === "item" &&
-            !args.includes("--vault-name");
-          const nextArgs = needsVaultFlag
-            ? [...args, "--vault-name", protonPassVaultOverride!]
-            : args;
-          return options.protonPassRunCli!(resolvedExec, nextArgs, { ...runOpts, env: nextEnv });
-        }
-      : Option.isSome(spawnerOpt)
-        ? (executable, args, runOpts) => {
-            const resolvedExec = protonPassCustomCliPath ?? executable;
-            const nextEnv: Record<string, string> = {
-              ...env,
-              PROTON_PASS_NO_UPDATE_CHECK: "1",
-              PROTON_PASS_DISABLE_TELEMETRY: "1",
-              ...runOpts.env,
-              ...(protonPassVaultOverride
-                ? { PROTON_PASS_VAULT_NAME: protonPassVaultOverride }
-                : {}),
-            };
-            const needsVaultFlag =
-              protonPassVaultOverride !== null &&
-              args[0] === "item" &&
-              !args.includes("--vault-name");
-            const nextArgs = needsVaultFlag
-              ? [...args, "--vault-name", protonPassVaultOverride!]
-              : [...args];
-            return runPromise(
-              spawnerOpt.value
-                .string(ChildProcess.make(resolvedExec, nextArgs, { env: nextEnv }))
-                .pipe(
-                  Effect.timeoutOption(Duration.millis(runOpts.timeoutMs)),
-                  Effect.map((res): ProtonPassCliResult =>
-                    Option.isSome(res)
-                      ? { code: 0, stdout: res.value, stderr: "" }
-                      : { code: null, stdout: "", stderr: "Timed out" },
-                  ),
-                  Effect.orElseSucceed((): ProtonPassCliResult => ({
-                    code: 1,
-                    stdout: "",
-                    stderr: "Could not execute Proton Pass CLI.",
-                  })),
-                ),
-            );
-          }
-        : undefined;
+  const baseProtonPassRunCli: ProtonPassCliRunner =
+    options?.protonPassRunCli ?? runProtonPassCliStream(env);
+  const protonPassRunCli: ProtonPassCliRunner = (executable, args, runOpts) => {
+    const resolvedExec = protonPassCustomCliPath ?? executable;
+    const nextEnv = protonPassVaultOverride
+      ? { ...runOpts.env, PROTON_PASS_VAULT_NAME: protonPassVaultOverride }
+      : runOpts.env;
+    return baseProtonPassRunCli(resolvedExec, args, { ...runOpts, env: nextEnv });
+  };
 
   const protonPassStore = new EncryptedRecordStore<ProtonPassRecord>({
     path: path.join(stateDir, "openbot-protonpass.json"),
@@ -973,6 +953,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     return {
       connected,
       connecting: status.state === "connecting",
+      state: status.state,
+      accounts: status.accounts.map((account) => ({ id: account.id, label: account.label })),
+      appIntegration: status.setup.appIntegration,
       cliAvailable,
       installingCli: status.setup.cli === "installing",
       canInstallCli: status.setup.canInstall,
@@ -991,6 +974,10 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     return {
       connected,
       signingIn: pmStatus.state === "signing-in",
+      step: pmStatus.step,
+      errorCode: pmStatus.errorCode,
+      expiresAt: pmStatus.expiresAt,
+      methods: [...pmStatus.methods],
       cliAvailable: protonPassCliAvailable || connected,
       installingCli: protonPassInstallingCli,
       canInstallCli: target !== null,
@@ -1003,215 +990,17 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     };
   };
 
-  const resolveBitwardenExecutable = Effect.fn("OpenBot.resolveBitwardenExecutable")(function* () {
-    const bwExecutable = target ? bitwardenExecutableName(target) : "bw";
-    const managedPath = path.join(bitwardenCliDir, BITWARDEN_CLI_VERSION, bwExecutable);
-    if (yield* fs.exists(managedPath).pipe(Effect.orElseSucceed(() => false))) {
-      return managedPath;
-    }
-    if (yield* executableOnPath(fs, path, bwExecutable, env, platform)) {
-      return bwExecutable;
-    }
-    return null;
-  });
-
-  const runBitwardenCliCommand = Effect.fn("OpenBot.runBitwardenCliCommand")(function* (
-    args: readonly string[],
-    sessionKey: string,
-  ): Effect.fn.Return<{
-    readonly code: number | null;
-    readonly stdout: string;
-    readonly stderr: string;
-  }> {
-    const bwExecutable = target ? bitwardenExecutableName(target) : "bw";
-    const cliExecutable = yield* resolveBitwardenExecutable();
-    const bwEnv: Record<string, string> = {
-      BITWARDENCLI_INTERACTIVE: "false",
-      BITWARDENCLI_APPDATA_DIR: bitwardenDataDir,
-      BW_SESSION: sessionKey,
-    };
-    if (options?.runBitwardenCli) {
-      return yield* options.runBitwardenCli(cliExecutable ?? bwExecutable, args, bwEnv);
-    }
-    if (!cliExecutable || Option.isNone(spawnerOpt)) {
-      return {
-        code: 127,
-        stdout: "",
-        stderr: "Bitwarden CLI (bw) is not installed on this host.",
-      };
-    }
-    return yield* spawnerOpt.value
-      .string(
-        ChildProcess.make(cliExecutable, [...args], {
-          env: { ...env, ...bwEnv },
-        }),
-      )
-      .pipe(
-        Effect.timeoutOption(Duration.seconds(20)),
-        Effect.map((out) =>
-          Option.isSome(out)
-            ? { code: 0, stdout: out.value, stderr: "" }
-            : { code: 124, stdout: "", stderr: "Bitwarden CLI command timed out." },
-        ),
-        Effect.orElseSucceed(() => ({
-          code: 1,
-          stdout: "",
-          stderr: "Bitwarden CLI command failed.",
-        })),
-      );
-  });
-
-  const bitwardenUriAutofill = (match: unknown): "anywhere" | "exact" | "never" => {
-    if (match === 5) return "never";
-    if (match === 1 || match === 2 || match === 3 || match === 4) return "exact";
-    return "anywhere";
-  };
-
-  interface BitwardenCliLoginItem {
-    readonly id?: unknown;
-    readonly type?: unknown;
-    readonly name?: unknown;
-    readonly deletedDate?: unknown;
-    readonly login?: {
-      readonly username?: unknown;
-      readonly password?: unknown;
-      readonly totp?: unknown;
-      readonly uris?: ReadonlyArray<{ readonly uri?: unknown; readonly match?: unknown }>;
-    };
-  }
-
-  const bitwardenItemMatchesOrigin = (item: BitwardenCliLoginItem, origin: string): boolean => {
-    const uris = item.login?.uris;
-    if (!Array.isArray(uris) || uris.length === 0) return false;
-    return uris.some(
-      (entry) =>
-        typeof entry?.uri === "string" &&
-        entry.uri.trim().length > 0 &&
-        websiteMatchesOrigin(
-          { url: entry.uri.trim(), autofill: bitwardenUriAutofill(entry.match) },
-          origin,
-        ),
-    );
-  };
-
-  const bitwardenVault: PasswordVault = {
-    connected: () => bitwarden.connected() || bitwardenCliSession !== null,
-    loginsFor: (origin) => {
-      if (bitwarden.connected()) {
-        return bitwarden.loginsFor(origin);
-      }
-      const cliSession = bitwardenCliSession;
-      if (!cliSession) return Effect.succeed(null);
-      return Effect.gen(function* () {
-        const res = yield* runBitwardenCliCommand(
-          ["list", "items", "--session", cliSession.sessionKey],
-          cliSession.sessionKey,
-        );
-        if (res.code !== 0) {
-          return yield* new PasswordVaultError({
-            cause: new Error(res.stderr.trim() || "Bitwarden CLI could not list items."),
-          });
-        }
-        const parsed = yield* Effect.try({
-          try: () => parseJsonUnknown(res.stdout),
-          catch: (cause) => new PasswordVaultError({ cause }),
-        });
-        if (!Array.isArray(parsed)) return [];
-        const matches: VaultLogin[] = [];
-        for (const raw of parsed as ReadonlyArray<BitwardenCliLoginItem>) {
-          if (raw?.type !== 1 || raw.deletedDate != null) continue;
-          if (typeof raw.id !== "string" || !raw.id.trim()) continue;
-          if (!bitwardenItemMatchesOrigin(raw, origin)) continue;
-          const username =
-            typeof raw.login?.username === "string" && raw.login.username.trim().length > 0
-              ? raw.login.username.trim()
-              : null;
-          const title =
-            typeof raw.name === "string" && raw.name.trim().length > 0
-              ? raw.name.trim()
-              : (username ?? raw.id);
-          matches.push({
-            id: raw.id,
-            title,
-            username,
-            hasOneTimePassword:
-              typeof raw.login?.totp === "string" && raw.login.totp.trim().length > 0,
-          });
-        }
-        return matches;
-      });
-    },
-    secretFor: (loginId, origin, kind) => {
-      if (bitwarden.connected()) {
-        return bitwarden.secretFor(loginId, origin, kind);
-      }
-      const cliSession = bitwardenCliSession;
-      if (!cliSession) return Effect.succeed(null);
-      return Effect.gen(function* () {
-        const res = yield* runBitwardenCliCommand(
-          ["get", "item", loginId, "--session", cliSession.sessionKey],
-          cliSession.sessionKey,
-        );
-        if (res.code !== 0) {
-          return yield* new PasswordVaultError({
-            cause: new Error(res.stderr.trim() || "Bitwarden CLI could not read login item."),
-          });
-        }
-        const item = yield* Effect.try({
-          try: () => parseJsonUnknown(res.stdout) as BitwardenCliLoginItem,
-          catch: (cause) => new PasswordVaultError({ cause }),
-        });
-        if (!item || item.type !== 1 || item.deletedDate != null) return null;
-        if (!bitwardenItemMatchesOrigin(item, origin)) return null;
-        if (kind === "password") {
-          return typeof item.login?.password === "string" && item.login.password.length > 0
-            ? item.login.password
-            : null;
-        }
-        if (typeof item.login?.totp !== "string" || !item.login.totp.trim()) {
-          return null;
-        }
-        const totpRes = yield* runBitwardenCliCommand(
-          ["get", "totp", loginId, "--session", cliSession.sessionKey],
-          cliSession.sessionKey,
-        );
-        if (totpRes.code !== 0) {
-          return yield* new PasswordVaultError({
-            cause: new Error(totpRes.stderr.trim() || "Bitwarden CLI could not generate 2FA code."),
-          });
-        }
-        const code = totpRes.stdout.trim();
-        return code.length > 0 ? code : null;
-      });
-    },
-  };
-
   const passwordManagerRoutes = passwordManagers.routes();
   const routerSources = [
     { prefix: "vault:", name: "OpenBot Vault", vault: service.logins },
-    { prefix: "bitwarden:", name: "Bitwarden", vault: bitwardenVault },
+    { prefix: "bitwarden:", name: "Bitwarden", vault: bitwarden },
     { prefix: "1password:", name: "1Password", vault: onePassword },
     ...passwordManagerRoutes,
   ] as const;
   const routerPrefixes = routerSources.map((source) => source.prefix);
   const logins = passwordVaultRouter(routerSources);
 
-  const bitwardenStatus = () => {
-    const base = bitwarden.status();
-    if (base.connected) return base;
-    if (bitwardenCliSession) {
-      return {
-        connected: true,
-        connecting: false,
-        serverUrl: bitwardenCliSession.serverUrl,
-        error: bitwardenCliError,
-      };
-    }
-    return {
-      ...base,
-      error: bitwardenCliError ?? base.error,
-    };
-  };
+  const bitwardenStatus = () => bitwarden.status();
 
   const snapshot = (): OpenBotVaultSnapshot => {
     const state = service.state();
@@ -1778,6 +1567,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "codes", codes };
       }
       case "importCsv": {
+        if (Buffer.byteLength(input.csv, "utf8") > VAULT_CSV_LIMIT) {
+          return yield* refused("CSV import exceeds the 4 MB size limit.");
+        }
         const imported = yield* service
           .importCsv(input.csv)
           .pipe(Effect.mapError((cause) => refused(stated(cause))));
@@ -1799,6 +1591,8 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
       }
       case "reset": {
         yield* service.reset().pipe(Effect.mapError((cause) => refused(stated(cause))));
+        loginAutofillPolicies = {};
+        yield* fs.remove(loginPoliciesFile, { force: true }).pipe(Effect.ignore);
         yield* audit({
           actor: "owner",
           action: "vault.reset",
@@ -1813,7 +1607,6 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "bitwardenConnect": {
-        bitwardenCliError = null;
         yield* bitwarden
           .connectWithApiKey({
             serverUrl: input.serverUrl,
@@ -1836,69 +1629,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         if (!sessionKey) {
           return yield* refused("Bitwarden CLI session key is required.");
         }
-        const serverUrl = input.serverUrl?.trim() || "https://vault.bitwarden.com";
-        const bwExecutable = target ? bitwardenExecutableName(target) : "bw";
-        const managedPath = path.join(bitwardenCliDir, BITWARDEN_CLI_VERSION, bwExecutable);
-        const cliExecutable = (yield* fs
-          .exists(managedPath)
-          .pipe(Effect.orElseSucceed(() => false)))
-          ? managedPath
-          : (yield* executableOnPath(fs, path, bwExecutable, env, platform))
-            ? bwExecutable
-            : null;
-        const bwEnv: Record<string, string> = {
-          BITWARDENCLI_INTERACTIVE: "false",
-          BITWARDENCLI_APPDATA_DIR: bitwardenDataDir,
-          BW_SESSION: sessionKey,
-        };
-        if (options?.runBitwardenCli) {
-          const syncRes = yield* options.runBitwardenCli(
-            cliExecutable ?? bwExecutable,
-            ["sync", "--session", sessionKey],
-            bwEnv,
-          );
-          if (syncRes.code !== 0) {
-            const msg =
-              syncRes.stderr.trim() ||
-              syncRes.stdout.trim() ||
-              "Bitwarden CLI failed to sync with the provided session key.";
-            bitwardenCliError = msg;
-            changed();
-            return yield* refused(msg);
-          }
-        } else {
-          if (!cliExecutable || Option.isNone(spawnerOpt)) {
-            const msg = "Bitwarden CLI (bw) is not installed on this host.";
-            bitwardenCliError = msg;
-            changed();
-            return yield* refused(msg);
-          }
-          const syncOutput = yield* spawnerOpt.value
-            .string(
-              ChildProcess.make(cliExecutable, ["sync", "--session", sessionKey], {
-                env: { ...env, ...bwEnv },
-              }),
-            )
-            .pipe(
-              Effect.timeoutOption(Duration.seconds(20)),
-              Effect.map((out) =>
-                Option.isSome(out)
-                  ? { ok: true as const }
-                  : { ok: false as const, error: "Bitwarden CLI sync timed out." },
-              ),
-              Effect.orElseSucceed(() => ({
-                ok: false as const,
-                error: "Bitwarden CLI failed to sync with the provided session key.",
-              })),
-            );
-          if (!syncOutput.ok) {
-            bitwardenCliError = syncOutput.error;
-            changed();
-            return yield* refused(syncOutput.error);
-          }
-        }
-        bitwardenCliError = null;
-        yield* persistBitwardenCliSession({ sessionKey, serverUrl });
+        yield* bitwarden
+          .connect(sessionKey)
+          .pipe(Effect.mapError((cause) => refused(stated(cause))));
         yield* audit({
           actor: "owner",
           action: "vault.provider-connect",
@@ -1910,8 +1643,6 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "bitwardenDisconnect": {
-        bitwardenCliError = null;
-        yield* persistBitwardenCliSession(null);
         yield* bitwarden.disconnect().pipe(Effect.mapError((cause) => refused(stated(cause))));
         yield* audit({
           actor: "owner",
@@ -1924,7 +1655,13 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "bitwardenRefresh": {
-        yield* bitwarden.load();
+        if (bitwarden.connected()) {
+          yield* bitwarden
+            .loginsFor("https://openbot.invalid")
+            .pipe(Effect.mapError((cause) => refused(stated(cause))));
+        } else {
+          yield* bitwarden.load();
+        }
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }
@@ -1955,6 +1692,10 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         const next = yield* onePassword.connect({
           accountId: input.account?.trim() || null,
         });
+        if (next.state === "choose-account") {
+          changed();
+          return { _tag: "state", snapshot: snapshot() };
+        }
         if (next.state !== "connected") {
           onePasswordDesktopError =
             next.error ??
@@ -1979,6 +1720,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "onePasswordDisconnect": {
+        onePasswordDesktopError = null;
         yield* onePassword.disconnect().pipe(Effect.mapError((cause) => refused(stated(cause))));
         yield* audit({
           actor: "owner",
@@ -2000,6 +1742,10 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         if (next.error) {
           return yield* refused(next.error);
         }
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "onePasswordOpenApp": {
+        yield* onePassword.openApp().pipe(Effect.mapError((cause) => refused(stated(cause))));
         return { _tag: "state", snapshot: snapshot() };
       }
       case "protonPassStatus": {
@@ -2065,7 +1811,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         if (!protonPass.connected()) {
           return yield* refused("Connect Proton Pass before syncing.");
         }
-        yield* protonPass.load();
+        yield* protonPass
+          .loginsFor("https://openbot.invalid")
+          .pipe(Effect.mapError((cause) => refused(stated(cause))));
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }

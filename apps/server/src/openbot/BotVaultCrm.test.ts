@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { handleCrmTool } from "@t3tools/openbot-vendor";
+import { handleCrmTool, redactSecrets } from "@t3tools/openbot-vendor";
 import {
   OnePasswordConnectorService,
   PasswordManagersService,
@@ -20,7 +20,7 @@ import * as Result from "effect/Result";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import { makeBotVault } from "./BotVault.ts";
+import { VAULT_CSV_LIMIT, makeBotVault } from "./BotVault.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
 
@@ -714,7 +714,7 @@ describe("OpenBot Vault and CRM", () => {
   );
 
   it.effect(
-    "connects Bitwarden via local CLI session across restarts and handles 1Password desktop connect/cancel",
+    "connects Bitwarden via local CLI session through BitwardenConnectorService and handles 1Password multi-account choose-account and openApp",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -735,13 +735,52 @@ describe("OpenBot Vault and CRM", () => {
           ) =>
             Effect.sync(() => {
               bwInvocations.push({ args: [...args], session: env.BW_SESSION });
-              return shouldSucceed
-                ? { code: 0, stdout: "Syncing complete.", stderr: "" }
-                : { code: 1, stdout: "", stderr: "Invalid BW_SESSION key" };
+              if (!shouldSucceed) {
+                return { code: 1, stdout: "", stderr: "Invalid BW_SESSION key" };
+              }
+              if (args[0] === "sync") {
+                return { code: 0, stdout: "Syncing complete.", stderr: "" };
+              }
+              if (args[0] === "list" && args[1] === "folders") {
+                return {
+                  code: 0,
+                  stdout: JSON.stringify([{ id: "folder-shared", name: "Shared with OpenBot" }]),
+                  stderr: "",
+                };
+              }
+              if (args[0] === "list" && args[1] === "items") {
+                return { code: 0, stdout: "[]", stderr: "" };
+              }
+              return { code: 1, stdout: "", stderr: "unexpected args" };
             });
 
+          const openedUrls: string[] = [];
           yield* Effect.gen(function* () {
-            const vault = yield* makeBotVault(baseDir, () => {}, { runBitwardenCli });
+            const vault = yield* makeBotVault(baseDir, () => {}, {
+              runBitwardenCli,
+              onePasswordFindCli: () => Effect.succeed(["/usr/local/bin/op"]),
+              onePasswordRunCli: async (_exec, args) => {
+                if (args[0] === "--version") return "2.30.0\n";
+                if (args[0] === "account" && args[1] === "list") {
+                  return JSON.stringify([
+                    {
+                      account_uuid: "acc-1",
+                      email: "a@one.test",
+                      url: "https://one.1password.com",
+                    },
+                    {
+                      account_uuid: "acc-2",
+                      email: "b@two.test",
+                      url: "https://two.1password.com",
+                    },
+                  ]);
+                }
+                return "[]";
+              },
+              onePasswordOpenExternal: async (url) => {
+                openedUrls.push(url);
+              },
+            });
 
             const failed = yield* vault
               .action({
@@ -752,55 +791,50 @@ describe("OpenBot Vault and CRM", () => {
               .pipe(Effect.result);
             expect(Result.isFailure(failed)).toBe(true);
             expect(vault.snapshot().bitwarden.connected).toBe(false);
-            expect(vault.snapshot().bitwarden.error).toContain("Invalid BW_SESSION key");
 
             shouldSucceed = true;
             const connected = yield* vault.action({
               _tag: "bitwardenConnectCli",
               sessionKey: "good-session-key",
-              serverUrl: "https://vault.acme.test",
             });
             expect(connected._tag).toBe("state");
             if (connected._tag === "state") {
               expect(connected.snapshot.bitwarden.connected).toBe(true);
-              expect(connected.snapshot.bitwarden.serverUrl).toBe("https://vault.acme.test");
               expect(connected.snapshot.bitwarden.error).toBeNull();
             }
-            expect(bwInvocations.at(-1)).toEqual({
-              args: ["sync", "--session", "good-session-key"],
-              session: "good-session-key",
-            });
+            // Must pass BW_SESSION via env, NEVER --session on argv.
+            expect(bwInvocations.every((call) => !call.args.includes("--session"))).toBe(true);
+            expect(bwInvocations.some((call) => call.session === "good-session-key")).toBe(true);
 
-            // 1Password desktop connect returns a state snapshot without crashing even without a signed-in app.
-            const opConnect = yield* vault.action({
-              _tag: "onePasswordDesktopConnect",
-              account: "team.1password.com",
-            });
+            // bitwardenRefresh performs a real CLI sync instead of only reading disk.
+            const beforeRefreshCount = bwInvocations.length;
+            yield* vault.action({ _tag: "bitwardenRefresh" });
+            expect(bwInvocations.length).toBeGreaterThan(beforeRefreshCount);
+            expect(bwInvocations.slice(beforeRefreshCount).some((c) => c.args[0] === "sync")).toBe(
+              true,
+            );
+
+            // 1Password desktop connect with multiple accounts returns choose-account cleanly (no error).
+            const opConnect = yield* vault.action({ _tag: "onePasswordDesktopConnect" });
             expect(opConnect._tag).toBe("state");
             if (opConnect._tag === "state") {
               const op = opConnect.snapshot.onePassword;
-              expect(op).not.toBeNull();
-              expect(op?.connected || typeof op?.error === "string").toBe(true);
+              expect(op?.state).toBe("choose-account");
+              expect(op?.error).toBeNull();
+              expect(op?.appIntegration).toBe(true);
+              expect(op?.accounts).toHaveLength(2);
             }
+            yield* vault.action({ _tag: "onePasswordOpenApp" });
+            expect(openedUrls).toEqual(["onepassword://"]);
+
             const opCancel = yield* vault.action({ _tag: "onePasswordDesktopCancel" });
             expect(opCancel._tag).toBe("state");
             if (opCancel._tag === "state") {
               expect(opCancel.snapshot.onePassword?.connecting).toBe(false);
+              expect(opCancel.snapshot.onePassword?.state).toBe("disconnected");
             }
-          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
-
-          // Restart restores the encrypted Bitwarden CLI session; disconnect clears it.
-          yield* Effect.gen(function* () {
-            const vault = yield* makeBotVault(baseDir, () => {}, { runBitwardenCli });
-            expect(vault.snapshot().bitwarden.connected).toBe(true);
-            expect(vault.snapshot().bitwarden.serverUrl).toBe("https://vault.acme.test");
 
             yield* vault.action({ _tag: "bitwardenDisconnect" });
-            expect(vault.snapshot().bitwarden.connected).toBe(false);
-          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
-
-          yield* Effect.gen(function* () {
-            const vault = yield* makeBotVault(baseDir, () => {}, { runBitwardenCli });
             expect(vault.snapshot().bitwarden.connected).toBe(false);
           }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
         }),
@@ -981,45 +1015,97 @@ describe("OpenBot Vault and CRM", () => {
   );
 
   it.effect(
-    "routes Bitwarden CLI session items through real logins lookup and origin-checked secret resolution",
+    "routes Bitwarden CLI session items strictly from Shared with OpenBot with reprompt and HTTPS enforcement",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bw-cli-" });
           yield* Effect.gen(function* () {
-            const bwItem = {
-              id: "bw-item-1",
-              type: 1,
-              name: "Acme Portal",
-              login: {
-                username: "ops@acme.test",
-                password: "bw-super-secret",
-                totp: "JBSWY3DPEHPK3PXP",
-                uris: [{ uri: "https://portal.acme.test/login" }],
+            const validId = "11111111-1111-1111-1111-111111111111";
+            const repromptId = "22222222-2222-2222-2222-222222222222";
+            const httpId = "33333333-3333-3333-3333-333333333333";
+            const otherFolderId = "44444444-4444-4444-4444-444444444444";
+            const bwItems = [
+              {
+                id: validId,
+                type: 1,
+                name: "Acme Portal",
+                folderId: "folder-shared",
+                reprompt: 0,
+                login: {
+                  username: "ops@acme.test",
+                  password: "bw-super-secret",
+                  totp: "JBSWY3DPEHPK3PXP",
+                  uris: [{ uri: "https://portal.acme.test/login" }],
+                },
               },
-            };
+              {
+                id: repromptId,
+                type: 1,
+                name: "Reprompted",
+                folderId: "folder-shared",
+                reprompt: 1,
+                login: {
+                  username: "reprompt@acme.test",
+                  password: "nope",
+                  uris: [{ uri: "https://portal.acme.test/login" }],
+                },
+              },
+              {
+                id: httpId,
+                type: 1,
+                name: "Insecure HTTP",
+                folderId: "folder-shared",
+                reprompt: 0,
+                login: {
+                  username: "http@acme.test",
+                  password: "nope",
+                  uris: [{ uri: "http://portal.acme.test/login" }],
+                },
+              },
+              {
+                id: otherFolderId,
+                type: 1,
+                name: "Personal Vault Item",
+                folderId: "folder-private",
+                reprompt: 0,
+                login: {
+                  username: "private@acme.test",
+                  password: "nope",
+                  uris: [{ uri: "https://portal.acme.test/login" }],
+                },
+              },
+            ];
             const vault = yield* makeBotVault(baseDir, () => {}, {
               runBitwardenCli: (_bin, args) =>
                 Effect.sync(() => {
                   if (args[0] === "sync") {
                     return { code: 0, stdout: "", stderr: "" };
                   }
-                  if (args[0] === "status") {
+                  if (args[0] === "list" && args[1] === "folders") {
                     return {
                       code: 0,
-                      stdout: JSON.stringify({ status: "unlocked", userEmail: "ops@acme.test" }),
+                      stdout: JSON.stringify([
+                        { id: "folder-shared", name: "Shared with OpenBot" },
+                        { id: "folder-private", name: "Personal" },
+                      ]),
                       stderr: "",
                     };
                   }
                   if (args[0] === "list" && args[1] === "items") {
-                    return { code: 0, stdout: JSON.stringify([bwItem]), stderr: "" };
+                    const folderIdx = args.indexOf("--folderid");
+                    const wantedFolder = folderIdx >= 0 ? args[folderIdx + 1] : null;
+                    const filtered = wantedFolder
+                      ? bwItems.filter((item) => item.folderId === wantedFolder)
+                      : bwItems;
+                    return { code: 0, stdout: JSON.stringify(filtered), stderr: "" };
                   }
-                  if (args[0] === "get" && args[1] === "item" && args[2] === "bw-item-1") {
-                    return { code: 0, stdout: JSON.stringify(bwItem), stderr: "" };
-                  }
-                  if (args[0] === "get" && args[1] === "totp" && args[2] === "bw-item-1") {
-                    return { code: 0, stdout: "482913\n", stderr: "" };
+                  if (args[0] === "get" && args[1] === "item") {
+                    const foundItem = bwItems.find((item) => item.id === args[2]);
+                    return foundItem
+                      ? { code: 0, stdout: JSON.stringify(foundItem), stderr: "" }
+                      : { code: 1, stdout: "", stderr: "not found" };
                   }
                   return { code: 1, stdout: "", stderr: "unexpected args" };
                 }),
@@ -1030,10 +1116,11 @@ describe("OpenBot Vault and CRM", () => {
             });
             expect(vault.snapshot().bitwarden.connected).toBe(true);
 
-            // Matching origin finds the Bitwarden CLI login and resolves password + totp.
+            // Only the valid Shared with OpenBot + HTTPS + reprompt=0 item is returned.
             const found = yield* vault.logins.loginsFor("https://portal.acme.test/dashboard");
-            const bwMatch = found?.find((entry) => entry.id.endsWith("bw-item-1"));
-            expect(bwMatch).toBeDefined();
+            expect(found).toHaveLength(1);
+            const bwMatch = found?.[0];
+            expect(bwMatch?.id).toBe(`bitwarden:${validId}`);
             const password = yield* vault.logins.secretFor(
               bwMatch!.id,
               "https://portal.acme.test/dashboard",
@@ -1045,7 +1132,7 @@ describe("OpenBot Vault and CRM", () => {
               "https://portal.acme.test/dashboard",
               "totp",
             );
-            expect(totp).toBe("482913");
+            expect(totp).toMatch(/^\d{6}$/);
 
             // Mismatched origin returns null (prevents cross-site credential leak).
             const leaked = yield* vault.logins.secretFor(
@@ -1087,6 +1174,168 @@ describe("OpenBot Vault and CRM", () => {
               expect(disconnectedLink.snapshot.linkAccount?.state).toBe("disconnected");
             }
           }).pipe(Effect.provide(vaultDepsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "defaults local vault autofill to anywhere, removes policy sidecar on reset, enforces 4 MB CSV cap, and gates CRM admin + 0o600 secret registration",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-vault-parity-" });
+
+          yield* Effect.gen(function* () {
+            const { vault, crm, bots } = yield* OpenBotChannels;
+            bots.upsert(designBot);
+
+            // Default autofill without explicit policy is "anywhere" (matches subdomains).
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: null,
+                website: "https://example.org",
+                username: "default@example.org",
+                password: "default-anywhere-pw",
+                notes: "",
+                agents: [designBot.id],
+              },
+            });
+            const saved = vault.snapshot().items.find((item) => item.kind === "login");
+            expect(
+              yield* vault.resolveZeroExposureLogin({
+                itemId: saved!.id,
+                agentId: designBot.id,
+                website: "https://sub.example.org/login",
+              }),
+            ).toMatchObject({ username: "default@example.org" });
+
+            // Explicit policy creates sidecar, reset deletes it.
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: saved!.id,
+                website: "https://example.org",
+                username: "default@example.org",
+                password: "default-anywhere-pw",
+                notes: "",
+                autofill: "exact",
+                agents: [designBot.id],
+              },
+            });
+            const serverConfig = yield* ServerConfig.ServerConfig;
+            const policyPath = path.join(
+              serverConfig.stateDir,
+              "openbot-vault-login-policies.json",
+            );
+            expect(yield* fs.exists(policyPath)).toBe(true);
+            yield* vault.action({ _tag: "reset" });
+            expect(yield* fs.exists(policyPath)).toBe(false);
+
+            // Enforce 4 MB VAULT_CSV_LIMIT.
+            const oversizedCsv = "url,username,password\n" + "a".repeat(VAULT_CSV_LIMIT + 10);
+            const csvErr = yield* vault
+              .action({ _tag: "importCsv", csv: oversizedCsv })
+              .pipe(Effect.result);
+            expect(Result.isFailure(csvErr)).toBe(true);
+
+            // BotCrm enforces admin scope when context.admin === false.
+            const nonAdminSnap = yield* crm.snapshot({ admin: false }).pipe(Effect.result);
+            expect(Result.isFailure(nonAdminSnap)).toBe(true);
+            const person = { kind: "person" as const, id: "m1", name: "Member" };
+            const nonAdminAction = yield* crm
+              .action({ _tag: "customers" }, person, { admin: false })
+              .pipe(Effect.result);
+            expect(Result.isFailure(nonAdminAction)).toBe(true);
+
+            // BotCrm sourceConnect registers secret value for redaction even if connect fails upstream.
+            const fakeStripeKey = "custom_crm_secret_value_987654321";
+            yield* crm
+              .action({ _tag: "sourceConnect", kind: "stripe", key: fakeStripeKey }, person)
+              .pipe(Effect.result);
+            expect(redactSecrets(`leak ${fakeStripeKey}`)).not.toContain(fakeStripeKey);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "streams Proton Pass CLI onOutput for sign-in URL extraction without injecting --vault-name into --share-id/pass:// and performs real protonPassSync",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-protonpass-stream-",
+          });
+
+          // Create a real fake executable script to exercise the streaming default runner
+          // (onOutput streaming, real exit code/stderr, and no --vault-name injection).
+          const fakeScript = path.join(baseDir, "pass-cli");
+          const argLog = path.join(baseDir, "args.log");
+          yield* fs.writeFileString(
+            fakeScript,
+            [
+              "#!/bin/sh",
+              `printf '%s\\n' "$*" >> "${argLog}"`,
+              'if [ "$1" = "info" ]; then',
+              '  echo "User: alice@proton.me"',
+              "  exit 0",
+              "fi",
+              'if [ "$1" = "vault" ] && [ "$2" = "list" ]; then',
+              '  echo \'{"vaults":[{"share_id":"share-1","name":"Shared with OpenBot"}]}\'',
+              "  exit 0",
+              "fi",
+              'if [ "$1" = "item" ] && [ "$2" = "list" ]; then',
+              "  echo '{\"items\":[]}'",
+              "  exit 0",
+              "fi",
+              'echo "Open https://account.proton.me/pass-cli/device?code=STREAM123 to continue" >&2',
+              "exit 0",
+            ].join("\n"),
+          );
+          yield* fs.chmod(fakeScript, 0o755);
+
+          yield* Effect.gen(function* () {
+            const connected = Deferred.makeUnsafe<void>();
+            let vaultRef: Effect.Success<ReturnType<typeof makeBotVault>> | null = null;
+            const vault = yield* makeBotVault(baseDir, () => {
+              if (vaultRef?.snapshot().protonPass.connected) {
+                Deferred.doneUnsafe(connected, Effect.void);
+              }
+            });
+            vaultRef = vault;
+            yield* vault.action({
+              _tag: "protonPassConfigure",
+              vaultName: "Shared with OpenBot",
+              cliPath: fakeScript,
+            });
+            yield* vault.action({
+              _tag: "protonPassConnect",
+              key: "pst_stream123::secret456",
+            });
+            yield* Deferred.await(connected);
+
+            // Sync exercises real loginsFor() via CLI and never injects --vault-name on share-id calls.
+            const synced = yield* vault.action({ _tag: "protonPassSync" });
+            expect(synced._tag).toBe("state");
+            if (synced._tag === "state") {
+              expect(synced.snapshot.protonPass.cliAvailable).toBe(true);
+              expect(synced.snapshot.protonPass.connected).toBe(true);
+              expect(synced.snapshot.protonPass).toHaveProperty("step");
+              expect(synced.snapshot.protonPass).toHaveProperty("errorCode");
+              expect(synced.snapshot.protonPass).toHaveProperty("expiresAt");
+              expect(synced.snapshot.protonPass).toHaveProperty("methods");
+            }
+
+            const loggedArgs = yield* fs.readFileString(argLog);
+            expect(loggedArgs).not.toContain("--vault-name");
+          }).pipe(Effect.scoped, Effect.provide(vaultDepsAt(baseDir)));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

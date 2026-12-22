@@ -1,4 +1,5 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
 import {
   OPENBOT_GOOGLE_APPS,
   OpenBotChannelError,
@@ -34,7 +35,20 @@ const GOOGLE_APPS_CALLS_PER_CREDIT = 50;
 export const GOOGLE_APPS_SEARCH_CALLS = 10;
 const GOOGLE_APPS_DEFAULT_LIMIT = 5_000;
 const GOOGLE_APPS_LIMIT_MAX = 100_000;
-const GOOGLE_APPS_DEFAULT_DAILY_LIMIT = 1_000;
+const GOOGLE_APPS_DEFAULT_DAILY_LIMIT = 500;
+const GMAIL_API_URL = "https://gmail.googleapis.com/gmail/v1/users/me";
+const GMAIL_REQUEST_TIMEOUT_MS = 20_000;
+const GMAIL_BODY_LIMIT = 4 * 1024 * 1024;
+const GMAIL_PREVIEW_BODY_LIMIT = 6_000;
+const GMAIL_PREVIEW_PART_LIMIT = 3_500;
+const MONTHLY_BILLED_APPS: ReadonlySet<OpenBotGoogleApp> = new Set(["gmail", "calendar", "drive"]);
+
+const PACIFIC_DAY_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Los_Angeles",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
 
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
@@ -126,6 +140,7 @@ interface StoredGoogleAppsFile {
     dailyDay: string;
     dailyUsed: number;
     dailyLimit: number;
+    dailyStopped?: boolean;
     perAgentCalls: Record<string, MutableGoogleAppCalls>;
     perAgentDaily: Record<string, { day: string; used: number }>;
   };
@@ -141,10 +156,29 @@ interface PendingOAuthSession {
   readonly expiresAt: number;
 }
 
+export interface GmailDraftPreview {
+  readonly draftId: string;
+  readonly messageId: string;
+  readonly accountId: string;
+  readonly from: string;
+  readonly to: string;
+  readonly cc: string;
+  readonly bcc: string;
+  readonly subject: string;
+  readonly body: string;
+  readonly textBody: string;
+  readonly bodyCut: boolean;
+  readonly attachments: readonly string[];
+}
+
 export interface BotGoogleAppsOptions {
   readonly httpFetch?: typeof fetch;
   readonly now?: () => number;
   readonly resolveOrigin?: () => Effect.Effect<string> | string;
+  readonly onStopCard?: (
+    card: OpenBotGoogleAppsStopCard,
+    agentId?: string,
+  ) => Effect.Effect<void> | void;
   readonly onAudit?: (entry: {
     readonly actor: string;
     readonly action: string;
@@ -182,7 +216,7 @@ const parseCallsRecord = (raw: Record<string, unknown>): MutableGoogleAppCalls =
 });
 
 const monthKey = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 7);
-const dayKey = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 10);
+const dayKey = (ms: number): string => PACIFIC_DAY_FORMATTER.format(ms);
 const isoFromMs = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 function googleAppsMonthEndMs(month: string): number {
@@ -190,11 +224,97 @@ function googleAppsMonthEndMs(month: string): number {
   return Date.UTC(year ?? 1970, monthNumber ?? 1, 1);
 }
 
-const callTotal = (calls: OpenBotGoogleAppCalls): number =>
-  calls.gmail + calls.calendar + calls.drive + calls.docs + calls.sheets + calls.slides;
+const monthlyBilledCallTotal = (calls: OpenBotGoogleAppCalls): number =>
+  calls.gmail + calls.calendar + calls.drive;
 
 const allowanceFor = (paidCredits: number): number =>
   GOOGLE_APPS_FREE_CALLS + paidCredits * GOOGLE_APPS_CALLS_PER_CREDIT;
+
+const gmailHtmlToText = (html: string): string =>
+  html
+    .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/giu, "")
+    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/giu, "\n")
+    .replace(/<[^>]+>/gu, "")
+    .replace(/&nbsp;/gu, " ")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&quot;/gu, '"')
+    .replace(/&#39;/gu, "'")
+    .replace(/&amp;/gu, "&")
+    .replace(/\n{3,}/gu, "\n\n");
+
+interface RawGmailPart {
+  readonly mimeType?: string;
+  readonly filename?: string;
+  readonly headers?: ReadonlyArray<{ readonly name?: string; readonly value?: string }>;
+  readonly body?: { readonly data?: string };
+  readonly parts?: ReadonlyArray<RawGmailPart>;
+}
+
+const extractGmailPartText = (
+  part: RawGmailPart,
+  mimeType: string,
+  attachments: string[],
+): string | null => {
+  if (part.filename) {
+    attachments.push(part.filename);
+    return null;
+  }
+  let found: string | null = null;
+  if (part.mimeType?.toLowerCase() === mimeType && typeof part.body?.data === "string") {
+    found = Buffer.from(part.body.data, "base64url").toString("utf8");
+  }
+  for (const child of part.parts ?? []) {
+    const childText = extractGmailPartText(child, mimeType, attachments);
+    found ??= childText;
+  }
+  return found;
+};
+
+const readBoundedText = async (
+  response: Response,
+  limitBytes: number,
+): Promise<
+  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly tooLarge: boolean }
+> => {
+  const declared = Number(response.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > limitBytes) {
+    return { ok: false, tooLarge: true };
+  }
+  if (!response.body) {
+    try {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.byteLength > limitBytes) return { ok: false, tooLarge: true };
+      return { ok: true, text: Buffer.from(buf).toString("utf8") };
+    } catch {
+      return { ok: false, tooLarge: false };
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > limitBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, tooLarge: true };
+      }
+      chunks.push(next.value);
+    }
+  } catch {
+    return { ok: false, tooLarge: false };
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+};
+
+const isInsufficientScopeResponse = (status: number, body: string): boolean =>
+  status === 403 &&
+  /insufficient_scope|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions/iu.test(body);
 
 const permissionRank = (permission: OpenBotGoogleAppPermission): number =>
   permission === "write" ? 2 : permission === "read" ? 1 : 0;
@@ -226,6 +346,7 @@ const defaultFile = (nowMs: number): StoredGoogleAppsFile => ({
     dailyDay: dayKey(nowMs),
     dailyUsed: 0,
     dailyLimit: GOOGLE_APPS_DEFAULT_DAILY_LIMIT,
+    dailyStopped: false,
     perAgentCalls: {},
     perAgentDaily: {},
   },
@@ -368,6 +489,7 @@ const parseStoredFile = (raw: string, nowMs: number): StoredGoogleAppsFile => {
         typeof usage.dailyLimit === "number" && usage.dailyLimit > 0
           ? Math.floor(usage.dailyLimit)
           : GOOGLE_APPS_DEFAULT_DAILY_LIMIT,
+      dailyStopped: usage.dailyStopped === true,
       perAgentCalls,
       perAgentDaily,
     },
@@ -420,6 +542,23 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
   let lastStopCard: OpenBotGoogleAppsStopCard | null = null;
   const pendingOAuth = new Map<string, PendingOAuthSession>();
 
+  const resolveGoogleClientId = Effect.fn("BotGoogleApps.resolveClientId")(function* () {
+    if (state.oauth.clientId && state.oauth.clientId.trim().length > 0) {
+      return state.oauth.clientId.trim();
+    }
+    const envClientId = yield* Config.option(Config.String("OPENBOT_GOOGLE_CLIENT_ID")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const trimmed = Option.getOrElse(envClientId, () => "").trim();
+    return trimmed || null;
+  });
+
+  const emitStopCard = (card: OpenBotGoogleAppsStopCard, agentId?: string): Effect.Effect<void> => {
+    if (!options.onStopCard) return Effect.void;
+    const outcome = options.onStopCard(card, agentId);
+    return Effect.isEffect(outcome) ? outcome.pipe(Effect.asVoid, Effect.ignore) : Effect.void;
+  };
+
   const rollUsage = (currentMs: number) => {
     const currentMonth = monthKey(currentMs);
     if (state.usage.month !== currentMonth) {
@@ -434,7 +573,11 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     if (state.usage.dailyDay !== currentDay) {
       state.usage.dailyDay = currentDay;
       state.usage.dailyUsed = 0;
+      state.usage.dailyStopped = false;
       state.usage.perAgentDaily = {};
+      if (state.usage.stopped === null) {
+        lastStopCard = null;
+      }
     }
   };
 
@@ -485,7 +628,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       calls: { ...state.usage.calls },
       paidCredits: state.usage.paidCredits,
       limitCredits: state.usage.limitCredits,
-      stopped: state.usage.stopped,
+      stopped: state.usage.stopped ?? (state.usage.dailyStopped ? "limit" : null),
       dailyDay: state.usage.dailyDay,
       dailyUsed: state.usage.dailyUsed,
       dailyLimit: state.usage.dailyLimit,
@@ -533,7 +676,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       message,
       resetsAt: googleAppsMonthEndMs(state.usage.month),
       limitCredits: state.usage.limitCredits,
-      callsUsed: callTotal(state.usage.calls),
+      callsUsed: monthlyBilledCallTotal(state.usage.calls),
       allowance,
     };
   };
@@ -587,9 +730,10 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         if (state.usage.dailyUsed + calls > state.usage.dailyLimit) {
           const message = `Google Apps daily limit reached (${state.usage.dailyUsed}/${state.usage.dailyLimit} calls today).`;
           const stopCard = makeStopCard("limit", input.app, message);
-          state.usage.stopped = "limit";
+          state.usage.dailyStopped = true;
           lastStopCard = stopCard;
           yield* persist();
+          yield* emitStopCard(stopCard, input.agentId);
           changed();
           return { allowed: false, stopCard, refusalMessage: message };
         }
@@ -604,42 +748,47 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
               const message = `Agent ${input.agentId} reached its Google Apps daily limit (${used}/${policy.dailyLimit}).`;
               const stopCard = makeStopCard("limit", input.app, message);
               lastStopCard = stopCard;
+              yield* emitStopCard(stopCard, input.agentId);
               changed();
               return { allowed: false, stopCard, refusalMessage: message };
             }
           }
         }
 
-        const totalAfter = callTotal(state.usage.calls) + calls;
-        const maxAllowed =
-          state.usage.limitCredits === null
-            ? Number.MAX_SAFE_INTEGER
-            : allowanceFor(state.usage.limitCredits);
-        if (totalAfter > maxAllowed) {
-          const message = `Monthly Google Apps allowance reached (${callTotal(state.usage.calls)}/${maxAllowed} calls this month). Raise the monthly limit in Settings to continue.`;
-          const stopCard = makeStopCard("limit", input.app, message);
-          state.usage.stopped = "limit";
-          lastStopCard = stopCard;
-          yield* persist();
-          changed();
-          return { allowed: false, stopCard, refusalMessage: message };
-        }
-
-        // Track paid credits automatically beyond freeCalls when within limitCredits.
-        if (totalAfter > allowanceFor(state.usage.paidCredits)) {
-          const neededCredits = Math.ceil(
-            (totalAfter - GOOGLE_APPS_FREE_CALLS) / GOOGLE_APPS_CALLS_PER_CREDIT,
-          );
-          if (state.usage.limitCredits !== null && neededCredits > state.usage.limitCredits) {
-            const message = `Monthly Google Apps credit limit reached (${state.usage.limitCredits} credits).`;
+        if (MONTHLY_BILLED_APPS.has(input.app)) {
+          const totalAfter = monthlyBilledCallTotal(state.usage.calls) + calls;
+          const maxAllowed =
+            state.usage.limitCredits === null
+              ? Number.MAX_SAFE_INTEGER
+              : allowanceFor(state.usage.limitCredits);
+          if (totalAfter > maxAllowed) {
+            const message = `Monthly Google Apps allowance reached (${monthlyBilledCallTotal(state.usage.calls)}/${maxAllowed} calls this month). Raise the monthly limit in Settings to continue.`;
             const stopCard = makeStopCard("limit", input.app, message);
             state.usage.stopped = "limit";
             lastStopCard = stopCard;
             yield* persist();
+            yield* emitStopCard(stopCard, input.agentId);
             changed();
             return { allowed: false, stopCard, refusalMessage: message };
           }
-          state.usage.paidCredits = Math.max(state.usage.paidCredits, neededCredits);
+
+          // Track paid credits automatically beyond freeCalls when within limitCredits.
+          if (totalAfter > allowanceFor(state.usage.paidCredits)) {
+            const neededCredits = Math.ceil(
+              (totalAfter - GOOGLE_APPS_FREE_CALLS) / GOOGLE_APPS_CALLS_PER_CREDIT,
+            );
+            if (state.usage.limitCredits !== null && neededCredits > state.usage.limitCredits) {
+              const message = `Monthly Google Apps credit limit reached (${state.usage.limitCredits} credits).`;
+              const stopCard = makeStopCard("limit", input.app, message);
+              state.usage.stopped = "limit";
+              lastStopCard = stopCard;
+              yield* persist();
+              yield* emitStopCard(stopCard, input.agentId);
+              changed();
+              return { allowed: false, stopCard, refusalMessage: message };
+            }
+            state.usage.paidCredits = Math.max(state.usage.paidCredits, neededCredits);
+          }
         }
 
         state.usage.calls[input.app] += calls;
@@ -674,6 +823,14 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         const calls = Math.max(1, Math.floor(input.calls));
         state.usage.calls[input.app] = Math.max(0, state.usage.calls[input.app] - calls);
         state.usage.dailyUsed = Math.max(0, state.usage.dailyUsed - calls);
+        const billedTotal = monthlyBilledCallTotal(state.usage.calls);
+        state.usage.paidCredits =
+          billedTotal > GOOGLE_APPS_FREE_CALLS
+            ? Math.ceil((billedTotal - GOOGLE_APPS_FREE_CALLS) / GOOGLE_APPS_CALLS_PER_CREDIT)
+            : 0;
+        if (state.usage.dailyUsed < state.usage.dailyLimit) {
+          state.usage.dailyStopped = false;
+        }
         if (input.agentId) {
           const perAgent = state.usage.perAgentCalls[input.agentId];
           if (perAgent) {
@@ -719,7 +876,8 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
             return currentDecrypted;
           }
         }
-        if (!latest.encryptedRefreshToken || !state.oauth.clientId) {
+        const clientId = yield* resolveGoogleClientId();
+        if (!latest.encryptedRefreshToken || !clientId) {
           latest.status = "expired";
           latest.lastError = "Access token expired and cannot be refreshed.";
           yield* persist().pipe(Effect.ignore);
@@ -742,7 +900,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         }
         const form = new URLSearchParams({
           grant_type: "refresh_token",
-          client_id: state.oauth.clientId,
+          client_id: clientId,
           refresh_token: refreshToken,
           ...(clientSecret ? { client_secret: clientSecret } : {}),
         });
@@ -776,8 +934,10 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
           payload.expires_in > 0
             ? payload.expires_in
             : null;
+        registerSecretValue(accessToken);
         latest.encryptedAccessToken = cipher.encrypt(accessToken);
         if (typeof payload.refresh_token === "string" && payload.refresh_token) {
+          registerSecretValue(payload.refresh_token);
           latest.encryptedRefreshToken = cipher.encrypt(payload.refresh_token);
         }
         latest.expiresAt = expiresIn !== null ? isoFromMs(currentMs + expiresIn * 1_000) : null;
@@ -825,6 +985,8 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     readonly url: string;
     readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     readonly body?: unknown;
+    readonly rawBody?: string | Uint8Array;
+    readonly contentType?: string;
     readonly calls?: number;
     readonly agentId?: string;
     readonly accountId?: string;
@@ -835,6 +997,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
         readonly ok: false;
         readonly error: string;
         readonly stopCard: OpenBotGoogleAppsStopCard | null;
+        readonly insufficientScope?: boolean;
       },
     OpenBotChannelError
   > {
@@ -866,15 +1029,27 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     const token = yield* decryptAccountAccessToken(account).pipe(Effect.tapError(refundQuota));
     const runWithToken = (accessToken: string) =>
       Effect.tryPromise({
-        try: () =>
+        try: (signal) =>
           httpFetch(input.url, {
             method: input.method ?? "GET",
             redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
             headers: {
               Authorization: `Bearer ${accessToken}`,
-              ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
+              ...(input.contentType
+                ? { "Content-Type": input.contentType }
+                : input.body !== undefined
+                  ? { "Content-Type": "application/json" }
+                  : {}),
             },
-            ...(input.body !== undefined ? { body: encodeUnknownJson(input.body) } : {}),
+            ...(input.rawBody !== undefined
+              ? {
+                  body:
+                    typeof input.rawBody === "string" ? input.rawBody : Buffer.from(input.rawBody),
+                }
+              : input.body !== undefined
+                ? { body: encodeUnknownJson(input.body) }
+                : {}),
           }),
         catch: (cause) => failed(`Google API request failed: ${String(cause)}`),
       }).pipe(Effect.tapError(refundQuota));
@@ -886,21 +1061,35 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       }).pipe(Effect.tapError(refundQuota));
       response = yield* runWithToken(refreshedToken);
     }
-    const rawText = yield* Effect.tryPromise({
-      try: () => response.text(),
-      catch: () => "",
-    }).pipe(Effect.orElseSucceed(() => ""));
+    const read = yield* Effect.tryPromise({
+      try: () => readBoundedText(response, GMAIL_BODY_LIMIT),
+      catch: () => ({ ok: false as const, tooLarge: false }),
+    }).pipe(Effect.orElseSucceed(() => ({ ok: false as const, tooLarge: false })));
+    const rawText = read.ok ? read.text : "";
     if (!response.ok) {
-      if (response.status >= 500) {
-        yield* give({
-          app: input.app,
-          calls: units,
-          ...(input.agentId ? { agentId: input.agentId } : {}),
-        });
+      if (response.status === 429 || response.status >= 500) {
+        yield* refundQuota();
+      }
+      if (isInsufficientScopeResponse(response.status, rawText)) {
+        return {
+          ok: false,
+          insufficientScope: true,
+          error: `Google ${input.app} requires additional permissions (insufficient_scope). Reconnect the Google account in Settings to grant the required scopes.`,
+          stopCard: null,
+        };
       }
       return {
         ok: false,
         error: `Google ${input.app} API returned HTTP ${response.status}${rawText ? `: ${rawText.slice(0, 300)}` : ""}`,
+        stopCard: null,
+      };
+    }
+    if (!read.ok) {
+      return {
+        ok: false,
+        error: read.tooLarge
+          ? "Google API response exceeded the 4 MB size limit."
+          : "Could not read Google API response.",
         stopCard: null,
       };
     }
@@ -926,7 +1115,8 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       return yield* refused("Google OAuth state is invalid or has expired.");
     }
     pendingOAuth.delete(input.state);
-    if (!state.oauth.clientId) {
+    const clientId = yield* resolveGoogleClientId();
+    if (!clientId) {
       return yield* refused("Google OAuth clientId is not configured.");
     }
     const clientSecret = state.oauth.encryptedClientSecret
@@ -935,7 +1125,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     const redirectUri = input.redirectUri ?? pending.redirectUri;
     const form = new URLSearchParams({
       grant_type: "authorization_code",
-      client_id: state.oauth.clientId,
+      client_id: clientId,
       code: input.code,
       code_verifier: pending.codeVerifier,
       redirect_uri: redirectUri,
@@ -961,8 +1151,10 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     if (!accessToken) {
       return yield* failed("Google OAuth response did not include an access_token.");
     }
+    registerSecretValue(accessToken);
     const refreshToken =
       typeof tokenJson.refresh_token === "string" ? tokenJson.refresh_token : null;
+    if (refreshToken) registerSecretValue(refreshToken);
     const expiresIn =
       typeof tokenJson.expires_in === "number" &&
       Number.isFinite(tokenJson.expires_in) &&
@@ -1079,8 +1271,10 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
           case "setOAuthConfig": {
             state.oauth.clientId = input.clientId?.trim() || null;
             if (input.clientSecret !== undefined) {
-              state.oauth.encryptedClientSecret = input.clientSecret?.trim()
-                ? cipher.encrypt(input.clientSecret.trim())
+              const trimmedSecret = input.clientSecret?.trim() || null;
+              if (trimmedSecret) registerSecretValue(trimmedSecret);
+              state.oauth.encryptedClientSecret = trimmedSecret
+                ? cipher.encrypt(trimmedSecret)
                 : null;
             }
             if (input.redirectUri !== undefined) {
@@ -1091,7 +1285,8 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
             return { _tag: "snapshot" as const, snapshot: snapshotAt(currentMs) };
           }
           case "startOAuth": {
-            if (!state.oauth.clientId) {
+            const clientId = yield* resolveGoogleClientId();
+            if (!clientId) {
               return yield* refused(
                 "Configure a Google OAuth Client ID before starting Google Apps sign-in.",
               );
@@ -1123,7 +1318,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
             });
             const codeChallenge = yield* base64UrlSha256(codeVerifier);
             const params = new URLSearchParams({
-              client_id: state.oauth.clientId,
+              client_id: clientId,
               redirect_uri: redirectUri,
               response_type: "code",
               scope: scopes.join(" "),
@@ -1162,12 +1357,16 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
               (a) => a.email.toLowerCase() === email.toLowerCase(),
             );
             const id = existing?.id ?? `gapp-${yield* random.uuidV4()}`;
+            registerSecretValue(input.accessToken);
+            if (input.refreshToken) registerSecretValue(input.refreshToken);
+            const mergedApps = [...new Set<OpenBotGoogleApp>([...(existing?.apps ?? []), ...apps])];
+            const mergedScopes = [...new Set([...(existing?.scopes ?? []), ...scopes])];
             const nextAccount: StoredGoogleAccount = {
               id,
               email,
               displayName: input.displayName ?? existing?.displayName ?? null,
-              apps,
-              scopes,
+              apps: mergedApps,
+              scopes: mergedScopes,
               connectedAt: existing?.connectedAt ?? DateTime.formatIso(yield* DateTime.now),
               expiresAt: input.expiresAt ?? null,
               encryptedAccessToken: cipher.encrypt(input.accessToken),
@@ -1211,9 +1410,11 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
           }
           case "setDailyLimit": {
             state.usage.dailyLimit = input.dailyLimit;
-            if (state.usage.stopped === "limit" && state.usage.dailyUsed < input.dailyLimit) {
-              state.usage.stopped = null;
-              lastStopCard = null;
+            if (state.usage.dailyUsed < input.dailyLimit) {
+              state.usage.dailyStopped = false;
+              if (state.usage.stopped === null) {
+                lastStopCard = null;
+              }
             }
             yield* persist();
             changed();
@@ -1248,6 +1449,7 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
             state.usage.paidCredits = 0;
             state.usage.stopped = null;
             state.usage.dailyUsed = 0;
+            state.usage.dailyStopped = false;
             state.usage.perAgentCalls = {};
             state.usage.perAgentDaily = {};
             lastStopCard = null;
@@ -1285,7 +1487,8 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       policy && policy.allowedAccountIds.length > 0 ? new Set(policy.allowedAccountIds) : null;
     const candidates = state.accounts.filter(
       (account) =>
-        account.status === "connected" &&
+        (account.status === "connected" ||
+          (account.status === "expired" && account.encryptedRefreshToken !== null)) &&
         account.apps.includes("gmail") &&
         (allowedSet === null || allowedSet.has(account.id)),
     );
@@ -1297,6 +1500,426 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
       if (token) out.push({ accountId: account.id, token });
     }
     return out;
+  });
+
+  const findGmailDraft = Effect.fn("BotGoogleApps.findGmailDraft")(function* (input: {
+    readonly draftId: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }): Effect.fn.Return<GmailDraftPreview | null, OpenBotChannelError> {
+    const accounts = input.accountId
+      ? [yield* resolveAccount("gmail", input.accountId, input.agentId)]
+      : state.accounts.filter((account) => {
+          const policy = input.agentId ? state.agentPolicies[input.agentId] : undefined;
+          if (
+            policy &&
+            (!policy.enabled ||
+              permissionRank(policy.apps.gmail) < permissionRank("read") ||
+              (policy.allowedAccountIds.length > 0 &&
+                !policy.allowedAccountIds.includes(account.id)))
+          ) {
+            return false;
+          }
+          return (
+            account.apps.includes("gmail") &&
+            (account.status === "connected" ||
+              (account.status === "expired" && account.encryptedRefreshToken !== null))
+          );
+        });
+    const encodedId = encodeURIComponent(input.draftId);
+    for (const account of accounts) {
+      const token = yield* decryptAccountAccessToken(account).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (!token) continue;
+      const response = yield* Effect.tryPromise({
+        try: (signal) =>
+          httpFetch(`${GMAIL_API_URL}/drafts/${encodedId}?format=full`, {
+            method: "GET",
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+            },
+          }),
+        catch: () => failed("Could not reach Gmail to preview draft."),
+      });
+      if (
+        response.status === 404 ||
+        response.status === 400 ||
+        response.status === 401 ||
+        response.status === 403
+      ) {
+        continue;
+      }
+      if (response.status !== 200) {
+        return yield* failed(`Gmail returned HTTP ${response.status} while loading draft.`);
+      }
+      const read = yield* Effect.tryPromise({
+        try: () => readBoundedText(response, GMAIL_BODY_LIMIT),
+        catch: () => failed("Could not read Gmail draft."),
+      }).pipe(Effect.orElseSucceed(() => ({ ok: false as const, tooLarge: false })));
+      if (!read.ok) {
+        return yield* refused(
+          read.tooLarge
+            ? "The Gmail draft is too large to preview."
+            : "Could not read Gmail draft.",
+        );
+      }
+      const parsed = yield* Effect.try({
+        try: () => decodeUnknownJson(read.text),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!isRecord(parsed) || !isRecord(parsed.message) || typeof parsed.message.id !== "string") {
+        return yield* refused("Unreadable Gmail draft response.");
+      }
+      const messageId = parsed.message.id;
+      const message = parsed.message;
+      const payload = isRecord(message.payload) ? (message.payload as RawGmailPart) : {};
+      const headers = new Map<string, string>();
+      for (const h of payload.headers ?? []) {
+        if (typeof h?.name === "string" && typeof h?.value === "string") {
+          headers.set(h.name.toLowerCase(), h.value);
+        }
+      }
+      const attachments: string[] = [];
+      const plain = extractGmailPartText(payload, "text/plain", attachments);
+      const html = extractGmailPartText(payload, "text/html", []);
+      const snippet = typeof message.snippet === "string" ? message.snippet : "";
+      const full = (html === null ? (plain ?? snippet) : gmailHtmlToText(html))
+        .replace(/\r\n/gu, "\n")
+        .trim();
+      const squashed = (s: string) => s.replace(/\s+/gu, " ").trim();
+      const textBody =
+        html !== null && plain !== null && squashed(plain) !== squashed(full)
+          ? plain.replace(/\r\n/gu, "\n").trim()
+          : "";
+      const limit = textBody ? GMAIL_PREVIEW_PART_LIMIT : GMAIL_PREVIEW_BODY_LIMIT;
+      return {
+        draftId: input.draftId,
+        messageId,
+        accountId: account.id,
+        from: headers.get("from") ?? "",
+        to: headers.get("to") ?? "",
+        cc: headers.get("cc") ?? "",
+        bcc: headers.get("bcc") ?? "",
+        subject: headers.get("subject") ?? "",
+        body: full.slice(0, limit),
+        textBody: textBody.slice(0, limit),
+        bodyCut: full.length > limit || textBody.length > limit,
+        attachments,
+      };
+    }
+    return null;
+  });
+
+  const sendGmailDraft = Effect.fn("BotGoogleApps.sendGmailDraft")(function* (input: {
+    readonly draft: GmailDraftPreview;
+    readonly agentId?: string;
+  }): Effect.fn.Return<
+    | {
+        readonly ok: true;
+        readonly messageId: string;
+        readonly threadId: string;
+        readonly accountId: string;
+      }
+    | {
+        readonly ok: false;
+        readonly error: string;
+        readonly stopCard: OpenBotGoogleAppsStopCard | null;
+      },
+    OpenBotChannelError
+  > {
+    const account = yield* resolveAccount("gmail", input.draft.accountId, input.agentId);
+    const token = yield* decryptAccountAccessToken(account);
+    const checkRes = yield* Effect.tryPromise({
+      try: (signal) =>
+        httpFetch(
+          `${GMAIL_API_URL}/drafts/${encodeURIComponent(input.draft.draftId)}?format=minimal`,
+          {
+            method: "GET",
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS)]),
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+            },
+          },
+        ),
+      catch: () => failed("Could not verify Gmail draft before sending."),
+    });
+    if (checkRes.status !== 200 && checkRes.status !== 404) {
+      return yield* failed(`Gmail returned HTTP ${checkRes.status} while checking draft.`);
+    }
+    let currentMessageId: string | undefined;
+    if (checkRes.status === 200) {
+      const read = yield* Effect.tryPromise({
+        try: () => readBoundedText(checkRes, GMAIL_BODY_LIMIT),
+        catch: () => failed("Could not read Gmail draft."),
+      }).pipe(Effect.orElseSucceed(() => ({ ok: false as const, tooLarge: false })));
+      if (read.ok) {
+        const parsed = yield* Effect.try({
+          try: () => decodeUnknownJson(read.text),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (isRecord(parsed) && isRecord(parsed.message) && typeof parsed.message.id === "string") {
+          currentMessageId = parsed.message.id;
+        }
+      }
+    }
+    if (currentMessageId !== input.draft.messageId) {
+      return yield* refused("The draft changed after you saw it, so OpenBot did not send it.");
+    }
+    const sent = yield* googleApiRequest({
+      app: "gmail",
+      method: "POST",
+      url: `${GMAIL_API_URL}/drafts/send`,
+      body: { id: input.draft.draftId },
+      calls: 1,
+      permission: "write",
+      accountId: account.id,
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+    });
+    if (!sent.ok) {
+      return { ok: false, error: sent.error, stopCard: sent.stopCard };
+    }
+    const sentRecord = isRecord(sent.data) ? sent.data : {};
+    return {
+      ok: true,
+      messageId: typeof sentRecord.id === "string" ? sentRecord.id : input.draft.messageId,
+      threadId: typeof sentRecord.threadId === "string" ? sentRecord.threadId : "",
+      accountId: sent.accountId,
+    };
+  });
+
+  const gmailListDrafts = Effect.fn("BotGoogleApps.gmailListDrafts")(function* (input: {
+    readonly maxResults?: number;
+    readonly query?: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const params = new URLSearchParams({
+      maxResults: String(input.maxResults ?? 20),
+      ...(input.query ? { q: input.query } : {}),
+    });
+    return yield* googleApiRequest({
+      app: "gmail",
+      method: "GET",
+      url: `${GMAIL_API_URL}/drafts?${params.toString()}`,
+      calls: GOOGLE_APPS_SEARCH_CALLS,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const gmailUpdateDraft = Effect.fn("BotGoogleApps.gmailUpdateDraft")(function* (input: {
+    readonly draftId: string;
+    readonly raw: string;
+    readonly threadId?: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    return yield* googleApiRequest({
+      app: "gmail",
+      method: "PUT",
+      url: `${GMAIL_API_URL}/drafts/${encodeURIComponent(input.draftId)}`,
+      body: {
+        message: {
+          raw: input.raw,
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+        },
+      },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const gmailDeleteDraft = Effect.fn("BotGoogleApps.gmailDeleteDraft")(function* (input: {
+    readonly draftId: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    return yield* googleApiRequest({
+      app: "gmail",
+      method: "DELETE",
+      url: `${GMAIL_API_URL}/drafts/${encodeURIComponent(input.draftId)}`,
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const calendarGetEvent = Effect.fn("BotGoogleApps.calendarGetEvent")(function* (input: {
+    readonly calendarId?: string;
+    readonly eventId: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const calId = encodeURIComponent(input.calendarId ?? "primary");
+    const evId = encodeURIComponent(input.eventId);
+    return yield* googleApiRequest({
+      app: "calendar",
+      method: "GET",
+      url: `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${evId}`,
+      calls: 1,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const calendarUpdateEvent = Effect.fn("BotGoogleApps.calendarUpdateEvent")(function* (input: {
+    readonly calendarId?: string;
+    readonly eventId: string;
+    readonly patch: Record<string, unknown>;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const calId = encodeURIComponent(input.calendarId ?? "primary");
+    const evId = encodeURIComponent(input.eventId);
+    return yield* googleApiRequest({
+      app: "calendar",
+      method: "PATCH",
+      url: `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${evId}`,
+      body: input.patch,
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const calendarDeleteEvent = Effect.fn("BotGoogleApps.calendarDeleteEvent")(function* (input: {
+    readonly calendarId?: string;
+    readonly eventId: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const calId = encodeURIComponent(input.calendarId ?? "primary");
+    const evId = encodeURIComponent(input.eventId);
+    return yield* googleApiRequest({
+      app: "calendar",
+      method: "DELETE",
+      url: `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${evId}`,
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const calendarFreeBusy = Effect.fn("BotGoogleApps.calendarFreeBusy")(function* (input: {
+    readonly timeMin: string;
+    readonly timeMax: string;
+    readonly items: ReadonlyArray<string>;
+    readonly timeZone?: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    return yield* googleApiRequest({
+      app: "calendar",
+      method: "POST",
+      url: "https://www.googleapis.com/calendar/v3/freeBusy",
+      body: {
+        timeMin: input.timeMin,
+        timeMax: input.timeMax,
+        ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+        items: input.items.map((id) => ({ id })),
+      },
+      calls: 1,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const driveCreateFile = Effect.fn("BotGoogleApps.driveCreateFile")(function* (input: {
+    readonly name: string;
+    readonly mimeType?: string;
+    readonly parents?: ReadonlyArray<string>;
+    readonly description?: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    return yield* googleApiRequest({
+      app: "drive",
+      method: "POST",
+      url: "https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,webViewLink",
+      body: {
+        name: input.name,
+        ...(input.mimeType ? { mimeType: input.mimeType } : {}),
+        ...(input.parents && input.parents.length > 0 ? { parents: [...input.parents] } : {}),
+        ...(input.description ? { description: input.description } : {}),
+      },
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const driveUploadFile = Effect.fn("BotGoogleApps.driveUploadFile")(function* (input: {
+    readonly name: string;
+    readonly content: string;
+    readonly mimeType?: string;
+    readonly parents?: ReadonlyArray<string>;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const boundary = `openbot_${(yield* random.uuidV4()).replaceAll("-", "")}`;
+    const metadata = encodeUnknownJson({
+      name: input.name,
+      ...(input.mimeType ? { mimeType: input.mimeType } : {}),
+      ...(input.parents && input.parents.length > 0 ? { parents: [...input.parents] } : {}),
+    });
+    const contentType = input.mimeType ?? "text/plain";
+    const multipart = [
+      `--${boundary}`,
+      "Content-Type: application/json; charset=UTF-8",
+      "",
+      metadata,
+      `--${boundary}`,
+      `Content-Type: ${contentType}`,
+      "",
+      input.content,
+      `--${boundary}--`,
+      "",
+    ].join("\r\n");
+    return yield* googleApiRequest({
+      app: "drive",
+      method: "POST",
+      url: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,size",
+      rawBody: multipart,
+      contentType: `multipart/related; boundary=${boundary}`,
+      calls: 1,
+      permission: "write",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
+  });
+
+  const driveExportFile = Effect.fn("BotGoogleApps.driveExportFile")(function* (input: {
+    readonly fileId: string;
+    readonly mimeType: string;
+    readonly agentId?: string;
+    readonly accountId?: string;
+  }) {
+    const fileId = encodeURIComponent(input.fileId);
+    const params = new URLSearchParams({ mimeType: input.mimeType });
+    return yield* googleApiRequest({
+      app: "drive",
+      method: "GET",
+      url: `https://www.googleapis.com/drive/v3/files/${fileId}/export?${params.toString()}`,
+      calls: 1,
+      permission: "read",
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    });
   });
 
   const docsGetDocument = Effect.fn("BotGoogleApps.docsGetDocument")(function* (input: {
@@ -1599,6 +2222,18 @@ export const makeBotGoogleApps = Effect.fn("OpenBot.googleApps")(function* (
     slidesGetPresentation,
     slidesCreatePresentation,
     slidesBatchUpdate,
+    findGmailDraft,
+    sendGmailDraft,
+    gmailListDrafts,
+    gmailUpdateDraft,
+    gmailDeleteDraft,
+    calendarGetEvent,
+    calendarUpdateEvent,
+    calendarDeleteEvent,
+    calendarFreeBusy,
+    driveCreateFile,
+    driveUploadFile,
+    driveExportFile,
     handleOAuthCallback,
     gmailTokensForAgent,
   };

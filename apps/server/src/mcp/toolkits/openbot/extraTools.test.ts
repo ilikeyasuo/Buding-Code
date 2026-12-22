@@ -1166,7 +1166,11 @@ describe("Preview batch tools: preview_fill_fields & preview_run_script", () => 
         let emailEnabled = false;
         let sendsWithoutAsking = false;
         let nextConfirmation: "send" | "cancel" = "cancel";
-        const confirmationCalls: Array<{ to: readonly string[]; subject: string }> = [];
+        const confirmationCalls: Array<{
+          to: readonly string[];
+          subject: string;
+          mode?: string;
+        }> = [];
         const sentDrafts: string[] = [];
 
         const fakeChannels = {
@@ -1185,9 +1189,14 @@ describe("Preview batch tools: preview_fill_fields & preview_run_script", () => 
               to: readonly string[];
               subject: string;
               body: string;
+              mode?: string;
             }) =>
               Effect.sync(() => {
-                confirmationCalls.push({ to: input.to, subject: input.subject });
+                confirmationCalls.push({
+                  to: input.to,
+                  subject: input.subject,
+                  ...(input.mode !== undefined ? { mode: input.mode } : {}),
+                });
                 return {
                   decision: nextConfirmation,
                   subject: input.subject,
@@ -1255,7 +1264,7 @@ describe("Preview batch tools: preview_fill_fields & preview_run_script", () => 
           expect(approvedRes.result).toMatchObject({ sent: true, accountId: "acc-1", uid: 101 });
           expect(sentDrafts).toEqual(["101"]);
 
-          // 4. sendsWithoutAsking bypasses confirmation card.
+          // 4. sendsWithoutAsking runs cancellable auto-send countdown (mode: "auto").
           sendsWithoutAsking = true;
           const autoRes = yield* invokeTool(toolkit, "openbot_send_gmail_draft", {
             accountId: "acc-1",
@@ -1266,7 +1275,8 @@ describe("Preview batch tools: preview_fill_fields & preview_run_script", () => 
             text: "Auto-sent.",
           });
           expect(autoRes.isFailure).toBe(false);
-          expect(confirmationCalls).toHaveLength(2);
+          expect(confirmationCalls).toHaveLength(3);
+          expect(confirmationCalls[2]?.mode).toBe("auto");
           expect(sentDrafts).toEqual(["101", "102"]);
         }).pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, makeThreadScope()),

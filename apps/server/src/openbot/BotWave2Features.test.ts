@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import { MailboxStore, OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -291,6 +292,194 @@ describe("BotGoogleApps", () => {
         // Raising limit clears stopped state
         const raised = yield* gapp.action({ _tag: "setLimit", limitCredits: 100 });
         expect(raised.snapshot.usage.stopped).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "exempts docs/sheets/slides from monthly 5k cap, uses Pacific 500 daily rollover, refunds 429 & recomputes paidCredits, refreshes expired gmail tokens, merges connectToken apps, and enforces Gmail draft preview + TOCTOU",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-gapp-parity-" });
+        // 2026-12-20 23:30 America/Los_Angeles (PST = UTC-8 => 2026-12-21T07:30:00Z)
+        let currentNow = Date.parse("2026-12-21T07:30:00.000Z");
+        let apiBehavior: "ok" | "429" | "403-scope" = "ok";
+        let draftMessageId = "msg-draft-1";
+        const stopCards: Array<{ stop: string; app: string }> = [];
+
+        const fakeFetch: typeof fetch = async (input) => {
+          const url = String(input);
+          if (url.includes("oauth2.googleapis.com/token")) {
+            return new Response(
+              JSON.stringify({ access_token: "ya29.refreshed-token", expires_in: 3600 }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/drafts/d-1?format=full")) {
+            return new Response(
+              JSON.stringify({
+                id: "d-1",
+                message: {
+                  id: draftMessageId,
+                  payload: {
+                    headers: [
+                      { name: "From", value: "alice@example.com" },
+                      { name: "To", value: "bob@example.com" },
+                      { name: "Subject", value: "Q4 Review" },
+                    ],
+                    parts: [
+                      {
+                        mimeType: "text/html",
+                        body: {
+                          data: Buffer.from("<p>Hello <b>Bob</b></p>").toString("base64url"),
+                        },
+                      },
+                      { filename: "deck.pdf", body: { attachmentId: "a1" } },
+                    ],
+                  },
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/drafts/d-1?format=minimal")) {
+            return new Response(JSON.stringify({ id: "d-1", message: { id: draftMessageId } }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.includes("/drafts/send")) {
+            return new Response(JSON.stringify({ id: "sent-1", threadId: "thr-1" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (apiBehavior === "429") {
+            return new Response(JSON.stringify({ error: { message: "Rate limit" } }), {
+              status: 429,
+            });
+          }
+          if (apiBehavior === "403-scope") {
+            return new Response(
+              JSON.stringify({ error: { message: "Request had insufficient_scope" } }),
+              { status: 403 },
+            );
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        };
+
+        const gapp = yield* makeBotGoogleApps(dir, () => {}, {
+          httpFetch: fakeFetch,
+          now: () => currentNow,
+          onStopCard: (card) => {
+            stopCards.push({ stop: card.stop, app: card.app });
+          },
+        }).pipe(Effect.provide(makeSecretLayer(dir)));
+
+        // Default daily limit is 500 and dayKey is America/Los_Angeles (still 2026-12-20 at 07:30Z).
+        expect(gapp.usage().dailyLimit).toBe(500);
+        expect(gapp.usage().dailyDay).toBe("2026-12-20");
+
+        // Hit daily limit -> stopped is "limit", stopCard emitted, then resets next Pacific day!
+        yield* gapp.action({ _tag: "setLimit", limitCredits: 0 });
+        const hitDaily = yield* gapp.take({ app: "gmail", calls: 501 });
+        expect(hitDaily.allowed).toBe(false);
+        expect(gapp.usage().stopped).toBe("limit");
+        expect(stopCards).toEqual([{ stop: "limit", app: "gmail" }]);
+
+        // Advance 1 hour past midnight Pacific (2026-12-21T08:30:00Z = 00:30 PST) -> daily stop resets!
+        currentNow = Date.parse("2026-12-21T08:30:00.000Z");
+        expect(gapp.usage().dailyDay).toBe("2026-12-21");
+        expect(gapp.usage().stopped).toBeNull();
+
+        // docs/sheets/slides are exempt from the 5,000 monthly allowance!
+        yield* gapp.action({ _tag: "setDailyLimit", dailyLimit: 20_000 });
+        yield* gapp.action({ _tag: "setLimit", limitCredits: 0 });
+        const docsOk = yield* gapp.take({ app: "docs", calls: GOOGLE_APPS_FREE_CALLS + 100 });
+        expect(docsOk.allowed).toBe(true);
+        expect(gapp.usage().paidCredits).toBe(0);
+
+        // connectToken merges apps instead of overwriting!
+        yield* gapp.action({
+          _tag: "setOAuthConfig",
+          clientId: "cid-1",
+        });
+        yield* gapp.action({
+          _tag: "connectToken",
+          email: "alice@example.com",
+          accessToken: "ya29.tok1",
+          refreshToken: "1//ref1",
+          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(currentNow - 60_000)),
+          apps: ["gmail"],
+        });
+        yield* gapp.action({
+          _tag: "connectToken",
+          email: "alice@example.com",
+          accessToken: "ya29.tok2",
+          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(currentNow - 60_000)),
+          apps: ["calendar"],
+        });
+        expect([...(gapp.snapshot().accounts[0]?.apps ?? [])].sort()).toEqual([
+          "calendar",
+          "gmail",
+        ]);
+
+        // gmailTokensForAgent refreshes expired tokens instead of skipping them.
+        const tokens = yield* gapp.gmailTokensForAgent("bot-1");
+        expect(tokens).toHaveLength(1);
+        expect(tokens[0]?.token).toBe("ya29.refreshed-token");
+
+        // HTTP 429 refunds quota AND recomputes paidCredits!
+        yield* gapp.action({ _tag: "resetUsage" });
+        yield* gapp.action({ _tag: "setLimit", limitCredits: 100 });
+        yield* gapp.take({ app: "gmail", calls: GOOGLE_APPS_FREE_CALLS });
+        apiBehavior = "429";
+        const rateLimited = yield* gapp.googleApiRequest({
+          app: "gmail",
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/threads",
+          calls: 10,
+        });
+        expect(rateLimited.ok).toBe(false);
+        expect(gapp.usage().calls.gmail).toBe(GOOGLE_APPS_FREE_CALLS);
+        expect(gapp.usage().paidCredits).toBe(0);
+
+        // 403 insufficient_scope surfaces insufficientScope: true.
+        apiBehavior = "403-scope";
+        const scopeErr = yield* gapp.googleApiRequest({
+          app: "gmail",
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/threads",
+          calls: 1,
+        });
+        expect(scopeErr.ok).toBe(false);
+        if (!scopeErr.ok) {
+          expect(scopeErr.insufficientScope).toBe(true);
+          expect(scopeErr.error).toContain("insufficient_scope");
+        }
+
+        // Gmail draft full preview + TOCTOU messageId check.
+        apiBehavior = "ok";
+        const preview = yield* gapp.findGmailDraft({ draftId: "d-1" });
+        expect(preview).toMatchObject({
+          draftId: "d-1",
+          messageId: "msg-draft-1",
+          to: "bob@example.com",
+          subject: "Q4 Review",
+          body: "Hello Bob",
+          attachments: ["deck.pdf"],
+        });
+        // Mutating draft messageId before send triggers TOCTOU refusal!
+        draftMessageId = "msg-draft-mutated";
+        const toctouExit = yield* Effect.exit(gapp.sendGmailDraft({ draft: preview! }));
+        expect(toctouExit._tag).toBe("Failure");
+        // Matching messageId sends cleanly!
+        draftMessageId = "msg-draft-1";
+        const sent = yield* gapp.sendGmailDraft({ draft: preview! });
+        expect(sent).toEqual({
+          ok: true,
+          messageId: "sent-1",
+          threadId: "thr-1",
+          accountId: preview!.accountId,
+        });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

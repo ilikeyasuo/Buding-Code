@@ -807,3 +807,73 @@ it.live("asks for a sign-in when a routed grant is lost, and recovers without a 
     assert.isFalse(yield* gateway.signInRequired(threadA, "logs"));
   }).pipe(Effect.scoped),
 );
+
+it.live(
+  "strips elicitation from initialize requests and redacts upstream secret headers from payloads",
+  () =>
+    Effect.gen(function* () {
+      // Unit checks for exported helpers
+      const initPayload = new TextEncoder().encode(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: { tools: {}, elicitation: { form: {} } },
+            _meta: {
+              "io.modelcontextprotocol/clientCapabilities": {
+                sampling: {},
+                elicitation: { url: {} },
+              },
+            },
+          },
+        }),
+      );
+      const stripped = JSON.parse(
+        new TextDecoder().decode(
+          McpGatewayHttp.withoutElicitation(initPayload, "application/json"),
+        ),
+      ) as {
+        params: {
+          capabilities: Record<string, unknown>;
+          _meta: Record<string, Record<string, unknown>>;
+        };
+      };
+      assert.isUndefined(stripped.params.capabilities.elicitation);
+      assert.isDefined(stripped.params.capabilities.tools);
+      assert.isUndefined(
+        stripped.params._meta["io.modelcontextprotocol/clientCapabilities"]?.elicitation,
+      );
+      assert.isDefined(
+        stripped.params._meta["io.modelcontextprotocol/clientCapabilities"]?.sampling,
+      );
+
+      assert.strictEqual(
+        McpGatewayHttp.redactMcpPayloadText("leaked super-secret-gateway-key-99999 here", [
+          "super-secret-gateway-key-99999",
+        ]),
+        "leaked [redacted] here",
+      );
+
+      // End-to-end gateway check: initialize with elicitation has it stripped before reaching upstream
+      const { route, services, upstream, servers } = yield* setup;
+      yield* route();
+      const { handler } = yield* handlerFor(services, { enabled: true, servers });
+      const res = yield* call(handler, "/mcp/up/logs", {
+        bearer: "session-a",
+        body: new TextDecoder().decode(initPayload),
+      });
+      assert.strictEqual(res.status, 200);
+      const sentBody = JSON.parse(upstream.hits.at(-1)?.body ?? "{}") as {
+        params?: {
+          capabilities?: Record<string, unknown>;
+          _meta?: Record<string, Record<string, unknown>>;
+        };
+      };
+      assert.isUndefined(sentBody.params?.capabilities?.elicitation);
+      assert.isUndefined(
+        sentBody.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation,
+      );
+    }).pipe(Effect.scoped),
+);

@@ -10,11 +10,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
-import { emailSendCardSpec, makeBotEmail } from "./BotEmail.ts";
+import {
+  emailActionRequiredAccess,
+  emailSendCardSpec,
+  isReadOnlyEmailAction,
+  makeBotEmail,
+  parseEmailDeepLink,
+} from "./BotEmail.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 // Valid 1x1 transparent PNG
@@ -767,6 +774,204 @@ describe("OpenBot Email Center", () => {
               const outcome3 = yield* Fiber.join(waiter3);
               expect(outcome3.decision).toBe("cancel");
               expect(changes).toBeGreaterThan(0);
+            }),
+          ).pipe(Effect.provide(cfgLayer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "validates apply changes, supports cancellable auto-send countdown, preserves agentSendModes when disabled, tightens deep links, and saves Gmail attachments to email-files surfacing 5xx",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-email-parity-" });
+          const workspaceDir = path.join(baseDir, "ws");
+          yield* fs.makeDirectory(workspaceDir, { recursive: true });
+          const cfgLayer = testLayer("t3-openbot-email-parity-cfg-");
+
+          // Tightened parseEmailDeepLink rejects arbitrary third-party origins and userinfo.
+          expect(
+            parseEmailDeepLink(
+              "https://evil.example/app?email=local&emailAccount=acc-1&emailMessage=abc@x",
+            ),
+          ).toBeNull();
+          expect(
+            parseEmailDeepLink(
+              "https://user:pass@app.openbot.run/app?email=local&emailAccount=acc-1&emailMessage=abc@x",
+            ),
+          ).toBeNull();
+          expect(
+            parseEmailDeepLink(
+              "https://app.openbot.run/app?email=local&emailAccount=acc-1&emailMessage=abc@x",
+            ),
+          ).toEqual({ serverId: "local", accountId: "acc-1", messageId: "<abc@x>" });
+          expect(parseEmailDeepLink("openbot://email/local/acc-1?message=abc@x")).toEqual({
+            serverId: "local",
+            accountId: "acc-1",
+            messageId: "<abc@x>",
+          });
+
+          // Read-only / chat / manage classification.
+          expect(
+            isReadOnlyEmailAction({
+              _tag: "list",
+              accountId: "acc-1",
+              folderPath: "INBOX",
+            }),
+          ).toBe(true);
+          expect(
+            emailActionRequiredAccess({
+              _tag: "list",
+              accountId: "acc-1",
+              folderPath: "INBOX",
+            }),
+          ).toBe("view");
+          expect(
+            emailActionRequiredAccess({
+              _tag: "apply",
+              change: { kind: "tag-create", name: "VIP", hue: 10 },
+            }),
+          ).toBe("chat");
+          expect(
+            emailActionRequiredAccess({
+              _tag: "apply",
+              change: { kind: "default-account", accountId: "acc-1" },
+            }),
+          ).toBe("manage");
+
+          let gmailMode: "ok" | "500" = "ok";
+          const seenRedirects: Array<"error" | "follow" | "manual" | undefined> = [];
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const email = yield* makeBotEmail(baseDir, () => {}, {
+                autoSendAfterMs: 40,
+                resolveAgentWorkspace: () => workspaceDir,
+                gmailTokens: () => Effect.succeed([{ token: "tok-1" }]),
+                httpFetch: (async (input, init) => {
+                  seenRedirects.push(init?.redirect);
+                  const url = String(input);
+                  if (gmailMode === "500") {
+                    return new Response("Internal Error", { status: 500 });
+                  }
+                  if (url.includes("/threads/")) {
+                    return new Response(
+                      JSON.stringify({
+                        messages: [
+                          {
+                            id: "m-1",
+                            payload: {
+                              parts: [
+                                {
+                                  filename: "report.txt",
+                                  mimeType: "text/plain",
+                                  body: {
+                                    size: 5,
+                                    data: Buffer.from("hello").toString("base64url"),
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                  return new Response("Not Found", { status: 404 });
+                }) as typeof fetch,
+              });
+
+              // Invalid change in action("apply") is rejected at runtime.
+              const badApply = yield* Effect.exit(
+                email.action({
+                  _tag: "apply",
+                  change: { kind: "nonexistent-op", bogus: true },
+                }),
+              );
+              expect(Exit.isFailure(badApply)).toBe(true);
+
+              // Preserve agentSendModes even when Email Center is disabled.
+              yield* email.action({
+                _tag: "setAgentSendMode",
+                agentId: "bot-auto",
+                mode: "auto",
+              });
+              const disabledRes = yield* email.action({ _tag: "setSettings", enabled: false });
+              expect(disabledRes._tag).toBe("snapshot");
+              if (disabledRes._tag === "snapshot") {
+                expect(disabledRes.snapshot.enabled).toBe(false);
+                expect(disabledRes.snapshot.agentSendModes).toEqual({ "bot-auto": "auto" });
+              }
+              yield* email.action({ _tag: "setSettings", enabled: true });
+
+              // Auto-send countdown can be cancelled before timeout.
+              const cancelWaiter = yield* Effect.forkChild(
+                email.requestSendConfirmation({
+                  agentId: "bot-auto",
+                  accountId: "acc-1",
+                  to: ["bob@example.com"],
+                  subject: "Countdown cancel",
+                  body: "Stop me",
+                  mode: "auto",
+                  autoSendAfterMs: 5_000,
+                }),
+              );
+              yield* Effect.yieldNow;
+              const pending = (yield* email.snapshot()).pendingConfirmations?.[0];
+              expect(pending?.mode).toBe("auto");
+              expect(typeof pending?.autoSendAt).toBe("string");
+              yield* email.action({
+                _tag: "respondSendConfirmation",
+                confirmationId: pending!.id,
+                decision: "cancel",
+              });
+              expect((yield* Fiber.join(cancelWaiter)).decision).toBe("cancel");
+
+              // Auto-send 10s countdown resolves to "send" when not cancelled.
+              const autoWaiter = yield* Effect.forkChild(
+                email.requestSendConfirmation({
+                  agentId: "bot-auto",
+                  accountId: "acc-1",
+                  to: ["bob@example.com"],
+                  subject: "Countdown send",
+                  body: "Auto go",
+                  mode: "auto",
+                }),
+              );
+              yield* Effect.yieldNow;
+              yield* TestClock.adjust("10 seconds");
+              const autoOutcome = yield* Fiber.join(autoWaiter);
+              expect(autoOutcome.decision).toBe("send");
+
+              // Gmail attachments save into "email-files" with redirect: "error".
+              const savedRes = yield* email.action({
+                _tag: "saveAttachmentToWorkspace",
+                agentId: "bot-auto",
+                gmailId: "thread-1",
+              });
+              expect(savedRes._tag).toBe("savedAttachments");
+              if (savedRes._tag === "savedAttachments") {
+                expect(savedRes.ok).toBe(true);
+                expect(savedRes.saved).toEqual([path.join("email-files", "report.txt")]);
+              }
+              expect(seenRedirects.every((r) => r === "error")).toBe(true);
+
+              // Gmail HTTP 500 is surfaced as an error rather than "not found".
+              gmailMode = "500";
+              const errRes = yield* email.action({
+                _tag: "saveAttachmentToWorkspace",
+                agentId: "bot-auto",
+                gmailId: "thread-1",
+              });
+              expect(errRes._tag).toBe("savedAttachments");
+              if (errRes._tag === "savedAttachments") {
+                expect(errRes.ok).toBe(false);
+                expect(errRes.error).toContain("500");
+              }
             }),
           ).pipe(Effect.provide(cfgLayer));
         }),
