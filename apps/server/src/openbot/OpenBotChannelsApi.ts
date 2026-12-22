@@ -1075,11 +1075,26 @@ const make = Effect.gen(function* () {
         input._tag !== "getSnapshot" &&
         input._tag !== "listCatalog" &&
         input._tag !== "readProcessLogs" &&
-        input._tag !== "listOrgs"
+        input._tag !== "listOrgs" &&
+        input._tag !== "listOrphanedProcesses" &&
+        input._tag !== "checkRemoteDesktopSetup"
       ) {
         yield* guardSafeMode("manage");
       }
-      const result = yield* channels.extensions.action(input);
+      const viewer = yield* ChannelViewer;
+      const scopedInput =
+        input._tag === "updateOrg" ||
+        input._tag === "addOrgMember" ||
+        input._tag === "updateOrgMemberRole" ||
+        input._tag === "updateOrgMemberDisabled" ||
+        input._tag === "removeOrgMember"
+          ? {
+              ...input,
+              actorRole: viewer.admin ? ("owner" as const) : ("member" as const),
+              actorMemberId: viewer.id,
+            }
+          : input;
+      const result = yield* channels.extensions.action(scopedInput);
       if (input._tag === "removeOrgMember") {
         yield* channels.agentAccess.removeMember(LOCAL_ACCESS_SERVER_ID, input.memberId).pipe(
           Effect.tap(() => PubSub.publish(channels.events, { type: "access" })),
@@ -1108,13 +1123,54 @@ const make = Effect.gen(function* () {
       }
       return yield* channels.widgets.action(input);
     }),
-    agentExtras: changes(
-      (event) => event.type == "agentExtras",
-      Effect.sync(() => channels.agentExtras.snapshot()),
+    agentExtras: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        return changes(
+          (event) => event.type == "agentExtras",
+          Effect.sync(() => channels.agentExtras.snapshot(viewer)),
+        );
+      }),
     ),
     agentExtrasAction: Effect.fn("OpenBotChannelsApi.agentExtrasAction")(function* (input) {
-      yield* guardSafeMode("manage");
-      return yield* channels.agentExtras.action(input);
+      const viewer = yield* ChannelViewer;
+      const isUserAction =
+        input._tag === "geminiLiveSessionStart" ||
+        input._tag === "geminiLiveSessionStop" ||
+        input._tag === "geminiLiveAsk" ||
+        input._tag === "screenAsk";
+      if (!isUserAction) {
+        if (!viewer.admin) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "Only admins can update host agent settings.",
+          });
+        }
+        yield* guardSafeMode("manage");
+        return yield* channels.agentExtras.action(input, viewer);
+      }
+      yield* guardSafeMode("chat");
+      if (
+        (input._tag === "geminiLiveSessionStart" || input._tag === "screenAsk") &&
+        !viewer.admin &&
+        input.agentId !== "code" &&
+        channels.bots.get(input.agentId)
+      ) {
+        const level = channels.agentAccess.levelForPerson(
+          viewer.id,
+          input.agentId,
+          "manage",
+          LOCAL_ACCESS_SERVER_ID,
+          "member",
+        );
+        if (agentAccessRank(level) < agentAccessRank("chat")) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "You do not have chat access to this agent.",
+          });
+        }
+      }
+      return yield* channels.agentExtras.action(input, viewer);
     }),
     askUi: changes(
       (event) => event.type == "askUi",
@@ -2138,6 +2194,15 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.meet.snapshot()),
     ),
     meetAction: Effect.fn("OpenBotChannelsApi.meetAction")(function* (input) {
+      if (input._tag === "getModelSettings") {
+        const viewer = yield* ChannelViewer;
+        if (!viewer.admin) {
+          return yield* failure(
+            "refused",
+            "Only administrators can view Google Meet model settings.",
+          );
+        }
+      }
       if (
         input._tag !== "listCalls" &&
         input._tag !== "getCall" &&

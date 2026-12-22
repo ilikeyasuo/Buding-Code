@@ -212,6 +212,21 @@ const GoogleMeetStatusTool = Tool.make("google_meet_status", {
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const GoogleMeetLeaveTool = Tool.make("google_meet_leave", {
+  description:
+    "Leave an active Google Meet call by callId (or leave the current active call for this agent).",
+  parameters: Schema.Struct({
+    callId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+    reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: v92Dependencies,
+})
+  .annotate(Tool.Title, "Leave Google Meet")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const OPENBOT_V92_TOOLS = [
   FollowUpsListTool,
   FollowUpsCreateTool,
@@ -221,6 +236,7 @@ export const OPENBOT_V92_TOOLS = [
   OutlookCalendarTool,
   SaveGmailAttachmentsTool,
   GoogleMeetJoinTool,
+  GoogleMeetLeaveTool,
   GoogleMeetStatusTool,
 ] as const;
 
@@ -354,6 +370,30 @@ export const openBotV92Handlers = {
           threadId,
           guestName: input.guestName ?? callerName,
           ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+        })
+        .pipe(Effect.mapError((err) => failed(err.message)));
+    }),
+  ),
+  google_meet_leave: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, callerId } = yield* resolveCallerContext();
+      let targetCallId = input.callId;
+      if (!targetCallId) {
+        const listed = yield* channels.meet
+          .action({ _tag: "listCalls", agentId: callerId, includeEnded: false })
+          .pipe(Effect.mapError((err) => failed(err.message)));
+        if (listed._tag === "calls") {
+          targetCallId = listed.calls[0]?.id;
+        }
+      }
+      if (!targetCallId) {
+        return yield* failed("No active Google Meet call found for this agent.");
+      }
+      return yield* channels.meet
+        .action({
+          _tag: "leave",
+          callId: targetCallId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
         })
         .pipe(Effect.mapError((err) => failed(err.message)));
     }),

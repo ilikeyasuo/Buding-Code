@@ -89,8 +89,18 @@ export interface ProviderInstance {
     readonly ask: (
       text: string,
       liveVoice: NonNullable<OrchestrationMessageContext["liveVoice"]>,
-    ) => Effect.Effect<{ readonly success: boolean; readonly text: string }>;
+    ) => Effect.Effect<{
+      readonly success: boolean;
+      readonly text: string;
+      readonly turnId?: string;
+    }>;
     readonly progress: Stream.Stream<string>;
+    readonly reports?: Stream.Stream<{ readonly reportId: string; readonly text: string }>;
+    readonly summarize?: (prompt: string) => Effect.Effect<string>;
+    readonly redact?: (text: string) => string;
+    readonly redactForAgent?: (text: string) => string;
+    readonly otherAccounts?: () => boolean;
+    readonly signInRequired?: () => boolean;
   }) => Stream.Stream<OpenBotVoiceEvent, OpenBotBotError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly textGeneration: ProviderTextGeneration;

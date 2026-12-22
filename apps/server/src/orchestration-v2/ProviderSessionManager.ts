@@ -1,4 +1,5 @@
 import { botProcessScope } from "../openbot/BotProcessScope.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -573,6 +574,7 @@ export const layerWithOptions = (
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const agentScope = yield* AgentScope;
+      const openbot = yield* Effect.serviceOption(OpenBotChannels);
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
       const hasListeningAgentServerFor = (threadIds: ReadonlySet<ThreadId>) =>
         Option.isNone(portDiscovery) || threadIds.size === 0
@@ -3865,6 +3867,42 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
+              const confinedScope = botProcessScope(
+                agentScope,
+                adapter.driver,
+                input.runtimePolicy,
+              );
+              const sessionProcessScope = Option.isSome(openbot)
+                ? (() => {
+                    const matchedBot =
+                      (cwd !== null
+                        ? openbot.value.bots.all().find((bot) => bot.workspacePath === cwd)
+                        : undefined) ?? undefined;
+                    const linkedAgentId = openbot.value.links.byT3Thread(input.threadId)?.agentId;
+                    const agentId = matchedBot?.id ?? linkedAgentId ?? "code";
+                    const baseScope = confinedScope ?? agentScope;
+                    return {
+                      ...baseScope,
+                      wrap: (launch: Parameters<typeof baseScope.wrap>[0]) => {
+                        const githubEnv = openbot.value.github.agentEnvironment(
+                          agentId,
+                          launch.env,
+                        );
+                        const mergedEnv: NodeJS.ProcessEnv = {
+                          ...launch.env,
+                          OPENBOT_AGENT_PROCESS: "1",
+                          ...githubEnv,
+                        };
+                        return baseScope.wrap({ ...launch, env: mergedEnv }).pipe(
+                          Effect.map((wrapped) => ({
+                            ...wrapped,
+                            env: { ...wrapped.env, OPENBOT_AGENT_PROCESS: "1", ...githubEnv },
+                          })),
+                        );
+                      },
+                    };
+                  })()
+                : confinedScope;
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3873,7 +3911,7 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
-                    processScope: botProcessScope(agentScope, adapter.driver, input.runtimePolicy),
+                    processScope: sessionProcessScope,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined

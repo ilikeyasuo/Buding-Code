@@ -139,7 +139,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotExtensionsAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotDashboardPagesAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotWidgetsAction]: AuthAccessWriteScope,
-  [WS_METHODS.openbotAgentExtrasAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotAgentExtrasAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotAskUiAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotAgentTaskAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotMcpAccessAction]: AuthAccessWriteScope,
@@ -234,6 +234,18 @@ export function clientRpcRequiredScopes(
     return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
   }
   if (
+    method == WS_METHODS.openbotAgentExtrasAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag !== "geminiLiveSessionStart" &&
+    input._tag !== "geminiLiveSessionStop" &&
+    input._tag !== "geminiLiveAsk" &&
+    input._tag !== "screenAsk"
+  ) {
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (
     method == WS_METHODS.openbotWorkflowAction &&
     input != null &&
     typeof input == "object" &&
@@ -253,7 +265,6 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotExtensionsAction ||
     method == WS_METHODS.openbotDashboardPagesAction ||
     method == WS_METHODS.openbotWidgetsAction ||
-    method == WS_METHODS.openbotAgentExtrasAction ||
     method == WS_METHODS.openbotMcpAccessAction ||
     method == WS_METHODS.openbotClientComputerAction ||
     method == WS_METHODS.openbotRoutineResultsAction ||

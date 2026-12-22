@@ -1,16 +1,25 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Supervised background processes and Sunshine/Moonlight remote desktop streaming require node:child_process, node:crypto, and node:http.
+// oxlint-disable effecttsgo/node-builtin-import -- Supervised background processes, symlink-safe hosted site inspection, and Sunshine/Moonlight remote desktop streaming require node builtins.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
+import * as NodeHttps from "node:https";
+import type * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import type * as NodeTls from "node:tls";
 import * as NodeURL from "node:url";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -41,24 +50,40 @@ import {
   OpenBotOrgMember,
   OpenBotOrgQuotas,
   type OpenBotOrgRole,
+  type OpenBotOrphanedBackgroundProcess,
   OpenBotPluginEntry,
   type OpenBotPluginSource,
   type OpenBotRemoteDesktopDisplay,
   OpenBotRemoteDesktopPairedClient,
   type OpenBotRemoteDesktopProvider,
   type OpenBotRemoteDesktopSession,
+  type OpenBotRemoteDesktopSetupStatus,
+  type OpenBotRemoteDesktopSetupTarget,
   type OpenBotRemoteDesktopSnapshot,
+  type OpenBotRemoteDesktopTestStatus,
   type McpServerConfig,
 } from "@t3tools/contracts";
 import {
   NEAR_PASSKEY_WALLET_ORIGIN,
+  NearMemberSigning,
+  NearOperationError,
   NearOwnerSigning,
   NearWalletService,
   NearWalletStore,
+  RelayedNearSignatures,
   createNearIntentsGateway,
   nearPasskeyPageOrigin,
+  parseNearAgentsInput,
+  parseNearAllowPaymentInput,
+  parseNearBudgetInput,
+  parseNearDepositInput,
+  parseNearDomainInput,
+  parseNearRuleInput,
+  parseNearWalletCreateInput,
+  type NearWalletStatus,
 } from "@t3tools/openbot-vendor/near";
 import {
+  PLUGIN_CATALOG_PATH,
   PluginCatalogService,
   catalogPluginServersOf,
   decodePluginCatalog,
@@ -72,8 +97,10 @@ import {
 import {
   RemoteDesktopManager,
   RemoteWorkflowError,
+  SunshineApiError,
   SunshineMoonlightRuntime,
   decodeRemoteDesktopSignalControl,
+  displayMacosVersion,
   encodeRemoteDesktopSignalControl,
   isMacosOlderThan,
   readRuntimeMinimumMacosVersion,
@@ -244,19 +271,870 @@ const writeHostClipboard = (
 
 const NEAR_PRIVATE_KEY_SECRET = "openbot-near-wallet-private-key";
 const NEAR_STORE_CIPHER_KEY_SECRET = "openbot-near-store-cipher-key";
+const REMOTE_DESKTOP_SUNSHINE_PASSWORD_SECRET = "openbot-remote-desktop-sunshine-password";
 const NEAR_INTENTS_PUBLIC_QUOTE_URL = "https://1click.chaindefuser.com/v0/quote";
+const NEAR_OWNER_ACTION_WAIT_MS = 60_000;
+const NEAR_STATUS_REFRESH_MS = 30_000;
 const REMOTE_DESKTOP_DEFAULT_SERVER_ID = "local";
-const REMOTE_DESKTOP_SESSION_TTL_MS = 60 * 60_000;
+export const REMOTE_DESKTOP_MAX_SESSIONS = 4;
+export const REMOTE_DESKTOP_GRANT_TTL_MS = 60_000;
+export const REMOTE_DESKTOP_VIEWER_RECONNECT_GRACE_MS = 60_000;
+export const MAX_CLIPBOARD_BYTES = 1_048_576;
+const REMOTE_DESKTOP_VIEWER_COOKIE = "openbotRemoteViewer";
+const MAC_SCREEN_WAKE_TIMEOUT_MS = 2_000;
+const MAC_SCREEN_WAKE_POLL_MS = 100;
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const ED25519_PKCS8_PREFIX = Uint8Array.from([
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ]);
 const MAX_PROCESS_LOG_LINES = 200;
-const MAX_SITE_FILES = 500;
 const MAX_NEAR_REQUEST_HISTORY = 100;
 const PROCESS_STOP_GRACE_MS = 2_000;
 const PROCESS_KILL_WAIT_MS = 500;
 const FETCH_TIMEOUT_MS = 10_000;
+
+export const HOSTED_SITE_UPLOAD_LIMITS = {
+  files: 20,
+  totalBytes: 2 * 1024 * 1024,
+  fileBytes: 1024 * 1024,
+  pathLength: 240,
+  uploadLifetimeMs: 15 * 60_000,
+} as const;
+
+export const HOSTED_SITE_MIME_TYPES: Readonly<Record<string, readonly [string, ...string[]]>> = {
+  html: ["text/html"],
+  css: ["text/css"],
+  js: ["text/javascript", "application/javascript"],
+  mjs: ["text/javascript", "application/javascript"],
+  json: ["application/json"],
+  svg: ["image/svg+xml"],
+  webp: ["image/webp"],
+  png: ["image/png"],
+  jpg: ["image/jpeg"],
+  jpeg: ["image/jpeg"],
+  ico: ["image/x-icon", "image/vnd.microsoft.icon"],
+  woff2: ["font/woff2"],
+  txt: ["text/plain"],
+  webmanifest: ["application/manifest+json"],
+};
+
+export type HostedSitePathProblem = "invalid" | "hidden" | "unsafe" | "secret" | "archive";
+
+const HOSTED_SITE_UNSAFE_SEGMENTS = new Set([".env", ".git", "node_modules", "server", "api"]);
+const HOSTED_SITE_UNSAFE_FILE_NAME =
+  /(?:^|[-_.])(?:credentials?|private[-_]?key|secret|service[-_]?account)(?:[-_.]|$)/iu;
+const HOSTED_SITE_SERVER_SOURCE_NAME = /^(?:server|worker)\.[cm]?[jt]s$/iu;
+
+export function checkHostedSitePath(
+  value: string,
+): { readonly path: string } | { readonly problem: HostedSitePathProblem } {
+  const normalized = value.replaceAll("\\", "/").replace(/^\.\//u, "");
+  if (
+    !normalized ||
+    normalized.length > HOSTED_SITE_UPLOAD_LIMITS.pathLength ||
+    normalized.startsWith("/") ||
+    normalized.endsWith("/") ||
+    normalized.includes("//") ||
+    normalized.includes("\0") ||
+    /^[a-zA-Z]:/u.test(normalized)
+  ) {
+    return { problem: "invalid" };
+  }
+  const segments = normalized.split("/");
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    return { problem: "invalid" };
+  }
+  if (segments.some((segment) => segment.startsWith("."))) return { problem: "hidden" };
+  if (
+    segments.some((segment) => !segment || HOSTED_SITE_UNSAFE_SEGMENTS.has(segment.toLowerCase()))
+  ) {
+    return { problem: "unsafe" };
+  }
+  const fileName = segments.at(-1) ?? "";
+  if (
+    HOSTED_SITE_UNSAFE_FILE_NAME.test(fileName) ||
+    HOSTED_SITE_SERVER_SOURCE_NAME.test(fileName)
+  ) {
+    return { problem: "secret" };
+  }
+  if (/\.(?:map|zip|tar|gz)$/iu.test(normalized)) return { problem: "archive" };
+  return { path: normalized };
+}
+
+const SENSITIVE_PLUGIN_ENV_PATTERN =
+  /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|pwd|auth|credential|credentials|private[_-]?key|signing[_-]?key|encryption[_-]?key|bearer|pat|key)(?:$|[_-])|(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key)$/iu;
+
+export function isSensitivePluginEnvVar(name: string): boolean {
+  return SENSITIVE_PLUGIN_ENV_PATTERN.test(name.trim());
+}
+
+export const OPENBOT_AGENT_PROCESS_ENV = "OPENBOT_AGENT_PROCESS";
+const BG_COMMAND_TIMEOUT_MS = 5_000;
+const BG_COMMAND_MAX_BUFFER = 32 * 1024 * 1024;
+const BG_MAX_COMMAND_LENGTH = 500;
+const BG_STOP_GRACE_MS = 3_000;
+const BG_STOP_CHECK_INTERVAL_MS = 100;
+
+export interface BackgroundProcessAgentRef {
+  readonly id: string;
+  readonly workspacePath: string;
+}
+
+export interface BackgroundProcessRow {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly uid: number;
+  readonly startedAt: number;
+  readonly command: string;
+}
+
+export function parseBackgroundProcessTable(text: string): BackgroundProcessRow[] {
+  const rows: BackgroundProcessRow[] = [];
+  for (const line of text.split("\n")) {
+    const match =
+      /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.+?)\s*$/u.exec(
+        line,
+      );
+    if (!match) continue;
+    const [, pid, ppid, uid, started, command] = match;
+    const startedAt = Date.parse(started ?? "");
+    if (Number.isNaN(startedAt) || !command) continue;
+    rows.push({ pid: Number(pid), ppid: Number(ppid), uid: Number(uid), startedAt, command });
+  }
+  return rows;
+}
+
+export function parseLsofOutput(text: string): Map<number, string[]> {
+  const names = new Map<number, string[]>();
+  let current: string[] | null = null;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("p")) {
+      current = [];
+      names.set(Number(line.slice(1)), current);
+    } else if (line.startsWith("n")) {
+      current?.push(line.slice(1));
+    }
+  }
+  return names;
+}
+
+export function matchProcessOwner(
+  cwd: string | undefined,
+  agents: readonly BackgroundProcessAgentRef[],
+): string | null {
+  if (!cwd) return null;
+  let owner: BackgroundProcessAgentRef | null = null;
+  for (const agent of agents) {
+    const inside =
+      cwd === agent.workspacePath || cwd.startsWith(`${agent.workspacePath}${NodePath.sep}`);
+    if (inside && agent.workspacePath.length > (owner?.workspacePath.length ?? -1)) {
+      owner = agent;
+    }
+  }
+  return owner?.id ?? null;
+}
+
+export function redactBackgroundCommand(command: string): string {
+  return command
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/giu, "$1[REDACTED]$3")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu, "$1[REDACTED]")
+    .replace(
+      /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)\s*=\s*)([^\s'"]+|'[^']*'|"[^"]*")/giu,
+      "$1[REDACTED]",
+    )
+    .replace(
+      /(--?(?:token|secret|password|passwd|api-key|apikey|auth|bearer)\s+)([^\s'"]+|'[^']*'|"[^"]*")/giu,
+      "$1[REDACTED]",
+    )
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/gu,
+      "[REDACTED]",
+    )
+    .slice(0, BG_MAX_COMMAND_LENGTH);
+}
+
+const runOsCommand = (
+  command: string,
+  args: readonly string[],
+): Effect.Effect<string, OpenBotChannelError> =>
+  Effect.callback<string, OpenBotChannelError>((resume) => {
+    const controller = new AbortController();
+    NodeChildProcess.execFile(
+      command,
+      [...args],
+      {
+        encoding: "utf8",
+        timeout: BG_COMMAND_TIMEOUT_MS,
+        maxBuffer: BG_COMMAND_MAX_BUFFER,
+        signal: controller.signal,
+        env: command === "ps" ? { ...process.env, LC_ALL: "C" } : process.env,
+      },
+      (error, stdout) => {
+        const errCode = (error as NodeJS.ErrnoException | null)?.code;
+        if (
+          error &&
+          !(command === "lsof" && (errCode === "1" || (error as { code?: unknown }).code === 1))
+        ) {
+          resume(
+            Effect.fail(
+              new OpenBotChannelError({
+                reason: "refused",
+                message: error instanceof Error ? error.message : String(error),
+              }),
+            ),
+          );
+        } else {
+          resume(Effect.succeed(stdout));
+        }
+      },
+    );
+    return Effect.sync(() => controller.abort());
+  });
+
+const readOsProcessTable = () =>
+  runOsCommand("ps", ["-A", "-ww", "-o", "pid=,ppid=,uid=,lstart=,command="]).pipe(
+    Effect.map(parseBackgroundProcessTable),
+  );
+
+const findMarkedAgentPids = Effect.fn("OpenBot.bgMarkedPids")(function* (
+  platform: NodeJS.Platform,
+  candidates: readonly number[],
+) {
+  if (candidates.length === 0) return new Set<number>();
+  const marker = `${OPENBOT_AGENT_PROCESS_ENV}=1`;
+  if (platform === "linux") {
+    const marked = yield* Effect.forEach(
+      candidates,
+      (pid) =>
+        Effect.tryPromise({
+          try: () => NodeFSP.readFile(`/proc/${pid}/environ`, "latin1"),
+          catch: () => "",
+        }).pipe(
+          Effect.map((environment) => `\0${environment}\0`.includes(`\0${marker}\0`)),
+          Effect.orElseSucceed(() => false),
+        ),
+      { concurrency: 16 },
+    );
+    return new Set(candidates.filter((_, idx) => marked[idx]));
+  }
+  const text = yield* runOsCommand("ps", [
+    "-ww",
+    "-E",
+    "-o",
+    "pid=,command=",
+    "-p",
+    candidates.join(","),
+  ]).pipe(Effect.orElseSucceed(() => ""));
+  const marked = new Set<number>();
+  for (const line of text.split("\n")) {
+    const match = /^\s*(\d+)\s(.*)$/u.exec(line);
+    if (match && ` ${match[2]} `.includes(` ${marker} `)) marked.add(Number(match[1]));
+  }
+  return marked;
+});
+
+interface OrphanedProcessTree {
+  readonly root: BackgroundProcessRow;
+  readonly tree: BackgroundProcessRow[];
+}
+
+const findOrphanedAgentTrees = Effect.fn("OpenBot.bgFindOrphans")(function* (
+  platform: NodeJS.Platform,
+) {
+  const rows = yield* readOsProcessTable();
+  const uid = process.getuid?.() ?? -1;
+  const children = new Map<number, BackgroundProcessRow[]>();
+  for (const row of rows) {
+    const siblings = children.get(row.ppid) ?? [];
+    siblings.push(row);
+    children.set(row.ppid, siblings);
+  }
+  const reapers = new Set(
+    rows
+      .filter((row) => row.uid === uid && /(^|\/)systemd --user\b/u.test(row.command))
+      .map((row) => row.pid),
+  );
+  const candidates = rows.filter(
+    (row) =>
+      row.uid === uid && row.pid !== process.pid && (row.ppid === 1 || reapers.has(row.ppid)),
+  );
+  const marked = yield* findMarkedAgentPids(
+    platform,
+    candidates.map((row) => row.pid),
+  );
+  const left: OrphanedProcessTree[] = [];
+  for (const root of candidates) {
+    if (!marked.has(root.pid)) continue;
+    const tree = [root];
+    for (let idx = 0; idx < tree.length; idx += 1) {
+      tree.push(...(children.get(tree[idx]?.pid ?? -1) ?? []));
+    }
+    if (tree.some((row) => row.pid === process.pid)) continue;
+    left.push({ root, tree });
+  }
+  return left;
+});
+
+const runLsof = (args: readonly string[]): Effect.Effect<Map<number, string[]>> =>
+  runOsCommand("lsof", ["-nP", "-F", "pn", ...args]).pipe(
+    Effect.map(parseLsofOutput),
+    Effect.orElseSucceed(() => new Map<number, string[]>()),
+  );
+
+export const listOrphanedBackgroundProcesses = Effect.fn("OpenBot.listOrphanedBackgroundProcesses")(
+  function* (platform: NodeJS.Platform, agents: readonly BackgroundProcessAgentRef[]) {
+    if (platform === "win32") return null;
+    const left = yield* findOrphanedAgentTrees(platform).pipe(Effect.orElseSucceed(() => []));
+    if (left.length === 0) return [] as OpenBotOrphanedBackgroundProcess[];
+    const roots = left.map(({ root }) => root.pid).join(",");
+    const everyPid = left.flatMap(({ tree }) => tree.map((row) => row.pid)).join(",");
+    const [cwds, listening] = yield* Effect.all(
+      [
+        runLsof(["-a", "-d", "cwd", "-p", roots]),
+        runLsof(["-a", "-iTCP", "-sTCP:LISTEN", "-p", everyPid]),
+      ],
+      { concurrency: 2 },
+    );
+    const workspaces = yield* Effect.forEach(
+      agents,
+      (agent) =>
+        Effect.tryPromise({
+          try: () => NodeFSP.realpath(agent.workspacePath),
+          catch: () => agent.workspacePath,
+        }).pipe(
+          Effect.orElseSucceed(() => agent.workspacePath),
+          Effect.map((workspacePath) => ({ id: agent.id, workspacePath })),
+        ),
+      { concurrency: 16 },
+    );
+    return left
+      .map(({ root, tree }): OpenBotOrphanedBackgroundProcess => {
+        const ports = new Set<number>();
+        for (const row of tree) {
+          for (const address of listening.get(row.pid) ?? []) {
+            const port = Number(address.slice(address.lastIndexOf(":") + 1));
+            if (Number.isInteger(port) && port > 0) ports.add(port);
+          }
+        }
+        return {
+          id: `${root.pid}:${root.startedAt}`,
+          pid: root.pid,
+          command: redactBackgroundCommand(root.command),
+          startedAt: root.startedAt,
+          ports: [...ports].toSorted((a, b) => a - b),
+          agentId: matchProcessOwner(cwds.get(root.pid)?.[0], workspaces),
+        };
+      })
+      .toSorted((a, b) => b.startedAt - a.startedAt);
+  },
+);
+
+const signalPid = (pid: number, sig: NodeJS.Signals | 0): boolean => {
+  try {
+    process.kill(pid, sig);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const stopOrphanedBackgroundProcess = Effect.fn("OpenBot.stopOrphanedBackgroundProcess")(
+  function* (platform: NodeJS.Platform, id: string) {
+    if (platform === "win32") return;
+    const found = (yield* findOrphanedAgentTrees(platform).pipe(
+      Effect.orElseSucceed(() => []),
+    )).find(({ root }) => `${root.pid}:${root.startedAt}` === id);
+    if (!found) return;
+    const pids = found.tree.map((row) => row.pid);
+    for (const pid of pids) signalPid(pid, "SIGTERM");
+    for (let waited = 0; waited < BG_STOP_GRACE_MS; waited += BG_STOP_CHECK_INTERVAL_MS) {
+      if (!pids.some((pid) => signalPid(pid, 0))) return;
+      yield* Effect.sleep(BG_STOP_CHECK_INTERVAL_MS);
+    }
+    const current = new Map(
+      (yield* readOsProcessTable().pipe(Effect.orElseSucceed(() => []))).map((row) => [
+        row.pid,
+        row.startedAt,
+      ]),
+    );
+    for (const row of found.tree) {
+      if (current.get(row.pid) === row.startedAt) signalPid(row.pid, "SIGKILL");
+    }
+  },
+);
+
+export function isLinuxX11Session(env: Readonly<Record<string, string | undefined>>): boolean {
+  return Boolean(env.DISPLAY) && !env.WAYLAND_DISPLAY && env.XDG_SESSION_TYPE !== "wayland";
+}
+
+let cachedSwVersVersion: string | null | undefined;
+
+export function resolveMacosVersion(
+  platform: string,
+  env: Readonly<Record<string, string | undefined>>,
+  osReleaseOverride?: string,
+): string | null {
+  if (platform !== "darwin") return null;
+  const explicit = env.MACOS_VERSION?.trim();
+  if (explicit) return explicit;
+  if (!osReleaseOverride) {
+    if (cachedSwVersVersion === undefined) {
+      try {
+        const out = NodeChildProcess.execFileSync("sw_vers", ["-productVersion"], {
+          encoding: "utf8",
+          timeout: 1_500,
+        }).trim();
+        cachedSwVersVersion = /^\d+(?:\.\d+){1,2}$/u.test(out) ? out : null;
+      } catch {
+        cachedSwVersVersion = null;
+      }
+    }
+    if (cachedSwVersVersion) return cachedSwVersVersion;
+  }
+  const rel = osReleaseOverride ?? NodeOS.release();
+  const [majorRaw, minorRaw = "0"] = rel.split(".");
+  const darwinMajor = Number.parseInt(majorRaw ?? "", 10);
+  const darwinMinor = Number.parseInt(minorRaw, 10) || 0;
+  if (!Number.isFinite(darwinMajor) || darwinMajor < 20) return null;
+  // Darwin 20.x -> macOS 11.x, Darwin 24.x -> macOS 15.x, Darwin 25.x -> macOS 26.x
+  const macosMajor = darwinMajor >= 25 ? darwinMajor + 1 : darwinMajor - 9;
+  return `${macosMajor}.${darwinMinor}.0`;
+}
+
+export function resolveRemoteDesktopViewerOrigin(input: {
+  readonly publicHttpBaseUrl?: string | undefined;
+  readonly bindHost: string | null;
+  readonly hostAddress: string;
+  readonly port: number;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}): string {
+  const explicitBase =
+    input.publicHttpBaseUrl?.trim() ||
+    input.env.OPENBOT_REMOTE_DESKTOP_PUBLIC_URL?.trim() ||
+    input.env.T3CODE_PUBLIC_URL?.trim();
+  if (explicitBase) {
+    const parsed = URL.parse(explicitBase);
+    if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+      return `${parsed.protocol}//${parsed.hostname}:${input.port}`;
+    }
+  }
+  const explicitPublicHost = input.env.OPENBOT_REMOTE_DESKTOP_PUBLIC_HOST?.trim();
+  if (explicitPublicHost) {
+    return `http://${explicitPublicHost}:${input.port}`;
+  }
+  if (input.bindHost && input.bindHost !== "0.0.0.0" && input.bindHost !== "::") {
+    return `http://${input.bindHost}:${input.port}`;
+  }
+  if (!isLoopbackHost(input.hostAddress)) {
+    return `http://${input.hostAddress}:${input.port}`;
+  }
+  if (input.bindHost === "0.0.0.0" || input.bindHost === "::") {
+    const interfaces = NodeOS.networkInterfaces();
+    for (const entries of Object.values(interfaces)) {
+      for (const entry of entries ?? []) {
+        if (!entry.internal && entry.family === "IPv4" && entry.address) {
+          return `http://${entry.address}:${input.port}`;
+        }
+      }
+    }
+    const hostName = NodeOS.hostname().trim();
+    if (hostName && !isLoopbackHost(hostName)) {
+      return `http://${hostName}:${input.port}`;
+    }
+  }
+  return `http://127.0.0.1:${input.port}`;
+}
+
+export const checkRemoteDesktopOsGuards = Effect.fn("OpenBot.checkRemoteDesktopOsGuards")(
+  function* (input: {
+    readonly platform: "darwin" | "win32" | "linux";
+    readonly env: Readonly<Record<string, string | undefined>>;
+    readonly minimumMacosVersion?: string | null;
+    readonly sessionDisconnected?: (() => boolean) | undefined;
+    readonly screenLocked?: (() => boolean) | undefined;
+    readonly wakeScreen?: (() => void) | undefined;
+    readonly requireX11OnLinux?: boolean;
+  }): Effect.fn.Return<void, OpenBotChannelError> {
+    if (
+      input.platform === "linux" &&
+      input.requireX11OnLinux !== false &&
+      !isLinuxX11Session(input.env)
+    ) {
+      return yield* refused(
+        "Remote desktop on Linux requires an active X11 session (DISPLAY set, non-Wayland).",
+      );
+    }
+    if (input.platform === "darwin" && input.minimumMacosVersion) {
+      const macosVersion = resolveMacosVersion("darwin", input.env);
+      if (macosVersion && isMacosOlderThan(macosVersion, input.minimumMacosVersion)) {
+        return yield* refused(
+          `Remote desktop requires macOS ${displayMacosVersion(input.minimumMacosVersion)} or newer (current: ${macosVersion}).`,
+        );
+      }
+    }
+    if (input.platform === "win32") {
+      const disconnected =
+        input.sessionDisconnected?.() ??
+        input.env.SESSIONNAME?.trim().toLowerCase() === "disconnected";
+      if (disconnected) {
+        return yield* refused(
+          "Windows desktop session is disconnected. Sign in to an active desktop session before starting remote desktop.",
+        );
+      }
+    }
+    if (input.platform === "darwin" && input.screenLocked?.()) {
+      if (!input.wakeScreen) {
+        return yield* refused(
+          "macOS screen is locked. Unlock the Mac before starting a remote desktop session.",
+        );
+      }
+      input.wakeScreen();
+      let unlocked = false;
+      for (let waited = 0; waited < MAC_SCREEN_WAKE_TIMEOUT_MS; waited += MAC_SCREEN_WAKE_POLL_MS) {
+        yield* Effect.sleep(MAC_SCREEN_WAKE_POLL_MS);
+        if (!input.screenLocked()) {
+          unlocked = true;
+          break;
+        }
+      }
+      if (!unlocked) {
+        return yield* refused(
+          "macOS screen remained locked after wake attempt. Unlock the Mac and retry.",
+        );
+      }
+    }
+  },
+);
+
+function sendWsCloseFrame(socket: NodeNet.Socket, code: number, reason: string): void {
+  if (socket.destroyed || !socket.writable) return;
+  const reasonBytes = Buffer.from(reason, "utf8").subarray(0, 123);
+  const payload = Buffer.alloc(2 + reasonBytes.byteLength);
+  payload.writeUInt16BE(code, 0);
+  reasonBytes.copy(payload, 2);
+  const header = Buffer.from([0x88, payload.byteLength]);
+  try {
+    socket.write(Buffer.concat([header, payload]));
+    socket.end();
+  } catch {
+    socket.destroy();
+  }
+}
+
+function parseViewerCookie(header: string | undefined, name: string): string | null {
+  for (const item of header?.split(";") ?? []) {
+    const [key, ...rest] = item.trim().split("=");
+    if (key === name) return rest.join("=");
+  }
+  return null;
+}
+
+function secretSha256(value: string): Buffer {
+  return NodeCrypto.createHash("sha256").update(value).digest();
+}
+
+function safeDigestEqual(left: Buffer, right: Buffer): boolean {
+  return left.length === right.length && NodeCrypto.timingSafeEqual(left, right);
+}
+
+const isPathInside = (parent: string, child: string): boolean => {
+  const normalizedParent = NodePath.resolve(parent);
+  const normalizedChild = NodePath.resolve(child);
+  return (
+    normalizedChild === normalizedParent ||
+    normalizedChild.startsWith(`${normalizedParent}${NodePath.sep}`)
+  );
+};
+
+export interface PreparedHostedSite {
+  readonly framework: "vanilla" | "astro";
+  readonly files: ReadonlyArray<{
+    readonly path: string;
+    readonly size: number;
+    readonly mimeType: string;
+    readonly bytes: Uint8Array;
+  }>;
+}
+
+export const prepareHostedSiteFromDirectory = Effect.fn("OpenBot.prepareHostedSiteFromDirectory")(
+  function* (
+    sourcePath: string,
+    allowedRoots?: readonly string[],
+  ): Effect.fn.Return<PreparedHostedSite, OpenBotChannelError> {
+    if (!NodePath.isAbsolute(sourcePath)) {
+      return yield* refused("Hosted site sourcePath must be an absolute path.");
+    }
+    const selectedRoot = NodePath.resolve(sourcePath);
+    const rootStats = yield* Effect.tryPromise({
+      try: () => NodeFSP.lstat(selectedRoot),
+      catch: () => refused(`Hosted site sourcePath "${sourcePath}" could not be accessed.`),
+    });
+    if (rootStats.isSymbolicLink()) {
+      return yield* refused("Hosted site root directory cannot be a symbolic link.");
+    }
+    if (!rootStats.isDirectory()) {
+      return yield* refused("Hosted site sourcePath must be a directory.");
+    }
+    const root = yield* Effect.tryPromise({
+      try: () => NodeFSP.realpath(selectedRoot),
+      catch: () => refused("Could not resolve hosted site root directory."),
+    });
+    if (allowedRoots && allowedRoots.length > 0) {
+      const canonicalRoots = yield* Effect.forEach(
+        allowedRoots,
+        (candidate) =>
+          Effect.tryPromise({
+            try: () => NodeFSP.realpath(NodePath.resolve(candidate)),
+            catch: () => refused("Could not resolve allowed root."),
+          }).pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: "unbounded" },
+      );
+      if (
+        !canonicalRoots.some((candidate) => candidate !== null && isPathInside(candidate, root))
+      ) {
+        return yield* refused("Hosted site sourcePath must be inside an allowed workspace root.");
+      }
+    }
+
+    // Detect framework (Astro vs vanilla) matching upstream hosted-site-service.ts
+    let framework: "vanilla" | "astro" = "vanilla";
+    const pkgPath = NodePath.join(root, "package.json");
+    const pkgText = yield* Effect.tryPromise({
+      try: () => NodeFSP.readFile(pkgPath, "utf8"),
+      catch: (cause) => ({ code: (cause as NodeJS.ErrnoException | null)?.code ?? "ERR" }),
+    }).pipe(Effect.result);
+    if (pkgText._tag === "Success") {
+      const parsedPkg = yield* Effect.try({
+        try: () => parseJsonUnknown(pkgText.success),
+        catch: () => refused("Hosted site package.json is not valid JSON."),
+      });
+      if (
+        isRecord(parsedPkg) &&
+        [parsedPkg.dependencies, parsedPkg.devDependencies].some(
+          (group) => isRecord(group) && typeof group.astro === "string",
+        )
+      ) {
+        framework = "astro";
+      }
+    } else if (pkgText.failure.code !== "ENOENT") {
+      return yield* refused("Could not inspect package.json in hosted site directory.");
+    }
+
+    const astroConfigNames = ["astro.config.mjs", "astro.config.js", "astro.config.ts"];
+    let astroConfigPath: string | null = null;
+    for (const name of astroConfigNames) {
+      const candidate = NodePath.join(root, name);
+      const statRes = yield* Effect.tryPromise({
+        try: () => NodeFSP.lstat(candidate),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (statRes) {
+        framework = "astro";
+        astroConfigPath ??= candidate;
+      }
+    }
+
+    let outputRoot = root;
+    if (framework === "astro") {
+      if (astroConfigPath) {
+        const configText = yield* Effect.tryPromise({
+          try: () => NodeFSP.readFile(astroConfigPath, "utf8"),
+          catch: () => refused("Could not read Astro config."),
+        });
+        if (/output\s*:\s*["'](?:server|hybrid)["']/u.test(configText)) {
+          return yield* refused(
+            "Astro server or hybrid output is not supported for static hosted sites.",
+          );
+        }
+        if (/adapter|@astrojs\/react|integrations\s*:\s*\[[^\]]*react/isu.test(configText)) {
+          return yield* refused(
+            "Astro server adapters and React SSR integrations are not supported for static hosted sites.",
+          );
+        }
+      }
+      for (const forbidden of [
+        NodePath.join(root, "src", "pages", "api"),
+        NodePath.join(root, "src", "actions"),
+      ]) {
+        const existsForbidden = yield* Effect.tryPromise({
+          try: () => NodeFSP.lstat(forbidden),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (existsForbidden) {
+          return yield* refused(
+            "Astro API routes and server actions are not supported for static hosted sites.",
+          );
+        }
+      }
+      const srcEntries = yield* Effect.tryPromise({
+        try: () => NodeFSP.readdir(NodePath.join(root, "src"), { recursive: true }),
+        catch: () => [] as string[],
+      }).pipe(Effect.orElseSucceed(() => [] as string[]));
+      if (
+        srcEntries.some((entry) =>
+          /(^|\/)(?:middleware|[^/]+\.server)\.[cm]?[jt]s$/u.test(String(entry)),
+        )
+      ) {
+        return yield* refused(
+          "Astro middleware and server-only files are not supported for static hosted sites.",
+        );
+      }
+      const distPath = NodePath.join(root, "dist");
+      const distStats = yield* Effect.tryPromise({
+        try: () => NodeFSP.lstat(distPath),
+        catch: () =>
+          refused("Astro site must be built first (expected a static dist/ output directory)."),
+      });
+      if (distStats.isSymbolicLink() || !distStats.isDirectory()) {
+        return yield* refused("Astro dist/ output must be a regular directory (not a symlink).");
+      }
+      const canonicalDist = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(distPath),
+        catch: () => refused("Could not resolve Astro dist/ output directory."),
+      });
+      if (!isPathInside(root, canonicalDist)) {
+        return yield* refused("Astro dist/ output escapes the project root.");
+      }
+      outputRoot = canonicalDist;
+    }
+
+    const collected: Array<{
+      readonly path: string;
+      readonly size: number;
+      readonly mimeType: string;
+      readonly bytes: Uint8Array;
+    }> = [];
+    let totalBytes = 0;
+
+    const visit = Effect.fn("OpenBot.hostedSiteVisit")(function* (
+      directory: string,
+    ): Effect.fn.Return<void, OpenBotChannelError> {
+      const canonicalDir = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(directory),
+        catch: () => refused("Could not resolve site subdirectory."),
+      });
+      if (!isPathInside(outputRoot, canonicalDir)) {
+        return yield* refused("Hosted site subdirectory escapes site root.");
+      }
+      const entries = yield* Effect.tryPromise({
+        try: () => NodeFSP.readdir(directory, { withFileTypes: true }),
+        catch: () => refused("Could not read hosted site directory."),
+      });
+      entries.sort((left, right) => left.name.localeCompare(right.name));
+      for (const entry of entries) {
+        const absolute = NodePath.join(directory, entry.name);
+        const stats = yield* Effect.tryPromise({
+          try: () => NodeFSP.lstat(absolute),
+          catch: () => refused(`Could not inspect "${entry.name}".`),
+        });
+        if (stats.isSymbolicLink()) {
+          return yield* refused(
+            `Symbolic links are not allowed in hosted sites ("${entry.name}").`,
+          );
+        }
+        if (stats.isDirectory()) {
+          yield* visit(absolute);
+          continue;
+        }
+        if (!stats.isFile()) {
+          return yield* refused(`Unsupported file entry "${entry.name}" in hosted site.`);
+        }
+        if (collected.length >= HOSTED_SITE_UPLOAD_LIMITS.files) {
+          return yield* refused(
+            `Hosted site cannot exceed ${HOSTED_SITE_UPLOAD_LIMITS.files} files.`,
+          );
+        }
+        const rel = NodePath.relative(outputRoot, absolute).split("\\").join("/");
+        const checked = checkHostedSitePath(rel);
+        if ("problem" in checked) {
+          return yield* refused(`Hosted site path "${rel}" rejected (${checked.problem}).`);
+        }
+        const ext = NodePath.extname(rel).slice(1).toLowerCase();
+        const mimeType = HOSTED_SITE_MIME_TYPES[ext]?.[0];
+        if (!mimeType) {
+          return yield* refused(`Unsupported hosted site file type for "${rel}".`);
+        }
+        const openFlags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
+        yield* Effect.acquireUseRelease(
+          Effect.tryPromise({
+            try: () => NodeFSP.open(absolute, openFlags),
+            catch: () => refused(`Could not open hosted site file "${rel}".`),
+          }),
+          (handle) =>
+            Effect.gen(function* () {
+              const openedStats = yield* Effect.tryPromise({
+                try: () => handle.stat(),
+                catch: () => refused(`Could not stat hosted site file "${rel}".`),
+              });
+              const canonicalFile = yield* Effect.tryPromise({
+                try: () => NodeFSP.realpath(absolute),
+                catch: () => refused(`Could not resolve hosted site file "${rel}".`),
+              });
+              if (
+                !openedStats.isFile() ||
+                !isPathInside(outputRoot, canonicalFile) ||
+                canonicalFile !== absolute
+              ) {
+                return yield* refused(`Hosted site file "${rel}" escapes site root.`);
+              }
+              if (openedStats.size > HOSTED_SITE_UPLOAD_LIMITS.fileBytes) {
+                return yield* refused(
+                  `Hosted site file "${rel}" exceeds the ${HOSTED_SITE_UPLOAD_LIMITS.fileBytes} byte limit.`,
+                );
+              }
+              totalBytes += openedStats.size;
+              if (totalBytes > HOSTED_SITE_UPLOAD_LIMITS.totalBytes) {
+                return yield* refused(
+                  `Hosted site exceeds the ${HOSTED_SITE_UPLOAD_LIMITS.totalBytes} byte total size limit.`,
+                );
+              }
+              const buffer = yield* Effect.tryPromise({
+                try: () => handle.readFile(),
+                catch: () => refused(`Could not read hosted site file "${rel}".`),
+              });
+              collected.push({
+                path: checked.path,
+                size: openedStats.size,
+                mimeType,
+                bytes: new Uint8Array(buffer),
+              });
+            }),
+          (handle) =>
+            Effect.tryPromise({
+              try: () => handle.close(),
+              catch: () => undefined,
+            }).pipe(Effect.ignore),
+        );
+      }
+    });
+
+    yield* visit(outputRoot);
+    if (!collected.some((file) => file.path === "index.html")) {
+      return yield* refused("Hosted site must include an index.html file at the root.");
+    }
+    return { framework, files: collected };
+  },
+);
+
+const isNativeNearAsset = (asset: string): boolean => {
+  const normalized = asset.trim().toLowerCase();
+  return (
+    normalized === "nep141:wrap.near" ||
+    normalized === "near" ||
+    normalized === "native:near" ||
+    normalized === "near:mainnet:native" ||
+    normalized === "near:testnet:native"
+  );
+};
+
+const yoctoToExactNear = (raw: string): string | null => {
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/u.test(trimmed)) return null;
+  const yocto = BigInt(trimmed);
+  const whole = yocto / YOCTO_DIVISOR;
+  const fracRaw = (yocto % YOCTO_DIVISOR).toString().padStart(24, "0").replace(/0+$/u, "");
+  return fracRaw ? `${whole.toString()}.${fracRaw}` : whole.toString();
+};
 
 const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const YOCTO_DIVISOR = 10n ** 24n;
@@ -274,7 +1152,13 @@ const ViewerStateUpdateSchema = Schema.fromJsonString(
 );
 const decodeViewerStateUpdate = Schema.decodeUnknownOption(ViewerStateUpdateSchema);
 
-const MOONLIGHT_PROXY_USER = "openbot-remote-slot-1";
+const ViewerGrantRequestSchema = Schema.fromJsonString(
+  Schema.Struct({
+    grant: Schema.String,
+  }),
+);
+const decodeViewerGrantRequest = Schema.decodeUnknownOption(ViewerGrantRequestSchema);
+
 const MOONLIGHT_PROXY_MAX_BODY_BYTES = 8 * 1024;
 const MACOS_SCREEN_RECORDING_ERROR =
   "Screen Recording permission is required on macOS. Allow Bud Code in System Settings -> Privacy & Security -> Screen & System Audio Recording, then retry.";
@@ -384,6 +1268,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isOpenBotChannelError = Schema.is(OpenBotChannelError);
+const isSunshineApiError = Schema.is(SunshineApiError);
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
@@ -563,6 +1448,8 @@ export interface PublishSiteInput {
   readonly description?: string;
   readonly botId?: string | null;
   readonly visibility?: OpenBotHostedSiteVisibility;
+  readonly spaFallback?: boolean;
+  readonly framework?: "vanilla" | "astro";
   readonly files: readonly OpenBotHostedSiteFile[];
   readonly authToken?: string;
 }
@@ -626,7 +1513,12 @@ export interface CreateOrgInput {
   readonly authToken?: string;
 }
 
-export interface UpdateOrgInput {
+export interface OrgActorContext {
+  readonly actorRole?: OpenBotOrgRole;
+  readonly actorMemberId?: string;
+}
+
+export interface UpdateOrgInput extends OrgActorContext {
   readonly id: string;
   readonly name?: string;
   readonly edition?: OpenBotOrgEdition;
@@ -635,7 +1527,7 @@ export interface UpdateOrgInput {
   readonly authToken?: string;
 }
 
-export interface AddOrgMemberInput {
+export interface AddOrgMemberInput extends OrgActorContext {
   readonly orgId: string;
   readonly email: string;
   readonly displayName?: string;
@@ -643,11 +1535,20 @@ export interface AddOrgMemberInput {
   readonly authToken?: string;
 }
 
+export interface ReadSiteFileAccessOptions {
+  readonly authenticated?: boolean;
+  readonly orgMember?: boolean;
+  readonly memberEmail?: string;
+  readonly orgId?: string;
+}
+
 export interface ReadSiteFileResult {
   readonly bytes: Uint8Array;
   readonly contentType: string;
   readonly path: string;
   readonly size: number;
+  readonly isFallback?: boolean;
+  readonly httpStatus?: 200 | 404;
 }
 
 const cloneProcess = (entry: ManagedBackgroundProcess): OpenBotBackgroundProcess => ({
@@ -1014,7 +1915,7 @@ const toMcpServerConfigFromSpec = (
     ? Object.entries(envRecord).map(([name, value]) => ({
         name,
         value,
-        sensitive: false,
+        sensitive: isSensitivePluginEnvVar(name),
       }))
     : [];
   return {
@@ -1225,6 +2126,7 @@ const parseRemoteOrg = (
       displayName: typeof entry.displayName === "string" ? entry.displayName : "",
       role: memberRole,
       joinedAt: typeof entry.joinedAt === "string" ? entry.joinedAt : "",
+      ...(typeof entry.disabled === "boolean" ? { disabled: entry.disabled } : {}),
     });
   }
   if (typeof raw.seatLimit !== "number" || !Number.isInteger(raw.seatLimit) || raw.seatLimit < 1) {
@@ -1268,9 +2170,27 @@ const parseRemoteOrg = (
   };
 };
 
+export interface BotExtensionsOptions {
+  readonly remoteDesktopRuntimeState?: () => {
+    readonly authHeader: string;
+    readonly baseUrl: string;
+    readonly hostId: number;
+    readonly hostIds: number[];
+    readonly desktopAppId: number;
+    readonly displays: VendorRemoteDesktopDisplay[];
+    readonly selectedDisplayId: string | null;
+  } | null;
+  readonly remoteDesktopDisplays?: () => VendorRemoteDesktopDisplay[];
+  readonly writeClipboard?: (text: string) => void;
+  readonly screenLocked?: () => boolean;
+  readonly wakeScreen?: () => void;
+  readonly sessionDisconnected?: () => boolean;
+}
+
 export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   stateDir: string,
   changed: () => void,
+  options?: BotExtensionsOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1282,6 +2202,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
   const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
+  const clock = yield* Clock.Clock;
+  const runForkService = Effect.runForkWith(yield* Effect.context<never>());
   const lock = yield* Semaphore.make(1);
 
   const extensionsDir = path.join(stateDir, "openbot-extensions");
@@ -1319,6 +2241,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     yield* secrets.set(NEAR_STORE_CIPHER_KEY_SECRET, nearCipherKey).pipe(Effect.ignore);
   }
   let lastOpenedNearSigningUrl: string | null = null;
+  let lastNearRefreshAt = 0;
   const nearWalletStore = new NearWalletStore(nearWalletStoreFile, routineCipher(nearCipherKey));
   const nearOwnerSigning = new NearOwnerSigning({
     pageOrigin: nearPasskeyPageOrigin(relayUrl ?? NEAR_PASSKEY_WALLET_ORIGIN),
@@ -1326,20 +2249,36 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       lastOpenedNearSigningUrl = url;
       changed();
     },
-    loopback: false,
+    loopback: env.OPENBOT_NEAR_LOOPBACK !== "0",
   });
+  const hostIdFromEnv = () => env.T3CODE_HOST_ID?.trim() || null;
+  const hostTokenFromEnv = () => env.T3CODE_HOST_TOKEN?.trim() || null;
   const nearIntentsGateway = createNearIntentsGateway({
     auth: {
       hasSession: () => Boolean(relayUrl && resolveAuthToken()),
-      hostSiteCredential: () => null,
-      relayFetch: (_caller, routePath, init) =>
+      hostSiteCredential: (hostId) => {
+        const expected = hostIdFromEnv();
+        const machineToken = hostTokenFromEnv();
+        return expected && expected === hostId && machineToken
+          ? { hostId: expected, machineToken }
+          : null;
+      },
+      relayFetch: (caller, routePath, init) =>
         Effect.tryPromise({
           try: async () => {
             if (!relayUrl) throw new Error("Relay URL is not configured.");
-            const token = resolveAuthToken();
             const headers = new Headers(init?.headers);
-            if (token && !headers.has("authorization")) {
-              headers.set("authorization", `Bearer ${token}`);
+            if (caller.kind === "server") {
+              const machineToken = hostTokenFromEnv();
+              if (machineToken) {
+                headers.set("OpenBot-Host-Id", caller.hostId);
+                headers.set("OpenBot-Host-Token", machineToken);
+              }
+            } else {
+              const token = resolveAuthToken();
+              if (token && !headers.has("authorization")) {
+                headers.set("authorization", `Bearer ${token}`);
+              }
             }
             return fetch(`${relayUrl}${routePath}`, {
               ...init,
@@ -1353,13 +2292,37 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           }),
         }),
     },
-    hostId: () => null,
-    serverWallet: false,
+    hostId: hostIdFromEnv,
+    serverWallet: Boolean(hostIdFromEnv() && hostTokenFromEnv()),
   });
   const nearWalletService = new NearWalletService({
     store: nearWalletStore,
     signing: nearOwnerSigning,
     gateway: nearIntentsGateway,
+  });
+  const relayedNearSignatures = new RelayedNearSignatures({
+    request: (serverId, routePath, decode, init) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!relayUrl) throw new Error("Relay URL is not configured.");
+          const token = resolveAuthToken();
+          const headers: Record<string, string> = { "content-type": "application/json" };
+          if (token) headers.authorization = `Bearer ${token}`;
+          const target = `${relayUrl}/v1/servers/${encodeURIComponent(serverId)}${routePath}`;
+          const response = await fetch(target, {
+            method: init?.method ?? "POST",
+            headers,
+            ...(init?.body !== undefined ? { body: encodeJsonUnknown(init.body) } : {}),
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          });
+          if (!response.ok) {
+            throw new Error(`Relayed NEAR signature HTTP ${response.status}.`);
+          }
+          const text = await response.text();
+          return decode(text ? parseJsonUnknown(text) : {});
+        },
+        catch: (cause) => new RemoteWorkflowError({ cause }),
+      }),
   });
   const unsubscribeNearWallet = nearWalletService.onChanged(() => {
     changed();
@@ -1385,20 +2348,95 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     if (yield* fs.exists(catalogJsonPath).pipe(Effect.orElseSucceed(() => false))) {
       const raw = yield* fs.readFileString(catalogJsonPath).pipe(Effect.orElseSucceed(() => ""));
       if (raw) {
-        const decoded = yield* Effect.try({
-          try: () => decodePluginCatalog(parseJsonUnknown(raw)),
+        const parsedIndex = yield* Effect.try({
+          try: () => parseJsonUnknown(raw),
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null));
-        if (decoded) {
-          const bundledSlugs = new Set(bundledCatalogServers.map((server) => server.slug));
-          const hostCatalog = pluginsForHost(decoded.plugins, bundledSlugs, true);
-          for (const item of hostCatalog) {
-            bundledCatalogEntries.push(catalogPluginToOpenBotCatalogPlugin(item));
+        if (isRecord(parsedIndex) && Array.isArray(parsedIndex.plugins)) {
+          const decodedCatalog = yield* Effect.try({
+            try: () => decodePluginCatalog(parsedIndex),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (decodedCatalog) {
+            const bundledSlugs = new Set(bundledCatalogServers.map((server) => server.slug));
+            const hostCatalog = pluginsForHost(decodedCatalog.plugins, bundledSlugs, true);
+            for (const item of hostCatalog) {
+              bundledCatalogEntries.push(catalogPluginToOpenBotCatalogPlugin(item));
+            }
+          } else {
+            // Index format: { schemaVersion: 1, catalogVersion: "v1", plugins: [{ slug, version, featured, detailSha256 }] }
+            const loadedDetails = yield* Effect.forEach(
+              parsedIndex.plugins,
+              (indexEntry) =>
+                Effect.gen(function* () {
+                  if (
+                    !isRecord(indexEntry) ||
+                    typeof indexEntry.slug !== "string" ||
+                    typeof indexEntry.version !== "string"
+                  ) {
+                    return null;
+                  }
+                  const slug = indexEntry.slug.trim();
+                  const version = indexEntry.version.trim();
+                  if (!/^[a-z0-9][a-z0-9-]{0,63}$/u.test(slug) || !/^[\w.-]+$/u.test(version)) {
+                    return null;
+                  }
+                  const detailPath = path.join(vendorPluginCatalogDir, slug, `${version}.json`);
+                  const detailRaw = yield* fs
+                    .readFileString(detailPath)
+                    .pipe(Effect.orElseSucceed(() => ""));
+                  if (!detailRaw) return null;
+                  const detail = yield* Effect.try({
+                    try: () => parseJsonUnknown(detailRaw),
+                    catch: () => null,
+                  }).pipe(Effect.orElseSucceed(() => null));
+                  if (!isRecord(detail) || typeof detail.name !== "string" || !detail.name.trim()) {
+                    return null;
+                  }
+                  const entry: OpenBotCatalogPlugin = {
+                    id: `catalog-${slug}`,
+                    slug,
+                    name: detail.name.trim(),
+                    description: typeof detail.description === "string" ? detail.description : "",
+                    category:
+                      typeof detail.category === "string" && detail.category.trim()
+                        ? detail.category.trim()
+                        : "general",
+                    version:
+                      typeof detail.version === "string" && detail.version.trim()
+                        ? detail.version.trim()
+                        : version,
+                    enabled: false,
+                    installed: false,
+                    installedAt: null,
+                    source: "relay",
+                    manifestJson: encodeJsonUnknown({
+                      slug,
+                      version:
+                        typeof detail.version === "string" && detail.version.trim()
+                          ? detail.version.trim()
+                          : version,
+                      tagline: typeof detail.tagline === "string" ? detail.tagline : "",
+                      creatorName: typeof detail.creatorName === "string" ? detail.creatorName : "",
+                      apps: Array.isArray(detail.apps) ? detail.apps : [],
+                      prompts: Array.isArray(detail.prompts) ? detail.prompts : [],
+                      featured: indexEntry.featured === true,
+                    }),
+                    orgId: null,
+                  };
+                  return entry;
+                }),
+              { concurrency: 16 },
+            );
+            for (const entry of loadedDetails) {
+              if (entry) bundledCatalogEntries.push(entry);
+            }
           }
         }
       }
     }
   }
+  const pendingPluginListings: string[] = [];
   const pluginCatalogService = new PluginCatalogService({
     bundled: bundledCatalogServers,
     resolveApiUrl: (catalogPath) =>
@@ -1636,28 +2674,115 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       }
     }
   }
+  // Dedicated Sunshine password secret in ServerSecretStore (never reuse NEAR cipher key).
+  const existingSunshinePassword = yield* secrets
+    .get(REMOTE_DESKTOP_SUNSHINE_PASSWORD_SECRET)
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  let sunshinePasswordBytes: Uint8Array;
+  if (Option.isSome(existingSunshinePassword) && existingSunshinePassword.value.byteLength >= 16) {
+    sunshinePasswordBytes = existingSunshinePassword.value;
+  } else {
+    sunshinePasswordBytes = Option.isSome(randomOpt)
+      ? yield* randomOpt.value.randomBytes(32)
+      : crypto.getRandomValues(new Uint8Array(32));
+    yield* secrets
+      .set(REMOTE_DESKTOP_SUNSHINE_PASSWORD_SECRET, sunshinePasswordBytes)
+      .pipe(Effect.ignore);
+  }
+  const sunshineCredentials = {
+    username: "openbot",
+    password: Hex.encode(sunshinePasswordBytes),
+  };
+
   let sunshineBinaryPath = yield* detectSunshineBinary();
   let resolvedRemoteRuntime: RemoteDesktopRuntimePaths | null =
     yield* resolveBundledRemoteDesktopRuntime();
+  let minimumMacosVersion: string | null = null;
   let minimumMacosOk = true;
   if (resolvedRemoteRuntime && runtimePlatform === "darwin") {
     const minInfo = yield* readRuntimeMinimumMacosVersion(resolvedRemoteRuntime);
-    const macosVersion = env.MACOS_VERSION?.trim();
+    minimumMacosVersion = minInfo.minimum;
+    const macosVersion = resolveMacosVersion("darwin", env);
     if (minInfo.minimum && macosVersion) {
       minimumMacosOk = !isMacosOlderThan(macosVersion, minInfo.minimum);
     }
   }
-  let remoteDesktopDisplays: VendorRemoteDesktopDisplay[] = [
-    {
-      id: "display-primary",
-      label: "Primary Display",
-      width: 1920,
-      height: 1080,
-      primary: true,
-    },
-  ];
-  let selectedRemoteDisplayId: string | null = remoteDesktopDisplays[0]?.id ?? null;
+  const needsX11Session = runtimePlatform === "linux" && !isLinuxX11Session(env);
+  let screenRecordingDenied = false;
+
+  const enumerateDisplaysSync = (): VendorRemoteDesktopDisplay[] => {
+    if (runtimePlatform === "darwin" && env.OPENBOT_SKIP_DISPLAY_PROBE !== "1") {
+      try {
+        const raw = NodeChildProcess.execFileSync(
+          "system_profiler",
+          ["SPDisplaysDataType", "-json"],
+          { encoding: "utf8", timeout: 2_000 },
+        );
+        const parsed = parseJsonUnknown(raw);
+        if (isRecord(parsed) && Array.isArray(parsed.SPDisplaysDataType)) {
+          const found: VendorRemoteDesktopDisplay[] = [];
+          let idx = 0;
+          for (const gpu of parsed.SPDisplaysDataType) {
+            if (!isRecord(gpu) || !Array.isArray(gpu.spdisplays_ndrvs)) continue;
+            for (const ndrv of gpu.spdisplays_ndrvs) {
+              if (!isRecord(ndrv)) continue;
+              idx += 1;
+              const label =
+                typeof ndrv._name === "string" && ndrv._name.trim()
+                  ? ndrv._name.trim()
+                  : `Display ${idx}`;
+              const resRaw =
+                typeof ndrv._spdisplays_pixels === "string"
+                  ? ndrv._spdisplays_pixels
+                  : typeof ndrv._spdisplays_resolution === "string"
+                    ? ndrv._spdisplays_resolution
+                    : "";
+              const resMatch = /(\d+)\s*x\s*(\d+)/u.exec(resRaw);
+              const width = resMatch ? Number.parseInt(resMatch[1]!, 10) : 1920;
+              const height = resMatch ? Number.parseInt(resMatch[2]!, 10) : 1080;
+              const displayId =
+                typeof ndrv._spdisplays_displayID === "string" && ndrv._spdisplays_displayID.trim()
+                  ? ndrv._spdisplays_displayID.trim()
+                  : idx === 1
+                    ? "display-primary"
+                    : `display-${idx}`;
+              const primary = ndrv.spdisplays_main === "spdisplays_yes" || idx === 1;
+              found.push({ id: displayId, label, width, height, primary });
+            }
+          }
+          if (found.length > 0) return found;
+        }
+      } catch {
+        // Fall back to default primary display when system_profiler is unavailable.
+      }
+    }
+    return [
+      {
+        id: "display-primary",
+        label: "Primary Display",
+        width: 1920,
+        height: 1080,
+        primary: true,
+      },
+    ];
+  };
+
+  let remoteDesktopDisplays: VendorRemoteDesktopDisplay[] =
+    options?.remoteDesktopDisplays?.() ?? enumerateDisplaysSync();
+  let selectedRemoteDisplayId: string | null =
+    remoteDesktopDisplays.find((d) => d.primary)?.id ?? remoteDesktopDisplays[0]?.id ?? null;
+  let displaySwitching = false;
+  let activeTestSessionId: string | null = null;
   let sunshineMoonlightRuntime: SunshineMoonlightRuntime | null = null;
+  const effectiveRdRuntimeState = () =>
+    sunshineMoonlightRuntime?.state ?? options?.remoteDesktopRuntimeState?.() ?? null;
+  const effectiveClipboardWrite = (text: string): void => {
+    if (options?.writeClipboard) {
+      options.writeClipboard(text);
+    } else {
+      writeHostClipboard(text, runtimePlatform, env);
+    }
+  };
   let remoteDesktopProxyServer: NodeHttp.Server | null = null;
   let remoteDesktopProxyPort: number | null = null;
   let remoteDesktopProxyBindHost: string | null = null;
@@ -1665,6 +2790,59 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   let remoteDesktopRunning = false;
   let remoteDesktopLastError: string | null = null;
   let remoteDesktopScope: Scope.Closeable | null = null;
+  let pendingCreatePublicHttpBaseUrl: string | undefined;
+
+  interface ManagedRdSession {
+    readonly id: string;
+    readonly serverId: string;
+    readonly streamerSlot: number;
+    readonly viewerGrant: string;
+    readonly viewerGrantHash: Buffer;
+    readonly grantExpiresAtMs: number;
+    snapshot: VendorRemoteDesktopSession;
+    viewerGrantUsed: boolean;
+    viewerCookieHash: Buffer | null;
+    grantExpirationFiber: Fiber.Fiber<void, never> | null;
+    viewerAbsenceFiber: Fiber.Fiber<void, never> | null;
+    readonly clientSockets: Set<NodeNet.Socket>;
+    readonly upstreamSockets: Set<NodeNet.Socket>;
+  }
+
+  const managedRdSessions = new Map<string, ManagedRdSession>();
+
+  const cancelSessionTimers = (managed: ManagedRdSession): void => {
+    if (managed.grantExpirationFiber !== null) {
+      runForkService(Fiber.interrupt(managed.grantExpirationFiber));
+      managed.grantExpirationFiber = null;
+    }
+    if (managed.viewerAbsenceFiber !== null) {
+      runForkService(Fiber.interrupt(managed.viewerAbsenceFiber));
+      managed.viewerAbsenceFiber = null;
+    }
+  };
+
+  const closeSessionSockets = (managed: ManagedRdSession, code: number, reason: string): void => {
+    for (const socket of managed.clientSockets) {
+      sendWsCloseFrame(socket, code, reason);
+    }
+    managed.clientSockets.clear();
+    for (const socket of managed.upstreamSockets) {
+      socket.destroy();
+    }
+    managed.upstreamSockets.clear();
+  };
+
+  const isViewerAuthorized = (
+    req: NodeHttp.IncomingMessage,
+    managed: ManagedRdSession,
+  ): boolean => {
+    const cookie = parseViewerCookie(req.headers.cookie, REMOTE_DESKTOP_VIEWER_COOKIE);
+    return Boolean(
+      cookie &&
+      managed.viewerCookieHash &&
+      safeDigestEqual(secretSha256(cookie), managed.viewerCookieHash),
+    );
+  };
 
   const closeRemoteDesktopProxy = Effect.fn("OpenBot.extensionsCloseRdProxy")(function* () {
     const server = remoteDesktopProxyServer;
@@ -1678,11 +2856,52 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     }).pipe(Effect.timeout("2 seconds"), Effect.ignore);
   });
 
+  const teardownManagedRdSession = Effect.fn("OpenBot.extensionsTeardownRdSession")(function* (
+    sessionId: string,
+    reason: "session_revoked" | "session_expired" | "connection_failed" = "session_revoked",
+  ) {
+    const managed = managedRdSessions.get(sessionId);
+    if (!managed) return;
+    managedRdSessions.delete(sessionId);
+    cancelSessionTimers(managed);
+    closeSessionSockets(managed, 4403, reason);
+    if (activeTestSessionId === sessionId) {
+      if (sunshineMoonlightRuntime) {
+        yield* sunshineMoonlightRuntime.test("stop").pipe(Effect.ignore);
+      }
+      activeTestSessionId = null;
+    }
+    if (managedRdSessions.size === 0 && sunshineMoonlightRuntime?.state) {
+      yield* sunshineMoonlightRuntime.stop().pipe(Effect.ignore);
+      remoteDesktopRunning = false;
+    }
+  });
+
   const ensureRemoteDesktopProxy = Effect.fn("OpenBot.extensionsEnsureRdProxy")(function* () {
     if (remoteDesktopProxyServer && remoteDesktopProxyPort !== null) {
       return remoteDesktopProxyPort;
     }
     const runFork = Effect.runForkWith(yield* Effect.context<never>());
+
+    const scheduleViewerAbsence = (managed: ManagedRdSession) => {
+      if (managed.viewerAbsenceFiber !== null) {
+        runFork(Fiber.interrupt(managed.viewerAbsenceFiber));
+      }
+      managed.viewerAbsenceFiber = runFork(
+        Effect.sleep(REMOTE_DESKTOP_VIEWER_RECONNECT_GRACE_MS).pipe(
+          Effect.andThen(
+            Effect.suspend(() =>
+              managedRdSessions.get(managed.id) === managed && managed.clientSockets.size === 0
+                ? remoteDesktopManager
+                    .disconnect(managed.id)
+                    .pipe(Effect.andThen(teardownManagedRdSession(managed.id, "session_expired")))
+                : Effect.void,
+            ),
+          ),
+          Effect.ignore,
+        ),
+      );
+    };
 
     const sendPlain = (res: NodeHttp.ServerResponse, status: number, text: string) => {
       if (res.headersSent || res.writableEnded) return;
@@ -1695,23 +2914,93 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
     const server = NodeHttp.createServer((req, res) => {
       const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      const match = /^\/sessions\/([A-Za-z0-9-]+)\/(viewer-state|moonlight(?:\/.*)?)$/u.exec(
-        parsedUrl.pathname,
-      );
+      const match =
+        /^\/sessions\/([A-Za-z0-9-]+)\/(viewer|authorize|viewer-state|moonlight(?:\/.*)?)$/u.exec(
+          parsedUrl.pathname,
+        );
       const sessionId = match?.[1];
       const route = match?.[2];
-      const session = sessionId
-        ? remoteDesktopManager.list().find((entry) => entry.id === sessionId)
-        : undefined;
-      if (!session || !sessionId || !route) {
+      const managed = sessionId ? managedRdSessions.get(sessionId) : undefined;
+      if (!managed || !sessionId || !route) {
         sendPlain(res, 404, "Remote session not found.");
         return;
       }
 
-      const runtimeState = sunshineMoonlightRuntime?.state ?? null;
-      if (!runtimeState) {
-        sendPlain(res, 503, "Moonlight runtime is unavailable.");
+      const runtimeState = effectiveRdRuntimeState();
+
+      if (route === "viewer" && req.method === "GET") {
+        if (!runtimeState) {
+          sendPlain(res, 503, "Moonlight runtime is unavailable.");
+          return;
+        }
+        const sessionPath = `/sessions/${sessionId}`;
+        const hostId = runtimeState.hostIds[managed.streamerSlot - 1] ?? runtimeState.hostId;
+        const target = `${sessionPath}/moonlight/stream.html?hostId=${encodeURIComponent(String(hostId))}&appId=${encodeURIComponent(String(runtimeState.desktopAppId))}`;
+        const html = `<!doctype html><meta charset="utf-8"><title>OpenBot Moonlight Remote</title><meta name="color-scheme" content="dark"><style>html,body{margin:0;width:100%;height:100%;background:#090b0c;color:#fff;font:14px system-ui}main{display:grid;place-items:center;height:100%}</style><main>Connecting…</main><script type="module">const grant=new URL(location.href).hash.slice(1);history.replaceState(null,"",location.pathname);const response=await fetch(${JSON.stringify(`${sessionPath}/authorize`)},{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({grant})});if(!response.ok){document.querySelector("main").textContent="Remote access expired";const refused=()=>parent.postMessage(${JSON.stringify({ source: "openbot-moonlight", type: "viewer-state", sessionId, state: "error" })},"*");document.readyState==="complete"?refused():addEventListener("load",refused);throw new Error("grant rejected")}location.replace(${JSON.stringify(target)});</script>`;
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy":
+            "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; style-src 'unsafe-inline'",
+          "Cache-Control": "no-store",
+        });
+        res.end(html);
         return;
+      }
+
+      if (route === "authorize" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        req.on("data", (chunk: Buffer) => {
+          totalBytes += chunk.byteLength;
+          if (totalBytes <= 4096) chunks.push(chunk);
+        });
+        req.once("end", () => {
+          if (totalBytes > 4096) {
+            sendPlain(res, 413, "Viewer authorization is too large.");
+            return;
+          }
+          const decoded = decodeViewerGrantRequest(Buffer.concat(chunks).toString("utf8"));
+          const grant = Option.isSome(decoded) ? decoded.value.grant : "";
+          if (
+            managed.viewerGrantUsed ||
+            clock.currentTimeMillisUnsafe() >= managed.grantExpiresAtMs ||
+            !grant ||
+            !safeDigestEqual(secretSha256(grant), managed.viewerGrantHash)
+          ) {
+            sendPlain(res, 401, "Remote viewer grant is invalid.");
+            return;
+          }
+          const cookie = NodeCrypto.randomBytes(32).toString("base64url");
+          managed.viewerGrantUsed = true;
+          if (managed.grantExpirationFiber !== null) {
+            runFork(Fiber.interrupt(managed.grantExpirationFiber));
+            managed.grantExpirationFiber = null;
+          }
+          managed.viewerCookieHash = secretSha256(cookie);
+          scheduleViewerAbsence(managed);
+          const cookiePolicy =
+            req.headers["x-forwarded-proto"] === "https"
+              ? "; Secure; SameSite=None"
+              : "; SameSite=Strict";
+          res.writeHead(204, {
+            "Set-Cookie": `${REMOTE_DESKTOP_VIEWER_COOKIE}=${cookie}; HttpOnly${cookiePolicy}; Path=/sessions/${sessionId}/; Max-Age=86400`,
+            "Cache-Control": "no-store",
+          });
+          res.end();
+        });
+        req.once("error", () => {
+          sendPlain(res, 400, "Invalid viewer authorization request.");
+        });
+        return;
+      }
+
+      // Every route other than /viewer and /authorize requires the HttpOnly viewer cookie.
+      if (!isViewerAuthorized(req, managed)) {
+        sendPlain(res, 401, "Remote viewer is not authorized.");
+        return;
+      }
+      if (managed.clientSockets.size === 0 && managed.viewerAbsenceFiber !== null) {
+        scheduleViewerAbsence(managed);
       }
 
       if (route === "viewer-state" && req.method === "POST") {
@@ -1733,7 +3022,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
                   changed();
                 }
               } else if (decoded.value.state === "error") {
-                if (decoded.value.noPicture === true && remoteDesktopManager.list().length === 1) {
+                if (decoded.value.noPicture === true && managedRdSessions.size === 1) {
                   const runtime = sunshineMoonlightRuntime;
                   if (runtime) {
                     runFork(runtime.noPictureReceived().pipe(Effect.ignore));
@@ -1785,8 +3074,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         });
         res.end(
           remoteDesktopStreamWatchScript(
-            session.serverId,
-            remoteDesktopManager.list().length === 1 &&
+            managed.serverId,
+            managedRdSessions.size === 1 &&
               sunshineMoonlightRuntime?.canSwitchToSoftwareEncoder() === true,
           ) +
             remoteDesktopKeyboardScript() +
@@ -1799,38 +3088,46 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         (upstreamPath === "/openbot-paste" || upstreamPath === "/openbot-clipboard") &&
         req.method === "POST"
       ) {
+        const fetchSite = req.headers["sec-fetch-site"];
+        if (fetchSite !== undefined && fetchSite !== "same-origin") {
+          sendPlain(res, 403, "Paste is not allowed.");
+          return;
+        }
         const chunks: Buffer[] = [];
         let total = 0;
-        const maxPasteBytes = 64 * 1024;
         req.on("data", (chunk: Buffer | string) => {
           const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
           total += buf.byteLength;
-          if (total <= maxPasteBytes) chunks.push(buf);
+          if (total <= MAX_CLIPBOARD_BYTES) chunks.push(buf);
         });
         req.once("end", () => {
-          if (total > maxPasteBytes) {
-            sendPlain(res, 413, "Paste payload too large.");
+          if (total > MAX_CLIPBOARD_BYTES) {
+            sendPlain(res, 413, "Pasted text is too large.");
             return;
           }
-          const raw = Buffer.concat(chunks).toString("utf8").trim();
+          const raw = Buffer.concat(chunks).toString("utf8");
           if (raw.length > 0) {
             let text = raw;
-            try {
-              const parsed = parseJsonUnknown(raw) as { text?: unknown };
-              if (typeof parsed?.text === "string") text = parsed.text;
-            } catch {
-              // Accept raw plain-text paste payloads directly.
+            if (upstreamPath === "/openbot-paste") {
+              try {
+                const parsed = parseJsonUnknown(raw) as { text?: unknown };
+                if (typeof parsed?.text === "string") text = parsed.text;
+              } catch {
+                // Accept raw plain-text paste payloads directly.
+              }
             }
             if (text.length > 0) {
-              writeHostClipboard(text, runtimePlatform, env);
+              effectiveClipboardWrite(text);
             }
           }
-          res.writeHead(200, {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": "no-store",
-          });
-          res.end(encodeJsonUnknown({ ok: true, bytes: total }));
+          res.writeHead(204, { "Cache-Control": "no-store" });
+          res.end();
         });
+        return;
+      }
+
+      if (!runtimeState) {
+        sendPlain(res, 503, "Moonlight runtime is unavailable.");
         return;
       }
 
@@ -1839,6 +3136,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return;
       }
 
+      const slotUser = `openbot-remote-slot-${managed.streamerSlot}`;
       const target = new URL(`${upstreamPath}${parsedUrl.search}`, runtimeState.baseUrl);
       const injectViewerScript = upstreamPath === "/stream.html" && req.method === "GET";
       const upstreamReq = NodeHttp.request(
@@ -1848,7 +3146,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           headers: {
             accept: req.headers.accept ?? "*/*",
             "content-type": req.headers["content-type"] ?? "application/octet-stream",
-            [runtimeState.authHeader]: MOONLIGHT_PROXY_USER,
+            [runtimeState.authHeader]: slotUser,
           },
         },
         (upstreamRes) => {
@@ -1897,22 +3195,22 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       req.pipe(upstreamReq);
     });
 
-    server.on("upgrade", (req, clientSocket, clientHead) => {
+    server.on("upgrade", (req, rawClientSocket, clientHead) => {
+      const clientSocket = rawClientSocket as NodeNet.Socket;
       const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
       const streamMatch = /^\/sessions\/([A-Za-z0-9-]+)\/stream$/u.exec(parsedUrl.pathname);
       const moonlightWsMatch =
         /^\/sessions\/([A-Za-z0-9-]+)\/moonlight(\/api\/host\/stream)$/u.exec(parsedUrl.pathname);
       const sessionId = streamMatch?.[1] ?? moonlightWsMatch?.[1];
-      const session = sessionId
-        ? remoteDesktopManager.list().find((entry) => entry.id === sessionId)
-        : undefined;
-      const runtimeState = sunshineMoonlightRuntime?.state ?? null;
-      if (!session || !runtimeState) {
+      const managed = sessionId ? managedRdSessions.get(sessionId) : undefined;
+      const runtimeState = effectiveRdRuntimeState();
+      if (!managed || !isViewerAuthorized(req, managed) || !runtimeState) {
         clientSocket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
         clientSocket.destroy();
         return;
       }
 
+      const slotUser = `openbot-remote-slot-${managed.streamerSlot}`;
       const target = new URL(`/api/host/stream${parsedUrl.search}`, runtimeState.baseUrl);
       const upgradeHeaders: NodeHttp.OutgoingHttpHeaders = {};
       for (const [key, value] of Object.entries(req.headers)) {
@@ -1922,14 +3220,21 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         upgradeHeaders[key] = Array.isArray(value) ? [...value] : value;
       }
       upgradeHeaders.host = target.host;
-      upgradeHeaders[runtimeState.authHeader] = MOONLIGHT_PROXY_USER;
+      upgradeHeaders[runtimeState.authHeader] = slotUser;
 
       const upstreamReq = NodeHttp.request(target, {
         method: req.method ?? "GET",
         headers: upgradeHeaders,
       });
 
-      upstreamReq.once("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+      upstreamReq.once("upgrade", (upstreamRes, rawUpstreamSocket, upstreamHead) => {
+        const upstreamSocket = rawUpstreamSocket as NodeNet.Socket;
+        managed.clientSockets.add(clientSocket);
+        managed.upstreamSockets.add(upstreamSocket);
+        if (managed.viewerAbsenceFiber !== null) {
+          runFork(Fiber.interrupt(managed.viewerAbsenceFiber));
+          managed.viewerAbsenceFiber = null;
+        }
         const statusLine = `HTTP/1.1 ${upstreamRes.statusCode ?? 101} ${upstreamRes.statusMessage ?? "Switching Protocols"}\r\n`;
         const headerLines: string[] = [];
         for (let i = 0; i + 1 < upstreamRes.rawHeaders.length; i += 2) {
@@ -1948,9 +3253,17 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         }
         upstreamSocket.pipe(clientSocket);
         clientSocket.pipe(upstreamSocket);
+        let cleaned = false;
         const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          managed.clientSockets.delete(clientSocket);
+          managed.upstreamSockets.delete(upstreamSocket);
           upstreamSocket.destroy();
           clientSocket.destroy();
+          if (managedRdSessions.get(managed.id) === managed && managed.clientSockets.size === 0) {
+            scheduleViewerAbsence(managed);
+          }
         };
         upstreamSocket.once("error", cleanup);
         clientSocket.once("error", cleanup);
@@ -2018,7 +3331,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       paths,
       stateDirectory: remoteDesktopRuntimeDir,
       platform: runtimePlatform,
-      credentials: { username: "openbot", password: Hex.encode(nearCipherKey.subarray(0, 16)) },
+      credentials: sunshineCredentials,
       getDisplays: () => remoteDesktopDisplays,
       getIceServers: () =>
         Effect.succeed(
@@ -2030,6 +3343,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         ),
       onDiagnostic: (source, text) => {
         if (runtimePlatform === "darwin" && sunshineMoonlightRuntime?.screenCaptureDenied()) {
+          screenRecordingDenied = true;
           if (remoteDesktopLastError !== MACOS_SCREEN_RECORDING_ERROR) {
             remoteDesktopLastError = MACOS_SCREEN_RECORDING_ERROR;
             changed();
@@ -2064,18 +3378,59 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     return sunshineMoonlightRuntime;
   };
 
-  let sessionSeq = 0;
   const createRemoteDesktopSessionOp = Effect.fn("OpenBot.extensionsCreateRdSession")(function* (
     serverId: string,
   ) {
-    sessionSeq += 1;
     const nowMs = yield* Clock.currentTimeMillis;
+    const runFork = Effect.runForkWith(yield* Effect.context<never>());
+
+    // Prune expired unredeemed grants first so stale slots are reclaimed.
+    for (const [id, existing] of managedRdSessions) {
+      if (!existing.viewerGrantUsed && nowMs >= existing.grantExpiresAtMs) {
+        yield* teardownManagedRdSession(id, "session_expired");
+      }
+    }
+
+    if (managedRdSessions.size >= REMOTE_DESKTOP_MAX_SESSIONS) {
+      return yield* new RemoteWorkflowError({
+        cause: refused(
+          `Remote desktop session capacity reached (max ${REMOTE_DESKTOP_MAX_SESSIONS} concurrent sessions).`,
+        ),
+      });
+    }
+
+    if (activeTestSessionId) {
+      return yield* new RemoteWorkflowError({
+        cause: refused("A remote desktop test session is currently active."),
+      });
+    }
+
+    yield* checkRemoteDesktopOsGuards({
+      platform: runtimePlatform,
+      env,
+      minimumMacosVersion,
+      requireX11OnLinux: remoteDesktop.provider === "sunshine" || resolvedRemoteRuntime !== null,
+      screenLocked: options?.screenLocked,
+      wakeScreen: options?.wakeScreen,
+      sessionDisconnected: options?.sessionDisconnected,
+    }).pipe(Effect.mapError((cause) => new RemoteWorkflowError({ cause })));
+
+    const usedSlots = new Set([...managedRdSessions.values()].map((entry) => entry.streamerSlot));
+    const streamerSlot = [1, 2, 3, 4].find((slot) => !usedSlots.has(slot));
+    if (!streamerSlot) {
+      return yield* new RemoteWorkflowError({
+        cause: refused(
+          `Remote desktop session capacity reached (max ${REMOTE_DESKTOP_MAX_SESSIONS} concurrent sessions).`,
+        ),
+      });
+    }
+
     const createdAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-    const grantExpiresAt = DateTime.formatIso(
-      DateTime.makeUnsafe(nowMs + REMOTE_DESKTOP_SESSION_TTL_MS),
-    );
-    const sessionId = `rd-session-${nowMs.toString(36)}-${sessionSeq}`;
-    const runtimeState = sunshineMoonlightRuntime?.state ?? null;
+    const grantExpiresAtMs = nowMs + REMOTE_DESKTOP_GRANT_TTL_MS;
+    const grantExpiresAt = DateTime.formatIso(DateTime.makeUnsafe(grantExpiresAtMs));
+    const sessionId = NodeCrypto.randomUUID();
+    const viewerGrant = NodeCrypto.randomBytes(32).toString("base64url");
+    const runtimeState = effectiveRdRuntimeState();
     const displays =
       runtimeState && runtimeState.displays.length > 0
         ? runtimeState.displays
@@ -2087,25 +3442,29 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           Effect.mapError((cause) => new RemoteWorkflowError({ cause })),
         )
       : null;
-    const viewerHost =
-      remoteDesktopProxyBindHost &&
-      remoteDesktopProxyBindHost !== "0.0.0.0" &&
-      remoteDesktopProxyBindHost !== "::"
-        ? remoteDesktopProxyBindHost
-        : isLoopbackHost(remoteDesktop.hostAddress)
-          ? "127.0.0.1"
-          : remoteDesktop.hostAddress;
+
+    const viewerOrigin =
+      proxyPort !== null
+        ? resolveRemoteDesktopViewerOrigin({
+            publicHttpBaseUrl: pendingCreatePublicHttpBaseUrl,
+            bindHost: remoteDesktopProxyBindHost,
+            hostAddress: remoteDesktop.hostAddress,
+            port: proxyPort,
+            env,
+          })
+        : null;
     const viewerUrl =
-      runtimeState && proxyPort !== null
-        ? `http://${viewerHost}:${proxyPort}/sessions/${sessionId}/moonlight/stream.html?hostId=${encodeURIComponent(String(runtimeState.hostId))}&appId=${encodeURIComponent(String(runtimeState.desktopAppId))}`
+      runtimeState && viewerOrigin !== null
+        ? `${viewerOrigin}/sessions/${sessionId}/viewer`
         : screenGatewayEndpointUrl
           ? `${screenGatewayEndpointUrl.replace(/\/+$/u, "")}/sessions/${sessionId}`
           : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
+
     const session: VendorRemoteDesktopSession = {
       id: sessionId,
       serverId,
       viewerUrl,
-      viewerGrant: Base64Url.encode(new TextEncoder().encode(`${serverId}:${sessionId}:${nowMs}`)),
+      viewerGrant,
       displays: displays.map((d) => ({ ...d })),
       selectedDisplayId: displayId,
       phase: "connected",
@@ -2115,24 +3474,94 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       createdAt,
       grantExpiresAt,
     };
+    const managed: ManagedRdSession = {
+      id: sessionId,
+      serverId,
+      streamerSlot,
+      viewerGrant,
+      viewerGrantHash: secretSha256(viewerGrant),
+      grantExpiresAtMs,
+      snapshot: session,
+      viewerGrantUsed: false,
+      viewerCookieHash: null,
+      grantExpirationFiber: null,
+      viewerAbsenceFiber: null,
+      clientSockets: new Set(),
+      upstreamSockets: new Set(),
+    };
+    managed.grantExpirationFiber = runFork(
+      Effect.sleep(REMOTE_DESKTOP_GRANT_TTL_MS).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            const current = managedRdSessions.get(sessionId);
+            return current && !current.viewerGrantUsed
+              ? remoteDesktopManager
+                  .disconnect(sessionId)
+                  .pipe(Effect.andThen(teardownManagedRdSession(sessionId, "session_expired")))
+              : Effect.void;
+          }),
+        ),
+        Effect.ignore,
+      ),
+    );
+    managedRdSessions.set(sessionId, managed);
+
     return session;
+  });
+
+  const closeRemoteDesktopSessionOp = Effect.fn("OpenBot.extensionsCloseRdSession")(function* (
+    _serverId: string,
+    sessionId: string,
+  ) {
+    yield* teardownManagedRdSession(sessionId, "session_revoked");
   });
 
   const selectRemoteDesktopDisplayOp = Effect.fn("OpenBot.extensionsSelectRdDisplay")(function* (
     _serverId: string,
     displayId: string,
   ) {
-    selectedRemoteDisplayId = displayId;
-    if (sunshineMoonlightRuntime?.state) {
-      yield* sunshineMoonlightRuntime
-        .selectDisplay(displayId)
-        .pipe(Effect.mapError((cause) => new RemoteWorkflowError({ cause })));
+    if (activeTestSessionId) {
+      return yield* new RemoteWorkflowError({
+        cause: refused("Finish the active remote desktop test before switching displays."),
+      });
     }
+    const rtState = effectiveRdRuntimeState();
+    const availableDisplays =
+      rtState?.displays && rtState.displays.length > 0 ? rtState.displays : remoteDesktopDisplays;
+    if (!availableDisplays.some((d) => d.id === displayId)) {
+      return yield* new RemoteWorkflowError({
+        cause: refused(`Display "${displayId}" was not found.`),
+      });
+    }
+    if (displaySwitching) {
+      return yield* new RemoteWorkflowError({
+        cause: refused("A display switch is already in progress."),
+      });
+    }
+    if (displayId === selectedRemoteDisplayId) return;
+    displaySwitching = true;
+    yield* Effect.ensuring(
+      Effect.gen(function* () {
+        if (sunshineMoonlightRuntime?.state) {
+          yield* sunshineMoonlightRuntime
+            .selectDisplay(displayId)
+            .pipe(Effect.mapError((cause) => new RemoteWorkflowError({ cause })));
+        }
+        selectedRemoteDisplayId = displayId;
+        for (const managed of managedRdSessions.values()) {
+          managed.snapshot = { ...managed.snapshot, selectedDisplayId: displayId };
+          closeSessionSockets(managed, 4410, "display changed");
+        }
+      }),
+      Effect.sync(() => {
+        displaySwitching = false;
+      }),
+    );
   });
 
   const remoteDesktopManager = new RemoteDesktopManager({
     createRemoteDesktopSession: createRemoteDesktopSessionOp,
-    closeRemoteDesktopSession: () => Effect.void,
+    closeRemoteDesktopSession: closeRemoteDesktopSessionOp,
     selectRemoteDesktopDisplay: selectRemoteDesktopDisplayOp,
   });
   remoteDesktopManager.on("changed", () => {
@@ -2208,7 +3637,21 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       .map(cloneProcess)
       .toSorted((left, right) => right.startedAt.localeCompare(left.startedAt));
 
-  const nearWalletSnapshot = (): OpenBotNearWalletSnapshot => {
+  const triggerThrottledNearRefresh = (): void => {
+    const status = nearWalletService.status();
+    if (status.state !== "ready" && status.state !== "frozen") return;
+    const now = clock.currentTimeMillisUnsafe();
+    if (lastNearRefreshAt + NEAR_STATUS_REFRESH_MS > now) return;
+    lastNearRefreshAt = now;
+    runForkService(nearWalletService.refresh().pipe(Effect.ignore));
+  };
+
+  const nearWalletSnapshot = (options?: {
+    readonly triggerRefresh?: boolean;
+  }): OpenBotNearWalletSnapshot => {
+    if (options?.triggerRefresh) {
+      triggerThrottledNearRefresh();
+    }
     const serviceStatus = nearWalletService.status();
     const signingPage = nearWalletService.signingPage("web");
     const serviceConnected = serviceStatus.state === "ready" || serviceStatus.state === "frozen";
@@ -2258,25 +3701,27 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     primary: display.primary,
   });
 
-  const mapRemoteSession = (session: VendorRemoteDesktopSession): OpenBotRemoteDesktopSession => ({
-    id: session.id,
-    serverId: session.serverId,
-    viewerUrl: session.viewerUrl,
-    selectedDisplayId: session.selectedDisplayId,
-    phase: session.phase,
-    transport: session.transport,
-    createdAt: session.createdAt,
-    grantExpiresAt: session.grantExpiresAt,
-    displays: session.displays.map(mapRemoteDisplay),
-  });
+  const mapRemoteSession = (session: VendorRemoteDesktopSession): OpenBotRemoteDesktopSession => {
+    const managed = managedRdSessions.get(session.id);
+    return {
+      id: session.id,
+      serverId: session.serverId,
+      viewerUrl: session.viewerUrl,
+      ...(managed ? { viewerGrant: managed.viewerGrant, streamerSlot: managed.streamerSlot } : {}),
+      selectedDisplayId: session.selectedDisplayId,
+      phase: session.phase,
+      transport: session.transport,
+      createdAt: session.createdAt,
+      grantExpiresAt: session.grantExpiresAt,
+      displays: session.displays.map(mapRemoteDisplay),
+    };
+  };
 
   const remoteDesktopSnapshot = (): OpenBotRemoteDesktopSnapshot => {
-    const activeSessions = remoteDesktopManager.list();
+    const activeSessions = [...managedRdSessions.values()].map((entry) => entry.snapshot);
+    const rtState = effectiveRdRuntimeState();
     const runtimeDisplays =
-      sunshineMoonlightRuntime?.state?.displays &&
-      sunshineMoonlightRuntime.state.displays.length > 0
-        ? sunshineMoonlightRuntime.state.displays
-        : remoteDesktopDisplays;
+      rtState?.displays && rtState.displays.length > 0 ? rtState.displays : remoteDesktopDisplays;
     return {
       enabled: remoteDesktop.enabled,
       running: remoteDesktopRunning,
@@ -2293,6 +3738,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         runtimePath: resolvedRemoteRuntime?.sunshine ?? sunshineBinaryPath,
         minimumMacosOk,
         activeSessions: activeSessions.length,
+        maxSessions: REMOTE_DESKTOP_MAX_SESSIONS,
+        needsX11Session,
+        screenRecordingDenied,
         keyboardScriptReady,
       },
       sessions: activeSessions.map(mapRemoteSession),
@@ -2421,14 +3869,41 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
     let relayConnected = false;
     const remoteEntries: OpenBotCatalogPlugin[] = [];
+    const appendCatalogPlugins = (catalogPlugins: readonly CatalogPlugin[]): void => {
+      const bundledSlugs = new Set([
+        ...pluginCatalogService.slugs(),
+        ...bundledCatalogServers.map((s) => s.slug),
+      ]);
+      const hostCatalog = pluginsForHost(catalogPlugins, bundledSlugs, true);
+      for (const catalogPlugin of hostCatalog) {
+        const converted = catalogPluginToOpenBotCatalogPlugin(catalogPlugin);
+        const existing = localBySlug.get(converted.slug);
+        remoteEntries.push(
+          existing
+            ? {
+                ...converted,
+                id: existing.id,
+                enabled: existing.enabled,
+                installed: true,
+                installedAt: existing.installedAt,
+                ...(existing.syncedMcpServers
+                  ? { syncedMcpServers: existing.syncedMcpServers }
+                  : {}),
+              }
+            : converted,
+        );
+      }
+    };
+
     if (relayUrl) {
-      const url = new URL(`${relayUrl}/v1/plugins`);
+      const url = new URL(`${relayUrl}${PLUGIN_CATALOG_PATH}`);
       if (input?.query?.trim()) url.searchParams.set("q", input.query.trim());
       if (input?.category?.trim()) url.searchParams.set("category", input.category.trim());
       const response = yield* Effect.tryPromise({
         try: () =>
           fetch(url.href, {
             method: "GET",
+            headers: { accept: "application/json" },
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
           }),
         catch: () => null,
@@ -2450,26 +3925,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         }).pipe(Effect.orElseSucceed(() => null));
         if (decodedCatalog) {
           relayConnected = true;
-          const bundledSlugs = new Set(pluginCatalogService.slugs());
-          const hostCatalog = pluginsForHost(decodedCatalog.plugins, bundledSlugs, true);
-          for (const catalogPlugin of hostCatalog) {
-            const converted = catalogPluginToOpenBotCatalogPlugin(catalogPlugin);
-            const existing = localBySlug.get(converted.slug);
-            remoteEntries.push(
-              existing
-                ? {
-                    ...converted,
-                    id: existing.id,
-                    enabled: existing.enabled,
-                    installed: true,
-                    installedAt: existing.installedAt,
-                    ...(existing.syncedMcpServers
-                      ? { syncedMcpServers: existing.syncedMcpServers }
-                      : {}),
-                  }
-                : converted,
-            );
-          }
+          appendCatalogPlugins(decodedCatalog.plugins);
         } else {
           const remoteList = Array.isArray(parsed)
             ? parsed
@@ -2498,6 +3954,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
               );
             }
           }
+        }
+      } else if (pluginCatalogService.loaded()) {
+        const cached = yield* pluginCatalogService.load().pipe(Effect.orElseSucceed(() => null));
+        if (cached) {
+          relayConnected = true;
+          appendCatalogPlugins(cached.plugins);
         }
       }
     }
@@ -2537,6 +3999,13 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
     return { plugins: filtered, relayConnected };
   });
+
+  const queuePendingPluginListing = (slug: string): void => {
+    const normalized = slug.trim().toLowerCase();
+    if (normalized) pendingPluginListings.push(normalized);
+  };
+
+  const takePendingPluginListing = (): string | null => pendingPluginListings.shift() ?? null;
 
   const resolvePluginSlugInput = (raw: string): Effect.Effect<string, OpenBotChannelError> => {
     const trimmed = raw.trim();
@@ -2679,6 +4148,92 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
   // ── 2. Hosted Sites ───────────────────────────────────────────────────────
 
+  interface PendingSiteApproval {
+    readonly id: string;
+    readonly action: "publish" | "replace" | "delete";
+    readonly slug: string;
+    readonly title: string;
+    readonly botId: string | null;
+    readonly resolve: (approved: boolean) => void;
+  }
+  const pendingSiteApprovals = new Map<string, PendingSiteApproval>();
+
+  const requestHostedSiteApproval = Effect.fn("OpenBot.extensionsRequestSiteApproval")(
+    function* (input: {
+      readonly action: "publish" | "replace" | "delete";
+      readonly slug: string;
+      readonly title: string;
+      readonly botId?: string | null;
+      readonly timeoutMs?: number;
+      readonly approver?: (req: {
+        readonly id: string;
+        readonly action: "publish" | "replace" | "delete";
+        readonly slug: string;
+        readonly title: string;
+        readonly botId: string | null;
+      }) => Promise<boolean> | boolean;
+    }) {
+      const id = yield* nextId("site-approval");
+      if (input.approver) {
+        const approved = yield* Effect.tryPromise({
+          try: async () =>
+            Boolean(
+              await input.approver!({
+                id,
+                action: input.action,
+                slug: input.slug,
+                title: input.title,
+                botId: input.botId ?? null,
+              }),
+            ),
+          catch: () => false,
+        }).pipe(Effect.orElseSucceed(() => false));
+        if (!approved) {
+          return yield* refused(`Hosted site ${input.action} for "${input.slug}" was declined.`);
+        }
+        return { id, approved: true as const };
+      }
+      const timeoutMs = input.timeoutMs ?? 120_000;
+      const gate = yield* Deferred.make<boolean>();
+      const finish = (value: boolean) => {
+        pendingSiteApprovals.delete(id);
+        Deferred.doneUnsafe(gate, Exit.succeed(value));
+      };
+      pendingSiteApprovals.set(id, {
+        id,
+        action: input.action,
+        slug: input.slug,
+        title: input.title,
+        botId: input.botId ?? null,
+        resolve: finish,
+      });
+      changed();
+      const outcome = yield* Deferred.await(gate).pipe(
+        Effect.timeoutOption(timeoutMs),
+        Effect.ensuring(
+          Effect.sync(() => {
+            pendingSiteApprovals.delete(id);
+          }),
+        ),
+      );
+      const approved = Option.isSome(outcome) && outcome.value;
+      if (!approved) {
+        return yield* refused(
+          `Hosted site ${input.action} for "${input.slug}" was declined or timed out.`,
+        );
+      }
+      return { id, approved: true as const };
+    },
+  );
+
+  const respondHostedSiteApproval = (id: string, approved: boolean): boolean => {
+    const entry = pendingSiteApprovals.get(id);
+    if (!entry) return false;
+    entry.resolve(approved);
+    changed();
+    return true;
+  };
+
   const publishSiteInternal = Effect.fn("OpenBot.extensionsPublishSite")(function* (
     input: PublishSiteInput,
   ) {
@@ -2688,27 +4243,51 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     if (input.files.length === 0) {
       return yield* refused("Hosted site must include at least one file.");
     }
-    if (input.files.length > MAX_SITE_FILES) {
-      return yield* refused(`Hosted site cannot exceed ${MAX_SITE_FILES} files.`);
+    if (input.files.length > HOSTED_SITE_UPLOAD_LIMITS.files) {
+      return yield* refused(`Hosted site cannot exceed ${HOSTED_SITE_UPLOAD_LIMITS.files} files.`);
     }
 
-    // Validate every file path upfront so a traversal attempt writes zero files.
+    // Validate every file path, MIME type, and size upfront so an invalid publish writes zero files.
     const prepared: Array<{
       readonly targetPath: string;
       readonly relativePath: string;
       readonly bytes: Uint8Array;
     }> = [];
+    let totalBytes = 0;
     for (const file of input.files) {
-      const resolved = yield* resolveSafeSiteFile(slug, file.path);
+      const checked = checkHostedSitePath(file.path);
+      if ("problem" in checked) {
+        return yield* refused(`Hosted site path "${file.path}" rejected (${checked.problem}).`);
+      }
+      const ext = NodePath.extname(checked.path).slice(1).toLowerCase();
+      if (!HOSTED_SITE_MIME_TYPES[ext]?.[0]) {
+        return yield* refused(`Unsupported hosted site file type for "${checked.path}".`);
+      }
+      const resolved = yield* resolveSafeSiteFile(slug, checked.path);
       const bytes =
         file.encoding === "base64"
           ? Uint8Array.from(Buffer.from(file.content, "base64"))
           : new TextEncoder().encode(file.content);
+      if (bytes.byteLength > HOSTED_SITE_UPLOAD_LIMITS.fileBytes) {
+        return yield* refused(
+          `Hosted site file "${checked.path}" exceeds the ${HOSTED_SITE_UPLOAD_LIMITS.fileBytes} byte limit.`,
+        );
+      }
+      totalBytes += bytes.byteLength;
+      if (totalBytes > HOSTED_SITE_UPLOAD_LIMITS.totalBytes) {
+        return yield* refused(
+          `Hosted site exceeds the ${HOSTED_SITE_UPLOAD_LIMITS.totalBytes} byte total size limit.`,
+        );
+      }
       prepared.push({
         targetPath: resolved.targetPath,
         relativePath: resolved.relativePath,
         bytes,
       });
+    }
+
+    if (!prepared.some((item) => item.relativePath === "index.html")) {
+      return yield* refused("Hosted site must include an index.html file at the root.");
     }
 
     const siteRoot = path.resolve(sitesDir, slug);
@@ -2750,6 +4329,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
               description: input.description?.trim() ?? "",
               botId: input.botId ?? null,
               visibility,
+              ...(input.spaFallback !== undefined ? { spaFallback: input.spaFallback } : {}),
               files: input.files,
             }),
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -2790,6 +4370,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       fileCount: prepared.length,
       updatedAt,
       remoteSynced,
+      ...(input.spaFallback !== undefined ? { spaFallback: input.spaFallback } : {}),
+      ...(input.framework !== undefined ? { framework: input.framework } : {}),
     };
     if (existingIndex >= 0) {
       sites[existingIndex] = summary;
@@ -2836,40 +4418,165 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     return site ? site.visibility : null;
   };
 
+  const siteRequiresAuth = (rawSlug: string): boolean => {
+    const vis = siteVisibility(rawSlug);
+    return vis === "private" || vis === "org";
+  };
+
+  const isActiveOrgMember = (email: string, orgId?: string): boolean => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const targetOrgs = orgId ? orgs.filter((o) => o.id === orgId) : orgs;
+    return targetOrgs.some((org) =>
+      org.members.some((m) => m.email.toLowerCase() === normalizedEmail && m.disabled !== true),
+    );
+  };
+
+  const checkSiteAccess = (
+    rawSlug: string,
+    accessOptions?: ReadSiteFileAccessOptions,
+  ): Effect.Effect<void, OpenBotChannelError> => {
+    const normalized = rawSlug.trim().toLowerCase();
+    const site = sites.find((entry) => entry.slug === normalized);
+    if (!site) return Effect.void;
+    if (site.visibility === "private" && accessOptions?.authenticated !== true) {
+      return Effect.fail(refused(`Hosted site "${normalized}" is private.`));
+    }
+    if (site.visibility === "org") {
+      if (accessOptions?.authenticated !== true) {
+        return Effect.fail(
+          refused(`Hosted site "${normalized}" requires organization authentication.`),
+        );
+      }
+      if (accessOptions.orgMember === false) {
+        return Effect.fail(
+          refused(`Hosted site "${normalized}" is restricted to organization members.`),
+        );
+      }
+      if (
+        accessOptions.orgMember === undefined &&
+        accessOptions.memberEmail !== undefined &&
+        !isActiveOrgMember(accessOptions.memberEmail, accessOptions.orgId)
+      ) {
+        return Effect.fail(
+          refused(`Caller is not an active organization member for hosted site "${normalized}".`),
+        );
+      }
+    }
+    return Effect.void;
+  };
+
+  const readSiteFileNoFollow = Effect.fn("OpenBot.extensionsReadSiteFileNoFollow")(function* (
+    siteRoot: string,
+    targetPath: string,
+    relativePath: string,
+    contentType: string,
+  ) {
+    const lstatRes = yield* Effect.tryPromise({
+      try: () => NodeFSP.lstat(targetPath),
+      catch: () => notFound(`File "${relativePath}" was not found.`),
+    });
+    if (lstatRes.isSymbolicLink()) {
+      return yield* refused(`Symbolic links are not allowed in hosted site ("${relativePath}").`);
+    }
+    if (!lstatRes.isFile()) {
+      return yield* notFound(`File "${relativePath}" was not found.`);
+    }
+    const realRoot = yield* Effect.tryPromise({
+      try: () => NodeFSP.realpath(siteRoot),
+      catch: () => notFound("Hosted site root was not found."),
+    });
+    const realTarget = yield* Effect.tryPromise({
+      try: () => NodeFSP.realpath(targetPath),
+      catch: () => notFound(`File "${relativePath}" was not found.`),
+    });
+    if (realTarget === realRoot || !realTarget.startsWith(`${realRoot}${NodePath.sep}`)) {
+      return yield* refused(`Hosted site file path "${relativePath}" escapes site root.`);
+    }
+    const openFlags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
+    const bytes = yield* Effect.acquireUseRelease(
+      Effect.tryPromise({
+        try: () => NodeFSP.open(realTarget, openFlags),
+        catch: () => refused(`Could not open hosted site file "${relativePath}".`),
+      }),
+      (handle) =>
+        Effect.tryPromise({
+          try: () => handle.readFile(),
+          catch: () => refused(`Could not read site file "${relativePath}".`),
+        }),
+      (handle) =>
+        Effect.tryPromise({
+          try: () => handle.close(),
+          catch: () => undefined,
+        }).pipe(Effect.ignore),
+    );
+    return {
+      bytes: Uint8Array.from(bytes),
+      contentType,
+      path: relativePath,
+      size: bytes.byteLength,
+    };
+  });
+
   const readSiteFile = Effect.fn("OpenBot.extensionsReadSiteFile")(function* (
     rawSlug: string,
     filePath?: string,
-    accessOptions?: { readonly authenticated?: boolean },
+    accessOptions?: ReadSiteFileAccessOptions,
   ): Effect.fn.Return<ReadSiteFileResult, OpenBotChannelError> {
     const resolved = yield* resolveSafeSiteFile(rawSlug, filePath);
+    yield* checkSiteAccess(resolved.slug, accessOptions);
     const site = sites.find((entry) => entry.slug === resolved.slug);
-    if (site?.visibility === "private" && accessOptions?.authenticated !== true) {
-      return yield* refused(`Hosted site "${resolved.slug}" is private.`);
-    }
-    const exists = yield* fs.exists(resolved.targetPath).pipe(Effect.orElseSucceed(() => false));
-    if (!exists) {
-      return yield* notFound(
-        `File "${resolved.relativePath}" was not found in hosted site "${resolved.slug}".`,
+    const exists = yield* Effect.tryPromise({
+      try: () => NodeFSP.lstat(resolved.targetPath).then(() => true),
+      catch: () => false,
+    }).pipe(Effect.orElseSucceed(() => false));
+
+    if (exists) {
+      return yield* readSiteFileNoFollow(
+        resolved.siteRoot,
+        resolved.targetPath,
+        resolved.relativePath,
+        resolved.contentType,
       );
     }
-    const realRoot = yield* fs
-      .realPath(resolved.siteRoot)
-      .pipe(Effect.mapError(() => notFound(`Hosted site "${resolved.slug}" was not found.`)));
-    const realTarget = yield* fs
-      .realPath(resolved.targetPath)
-      .pipe(Effect.mapError(() => notFound(`File "${resolved.relativePath}" was not found.`)));
-    if (realTarget === realRoot || !realTarget.startsWith(`${realRoot}${path.sep}`)) {
-      return yield* refused(`Hosted site file path "${filePath ?? ""}" escapes site root.`);
+
+    // SPA / 404.html fallback support matching upstream hosted-site routing.
+    if (site?.spaFallback) {
+      for (const fallbackName of ["index.html", "404.html"] as const) {
+        const fallbackTarget = path.resolve(resolved.siteRoot, fallbackName);
+        const hasFallback = yield* Effect.tryPromise({
+          try: () => NodeFSP.lstat(fallbackTarget).then((st) => st.isFile()),
+          catch: () => false,
+        }).pipe(Effect.orElseSucceed(() => false));
+        if (hasFallback) {
+          const result = yield* readSiteFileNoFollow(
+            resolved.siteRoot,
+            fallbackTarget,
+            fallbackName,
+            "text/html; charset=utf-8",
+          );
+          return { ...result, isFallback: true, httpStatus: 200 };
+        }
+      }
+    } else if (site) {
+      const notFoundPage = path.resolve(resolved.siteRoot, "404.html");
+      const has404 = yield* Effect.tryPromise({
+        try: () => NodeFSP.lstat(notFoundPage).then((st) => st.isFile()),
+        catch: () => false,
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (has404) {
+        const result = yield* readSiteFileNoFollow(
+          resolved.siteRoot,
+          notFoundPage,
+          "404.html",
+          "text/html; charset=utf-8",
+        );
+        return { ...result, isFallback: true, httpStatus: 404 };
+      }
     }
-    const bytes = yield* fs
-      .readFile(realTarget)
-      .pipe(Effect.mapError(() => refused(`Could not read site file "${resolved.relativePath}".`)));
-    return {
-      bytes: Uint8Array.from(bytes),
-      contentType: resolved.contentType,
-      path: resolved.relativePath,
-      size: bytes.byteLength,
-    };
+
+    return yield* notFound(
+      `File "${resolved.relativePath}" was not found in hosted site "${resolved.slug}".`,
+    );
   });
 
   // ── 3. NEAR Wallet ────────────────────────────────────────────────────────
@@ -3097,12 +4804,21 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
   const refreshNearBalanceInternal = Effect.fn("OpenBot.extensionsRefreshNearBalance")(
     function* () {
+      const serviceState = nearWalletService.status().state;
       if (!nearWallet.connected || !nearWallet.accountId) {
+        if (serviceState === "ready" || serviceState === "frozen") {
+          yield* nearWalletService.refresh().pipe(Effect.mapError(mapNearError));
+          changed();
+          return nearWalletSnapshot();
+        }
         return yield* refused("NEAR Wallet is not connected.");
       }
       const balance = yield* fetchNearBalance(nearWallet.network, nearWallet.accountId);
       nearWallet = { ...nearWallet, balanceNear: balance };
       yield* persistNearWallet();
+      if (serviceState === "ready" || serviceState === "frozen") {
+        yield* nearWalletService.refresh().pipe(Effect.ignore);
+      }
       changed();
       return nearWalletSnapshot();
     },
@@ -3235,7 +4951,15 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     if (!originAsset || !destinationAsset || !amount) {
       return yield* refused("originAsset, destinationAsset, and amount are required.");
     }
+    if (!/^[1-9]\d*$/u.test(amount)) {
+      return yield* refused("NEAR Intents amount must be a positive integer in atomic units.");
+    }
     const dryRun = input.dryRun ?? true;
+    if (!dryRun && !isNativeNearAsset(originAsset)) {
+      return yield* refused(
+        `Live native-NEAR swap broadcast requires a native NEAR originAsset (received "${originAsset}").`,
+      );
+    }
     const recipient = input.recipient?.trim() || nearWallet.accountId || "";
     const deadlineMs = (yield* Clock.currentTimeMillis) + 10 * 60_000;
     const defaultDeadline = DateTime.formatIso(DateTime.makeUnsafe(deadlineMs));
@@ -3254,15 +4978,13 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       deadline: defaultDeadline,
     };
 
-    const gatewayOwners = nearIntentsGateway.owners();
-    const quoteFetch =
-      gatewayOwners.length > 0 ? nearIntentsGateway.fetch(gatewayOwners[0]!) : fetch;
+    // 1Click Swap API uses /v0/quote directly; never route through nearIntentsGateway (/v1/near prefix).
     const quoteUrl =
-      gatewayOwners.length > 0 && relayUrl ? `${relayUrl}/v0/quote` : NEAR_INTENTS_PUBLIC_QUOTE_URL;
+      normalizeRelayUrl(env.OPENBOT_NEAR_INTENTS_QUOTE_URL) ?? NEAR_INTENTS_PUBLIC_QUOTE_URL;
 
     const response = yield* Effect.tryPromise({
       try: () =>
-        quoteFetch(quoteUrl, {
+        fetch(quoteUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: encodeJsonUnknown(quoteBody),
@@ -3296,6 +5018,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
     let txHash: string | null = null;
     if (!dryRun && depositAddress && nearWallet.connected && nearWallet.accountId) {
+      const amountNear = yoctoToExactNear(amount);
+      if (!amountNear) {
+        return yield* refused("Invalid atomic yoctoNEAR amount for swap broadcast.");
+      }
       const secretOpt = yield* secrets
         .get(NEAR_PRIVATE_KEY_SECRET)
         .pipe(Effect.orElseSucceed(() => Option.none()));
@@ -3304,7 +5030,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           id: yield* nextId("near-swap"),
           kind: "transfer",
           receiverId: depositAddress,
-          amountNear: amount,
+          amountNear,
           methodName: null,
           reason: `NEAR Intents swap ${originAsset} -> ${destinationAsset}`,
           status: "approved",
@@ -3337,35 +5063,71 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     };
   });
 
-  const nearWalletCreateInternal = Effect.fn("OpenBot.extensionsNearWalletCreate")(function* (
-    input: NearWalletCreateActionInput,
+  const mapNearError = (error: unknown) =>
+    refused(error instanceof Error ? error.message : "NEAR wallet operation failed.");
+
+  const startNearOwnerAction = Effect.fn("OpenBot.extensionsStartNearOwnerAction")(function* (
+    actionEffect: Effect.Effect<NearWalletStatus, NearOperationError>,
   ) {
-    const budget = input.dailyBudgetUsd.trim();
-    if (!/^\d{1,9}(?:\.\d{1,2})?$/u.test(budget) || Number(budget) <= 0) {
-      return yield* refused("dailyBudgetUsd must be a positive USD amount (e.g. 25.00).");
+    if (nearWalletService.status().signing) {
+      return yield* refused("A NEAR passkey signing request is already in progress.");
     }
-    yield* nearWalletService.create({
-      dailyBudgetUsd: budget,
-      ...(input.passkey !== undefined ? { passkey: input.passkey } : {}),
-    });
-    nearWallet = { ...nearWallet, dailyBudgetUsd: budget };
-    yield* persistNearWallet();
+    const ready = yield* Deferred.make<NearWalletStatus>();
+    const finish = (status: NearWalletStatus) => {
+      Deferred.doneUnsafe(ready, Exit.succeed(status));
+    };
+    const member = { opened: () => finish(nearWalletService.status()) };
+    runForkService(
+      actionEffect.pipe(
+        Effect.provideService(NearMemberSigning, member),
+        Effect.match({
+          onFailure: () => finish(nearWalletService.status()),
+          onSuccess: (status) => finish(status),
+        }),
+      ),
+    );
+    yield* Deferred.await(ready).pipe(Effect.timeoutOption(NEAR_OWNER_ACTION_WAIT_MS));
     changed();
     return nearWalletSnapshot();
   });
 
+  const nearWalletCreateInternal = Effect.fn("OpenBot.extensionsNearWalletCreate")(function* (
+    input: NearWalletCreateActionInput,
+  ) {
+    const parsed = parseNearWalletCreateInput({
+      dailyBudgetUsd: input.dailyBudgetUsd.trim(),
+      ...(input.passkey !== undefined ? { passkey: input.passkey } : {}),
+    });
+    if (!parsed) {
+      return yield* refused("dailyBudgetUsd must be a positive USD amount (e.g. 25.00).");
+    }
+    const snap = yield* startNearOwnerAction(nearWalletService.createAndWait(parsed));
+    if (!snap.error && snap.intentsState && snap.intentsState !== "signed-out") {
+      if (snap.dailyBudgetUsd && snap.dailyBudgetUsd !== nearWallet.dailyBudgetUsd) {
+        nearWallet = { ...nearWallet, dailyBudgetUsd: snap.dailyBudgetUsd };
+        yield* persistNearWallet();
+      }
+    }
+    return nearWalletSnapshot();
+  });
+
   const nearWalletBackupInternal = Effect.fn("OpenBot.extensionsNearWalletBackup")(function* () {
-    const before = nearWalletService.status();
-    if (before.state === "signed-out" || before.state === "no-wallet") {
+    // Check persisted passkey owner rather than wallet activation state so pre-activation checks work.
+    const owner = nearWalletStore.read().owner;
+    if (!owner) {
       return {
         ok: true as const,
         message: "NEAR passkey backup not registered yet.",
       };
     }
-    yield* nearWalletService.checkBackup();
-    const after = nearWalletService.status();
-    const backupState = after.ownerBackup?.state ?? null;
-    changed();
+    const snap = yield* startNearOwnerAction(nearWalletService.checkBackup());
+    if (snap.signing?.action === "check-backup") {
+      return {
+        ok: true as const,
+        message: "NEAR passkey backup verification started. Complete signing in the browser.",
+      };
+    }
+    const backupState = snap.ownerBackupState ?? null;
     return {
       ok: true as const,
       message: backupState
@@ -3374,102 +5136,139 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     };
   });
 
-  const mapNearError = (error: unknown) =>
-    refused(error instanceof Error ? error.message : "NEAR wallet operation failed.");
-
   const nearWalletRefresh = () =>
     nearWalletService.refresh().pipe(
       Effect.mapError(mapNearError),
-      Effect.map(() => nearWalletSnapshot()),
+      Effect.map(() => {
+        lastNearRefreshAt = clock.currentTimeMillisUnsafe();
+        return nearWalletSnapshot();
+      }),
     );
-  const nearWalletSetBudget = (dailyBudgetUsd: string) =>
-    nearWalletService.setBudget(dailyBudgetUsd).pipe(
-      Effect.mapError(mapNearError),
-      Effect.map(() => nearWalletSnapshot()),
-    );
+  const nearWalletSetBudget = (dailyBudgetUsd: string) => {
+    const parsed = parseNearBudgetInput({ dailyBudgetUsd: dailyBudgetUsd.trim() });
+    if (!parsed) return Effect.fail(refused("Invalid NEAR dailyBudgetUsd value."));
+    return startNearOwnerAction(nearWalletService.setBudget(parsed.dailyBudgetUsd));
+  };
   const nearWalletSetAgents = (input: {
     readonly allAgents: boolean;
     readonly agentIds: readonly string[];
-  }) =>
-    nearWalletService.setAgents({ allAgents: input.allAgents, agentIds: [...input.agentIds] }).pipe(
+  }) => {
+    const parsed = parseNearAgentsInput({
+      allAgents: input.allAgents,
+      agentIds: [...input.agentIds],
+    });
+    if (!parsed) return Effect.fail(refused("Invalid NEAR agent access configuration."));
+    return nearWalletService.setAgents(parsed).pipe(
       Effect.mapError(mapNearError),
       Effect.map(() => nearWalletSnapshot()),
     );
-  const nearWalletRenewGrant = () =>
-    nearWalletService.renewGrant().pipe(
-      Effect.mapError(mapNearError),
-      Effect.map(() => nearWalletSnapshot()),
-    );
-  const nearWalletFreeze = () =>
-    nearWalletService.freeze().pipe(
-      Effect.mapError(mapNearError),
-      Effect.map(() => nearWalletSnapshot()),
-    );
-  const nearWalletUnfreeze = () =>
-    nearWalletService.unfreeze().pipe(
-      Effect.mapError(mapNearError),
-      Effect.map(() => nearWalletSnapshot()),
-    );
-  const nearWalletDeposit = (assetId: string) =>
-    nearWalletService.deposit({ assetId }).pipe(Effect.mapError(mapNearError));
+  };
+  const nearWalletRenewGrant = () => startNearOwnerAction(nearWalletService.renewGrant());
+  const nearWalletFreeze = () => startNearOwnerAction(nearWalletService.freeze());
+  const nearWalletUnfreeze = () => startNearOwnerAction(nearWalletService.unfreeze());
+  const nearWalletDeposit = (assetId: string) => {
+    const parsed = parseNearDepositInput({ assetId: assetId.trim() });
+    if (!parsed) return Effect.fail(refused("Invalid NEAR deposit assetId."));
+    return nearWalletService.deposit(parsed).pipe(Effect.mapError(mapNearError));
+  };
   const nearWalletSaveRule = (input: {
     readonly domain: string;
     readonly recipients: readonly string[];
     readonly dailyUsd: 5 | 10 | 25 | 50 | 100;
-  }) =>
-    nearWalletService
-      .saveRule({
-        domain: input.domain,
-        recipients: [...input.recipients],
-        dailyUsd: input.dailyUsd,
-      })
-      .pipe(
-        Effect.mapError(mapNearError),
-        Effect.map(() => nearWalletSnapshot()),
-      );
-  const nearWalletRemoveRule = (domain: string) =>
-    nearWalletService.removeRule(domain).pipe(
-      Effect.mapError(mapNearError),
-      Effect.map(() => nearWalletSnapshot()),
-    );
+  }) => {
+    const parsed = parseNearRuleInput({
+      domain: input.domain.trim().toLowerCase(),
+      recipients: input.recipients.map((r) => r.trim()),
+      dailyUsd: input.dailyUsd,
+    });
+    if (!parsed) return Effect.fail(refused("Invalid NEAR payment rule input."));
+    return startNearOwnerAction(nearWalletService.saveRule(parsed));
+  };
+  const nearWalletRemoveRule = (domain: string) => {
+    const parsed = parseNearDomainInput({ domain: domain.trim().toLowerCase() });
+    if (!parsed) return Effect.fail(refused("Invalid NEAR payment rule domain."));
+    return startNearOwnerAction(nearWalletService.removeRule(parsed.domain));
+  };
   const nearWalletAllowPayment = (input: {
     readonly requestId: string;
     readonly dailyUsd: 5 | 10 | 25 | 50 | 100;
-  }) =>
-    nearWalletService.allowPayment(input).pipe(
-      Effect.mapError(mapNearError),
-      Effect.map(() => nearWalletSnapshot()),
-    );
+  }) => {
+    const parsed = parseNearAllowPaymentInput({
+      requestId: input.requestId.trim(),
+      dailyUsd: input.dailyUsd,
+    });
+    if (!parsed) return Effect.fail(refused("Invalid NEAR allowPayment input."));
+    return startNearOwnerAction(nearWalletService.allowPayment(parsed));
+  };
   const nearWalletOpenSigning = () =>
     nearWalletService.openSigning().pipe(
       Effect.mapError(mapNearError),
       Effect.map(() => nearWalletSnapshot()),
     );
-  const nearWalletCancelSigning = () =>
-    Effect.sync(() => {
+  const nearWalletCancelSigning = Effect.fn("OpenBot.extensionsNearWalletCancelSigning")(
+    function* () {
       nearWalletService.cancelSigning();
       lastOpenedNearSigningUrl = null;
+      // Flush microtask queue so NearWalletService.#sign ensuring block clears #signingState.
+      yield* Effect.tryPromise({
+        try: () => new Promise<void>((resolve) => setImmediate(resolve)),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
       changed();
       return nearWalletSnapshot();
-    });
+    },
+  );
   const nearPaymentPrepare = (request: Parameters<NearWalletService["prepare"]>[0]) =>
     nearWalletService.prepare(request).pipe(Effect.mapError(mapNearError));
   const nearPaymentPay = (requestId: string) =>
     nearWalletService.pay(requestId).pipe(Effect.mapError(mapNearError));
   const nearPaymentDrop = (requestId: string) => nearWalletService.drop(requestId);
 
-  const submitNearSignatureInternal = Effect.fn("OpenBot.extensionsSubmitNearSignature")(
-    (nonce: string, data: string) =>
-      Effect.sync(() => {
-        const accepted = nearWalletService.receiveSignature(nonce.trim(), data.trim());
-        changed();
-        return {
-          ok: accepted,
-          message: accepted
-            ? "NEAR signature accepted."
-            : "No pending NEAR signing session matched that nonce.",
-        };
-      }),
+  const rememberRelayedNearSignature = (nonce: string, serverId: string): void => {
+    relayedNearSignatures.remember(nonce.trim(), serverId.trim());
+  };
+
+  const submitNearSignatureInternal = Effect.fn("OpenBot.extensionsSubmitNearSignature")(function* (
+    nonce: string,
+    data: string,
+  ) {
+    const cleanNonce = nonce.trim();
+    const cleanData = data.trim();
+    const localAccepted = nearWalletService.receiveSignature(cleanNonce, cleanData);
+    if (localAccepted) {
+      changed();
+      return {
+        ok: true as const,
+        message: "NEAR signature accepted.",
+      };
+    }
+    const relayedAccepted = yield* relayedNearSignatures
+      .forward(cleanNonce, cleanData)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (relayedAccepted) {
+      changed();
+      return {
+        ok: true as const,
+        message: "NEAR signature forwarded to remote host.",
+      };
+    }
+    return {
+      ok: false as const,
+      message: "No pending NEAR signing session matched that nonce.",
+    };
+  });
+
+  const handleNearSignatureCallback = Effect.fn("OpenBot.extensionsNearSignatureCallback")(
+    function* (callbackUrl: string) {
+      const parsed = URL.parse(callbackUrl, "http://127.0.0.1");
+      if (!parsed) return { ok: false as const, message: "Invalid NEAR signature callback URL." };
+      const nonce = parsed.searchParams.get("nonce")?.trim() ?? "";
+      const data = parsed.searchParams.get("data")?.trim() ?? "";
+      if (!nonce || !data) {
+        return { ok: false as const, message: "Missing nonce or signature data." };
+      }
+      return yield* submitNearSignatureInternal(nonce, data);
+    },
   );
 
   const disconnectNearWalletInternal = Effect.fn("OpenBot.extensionsDisconnectNearWallet")(
@@ -3501,6 +5300,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     screenGatewayEndpointUrl = null;
     remoteDesktopRunning = false;
     remoteDesktopLastError = null;
+    for (const sessionId of Array.from(managedRdSessions.keys())) {
+      yield* teardownManagedRdSession(sessionId, "session_revoked").pipe(Effect.ignore);
+    }
     yield* remoteDesktopManager.stop().pipe(Effect.ignore);
     yield* closeRemoteDesktopProxy().pipe(Effect.ignore);
     if (sunshineMoonlightRuntime) {
@@ -3777,100 +5579,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       return remoteDesktopSnapshot();
     }
 
-    sunshineBinaryPath = yield* detectSunshineBinary();
-    if (sunshineBinaryPath) {
-      remoteDesktopLastError = null;
-      changed();
-      return remoteDesktopSnapshot();
-    }
-    if (platform === "darwin") {
-      const brew = yield* findExecutable(
-        ["brew"],
-        ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"],
-      );
-      if (!brew) {
-        const message =
-          "Homebrew was not found. Install Homebrew from https://brew.sh or download Sunshine from https://github.com/LizardByte/Sunshine/releases.";
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
-      }
-      const tapRes = yield* runCommandWithOutput(brew, ["tap", "LizardByte/homebrew"]);
-      if (tapRes.code !== 0) {
-        const message =
-          tapRes.stderr.trim() || tapRes.stdout.trim() || "Failed to tap LizardByte/homebrew.";
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
-      }
-      // Homebrew 4.x+ requires trusting third-party taps before loading their formulas.
-      yield* runCommandWithOutput(brew, ["trust", "lizardbyte/homebrew"]).pipe(Effect.ignore);
-      const installRes = yield* runCommandWithOutput(brew, ["install", "sunshine"]);
-      if (installRes.code !== 0) {
-        const message =
-          installRes.stderr.trim() ||
-          installRes.stdout.trim() ||
-          "Failed to install Sunshine via Homebrew.";
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
-      }
-    } else if (platform === "win32") {
-      const winget = yield* findExecutable(["winget.exe", "winget"]);
-      if (!winget) {
-        const message =
-          "winget was not found. Download Sunshine installer from https://github.com/LizardByte/Sunshine/releases.";
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
-      }
-      const installRes = yield* runCommandWithOutput(winget, [
-        "install",
-        "--id",
-        "LizardByte.Sunshine",
-        "-e",
-        "--accept-source-agreements",
-        "--accept-package-agreements",
-      ]);
-      if (installRes.code !== 0) {
-        const message =
-          installRes.stderr.trim() ||
-          installRes.stdout.trim() ||
-          "Failed to install Sunshine via winget.";
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
-      }
-    } else {
-      const flatpak = yield* findExecutable(["flatpak"], ["/usr/bin/flatpak"]);
-      if (!flatpak) {
-        const message =
-          "Flatpak was not found. Download Sunshine from https://github.com/LizardByte/Sunshine/releases.";
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
-      }
-      const installRes = yield* runCommandWithOutput(flatpak, [
-        "install",
-        "-y",
-        "flathub",
-        "dev.lizardbyte.app.Sunshine",
-      ]);
-      if (installRes.code !== 0) {
-        const message =
-          installRes.stderr.trim() ||
-          installRes.stdout.trim() ||
-          "Failed to install Sunshine via Flatpak.";
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
-      }
-    }
-
-    sunshineBinaryPath = yield* detectSunshineBinary();
-    resolvedRemoteRuntime = yield* resolveBundledRemoteDesktopRuntime();
+    const message = `No embedded Sunshine + Moonlight runtime bundle is published for ${targetKey}. Supported targets: ${Object.keys(EMBEDDED_RUNTIME_ARTIFACTS).join(", ")}.`;
+    remoteDesktopLastError = message;
     changed();
-    return remoteDesktopSnapshot();
+    return yield* refused(message);
   });
 
   const startRemoteDesktopInternal = Effect.fn("OpenBot.extensionsStartRemoteDesktop")(
@@ -4148,19 +5860,31 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
   const createRemoteSessionInternal = Effect.fn("OpenBot.extensionsCreateRemoteSession")(function* (
     serverId?: string,
+    publicHttpBaseUrl?: string,
   ) {
     if (!remoteDesktop.enabled && !remoteDesktopRunning) {
       return yield* refused("Enable or start Remote Desktop before creating a session.");
     }
     const targetServer = serverId?.trim() || REMOTE_DESKTOP_DEFAULT_SERVER_ID;
-    const outcome = yield* remoteDesktopManager
-      .connect({ serverId: targetServer })
-      .pipe(Effect.mapError(() => refused("Failed to create remote desktop session.")));
-    if (outcome.status === "refused") {
-      remoteDesktopLastError = outcome.message;
-      changed();
-      return yield* refused(outcome.message);
-    }
+    pendingCreatePublicHttpBaseUrl = publicHttpBaseUrl;
+    yield* Effect.ensuring(
+      createRemoteDesktopSessionOp(targetServer).pipe(
+        Effect.mapError((error) => {
+          const cause = (error as { cause?: unknown })?.cause;
+          const mapped = isOpenBotChannelError(cause)
+            ? cause
+            : refused(
+                cause instanceof Error ? cause.message : "Failed to create remote desktop session.",
+              );
+          remoteDesktopLastError = mapped.message;
+          changed();
+          return mapped;
+        }),
+      ),
+      Effect.sync(() => {
+        pendingCreatePublicHttpBaseUrl = undefined;
+      }),
+    );
     remoteDesktopLastError = null;
     changed();
     return remoteDesktopSnapshot();
@@ -4169,7 +5893,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const closeRemoteSessionInternal = Effect.fn("OpenBot.extensionsCloseRemoteSession")(function* (
     sessionId: string,
   ) {
-    yield* remoteDesktopManager.disconnect(sessionId.trim());
+    const trimmed = sessionId.trim();
+    yield* remoteDesktopManager.disconnect(trimmed);
+    yield* teardownManagedRdSession(trimmed, "session_revoked");
     changed();
     return remoteDesktopSnapshot();
   });
@@ -4181,11 +5907,200 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const trimmed = displayId.trim();
     if (!trimmed) return yield* refused("displayId is required.");
     const targetServer = serverId?.trim() || REMOTE_DESKTOP_DEFAULT_SERVER_ID;
-    yield* remoteDesktopManager
-      .selectDisplay(targetServer, trimmed)
-      .pipe(Effect.mapError(() => refused(`Failed to select display "${trimmed}".`)));
+    yield* selectRemoteDesktopDisplayOp(targetServer, trimmed).pipe(
+      Effect.mapError((error) => {
+        const cause = (error as { cause?: unknown })?.cause;
+        return isOpenBotChannelError(cause)
+          ? cause
+          : refused(
+              cause instanceof Error ? cause.message : `Failed to select display "${trimmed}".`,
+            );
+      }),
+    );
     changed();
     return remoteDesktopSnapshot();
+  });
+
+  const checkRemoteDesktopSetupInternal = Effect.fn("OpenBot.extensionsCheckRdSetup")(
+    function* (): Effect.fn.Return<OpenBotRemoteDesktopSetupStatus, OpenBotChannelError> {
+      const checkedAt = yield* nowIso();
+      let screenRecording: OpenBotRemoteDesktopSetupStatus["screenRecording"] = "unavailable";
+      let accessibility: OpenBotRemoteDesktopSetupStatus["accessibility"] = "unavailable";
+      let service: OpenBotRemoteDesktopSetupStatus["service"] = "unavailable";
+      let displays: OpenBotRemoteDesktopSetupStatus["displays"] = "unavailable";
+      let guiSession: OpenBotRemoteDesktopSetupStatus["guiSession"] = "unavailable";
+      let restartRequired = false;
+      let message: string | null = null;
+      const build = (): OpenBotRemoteDesktopSetupStatus => ({
+        platform: runtimePlatform,
+        hostName: NodeOS.hostname(),
+        username: NodeOS.userInfo().username,
+        checkedAt,
+        screenRecording,
+        accessibility,
+        service,
+        displays,
+        guiSession,
+        restartRequired,
+        activeSessions: managedRdSessions.size,
+        message,
+      });
+
+      if (runtimePlatform !== "darwin" || !resolvedRemoteRuntime) {
+        message =
+          runtimePlatform !== "darwin"
+            ? "Remote desktop permission diagnostics are macOS-only."
+            : "Install the embedded remote desktop runtime before checking setup.";
+        return build();
+      }
+      if (!minimumMacosOk && minimumMacosVersion) {
+        message = `macOS ${displayMacosVersion(minimumMacosVersion)} or newer is required.`;
+        return build();
+      }
+      const runtime = ensureSunshineMoonlightRuntime(resolvedRemoteRuntime);
+      const wasRunning = Boolean(runtime.state);
+      const started = wasRunning ? null : yield* runtime.start().pipe(Effect.result);
+      if (started && started._tag === "Failure") {
+        service = "failed";
+        message = "Could not start the Sunshine service for setup verification.";
+        return build();
+      }
+      service = "allowed";
+      const setupRes = yield* runtime.checkSetup().pipe(Effect.result);
+      if (setupRes._tag === "Success") {
+        screenRecording = setupRes.success.screenRecording;
+        accessibility = setupRes.success.accessibility;
+        displays = setupRes.success.displays;
+        guiSession = setupRes.success.guiSession;
+        restartRequired = setupRes.success.restartRequired;
+        screenRecordingDenied = screenRecording === "blocked";
+      } else {
+        const cause = setupRes.failure.cause;
+        const unavailable = isSunshineApiError(cause) && cause.status === 404;
+        const state = unavailable ? "unavailable" : "failed";
+        screenRecording = state;
+        accessibility = state;
+        guiSession = state;
+        displays = state;
+        message = unavailable
+          ? "Update the embedded Sunshine runtime to enable setup verification."
+          : "Remote desktop setup check failed.";
+      }
+      if (!wasRunning && managedRdSessions.size === 0) {
+        yield* runtime.stop().pipe(Effect.ignore);
+      }
+      changed();
+      return build();
+    },
+  );
+
+  const recheckRemoteDesktopScreenRecordingInternal = Effect.fn(
+    "OpenBot.extensionsRecheckScreenRecording",
+  )(function* () {
+    if (needsX11Session || !resolvedRemoteRuntime) {
+      return { ok: true as const, denied: screenRecordingDenied };
+    }
+    const runtime = ensureSunshineMoonlightRuntime(resolvedRemoteRuntime);
+    const wasRunning = Boolean(runtime.state);
+    if (!wasRunning) {
+      const started = yield* runtime.start().pipe(Effect.result);
+      if (started._tag === "Failure") {
+        return { ok: false as const, denied: screenRecordingDenied };
+      }
+    }
+    screenRecordingDenied = Boolean(runtime.screenCaptureDenied());
+    if (!wasRunning && managedRdSessions.size === 0) {
+      yield* runtime.stop().pipe(Effect.ignore);
+    }
+    changed();
+    return { ok: true as const, denied: screenRecordingDenied };
+  });
+
+  const openRemoteDesktopSetupInternal = Effect.fn("OpenBot.extensionsOpenRdSetup")(function* (
+    target: OpenBotRemoteDesktopSetupTarget,
+  ) {
+    if (runtimePlatform !== "darwin") {
+      return {
+        ok: false as const,
+        message: "Remote desktop setup links are only supported on macOS.",
+      };
+    }
+    const openUrl =
+      target === "screen-recording"
+        ? "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        : target === "accessibility"
+          ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+          : null;
+    if (openUrl) {
+      yield* Effect.try({
+        try: () => {
+          const child = NodeChildProcess.spawn("open", [openUrl], { stdio: "ignore" });
+          child.unref();
+        },
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
+      return { ok: true as const, message: `Opened macOS ${target} settings.` };
+    }
+    const revealPath = resolvedRemoteRuntime?.sunshine ?? sunshineBinaryPath;
+    if (!revealPath) {
+      return { ok: false as const, message: "Remote desktop binary is not installed." };
+    }
+    yield* Effect.try({
+      try: () => {
+        const child = NodeChildProcess.spawn("open", ["-R", revealPath], { stdio: "ignore" });
+        child.unref();
+      },
+      catch: () => undefined,
+    }).pipe(Effect.ignore);
+    return { ok: true as const, message: `Revealed ${revealPath} in Finder.` };
+  });
+
+  const testRemoteDesktopInternal = Effect.fn("OpenBot.extensionsTestRd")(function* (
+    sessionId: string,
+    testAction: "start" | "status" | "stop",
+  ): Effect.fn.Return<OpenBotRemoteDesktopTestStatus, OpenBotChannelError> {
+    const trimmed = sessionId.trim();
+    if (!managedRdSessions.has(trimmed)) {
+      return yield* notFound(`Remote desktop session "${trimmed}" was not found.`);
+    }
+    if (runtimePlatform !== "darwin" || !sunshineMoonlightRuntime) {
+      return yield* refused("Remote desktop interactive test requires the macOS Sunshine runtime.");
+    }
+    if (testAction === "start") {
+      if (managedRdSessions.size !== 1 || displaySwitching || activeTestSessionId) {
+        return yield* refused(
+          "Close other remote desktop sessions before starting a remote desktop test.",
+        );
+      }
+      activeTestSessionId = trimmed;
+      const result = yield* sunshineMoonlightRuntime.test("start").pipe(
+        Effect.mapError((err) => {
+          activeTestSessionId = null;
+          return refused(
+            err.cause instanceof Error ? err.cause.message : "Remote desktop test failed to start.",
+          );
+        }),
+      );
+      if (!result.active) {
+        activeTestSessionId = null;
+        return yield* refused("Remote desktop test panel did not become active.");
+      }
+      return result;
+    }
+    if (activeTestSessionId !== trimmed) {
+      return { active: false, mouse: false, keyboard: false, code: "" };
+    }
+    const result = yield* sunshineMoonlightRuntime
+      .test(testAction)
+      .pipe(
+        Effect.mapError((err) =>
+          refused(err.cause instanceof Error ? err.cause.message : "Remote desktop test failed."),
+        ),
+      );
+    if (testAction === "stop") {
+      activeTestSessionId = null;
+    }
+    return result;
   });
 
   const pairRemoteDesktopInternal = Effect.fn("OpenBot.extensionsPairRemoteDesktop")(function* (
@@ -4199,21 +6114,93 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     }
 
     if (remoteDesktop.provider === "sunshine" && remoteDesktopRunning) {
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          fetch(`https://localhost:${remoteDesktop.port}/api/pin`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: encodeJsonUnknown({ pin: trimmedPin }),
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-          }),
-        catch: () => refused("Could not reach local Sunshine pairing API."),
-      });
-      if (!response.ok) {
-        const message = `Sunshine rejected pairing PIN (HTTP ${response.status}).`;
-        remoteDesktopLastError = message;
-        changed();
-        return yield* refused(message);
+      const basicAuth = `Basic ${Buffer.from(`${sunshineCredentials.username}:${sunshineCredentials.password}`).toString("base64")}`;
+      const certPath = path.join(remoteDesktopRuntimeDir, "sunshine-cert.pem");
+      const hasPinnedCert = yield* fs.exists(certPath).pipe(Effect.orElseSucceed(() => false));
+      const payload = encodeJsonUnknown({ pin: trimmedPin });
+
+      if (hasPinnedCert) {
+        const ca = yield* Effect.tryPromise({
+          try: () => NodeFSP.readFile(certPath),
+          catch: () => refused("Could not read pinned Sunshine TLS certificate."),
+        });
+        const expectedRaw = yield* Effect.try({
+          try: () => new NodeCrypto.X509Certificate(ca).raw,
+          catch: () => refused("Invalid pinned Sunshine TLS certificate."),
+        });
+        const statusCode = yield* Effect.callback<number, OpenBotChannelError>((resume) => {
+          const req = NodeHttps.request(
+            {
+              hostname: "127.0.0.1",
+              port: remoteDesktop.port,
+              path: "/api/pin",
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "content-length": String(Buffer.byteLength(payload)),
+                authorization: basicAuth,
+              },
+              ca,
+              checkServerIdentity: (_host: string, cert: NodeTls.PeerCertificate) => {
+                if (
+                  cert.raw.length === expectedRaw.length &&
+                  NodeCrypto.timingSafeEqual(cert.raw, expectedRaw)
+                ) {
+                  return undefined;
+                }
+                return new Error(
+                  "Sunshine TLS certificate did not match pinned sunshine-cert.pem.",
+                );
+              },
+            },
+            (res) => {
+              res.resume();
+              resume(Effect.succeed(res.statusCode ?? 502));
+            },
+          );
+          req.setTimeout(FETCH_TIMEOUT_MS, () => {
+            req.destroy(new Error("Sunshine pairing request timed out."));
+          });
+          req.once("error", (err) => {
+            resume(
+              Effect.fail(
+                refused(
+                  err instanceof Error
+                    ? `Could not reach local Sunshine pairing API: ${err.message}`
+                    : "Could not reach local Sunshine pairing API.",
+                ),
+              ),
+            );
+          });
+          req.end(payload);
+          return Effect.sync(() => req.destroy());
+        });
+        if (statusCode < 200 || statusCode >= 300) {
+          const message = `Sunshine rejected pairing PIN (HTTP ${statusCode}).`;
+          remoteDesktopLastError = message;
+          changed();
+          return yield* refused(message);
+        }
+      } else {
+        const response = yield* Effect.tryPromise({
+          try: () =>
+            fetch(`https://localhost:${remoteDesktop.port}/api/pin`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: basicAuth,
+              },
+              body: payload,
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            }),
+          catch: () => refused("Could not reach local Sunshine pairing API."),
+        });
+        if (!response.ok) {
+          const message = `Sunshine rejected pairing PIN (HTTP ${response.status}).`;
+          remoteDesktopLastError = message;
+          changed();
+          return yield* refused(message);
+        }
       }
     }
 
@@ -4285,6 +6272,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       try: () =>
         NodeChildProcess.spawn(command, args, {
           ...(cwd ? { cwd } : {}),
+          env: {
+            ...process.env,
+            [OPENBOT_AGENT_PROCESS_ENV]: "1",
+          },
           stdio: ["ignore", "pipe", "pipe"],
         }),
       catch: (error) =>
@@ -4386,7 +6377,43 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     changed();
   });
 
+  const listOrphanedProcesses = (agents: readonly BackgroundProcessAgentRef[] = []) =>
+    listOrphanedBackgroundProcesses(platform as NodeJS.Platform, agents).pipe(
+      Effect.map((list) =>
+        list === null
+          ? { supported: false as const, processes: [] as OpenBotOrphanedBackgroundProcess[] }
+          : { supported: true as const, processes: list },
+      ),
+    );
+
+  const stopOrphanedProcess = (id: string) =>
+    stopOrphanedBackgroundProcess(platform as NodeJS.Platform, id.trim());
+
   // ── 6. Organizations (Personal / Team / Enterprise) ───────────────────────
+
+  const requireOrgAdmin = (
+    org: OpenBotOrganizationSummary,
+    actor?: OrgActorContext,
+  ): Effect.Effect<void, OpenBotChannelError> => {
+    if (!actor || (actor.actorRole === undefined && actor.actorMemberId === undefined)) {
+      return Effect.void;
+    }
+    let effectiveRole: OpenBotOrgRole | undefined = actor.actorRole;
+    if (actor.actorMemberId !== undefined) {
+      const caller = org.members.find((m) => m.id === actor.actorMemberId);
+      if (!caller || caller.disabled === true) {
+        return Effect.fail(refused("Caller is not an active member of this organization."));
+      }
+      effectiveRole = caller.role;
+    }
+    if (effectiveRole !== "owner" && effectiveRole !== "admin") {
+      return Effect.fail(refused("Admin or owner role is required for this organization action."));
+    }
+    return Effect.void;
+  };
+
+  const activeMemberCount = (org: OpenBotOrganizationSummary): number =>
+    org.members.filter((m) => m.disabled !== true).length;
 
   const listOrgsInternal = Effect.fn("OpenBot.extensionsListOrgs")(function* (authToken?: string) {
     const token = resolveAuthToken(authToken);
@@ -4537,14 +6564,15 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const index = orgs.findIndex((entry) => entry.id === input.id);
     const existing = index >= 0 ? orgs[index] : undefined;
     if (!existing) return yield* notFound(`Organization "${input.id}" was not found.`);
+    yield* requireOrgAdmin(existing, input);
 
     const nextSeatLimit = input.seatLimit ?? existing.seatLimit;
     if (!Number.isInteger(nextSeatLimit) || nextSeatLimit < 1) {
       return yield* refused("Organization seatLimit must be a positive integer.");
     }
-    if (nextSeatLimit < existing.members.length) {
+    if (nextSeatLimit < activeMemberCount(existing)) {
       return yield* refused(
-        `Cannot reduce seatLimit to ${nextSeatLimit} while organization has ${existing.members.length} members.`,
+        `Cannot reduce seatLimit to ${nextSeatLimit} while organization has ${activeMemberCount(existing)} active members.`,
       );
     }
 
@@ -4595,16 +6623,32 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       readonly orgId: string;
       readonly memberId: string;
       readonly role: OpenBotOrgRole;
+      readonly disabled?: boolean;
       readonly authToken?: string;
+      readonly actorRole?: OpenBotOrgRole;
+      readonly actorMemberId?: string;
     }) {
       const index = orgs.findIndex((entry) => entry.id === input.orgId);
       const existing = index >= 0 ? orgs[index] : undefined;
       if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+      yield* requireOrgAdmin(existing, input);
       const memberIndex = existing.members.findIndex((m) => m.id === input.memberId);
       const member = memberIndex >= 0 ? existing.members[memberIndex] : undefined;
       if (!member) return yield* notFound(`Member "${input.memberId}" was not found.`);
       if (member.role === "owner") {
-        return yield* refused("Cannot change the role of the organization owner.");
+        return yield* refused("Cannot change the role or status of the organization owner.");
+      }
+      if (input.role === "owner") {
+        return yield* refused("Cannot assign owner role via member role update.");
+      }
+      if (
+        input.disabled === false &&
+        member.disabled === true &&
+        activeMemberCount(existing) >= existing.seatLimit
+      ) {
+        return yield* refused(
+          `Organization "${existing.name}" has reached its seat limit (${existing.seatLimit}).`,
+        );
       }
       const token = resolveAuthToken(input.authToken);
       if (relayUrl && token) {
@@ -4618,7 +6662,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
                   "content-type": "application/json",
                   authorization: `Bearer ${token}`,
                 },
-                body: encodeJsonUnknown({ role: input.role }),
+                body: encodeJsonUnknown({
+                  role: input.role,
+                  ...(input.disabled !== undefined ? { disabled: input.disabled } : {}),
+                }),
                 signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
               },
             ),
@@ -4628,14 +6675,88 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           return yield* refused(`Relay rejected member role update (HTTP ${response.status}).`);
         }
       }
+      const nextDisabled = input.disabled !== undefined ? input.disabled : member.disabled;
       const updatedMember: OpenBotOrgMember = {
         ...member,
         role: input.role,
+        ...(nextDisabled !== undefined ? { disabled: nextDisabled } : {}),
       };
       const nextMembers = existing.members.map((m, idx) =>
         idx === memberIndex ? updatedMember : m,
       );
-      orgs[index] = { ...existing, members: nextMembers };
+      orgs[index] = {
+        ...existing,
+        members: nextMembers,
+        memberCount: nextMembers.filter((m) => m.disabled !== true).length,
+      };
+      yield* persistOrgs();
+      changed();
+      return updatedMember;
+    },
+  );
+
+  const updateOrgMemberDisabledInternal = Effect.fn("OpenBot.extensionsUpdateOrgMemberDisabled")(
+    function* (input: {
+      readonly orgId: string;
+      readonly memberId: string;
+      readonly disabled: boolean;
+      readonly authToken?: string;
+      readonly actorRole?: OpenBotOrgRole;
+      readonly actorMemberId?: string;
+    }) {
+      const index = orgs.findIndex((entry) => entry.id === input.orgId);
+      const existing = index >= 0 ? orgs[index] : undefined;
+      if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+      yield* requireOrgAdmin(existing, input);
+      const memberIndex = existing.members.findIndex((m) => m.id === input.memberId);
+      const member = memberIndex >= 0 ? existing.members[memberIndex] : undefined;
+      if (!member) return yield* notFound(`Member "${input.memberId}" was not found.`);
+      if (member.role === "owner") {
+        return yield* refused("Cannot disable the organization owner.");
+      }
+      if (
+        !input.disabled &&
+        member.disabled === true &&
+        activeMemberCount(existing) >= existing.seatLimit
+      ) {
+        return yield* refused(
+          `Organization "${existing.name}" has reached its seat limit (${existing.seatLimit}).`,
+        );
+      }
+      const token = resolveAuthToken(input.authToken);
+      if (relayUrl && token) {
+        const response = yield* Effect.tryPromise({
+          try: () =>
+            fetch(
+              `${relayUrl}/v1/openbot/orgs/${encodeURIComponent(existing.id)}/members/${encodeURIComponent(member.id)}`,
+              {
+                method: "PATCH",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: `Bearer ${token}`,
+                },
+                body: encodeJsonUnknown({ disabled: input.disabled }),
+                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+              },
+            ),
+          catch: () => refused("Could not reach relay organization service."),
+        });
+        if (!response.ok) {
+          return yield* refused(`Relay rejected member status update (HTTP ${response.status}).`);
+        }
+      }
+      const updatedMember: OpenBotOrgMember = {
+        ...member,
+        disabled: input.disabled,
+      };
+      const nextMembers = existing.members.map((m, idx) =>
+        idx === memberIndex ? updatedMember : m,
+      );
+      orgs[index] = {
+        ...existing,
+        members: nextMembers,
+        memberCount: nextMembers.filter((m) => m.disabled !== true).length,
+      };
       yield* persistOrgs();
       changed();
       return updatedMember;
@@ -4646,8 +6767,20 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     readonly orgId: string;
     readonly memberId: string;
     readonly role: OpenBotOrgRole;
+    readonly disabled?: boolean;
     readonly authToken?: string;
+    readonly actorRole?: OpenBotOrgRole;
+    readonly actorMemberId?: string;
   }) => lock.withPermit(updateOrgMemberRoleInternal(input));
+
+  const updateOrgMemberDisabled = (input: {
+    readonly orgId: string;
+    readonly memberId: string;
+    readonly disabled: boolean;
+    readonly authToken?: string;
+    readonly actorRole?: OpenBotOrgRole;
+    readonly actorMemberId?: string;
+  }) => lock.withPermit(updateOrgMemberDisabledInternal(input));
 
   const addOrgMemberInternal = Effect.fn("OpenBot.extensionsAddOrgMember")(function* (
     input: AddOrgMemberInput,
@@ -4655,6 +6788,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const index = orgs.findIndex((entry) => entry.id === input.orgId);
     const existing = index >= 0 ? orgs[index] : undefined;
     if (!existing) return yield* notFound(`Organization "${input.orgId}" was not found.`);
+    yield* requireOrgAdmin(existing, input);
 
     const email = input.email.trim().toLowerCase();
     if (!email || !email.includes("@")) {
@@ -4663,7 +6797,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     if (existing.members.some((member) => member.email.toLowerCase() === email)) {
       return yield* refused(`Member "${email}" is already in organization "${existing.name}".`);
     }
-    if (existing.members.length >= existing.seatLimit) {
+    if (activeMemberCount(existing) >= existing.seatLimit) {
       return yield* refused(
         `Organization "${existing.name}" has reached its seat limit (${existing.seatLimit}).`,
       );
@@ -4672,6 +6806,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const role: OpenBotOrgRole = input.role ?? "member";
     const displayName = input.displayName?.trim() || email;
 
+    let relayMemberId: string | null = null;
+    let relayJoinedAt: string | null = null;
     const token = resolveAuthToken(input.authToken);
     if (relayUrl && token) {
       const response = yield* Effect.tryPromise({
@@ -4690,20 +6826,47 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       if (!response.ok) {
         return yield* refused(`Relay rejected adding member (HTTP ${response.status}).`);
       }
+      const responseText = yield* Effect.tryPromise({
+        try: () => response.text(),
+        catch: () => "",
+      }).pipe(Effect.orElseSucceed(() => ""));
+      if (responseText) {
+        const parsed = yield* Effect.try({
+          try: () => parseJsonUnknown(responseText),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        const candidate = isRecord(parsed) && isRecord(parsed.member) ? parsed.member : parsed;
+        if (isRecord(candidate)) {
+          const remoteId =
+            typeof candidate.id === "string" && candidate.id.trim()
+              ? candidate.id.trim()
+              : typeof candidate.membershipId === "string" && candidate.membershipId.trim()
+                ? candidate.membershipId.trim()
+                : null;
+          if (remoteId) relayMemberId = remoteId;
+          const remoteJoined =
+            typeof candidate.joinedAt === "string" && candidate.joinedAt.trim()
+              ? candidate.joinedAt.trim()
+              : typeof candidate.createdAt === "string" && candidate.createdAt.trim()
+                ? candidate.createdAt.trim()
+                : null;
+          if (remoteJoined) relayJoinedAt = remoteJoined;
+        }
+      }
     }
 
     const member: OpenBotOrgMember = {
-      id: yield* nextId("member"),
+      id: relayMemberId ?? (yield* nextId("member")),
       email,
       displayName,
       role,
-      joinedAt: yield* nowIso(),
+      joinedAt: relayJoinedAt ?? (yield* nowIso()),
     };
     const nextMembers = [...existing.members, member];
     const updated: OpenBotOrganizationSummary = {
       ...existing,
       members: nextMembers,
-      memberCount: nextMembers.length,
+      memberCount: nextMembers.filter((m) => m.disabled !== true).length,
     };
     orgs[index] = updated;
     yield* persistOrgs();
@@ -4715,14 +6878,20 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     orgId: string,
     memberId: string,
     authToken?: string,
+    actor?: OrgActorContext,
   ) {
     const index = orgs.findIndex((entry) => entry.id === orgId);
     const existing = index >= 0 ? orgs[index] : undefined;
     if (!existing) return yield* notFound(`Organization "${orgId}" was not found.`);
+    yield* requireOrgAdmin(existing, actor);
 
     const memberIndex = existing.members.findIndex((member) => member.id === memberId);
-    if (memberIndex < 0) {
+    const targetMember = memberIndex >= 0 ? existing.members[memberIndex] : undefined;
+    if (!targetMember) {
       return yield* notFound(`Member "${memberId}" was not found in organization "${orgId}".`);
+    }
+    if (targetMember.role === "owner") {
+      return yield* refused("Cannot remove the organization owner.");
     }
 
     const token = resolveAuthToken(authToken);
@@ -4748,7 +6917,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const updated: OpenBotOrganizationSummary = {
       ...existing,
       members: nextMembers,
-      memberCount: nextMembers.length,
+      memberCount: nextMembers.filter((m) => m.disabled !== true).length,
     };
     orgs[index] = updated;
     yield* persistOrgs();
@@ -4762,6 +6931,13 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     Effect.gen(function* () {
       unsubscribeNearWallet();
       yield* nearWalletService.dispose().pipe(Effect.ignore);
+      for (const sessionId of Array.from(managedRdSessions.keys())) {
+        yield* teardownManagedRdSession(sessionId, "session_revoked").pipe(Effect.ignore);
+      }
+      for (const approval of Array.from(pendingSiteApprovals.values())) {
+        approval.resolve(false);
+      }
+      pendingSiteApprovals.clear();
       yield* stopRemoteDesktopInternal().pipe(Effect.ignore);
       const runningIds = [...processes.values()]
         .filter((entry) => entry.child !== null && entry.status === "running")
@@ -4812,12 +6988,19 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const stopRemoteDesktop = () => lock.withPermit(stopRemoteDesktopInternal());
   const pairRemoteDesktop = (pin: string, clientName?: string) =>
     lock.withPermit(pairRemoteDesktopInternal(pin, clientName));
-  const createRemoteSession = (serverId?: string) =>
-    lock.withPermit(createRemoteSessionInternal(serverId));
+  const createRemoteSession = (serverId?: string, publicHttpBaseUrl?: string) =>
+    lock.withPermit(createRemoteSessionInternal(serverId, publicHttpBaseUrl));
   const closeRemoteSession = (sessionId: string) =>
     lock.withPermit(closeRemoteSessionInternal(sessionId));
   const selectRemoteDisplay = (displayId: string, serverId?: string) =>
     lock.withPermit(selectRemoteDisplayInternal(displayId, serverId));
+  const checkRemoteDesktopSetup = () => lock.withPermit(checkRemoteDesktopSetupInternal());
+  const recheckRemoteDesktopScreenRecording = () =>
+    lock.withPermit(recheckRemoteDesktopScreenRecordingInternal());
+  const openRemoteDesktopSetup = (target: OpenBotRemoteDesktopSetupTarget) =>
+    lock.withPermit(openRemoteDesktopSetupInternal(target));
+  const testRemoteDesktop = (sessionId: string, testAction: "start" | "status" | "stop") =>
+    lock.withPermit(testRemoteDesktopInternal(sessionId, testAction));
 
   const startProcess = (input: StartProcessInput) => lock.withPermit(startProcessInternal(input));
   const stopProcess = (id: string) => lock.withPermit(stopProcessInternal(id));
@@ -4827,14 +7010,19 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const createOrg = (input: CreateOrgInput) => lock.withPermit(createOrgInternal(input));
   const updateOrg = (input: UpdateOrgInput) => lock.withPermit(updateOrgInternal(input));
   const addOrgMember = (input: AddOrgMemberInput) => lock.withPermit(addOrgMemberInternal(input));
-  const removeOrgMember = (orgId: string, memberId: string, authToken?: string) =>
-    lock.withPermit(removeOrgMemberInternal(orgId, memberId, authToken));
+  const removeOrgMember = (
+    orgId: string,
+    memberId: string,
+    authToken?: string,
+    actor?: OrgActorContext,
+  ) => lock.withPermit(removeOrgMemberInternal(orgId, memberId, authToken, actor));
 
   const action = Effect.fn("OpenBot.extensionsAction")(function* (
     input: OpenBotExtensionsAction,
   ): Effect.fn.Return<OpenBotExtensionsResult, OpenBotChannelError> {
     switch (input._tag) {
       case "getSnapshot":
+        triggerThrottledNearRefresh();
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       case "listCatalog": {
         const res = yield* listCatalog({
@@ -4884,6 +7072,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.botId !== undefined ? { botId: input.botId } : {}),
           ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
+          ...(input.spaFallback !== undefined ? { spaFallback: input.spaFallback } : {}),
           files: input.files,
           ...(input.authToken !== undefined ? { authToken: input.authToken } : {}),
         });
@@ -5061,7 +7250,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "createRemoteSession": {
-        yield* createRemoteSession(input.serverId);
+        yield* createRemoteSession(input.serverId, input.publicHttpBaseUrl);
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "closeRemoteSession": {
@@ -5071,6 +7260,29 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       case "selectRemoteDisplay": {
         yield* selectRemoteDisplay(input.displayId, input.serverId);
         return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "checkRemoteDesktopSetup": {
+        const status = yield* checkRemoteDesktopSetup();
+        return { _tag: "remoteDesktopSetup" as const, status, snapshot: snapshot() };
+      }
+      case "recheckRemoteDesktopScreenRecording": {
+        const res = yield* recheckRemoteDesktopScreenRecording();
+        return {
+          _tag: "ok" as const,
+          ok: res.ok,
+          message: res.denied
+            ? MACOS_SCREEN_RECORDING_ERROR
+            : "Screen recording permission verified.",
+          snapshot: snapshot(),
+        };
+      }
+      case "openRemoteDesktopSetup": {
+        const res = yield* openRemoteDesktopSetup(input.target);
+        return { _tag: "ok" as const, ok: res.ok, message: res.message, snapshot: snapshot() };
+      }
+      case "testRemoteDesktop": {
+        const status = yield* testRemoteDesktop(input.sessionId, input.action);
+        return { _tag: "remoteDesktopTest" as const, status, snapshot: snapshot() };
       }
       case "startProcess": {
         yield* startProcess({
@@ -5092,6 +7304,14 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       }
       case "removeProcess": {
         yield* removeProcess(input.id);
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "listOrphanedProcesses": {
+        const res = yield* listOrphanedProcesses();
+        return { _tag: "orphanedProcesses" as const, ...res };
+      }
+      case "stopOrphanedProcess": {
+        yield* stopOrphanedProcess(input.id);
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "listOrgs": {
@@ -5119,6 +7339,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           ...(input.seatLimit !== undefined ? { seatLimit: input.seatLimit } : {}),
           ...(input.quotas !== undefined ? { quotas: input.quotas } : {}),
           ...(input.authToken !== undefined ? { authToken: input.authToken } : {}),
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
         });
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
@@ -5129,11 +7351,38 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
           ...(input.role !== undefined ? { role: input.role } : {}),
           ...(input.authToken !== undefined ? { authToken: input.authToken } : {}),
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "updateOrgMemberRole": {
+        yield* updateOrgMemberRole({
+          orgId: input.orgId,
+          memberId: input.memberId,
+          role: input.role,
+          ...(input.authToken !== undefined ? { authToken: input.authToken } : {}),
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "updateOrgMemberDisabled": {
+        yield* updateOrgMemberDisabled({
+          orgId: input.orgId,
+          memberId: input.memberId,
+          disabled: input.disabled,
+          ...(input.authToken !== undefined ? { authToken: input.authToken } : {}),
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
         });
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "removeOrgMember": {
-        yield* removeOrgMember(input.orgId, input.memberId, input.authToken);
+        yield* removeOrgMember(input.orgId, input.memberId, input.authToken, {
+          ...(input.actorRole !== undefined ? { actorRole: input.actorRole } : {}),
+          ...(input.actorMemberId !== undefined ? { actorMemberId: input.actorMemberId } : {}),
+        });
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
     }
@@ -5143,6 +7392,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     snapshot,
     action,
     listCatalog,
+    queuePendingPluginListing,
+    takePendingPluginListing,
     installPlugin,
     setPluginEnabled,
     uninstallPlugin,
@@ -5151,6 +7402,11 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     deleteSite,
     readSiteFile,
     siteVisibility,
+    siteRequiresAuth,
+    checkSiteAccess,
+    prepareHostedSiteFromDirectory,
+    requestHostedSiteApproval,
+    respondHostedSiteApproval,
     configureNearWallet,
     refreshNearBalance,
     requestNearSign,
@@ -5174,6 +7430,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     nearPaymentPay,
     nearPaymentDrop,
     submitNearSignature,
+    rememberRelayedNearSignature,
+    handleNearSignatureCallback,
     disconnectNearWallet,
     configureRemoteDesktop,
     startRemoteDesktop,
@@ -5182,16 +7440,24 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     createRemoteSession,
     closeRemoteSession,
     selectRemoteDisplay,
+    checkRemoteDesktopSetup,
+    recheckRemoteDesktopScreenRecording,
+    openRemoteDesktopSetup,
+    testRemoteDesktop,
+    ensureRemoteDesktopProxy,
     startProcess,
     stopProcess,
     listProcesses,
     readProcessLogs,
     removeProcess,
+    listOrphanedProcesses,
+    stopOrphanedProcess,
     listOrgs,
     createOrg,
     updateOrg,
     addOrgMember,
     updateOrgMemberRole,
+    updateOrgMemberDisabled,
     removeOrgMember,
   };
 });

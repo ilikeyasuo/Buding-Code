@@ -1998,18 +1998,9 @@ const CloseTaskTool = Tool.make("openbot_close_task", {
 
 const GitHubProxyTool = Tool.make("openbot_github_proxy", {
   description:
-    "Call the repo-scoped GitHub MCP proxy (list_issues, get_issue, create_issue, list_pulls, get_pull, get_file_contents, search_code, github_page).",
+    "Call the repo-scoped GitHub MCP proxy (supports list_issues, get_issue, create_issue, list_pulls, get_pull, get_file_contents, search_code, openbot_read_result_page, github_page, and upstream GitHub Copilot MCP tools).",
   parameters: Schema.Struct({
-    tool: Schema.Literals([
-      "list_issues",
-      "get_issue",
-      "create_issue",
-      "list_pulls",
-      "get_pull",
-      "get_file_contents",
-      "search_code",
-      "github_page",
-    ]),
+    tool: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
     arguments: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   }),
   success: Schema.Struct({

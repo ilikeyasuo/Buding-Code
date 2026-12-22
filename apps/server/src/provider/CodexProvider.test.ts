@@ -8,7 +8,12 @@ import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Schema from "effect/Schema";
-import { makeCodexLiveVoice } from "./CodexLiveVoice.ts";
+import {
+  codexVoiceChatgptRoute,
+  makeCodexLiveVoice,
+  mapCodexLiveVoiceError,
+} from "./CodexLiveVoice.ts";
+import { showsNarration } from "../openbot/OpenBotVoice.ts";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -29,7 +34,18 @@ import {
 const decodeCodexSettings = Schema.decodeEffect(CodexSettings);
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
-function makeFakeCodexAppServers() {
+function makeFakeCodexAppServers(options?: {
+  readonly config?: Record<string, unknown>;
+  readonly onStart?: (
+    threadId: string,
+    emit: (message: unknown) => Effect.Effect<boolean>,
+  ) => Effect.Effect<void>;
+  readonly onAppendSpeech?: (
+    threadId: string,
+    text: string,
+    emit: (message: unknown) => Effect.Effect<boolean>,
+  ) => Effect.Effect<void>;
+}) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly crash: Effect.Effect<void>;
@@ -109,24 +125,31 @@ function makeFakeCodexAppServers() {
               }
               const threadId = "voice";
               if (frame.method == "config/read")
-                return respond(frame.id, { config: { mcp_servers: { private: {} } } });
+                return respond(frame.id, {
+                  config: options?.config ?? { mcp_servers: { private: {} } },
+                });
               if (frame.method == "thread/start") {
                 helper.requests.push(frame);
                 return respond(frame.id, { thread: { id: threadId } });
               }
               if (frame.method == "thread/realtime/start") {
                 helper.requests.push(frame);
-                const request = {
-                  method: "item/tool/call",
+                if (options?.onStart) {
+                  return respond(frame.id, {}).pipe(
+                    Effect.andThen(options.onStart(threadId, emit)),
+                  );
+                }
+                const handoff = (handoffId: string) => ({
+                  method: "thread/realtime/itemAdded",
                   params: {
                     threadId,
-                    turnId: "turn",
-                    callId: "call",
-                    namespace: "openbot",
-                    tool: "ask_agent",
-                    arguments: { request: "# AGENTS.md instructions" },
+                    item: {
+                      type: "handoff_request",
+                      handoff_id: handoffId,
+                      input_transcript: "# AGENTS.md instructions",
+                    },
                   },
-                };
+                });
                 return Effect.all(
                   [
                     respond(frame.id, {}),
@@ -135,17 +158,29 @@ function makeFakeCodexAppServers() {
                       method: "thread/realtime/transcript/done",
                       params: { threadId, role: "user", text: "What changed?" },
                     }),
-                    emit({ ...request, id: 101 }),
-                    emit({ ...request, id: 102 }),
+                    emit(handoff("handoff-1")),
+                    emit(handoff("handoff-1")),
                   ],
                   { discard: true },
                 );
               }
-              if (frame.id == 101 || frame.id == 102) {
+              if (frame.method == "thread/realtime/appendSpeech") {
                 helper.requests.push(frame);
-                return frame.id == 102
-                  ? emit({ method: "thread/realtime/closed", params: { threadId } })
-                  : Effect.void;
+                const rawParams: unknown = frame.params;
+                const text =
+                  typeof rawParams === "object" &&
+                  rawParams !== null &&
+                  "text" in rawParams &&
+                  typeof rawParams.text === "string"
+                    ? rawParams.text
+                    : "";
+                return respond(frame.id, {}).pipe(
+                  Effect.andThen(
+                    options?.onAppendSpeech
+                      ? options.onAppendSpeech(threadId, text, emit)
+                      : emit({ method: "thread/realtime/closed", params: { threadId } }),
+                  ),
+                );
               }
               if (frame.method == "thread/realtime/stop") {
                 helper.requests.push(frame);
@@ -226,13 +261,137 @@ it.effect(
       ]);
       assert.strictEqual(helpers[0]!.codexHome, "/voice-home");
       assert.strictEqual(helpers[0]!.closed, true);
-      assert.include(JSON.stringify(helpers[0]!.requests), '"thread/realtime/stop"');
-      assert.include(JSON.stringify(helpers[0]!.requests), '"private":{"enabled":false}');
+      const serializedRequests = JSON.stringify(helpers[0]!.requests);
+      assert.include(serializedRequests, '"dynamicTools":[]');
+      assert.include(serializedRequests, "Reply only with: Sent to the agent.");
+      assert.include(serializedRequests, '"thread/realtime/appendSpeech"');
+      assert.include(serializedRequests, 'Final answer: \\"One thing.\\"');
+      assert.include(serializedRequests, '"thread/realtime/stop"');
+      assert.include(serializedRequests, '"private":{"enabled":false}');
     }).pipe(
       Effect.provide(NodeFileSystem.layer),
       Effect.provideService(HostProcess.Platform, "linux"),
     ),
 );
+
+it.effect(
+  "routes custom ChatGPT Codex providers to openai, redacts secrets, summarizes >4000B answers, and speaks proactive reports",
+  () =>
+    Effect.gen(function* () {
+      const spokenTexts: string[] = [];
+      const { helpers, spawner } = makeFakeCodexAppServers({
+        config: {
+          model_provider: "custom-chatgpt",
+          model_providers: {
+            "custom-chatgpt": { requires_openai_auth: true },
+          },
+          mcp_servers: { private: {} },
+        },
+        onAppendSpeech: (threadId, text, emit) => {
+          spokenTexts.push(text);
+          return spokenTexts.length >= 2
+            ? emit({ method: "thread/realtime/closed", params: { threadId } })
+            : Effect.void;
+        },
+      });
+      const config = yield* decodeCodexSettings({ homePath: "/voice-home" });
+      const live = yield* makeCodexLiveVoice(Effect.succeed({ config, environment: {} })).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const summarizePrompts: string[] = [];
+      const longBody = "Detailed finding. ".repeat(300) + " sk-secret-1234567890abcdef";
+      const events = yield* live({
+        name: "Agent sk-secret-1234567890abcdef",
+        offer: {
+          source: "web",
+          threadId: ThreadId.make("dm"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          sdp: "offer",
+          voice: "ember",
+        },
+        ask: () => Effect.succeed({ success: true, text: longBody, turnId: "turn-long" }),
+        progress: Stream.empty,
+        reports: Stream.make(
+          { reportId: "rep-1", text: "Background report with sk-secret-1234567890abcdef done." },
+          { reportId: "rep-1", text: "Duplicate report must be skipped." },
+        ),
+        summarize: (prompt) =>
+          Effect.sync(() => {
+            summarizePrompts.push(prompt);
+            return "Two short sentences summarizing the findings. Full answer is in the chat.";
+          }),
+        redact: (value) => value.replaceAll("sk-secret-1234567890abcdef", "[REDACTED]"),
+        redactForAgent: (value) => value.replaceAll("sk-secret-1234567890abcdef", "[REDACTED]"),
+      }).pipe(Stream.runCollect);
+
+      assert.strictEqual(events.at(-1)?.type, "ended");
+      assert.strictEqual(summarizePrompts.length, 1);
+      assert.notInclude(summarizePrompts[0]!, "sk-secret-1234567890abcdef");
+      assert.include(summarizePrompts[0]!, "[REDACTED]");
+      assert.strictEqual(spokenTexts.length, 2);
+      assert.isTrue(spokenTexts.every((line) => !line.includes("sk-secret-1234567890abcdef")));
+      assert.isTrue(
+        spokenTexts.some((line) => line.includes("Two short sentences summarizing the findings.")),
+      );
+      assert.isTrue(
+        spokenTexts.some((line) => line.includes("Background report with [REDACTED] done.")),
+      );
+
+      const startFrame = helpers[0]!.requests.find(
+        (frame) => (frame as { method?: string }).method === "thread/start",
+      ) as { params?: { config?: Record<string, unknown>; effort?: string } } | undefined;
+      assert.strictEqual(startFrame?.params?.config?.model_provider, "openai");
+      assert.strictEqual(startFrame?.params?.effort, "low");
+      const serialized = JSON.stringify(helpers[0]!.requests);
+      assert.notInclude(serialized, "sk-secret-1234567890abcdef");
+      assert.include(serialized, '"voice":"ember"');
+    }).pipe(
+      Effect.provide(NodeFileSystem.layer),
+      Effect.provideService(HostProcess.Platform, "linux"),
+    ),
+);
+
+it("maps Codex live voice routes, 401/403/404/connection errors, and deduplicates narration", () => {
+  assert.deepStrictEqual(
+    codexVoiceChatgptRoute({
+      model_provider: "proxy",
+      model_providers: { proxy: { requires_openai_auth: true } },
+    }),
+    { model_provider: "openai" },
+  );
+  assert.strictEqual(
+    codexVoiceChatgptRoute({
+      model_provider: "proxy",
+      model_providers: { proxy: { requires_openai_auth: true } },
+      experimental_realtime_ws_base_url: "wss://custom.example",
+    }),
+    null,
+  );
+  assert.strictEqual(
+    mapCodexLiveVoiceError("HTTP status 404 calling /realtime/calls", { redact: (s) => s }),
+    "Live voice is not available on this Codex account.",
+  );
+  assert.strictEqual(
+    mapCodexLiveVoiceError("realtime handshake status 403 Forbidden", { redact: (s) => s }),
+    "OpenAI refused the live voice call for this account.",
+  );
+  assert.strictEqual(
+    mapCodexLiveVoiceError("status 401 Unauthorized", {
+      redact: (s) => s,
+      otherAccounts: () => true,
+    }),
+    "Choose another Codex account for live voice.",
+  );
+  assert.strictEqual(
+    mapCodexLiveVoiceError("stream disconnected before completion", { redact: (s) => s }),
+    "Live voice lost its connection to OpenAI.",
+  );
+
+  const shown = new Set<string>();
+  assert.strictEqual(showsNarration("Checking logs...", shown), true);
+  assert.strictEqual(showsNarration("Checking   logs...", shown), false);
+  assert.strictEqual(showsNarration("...", shown), false);
+});
 
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>
   Effect.gen(function* () {

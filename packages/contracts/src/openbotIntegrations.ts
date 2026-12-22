@@ -43,6 +43,9 @@ export const OpenBotGitHubSnapshot = Schema.Struct({
   webhookPath: Schema.String,
   repositories: Schema.Array(OpenBotGitHubRepository),
   botRepos: Schema.optionalKey(Schema.Record(Id, Schema.Array(Schema.String))),
+  available: Schema.optionalKey(Schema.Boolean),
+  installUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  revokeUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
   error: Schema.NullOr(Schema.String),
 });
 export type OpenBotGitHubSnapshot = typeof OpenBotGitHubSnapshot.Type;
