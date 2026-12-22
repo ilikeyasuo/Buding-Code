@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
+  AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
   AuthFilesystemReadScope,
@@ -128,7 +129,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotChannelRoutine]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotUnreadChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotRoutineFeedChange]: AuthAccessWriteScope,
-  [WS_METHODS.openbotWorkflowAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotWorkflowAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotVaultAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotCrm]: AuthAccessWriteScope,
   [WS_METHODS.openbotCrmAction]: AuthAccessWriteScope,
@@ -248,15 +249,137 @@ export function clientRpcRequiredScopes(
     return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
   }
   if (
-    method == WS_METHODS.openbotWorkflowAction &&
+    method == WS_METHODS.openbotClientBrowserAction &&
     input != null &&
     typeof input == "object" &&
     "_tag" in input &&
-    input._tag == "file"
-  )
-    return [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope];
+    (input._tag === "issueToken" || input._tag === "revokeToken")
+  ) {
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  }
   if (
-    method == WS_METHODS.openbotWorkflowAction ||
+    method == WS_METHODS.openbotMeetAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "setModelSettings"
+  ) {
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (
+    method == WS_METHODS.openbotFollowUpsAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    (input._tag === "account" || input._tag === "updateAssistanceAccountLimit")
+  ) {
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (
+    method == WS_METHODS.openbotRoutineFlowsAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "canvas"
+  ) {
+    return [AuthOrchestrationReadScope];
+  }
+  if (
+    method == WS_METHODS.openbotMcpAccessAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    (input._tag === "list" || input._tag === "getServerAccess")
+  ) {
+    return [AuthAccessReadScope];
+  }
+  if (
+    method == WS_METHODS.openbotSpreadsheetAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input
+  ) {
+    if (input._tag === "readSheet" || input._tag === "readCell") {
+      return [AuthOrchestrationReadScope];
+    }
+    if (
+      "file" in input &&
+      input.file != null &&
+      typeof input.file == "object" &&
+      "kind" in input.file &&
+      input.file.kind === "shared"
+    ) {
+      return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+    }
+  }
+  if (
+    method == WS_METHODS.openbotDashboardPagesAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "read"
+  ) {
+    return [AuthOrchestrationReadScope];
+  }
+  if (
+    method == WS_METHODS.openbotWidgetsAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "readPicture"
+  ) {
+    return [AuthOrchestrationReadScope];
+  }
+  if (
+    method == WS_METHODS.openbotLibraryAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input
+  ) {
+    if (input._tag === "preview") {
+      return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+    }
+    if (
+      input._tag === "snapshot" ||
+      input._tag === "search" ||
+      input._tag === "storage" ||
+      input._tag === "storageOverview" ||
+      input._tag === "storageOpenLocation"
+    ) {
+      return [AuthOrchestrationReadScope];
+    }
+  }
+  if (
+    method == WS_METHODS.openbotWorkflowAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input
+  ) {
+    if (input._tag == "file") {
+      const fileTag =
+        "input" in input &&
+        input.input != null &&
+        typeof input.input == "object" &&
+        "_tag" in input.input
+          ? input.input._tag
+          : undefined;
+      return fileTag === "gallery"
+        ? [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope]
+        : [AuthOrchestrationOperateScope, AuthFilesystemReadScope];
+    }
+    if (
+      input._tag === "builderOpen" ||
+      input._tag === "builderSend" ||
+      input._tag === "builderRuntime" ||
+      input._tag === "builderReset" ||
+      input._tag === "rotate" ||
+      input._tag === "githubCatalog" ||
+      input._tag === "githubOptions"
+    ) {
+      return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+    }
+  }
+  if (
     method == WS_METHODS.openbotVaultAction ||
     method == WS_METHODS.openbotCrm ||
     method == WS_METHODS.openbotCrmAction ||

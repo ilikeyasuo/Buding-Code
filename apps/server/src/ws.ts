@@ -179,6 +179,7 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as OpenBotVoice from "./openbot/OpenBotVoice.ts";
 import * as OpenBotBots from "./openbot/OpenBotBots.ts";
 import { handleAgentSkillsAction } from "./agentSkills/AgentSkillsService.ts";
+import { LOCAL_ACCESS_SERVER_ID, agentAccessRank } from "./openbot/AgentAccessStore.ts";
 import { emailActionRequiredAccess } from "./openbot/BotEmail.ts";
 import * as OpenBotChannels from "./openbot/OpenBotChannels.ts";
 import * as OpenBotChannelsApi from "./openbot/OpenBotChannelsApi.ts";
@@ -3551,6 +3552,43 @@ const layerWsRpc = (
           kind: "chat" | "manage" = "manage",
         ): Effect.Effect<A, E | OpenBotBotError> =>
           guardBotSafeMode(kind).pipe(Effect.andThen(withBots(use)));
+        const isBotHiddenForViewer = (botId: string): boolean => {
+          if (channelViewer.admin) return false;
+          if (Option.isNone(openbotState)) return true;
+          const bot = openbotState.value.bots.get(botId);
+          if (!bot || bot.hiddenAt) return true;
+          const level = openbotState.value.agentAccess.levelForPerson(
+            channelViewer.id,
+            botId,
+            "manage",
+            LOCAL_ACCESS_SERVER_ID,
+            "member",
+          );
+          return agentAccessRank(level) < agentAccessRank("view");
+        };
+        const assertCanViewBotSkills = (botId: string): Effect.Effect<void, OpenBotBotError> => {
+          if (channelViewer.admin) return Effect.void;
+          if (Option.isNone(openbotState)) return Effect.fail(openbotUnavailable());
+          const bot = openbotState.value.bots.get(botId);
+          if (!bot || bot.hiddenAt) {
+            return Effect.fail(
+              new OpenBotBotError({ reason: "not-found", message: `No bot ${botId}.` }),
+            );
+          }
+          const level = openbotState.value.agentAccess.levelForPerson(
+            channelViewer.id,
+            botId,
+            "manage",
+            LOCAL_ACCESS_SERVER_ID,
+            "member",
+          );
+          if (agentAccessRank(level) < agentAccessRank("view")) {
+            return Effect.fail(
+              new OpenBotBotError({ reason: "not-found", message: `No bot ${botId}.` }),
+            );
+          }
+          return Effect.void;
+        };
         const channelsUnavailable = () =>
           new OpenBotChannelError({
             reason: "failed",
@@ -4234,11 +4272,77 @@ const layerWsRpc = (
               ? withBots((bots) => bots.marketplace(input))
               : withBotsMutation((bots) => bots.marketplace(input), "manage"),
           [WS_METHODS.openbotGithubSkills]: ({ link }) =>
-            withBots((bots) => bots.skills.github(link)),
-          [WS_METHODS.openbotReadSkill]: (input) => withBots((bots) => bots.skills.text(input)),
+            channelViewer.admin
+              ? withBots((bots) => bots.skills.github(link))
+              : Effect.fail(
+                  new OpenBotBotError({
+                    reason: "failed",
+                    message: "Administrator access is required to browse GitHub skills.",
+                  }),
+                ),
+          [WS_METHODS.openbotReadSkill]: (input) =>
+            withBots((bots) =>
+              Effect.gen(function* () {
+                if (!channelViewer.admin) {
+                  const libraryItems = yield* bots.skills.market.listLibrary().pipe(
+                    Effect.mapError(
+                      (error) =>
+                        new OpenBotBotError({
+                          reason: "failed",
+                          message:
+                            error instanceof Error ? error.message : "Could not inspect skill.",
+                        }),
+                    ),
+                  );
+                  const entry = libraryItems.find((item) => item.id === input.skillId);
+                  if (
+                    !entry ||
+                    entry.agentIds.length === 0 ||
+                    entry.agentIds.some((agentId) => isBotHiddenForViewer(agentId))
+                  ) {
+                    return yield* new OpenBotBotError({
+                      reason: "not-found",
+                      message: "Local skill not found.",
+                    });
+                  }
+                }
+                return yield* bots.skills.text(input);
+              }),
+            ),
           [WS_METHODS.openbotSkills]: (input) =>
             Option.isSome(openbotBots)
-              ? openbotBots.value.skills.live(input.botId)
+              ? Stream.unwrap(
+                  assertCanViewBotSkills(input.botId).pipe(
+                    Effect.as(
+                      openbotBots.value.skills.live(input.botId).pipe(
+                        Stream.mapEffect((snapshot) =>
+                          Effect.gen(function* () {
+                            if (channelViewer.admin) return snapshot;
+                            yield* assertCanViewBotSkills(input.botId);
+                            const libraryItems = yield* openbotBots.value.skills.market
+                              .listLibrary()
+                              .pipe(Effect.orElseSucceed(() => []));
+                            const hiddenSkillIds = new Set(
+                              libraryItems
+                                .filter((item) =>
+                                  item.agentIds.some((agentId) => isBotHiddenForViewer(agentId)),
+                                )
+                                .map((item) => item.id),
+                            );
+                            return {
+                              ...snapshot,
+                              skills: snapshot.skills.filter(
+                                (skill) =>
+                                  skill.installed !== null || !hiddenSkillIds.has(skill.id),
+                              ),
+                            };
+                          }),
+                        ),
+                        withChannelViewer,
+                      ),
+                    ),
+                  ),
+                )
               : Stream.fail(openbotUnavailable()),
           [WS_METHODS.openbotSkillChange]: (input) =>
             withBotsMutation((bots) => bots.skills.change(input, channelViewer), "manage").pipe(
@@ -4270,7 +4374,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.openbotRoutineCalendar]: (input) =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.routineCalendar(input)
+              ? openbotChannels.value.routineCalendar(input).pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotWorkflows]: () =>
             Option.isSome(openbotChannels)
@@ -4429,7 +4533,7 @@ const layerWsRpc = (
             withChannelsMutation((api) => api.clientComputerAction(input), "chat"),
           [WS_METHODS.openbotRoutineResults]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.routineResults
+              ? openbotChannels.value.routineResults.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotRoutineResultsAction]: (input) =>
             input._tag === "options" || input._tag === "destination" || input._tag === "deliveries"
@@ -4513,7 +4617,10 @@ const layerWsRpc = (
           [WS_METHODS.openbotClientBrowserAction]: (input) =>
             input._tag === "list" || input._tag === "listTokens"
               ? withChannels((api) => api.clientBrowserAction(input))
-              : withChannelsMutation((api) => api.clientBrowserAction(input), "chat"),
+              : withChannelsMutation(
+                  (api) => api.clientBrowserAction(input),
+                  input._tag === "issueToken" || input._tag === "revokeToken" ? "manage" : "chat",
+                ),
           [WS_METHODS.openbotMobileBridge]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.mobileBridge.pipe(withChannelViewer)
@@ -4558,7 +4665,7 @@ const layerWsRpc = (
               : withChannelsMutation((api) => api.spreadsheetAction(input), "manage"),
           [WS_METHODS.openbotMeet]: () =>
             Option.isSome(openbotChannels)
-              ? openbotChannels.value.meet
+              ? openbotChannels.value.meet.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotMeetAction]: (input) =>
             input._tag === "listCalls" ||

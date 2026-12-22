@@ -47,7 +47,6 @@ import * as RpcAuthorization from "./RpcAuthorization.ts";
 describe("RPC authorization scopes", () => {
   it("protects local calendar and routine automation controls while keeping read-only OpenBot streams unblocked on the client", () => {
     for (const method of [
-      WS_METHODS.openbotWorkflowAction,
       WS_METHODS.openbotCrm,
       WS_METHODS.openbotWebhooks,
       WS_METHODS.openbotWebhookChange,
@@ -65,8 +64,12 @@ describe("RPC authorization scopes", () => {
       ]);
     }
     for (const method of [
+      WS_METHODS.openbotWorkflowAction,
       WS_METHODS.openbotClientBrowserAction,
       WS_METHODS.openbotClientComputerAction,
+      WS_METHODS.openbotFollowUpsAction,
+      WS_METHODS.openbotSpreadsheetAction,
+      WS_METHODS.openbotMeetAction,
     ]) {
       expect(clientRpcRequiredScopes(method, {})).toEqual([AuthOrchestrationOperateScope]);
     }
@@ -133,6 +136,24 @@ describe("RPC authorization scopes", () => {
         input: { _tag: "gallery" },
       }),
     ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotWorkflowAction, {
+        _tag: "file",
+        input: { _tag: "export", workflowId: "wf-1" },
+      }),
+    ).toEqual([AuthOrchestrationOperateScope, AuthFilesystemReadScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotWorkflowAction, {
+        _tag: "rotate",
+        workflowId: "wf-1",
+      }),
+    ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotWorkflowAction, {
+        _tag: "setSpot",
+        workflowId: "wf-1",
+      }),
+    ).toEqual([AuthOrchestrationOperateScope]);
     const scopes = (allow: string[]) =>
       clientRpcRequiredScopes(WS_METHODS.openbotImport, {
         _tag: "applyHermes",
@@ -1293,3 +1314,146 @@ it.effect(
       expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.openbotRoutineFeed]).toBe(AuthAccessWriteScope);
     }).pipe(Effect.scoped),
 );
+
+it("enforces tag-level OpenBot RBAC scopes across clientBrowser, meet, followUps, routineFlows, mcpAccess, spreadsheet, dashboardPages, widgets, and library actions", () => {
+  // Client browser token mint/revoke require access:write; session operations stay operate-only.
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotClientBrowserAction, { _tag: "issueToken" }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotClientBrowserAction, {
+      _tag: "revokeToken",
+      tokenId: "tok-1",
+    }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotClientBrowserAction, {
+      _tag: "setPresence",
+      sessionId: "s-1",
+    }),
+  ).toEqual([AuthOrchestrationOperateScope]);
+
+  // Meet model settings mutation requires access:write; call operations stay operate-only.
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotMeetAction, {
+      _tag: "setModelSettings",
+      callId: null,
+      modelId: "whisper-base",
+    }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotMeetAction, {
+      _tag: "join",
+      agentId: "bot-1",
+      codeOrUrl: "abc-defg-hij",
+    }),
+  ).toEqual([AuthOrchestrationOperateScope]);
+
+  // Follow-ups server-wide account limits require access:write; per-member actions stay operate-only.
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotFollowUpsAction, {
+      _tag: "account",
+      dailyLimitCents: 500,
+    }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotFollowUpsAction, {
+      _tag: "updateAssistanceAccountLimit",
+      dailyLimitCents: 500,
+    }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotFollowUpsAction, {
+      _tag: "updateSettings",
+    }),
+  ).toEqual([AuthOrchestrationOperateScope]);
+
+  // Routine flows canvas is readable under orchestration:read; edits stay operate-only.
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotRoutineFlowsAction, {
+      _tag: "canvas",
+      botId: "bot-1",
+    }),
+  ).toEqual([AuthOrchestrationReadScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotRoutineFlowsAction, {
+      _tag: "connect",
+      routineId: "r-1",
+    }),
+  ).toEqual([AuthOrchestrationOperateScope]);
+
+  // MCP access reads are exempt from access:write; mutations still require access:write.
+  expect(clientRpcRequiredScopes(WS_METHODS.openbotMcpAccessAction, { _tag: "list" })).toEqual([
+    AuthAccessReadScope,
+  ]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotMcpAccessAction, { _tag: "getServerAccess" }),
+  ).toEqual([AuthAccessReadScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotMcpAccessAction, { _tag: "setServerAccess" }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+
+  // Spreadsheet reads use orchestration:read; workspace writes use operate; shared writes require access:write.
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotSpreadsheetAction, {
+      _tag: "readSheet",
+      file: { kind: "shared", path: "sheet.xlsx" },
+    }),
+  ).toEqual([AuthOrchestrationReadScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotSpreadsheetAction, {
+      _tag: "readCell",
+      file: { kind: "workspace", agentId: "bot-1", path: "sheet.xlsx" },
+    }),
+  ).toEqual([AuthOrchestrationReadScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotSpreadsheetAction, {
+      _tag: "updateCells",
+      file: { kind: "workspace", agentId: "bot-1", path: "sheet.xlsx" },
+    }),
+  ).toEqual([AuthOrchestrationOperateScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotSpreadsheetAction, {
+      _tag: "updateCells",
+      file: { kind: "shared", path: "sheet.xlsx" },
+    }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+
+  // Dashboard pages, widgets, and library read-only tags do not require access:write.
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotDashboardPagesAction, {
+      _tag: "read",
+      pageId: "p-1",
+    }),
+  ).toEqual([AuthOrchestrationReadScope]);
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotDashboardPagesAction, { _tag: "create" }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotWidgetsAction, {
+      _tag: "readPicture",
+      widgetId: "w-1",
+      key: "hero",
+    }),
+  ).toEqual([AuthOrchestrationReadScope]);
+  expect(clientRpcRequiredScopes(WS_METHODS.openbotWidgetsAction, { _tag: "create" })).toEqual([
+    AuthAccessWriteScope,
+    AuthOrchestrationOperateScope,
+  ]);
+
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotLibraryAction, {
+      _tag: "preview",
+      fileId: "f-1",
+    }),
+  ).toEqual([AuthOrchestrationReadScope, AuthFilesystemReadScope]);
+  for (const tag of ["snapshot", "search", "storage", "storageOverview", "storageOpenLocation"]) {
+    expect(clientRpcRequiredScopes(WS_METHODS.openbotLibraryAction, { _tag: tag })).toEqual([
+      AuthOrchestrationReadScope,
+    ]);
+  }
+  expect(
+    clientRpcRequiredScopes(WS_METHODS.openbotLibraryAction, { _tag: "createFolder" }),
+  ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+});

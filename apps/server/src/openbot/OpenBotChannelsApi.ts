@@ -762,6 +762,10 @@ const make = Effect.gen(function* () {
     if (viewer.admin) return new Set();
     const hidden = new Set<string>();
     for (const bot of channels.bots.all()) {
+      if (bot.hiddenAt) {
+        hidden.add(bot.id);
+        continue;
+      }
       const level = channels.agentAccess.levelForPerson(
         viewer.id,
         bot.id,
@@ -1068,21 +1072,78 @@ const make = Effect.gen(function* () {
       const length = DateTime.toEpochMillis(to.value) - DateTime.toEpochMillis(from.value);
       if (length <= 0 || length > INPUT_LIMITS.routineCalendarDays * 86_400_000)
         return Stream.fail(failure("failed", "Invalid routine calendar range."));
-      return changes(
-        (event) =>
-          event.type == "routines" ||
-          event.type == "botRoutines" ||
-          event.type == "routineFlows" ||
-          event.type == "bots" ||
-          event.type == "workflow" ||
-          (event.type == "changed" && !event.messagesOnly),
-        Effect.all({
-          calendar: channels.routineFeed.calendar(
-            DateTime.toDateUtc(from.value),
-            DateTime.toDateUtc(to.value),
-          ),
-          workflows: channels.workflows.scheduledCalendar(input),
-        }).pipe(Effect.map(({ calendar, workflows }) => ({ ...calendar, workflows }))),
+      return Stream.unwrap(
+        Effect.gen(function* () {
+          const viewer = yield* ChannelViewer;
+          return changes(
+            (event) =>
+              event.type == "routines" ||
+              event.type == "botRoutines" ||
+              event.type == "routineFlows" ||
+              event.type == "bots" ||
+              event.type == "access" ||
+              event.type == "workflow" ||
+              (event.type == "changed" && !event.messagesOnly),
+            Effect.all({
+              calendar: channels.routineFeed.calendar(
+                DateTime.toDateUtc(from.value),
+                DateTime.toDateUtc(to.value),
+              ),
+              workflows: channels.workflows.scheduledCalendar(input),
+            }).pipe(
+              Effect.map(({ calendar, workflows }) => {
+                if (viewer.admin) return { ...calendar, workflows };
+                const hidden = hiddenFlowAgentIds(viewer);
+                const visibleRoutines = calendar.routines.filter((routine) => {
+                  if (routine.owner.kind === "agent") {
+                    return (
+                      !hidden.has(routine.owner.agentId) &&
+                      channels.bots.get(routine.owner.agentId) != null
+                    );
+                  }
+                  if (!service.store.exists(routine.owner.channelId)) return false;
+                  const channel = service.store.get(routine.owner.channelId);
+                  return (
+                    !channel.archived &&
+                    (channel.members.length === 0 ||
+                      channel.members.some((member) => !hidden.has(member.agentId)))
+                  );
+                });
+                const visibleRoutineIds = new Set(visibleRoutines.map((routine) => routine.id));
+                const access = {
+                  admin: false as const,
+                  agentLevel: (agentId: string) =>
+                    channels.agentAccess.levelForPerson(
+                      viewer.id,
+                      agentId,
+                      "manage",
+                      LOCAL_ACCESS_SERVER_ID,
+                      "member",
+                    ),
+                };
+                const knownIds = new Set(
+                  channels.bots
+                    .all()
+                    .filter((bot) => !bot.hiddenAt)
+                    .map((bot) => bot.id),
+                );
+                const visibleWorkflowIds = new Set(
+                  channels.workflows
+                    .listWithGraphs()
+                    .filter((entry) =>
+                      channels.workflows.visibility.memberSees(access, entry.graph, knownIds),
+                    )
+                    .map((entry) => entry.summary.id),
+                );
+                return {
+                  routines: visibleRoutines,
+                  runs: calendar.runs.filter((run) => visibleRoutineIds.has(run.routineId)),
+                  workflows: workflows.filter((wf) => visibleWorkflowIds.has(wf.workflowId)),
+                };
+              }),
+            ),
+          );
+        }),
       );
     },
     workflows: Stream.unwrap(
@@ -1363,6 +1424,11 @@ const make = Effect.gen(function* () {
           case "file":
             if (input.input._tag === "export") {
               yield* requireUsableWorkflow(input.input.workflowId, "manage");
+            } else if (input.input._tag === "gallery") {
+              return yield* failure(
+                "refused",
+                "Only administrators can access the workflow asset gallery.",
+              );
             }
             break;
           case "folder": {
@@ -1579,33 +1645,33 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.extensions.snapshot()),
     ),
     extensionsAction: Effect.fn("OpenBotChannelsApi.extensionsAction")(function* (input) {
-      if (
-        input._tag !== "getSnapshot" &&
-        input._tag !== "listCatalog" &&
-        input._tag !== "readProcessLogs" &&
-        input._tag !== "listOrgs" &&
-        input._tag !== "listOrphanedProcesses" &&
-        input._tag !== "checkRemoteDesktopSetup"
-      ) {
+      const isReadOnly =
+        input._tag === "getSnapshot" ||
+        input._tag === "listCatalog" ||
+        input._tag === "readProcessLogs" ||
+        input._tag === "listOrgs" ||
+        input._tag === "listOrphanedProcesses" ||
+        input._tag === "checkRemoteDesktopSetup";
+      if (!isReadOnly) {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
+      if (!isReadOnly && !viewer.admin) {
+        return yield* failure(
+          "refused",
+          "Only administrators can modify extensions or organizations.",
+        );
+      }
       const scopedInput: OpenBotExtensionsAction =
         input._tag === "updateOrg" ||
         input._tag === "addOrgMember" ||
         input._tag === "updateOrgMemberRole" ||
         input._tag === "updateOrgMemberDisabled" ||
         input._tag === "removeOrgMember"
-          ? viewer.admin
-            ? (() => {
-                const { actorMemberId: _ignored, ...rest } = input;
-                return { ...rest, actorRole: "owner" as const };
-              })()
-            : {
-                ...input,
-                actorRole: "member" as const,
-                actorMemberId: viewer.id,
-              }
+          ? (() => {
+              const { actorMemberId: _ignored, ...rest } = input;
+              return { ...rest, actorRole: "owner" as const };
+            })()
           : input;
       const result = yield* channels.extensions.action(scopedInput);
       if (input._tag === "removeOrgMember") {
@@ -2232,14 +2298,12 @@ const make = Effect.gen(function* () {
       }),
     ),
     mcpAccessAction: Effect.fn("OpenBotChannelsApi.mcpAccessAction")(function* (input) {
-      if (input._tag !== "list" && input._tag !== "getServerAccess") {
+      const isReadOnly = input._tag === "list" || input._tag === "getServerAccess";
+      if (!isReadOnly) {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
-      if (
-        (input._tag === "setServerAccess" || input._tag === "removeServerAccess") &&
-        !viewer.admin
-      ) {
+      if (!isReadOnly && !viewer.admin) {
         return yield* failure("refused", "Only administrators can change MCP server access rules.");
       }
       const levels = channels.agentAccess.levels(LOCAL_ACCESS_SERVER_ID);
@@ -2270,13 +2334,57 @@ const make = Effect.gen(function* () {
         admin: viewer.admin,
       });
     }),
-    routineResults: changes(
-      (event) => event.type == "routineResults" || event.type == "messaging",
-      channels.routineResults.snapshot(),
+    routineResults: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        return changes(
+          (event) =>
+            event.type == "routineResults" ||
+            event.type == "messaging" ||
+            event.type == "bots" ||
+            event.type == "access",
+          channels.routineResults.snapshot().pipe(
+            Effect.map((snap) => {
+              if (viewer.admin) return snap;
+              const hidden = hiddenFlowAgentIds(viewer);
+              const routineOwners = new Map<string, string>();
+              for (const bot of channels.bots.all()) {
+                for (const routine of channels.agentRoutines.listRecords(bot.id)) {
+                  routineOwners.set(routine.id, bot.id);
+                }
+              }
+              const visibleDestinations: Record<
+                string,
+                OpenBotRoutineResultsSnapshot["destinations"][string]
+              > = {};
+              for (const [routineId, destination] of Object.entries(snap.destinations)) {
+                const ownerId = routineOwners.get(routineId);
+                if (ownerId && !hidden.has(ownerId) && channels.bots.get(ownerId) != null) {
+                  visibleDestinations[routineId] = destination;
+                }
+              }
+              return {
+                destinations: visibleDestinations,
+                deliveries: snap.deliveries.filter(
+                  (delivery) =>
+                    !hidden.has(delivery.agentId) && channels.bots.get(delivery.agentId) != null,
+                ),
+              };
+            }),
+          ),
+        );
+      }),
     ),
     routineResultsAction: Effect.fn("OpenBotChannelsApi.routineResultsAction")(function* (input) {
       if (input._tag !== "options" && input._tag !== "destination" && input._tag !== "deliveries") {
         yield* guardSafeMode("manage");
+      }
+      const viewer = yield* ChannelViewer;
+      if (!viewer.admin) {
+        return yield* failure(
+          "refused",
+          "Only administrators can access routine result delivery settings.",
+        );
       }
       return yield* channels.routineResults.action(input);
     }),
@@ -2300,7 +2408,8 @@ const make = Effect.gen(function* () {
             Stream.fromSubscription(subscription).pipe(
               Stream.filter(
                 (event) =>
-                  (event.type == "routineFlows" && event.botIds.includes(input.botId)) ||
+                  (event.type == "routineFlows" &&
+                    (event.botIds.length === 0 || event.botIds.includes(input.botId))) ||
                   (event.type == "botRoutines" && event.botId == input.botId) ||
                   event.type == "bots" ||
                   event.type == "access",
@@ -2834,10 +2943,17 @@ const make = Effect.gen(function* () {
       }),
     ),
     clientBrowserAction: Effect.fn("OpenBotChannelsApi.clientBrowserAction")(function* (input) {
+      const isTokenAdminAction = input._tag === "issueToken" || input._tag === "revokeToken";
       if (input._tag !== "list" && input._tag !== "listTokens") {
-        yield* guardSafeMode("chat");
+        yield* guardSafeMode(isTokenAdminAction ? "manage" : "chat");
       }
       const viewer = yield* ChannelViewer;
+      if (isTokenAdminAction && !viewer.admin) {
+        return yield* failure(
+          "refused",
+          "Only administrators can issue or revoke shared browser connection tokens.",
+        );
+      }
       const requestedMemberId = "memberId" in input ? input.memberId : undefined;
       if (!viewer.admin && requestedMemberId !== undefined && requestedMemberId !== viewer.id) {
         return yield* new OpenBotChannelError({
@@ -2896,16 +3012,23 @@ const make = Effect.gen(function* () {
       (event) =>
         event.type == "followUps" ||
         event.type == "bots" ||
+        event.type == "access" ||
         event.type == "email" ||
         event.type == "github",
       ChannelViewer.pipe(
         Effect.map((viewer) => {
-          const allIds = ["code", ...channels.bots.all().map((bot) => bot.id)];
+          const allIds = [
+            "code",
+            ...channels.bots
+              .all()
+              .filter((bot) => viewer.admin || !bot.hiddenAt)
+              .map((bot) => bot.id),
+          ];
           const levelOf = (agentId: string) =>
             channels.agentAccess.levelForPerson(
               viewer.id,
               agentId,
-              viewer.admin ? "manage" : "chat",
+              "manage",
               LOCAL_ACCESS_SERVER_ID,
               viewer.admin ? "admin" : "member",
             );
@@ -2934,12 +3057,18 @@ const make = Effect.gen(function* () {
         input._tag === "updateAssistanceSettings";
       yield* guardSafeMode(isHostMutation ? "manage" : "chat");
       const viewer = yield* ChannelViewer;
-      const allIds = ["code", ...channels.bots.all().map((bot) => bot.id)];
+      const allIds = [
+        "code",
+        ...channels.bots
+          .all()
+          .filter((bot) => viewer.admin || !bot.hiddenAt)
+          .map((bot) => bot.id),
+      ];
       const levelOf = (agentId: string) =>
         channels.agentAccess.levelForPerson(
           viewer.id,
           agentId,
-          viewer.admin ? "manage" : "chat",
+          "manage",
           LOCAL_ACCESS_SERVER_ID,
           viewer.admin ? "admin" : "member",
         );
@@ -2976,22 +3105,82 @@ const make = Effect.gen(function* () {
       return yield* channels.archivedThreads.action(input);
     }),
     spreadsheetAction: Effect.fn("OpenBotChannelsApi.spreadsheetAction")(function* (input) {
-      if (input._tag !== "readSheet" && input._tag !== "readCell") {
+      const isRead = input._tag === "readSheet" || input._tag === "readCell";
+      if (!isRead) {
         yield* guardSafeMode("manage");
+      }
+      const viewer = yield* ChannelViewer;
+      if (!viewer.admin) {
+        if (input.file.kind === "shared") {
+          if (!isRead) {
+            return yield* failure("refused", "Only administrators can edit shared spreadsheets.");
+          }
+        } else {
+          const agentId = input.file.agentId;
+          const bot = agentId === "code" ? null : channels.bots.get(agentId);
+          const level = channels.agentAccess.levelForPerson(
+            viewer.id,
+            agentId,
+            "manage",
+            LOCAL_ACCESS_SERVER_ID,
+            "member",
+          );
+          if (
+            (agentId !== "code" && (!bot || bot.hiddenAt)) ||
+            agentAccessRank(level) < agentAccessRank("view")
+          ) {
+            return yield* failure("not-found", `No bot ${agentId}.`);
+          }
+          if (!isRead && agentAccessRank(level) < agentAccessRank("chat")) {
+            return yield* failure("refused", "You do not have chat access to this agent.");
+          }
+        }
       }
       return yield* channels.spreadsheet.action(input);
     }),
-    meet: changes(
-      (event) => event.type == "meet",
-      Effect.sync(() => channels.meet.snapshot()),
+    meet: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        return changes(
+          (event) => event.type == "meet" || event.type == "bots" || event.type == "access",
+          Effect.sync(() => {
+            const snap = channels.meet.snapshot();
+            if (viewer.admin) return snap;
+            const hidden = hiddenFlowAgentIds(viewer);
+            const canSeeCallAgent = (agentId: string) => {
+              if (hidden.has(agentId)) return false;
+              if (agentId === "code") {
+                return (
+                  agentAccessRank(
+                    channels.agentAccess.levelForPerson(
+                      viewer.id,
+                      "code",
+                      "manage",
+                      LOCAL_ACCESS_SERVER_ID,
+                      "member",
+                    ),
+                  ) >= agentAccessRank("view")
+                );
+              }
+              return channels.bots.get(agentId) != null;
+            };
+            return {
+              ...snap,
+              calls: snap.calls.filter((call) => canSeeCallAgent(call.agentId)),
+            };
+          }),
+        );
+      }),
     ),
     meetAction: Effect.fn("OpenBotChannelsApi.meetAction")(function* (input) {
-      if (input._tag === "getModelSettings") {
-        const viewer = yield* ChannelViewer;
+      const viewer = yield* ChannelViewer;
+      if (input._tag === "getModelSettings" || input._tag === "setModelSettings") {
         if (!viewer.admin) {
           return yield* failure(
             "refused",
-            "Only administrators can view Google Meet model settings.",
+            input._tag === "getModelSettings"
+              ? "Only administrators can view Google Meet model settings."
+              : "Only administrators can change Google Meet model settings.",
           );
         }
       }
@@ -3001,6 +3190,81 @@ const make = Effect.gen(function* () {
         input._tag !== "getModelSettings"
       ) {
         yield* guardSafeMode("manage");
+      }
+      if (!viewer.admin) {
+        const checkMeetAgent = (agentId: string, minimum: "view" | "chat") => {
+          const bot = agentId === "code" ? null : channels.bots.get(agentId);
+          if (agentId !== "code" && (!bot || bot.hiddenAt)) {
+            return Effect.fail(failure("not-found", `No bot ${agentId}.`));
+          }
+          const level = channels.agentAccess.levelForPerson(
+            viewer.id,
+            agentId,
+            "manage",
+            LOCAL_ACCESS_SERVER_ID,
+            "member",
+          );
+          if (agentAccessRank(level) < agentAccessRank(minimum)) {
+            return Effect.fail(
+              failure(
+                minimum === "view" ? "not-found" : "refused",
+                minimum === "view"
+                  ? `No bot ${agentId}.`
+                  : "You do not have chat access to this agent.",
+              ),
+            );
+          }
+          return Effect.void;
+        };
+        if (input._tag === "join") {
+          yield* checkMeetAgent(input.agentId, "chat");
+        } else if (
+          input._tag === "leave" ||
+          input._tag === "updateStatus" ||
+          input._tag === "appendTranscript"
+        ) {
+          const targetCall = channels.meet.snapshot().calls.find((c) => c.id === input.callId);
+          if (!targetCall) {
+            return yield* failure("not-found", `Google Meet call ${input.callId} not found.`);
+          }
+          yield* checkMeetAgent(targetCall.agentId, "chat");
+        } else if (input._tag === "getCall") {
+          const targetCall = channels.meet.snapshot().calls.find((c) => c.id === input.callId);
+          if (!targetCall) {
+            return yield* failure("not-found", `Google Meet call ${input.callId} not found.`);
+          }
+          yield* checkMeetAgent(targetCall.agentId, "view");
+        } else if (input._tag === "listCalls") {
+          if (input.agentId) {
+            yield* checkMeetAgent(input.agentId, "view");
+          }
+          const result = yield* channels.meet.action(input);
+          if (result._tag === "calls") {
+            const hidden = hiddenFlowAgentIds(viewer);
+            const canSeeCallAgent = (agentId: string) => {
+              if (hidden.has(agentId)) return false;
+              if (agentId === "code") {
+                return (
+                  agentAccessRank(
+                    channels.agentAccess.levelForPerson(
+                      viewer.id,
+                      "code",
+                      "manage",
+                      LOCAL_ACCESS_SERVER_ID,
+                      "member",
+                    ),
+                  ) >= agentAccessRank("view")
+                );
+              }
+              return channels.bots.get(agentId) != null;
+            };
+            return {
+              ...result,
+              calls: result.calls.filter((call) => canSeeCallAgent(call.agentId)),
+            };
+          }
+          return result;
+        }
       }
       return yield* channels.meet.action(input);
     }),

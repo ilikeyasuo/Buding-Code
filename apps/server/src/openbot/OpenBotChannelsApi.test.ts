@@ -2842,8 +2842,8 @@ describe("OpenBotChannelsApi", () => {
           const exited = yield* api.accessAction({ _tag: "exitSafeMode" });
           expect(exited.snapshot.safeMode.active).toBe(false);
 
-          // Admin can revoke any member's client browser token listed via listTokens.
-          const memberIssued = yield* api
+          // Non-admins cannot issue or revoke shared browser tokens; admins can issue/list/revoke for any member.
+          const memberIssueDenied = yield* api
             .clientBrowserAction({ _tag: "issueToken", label: "Member Chrome" })
             .pipe(
               Effect.provideService(ChannelViewer, {
@@ -2851,8 +2851,30 @@ describe("OpenBotChannelsApi", () => {
                 name: "Member One",
                 admin: false,
               }),
+              Effect.flip,
             );
+          expect(memberIssueDenied.reason).toBe("refused");
+
+          const memberIssued = yield* api.clientBrowserAction({
+            _tag: "issueToken",
+            label: "Member Chrome",
+            memberId: "member-browser-1",
+          });
           if (memberIssued._tag !== "issuedToken") throw new Error("Expected issuedToken");
+          const memberRevokeDenied = yield* api
+            .clientBrowserAction({
+              _tag: "revokeToken",
+              tokenId: memberIssued.token.tokenId,
+            })
+            .pipe(
+              Effect.provideService(ChannelViewer, {
+                id: "member-browser-1",
+                name: "Member One",
+                admin: false,
+              }),
+              Effect.flip,
+            );
+          expect(memberRevokeDenied.reason).toBe("refused");
           const adminListed = yield* api.clientBrowserAction({ _tag: "listTokens" });
           expect(adminListed._tag).toBe("tokens");
           if (adminListed._tag === "tokens") {
@@ -3927,5 +3949,266 @@ describe("OpenBotChannelsApi", () => {
         Effect.scoped,
         Effect.provide(Layer.merge(FetchHttpClient.layer, NodeServices.layer)),
       ),
+  );
+
+  it.effect(
+    "enforces Round 2 RBAC: workflow gallery admin gate, meet RBAC, followUps default manage level, spreadsheet RBAC, extensions createOrg admin check, routineCalendar/routineResults visibility, and routineFlows broadcast fallback",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-r2-rbac-" });
+        const visibleWs = yield* fs.makeTempDirectoryScoped({ prefix: "t3-visible-ws-" });
+        const hiddenWs = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hidden-ws-" });
+        const visibleBot = { ...designBot, workspacePath: visibleWs };
+        const secretBot = {
+          ...designBot,
+          id: "bot-secret",
+          name: "Secret",
+          projectId: "project-secret",
+          workspacePath: hiddenWs,
+        };
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          channels.bots.upsert(visibleBot);
+          channels.bots.upsert(secretBot);
+
+          const adminViewer = { id: "admin-r2", name: "Admin", admin: true };
+          const memberDefault = { id: "member-default", name: "Default Member", admin: false };
+          const viewOnlyMember = { id: "member-view", name: "View Member", admin: false };
+          const chatMember = { id: "member-chat", name: "Chat Member", admin: false };
+
+          // 1. Follow-ups default everyone level is "manage" (matching OpenBot) so non-admins
+          //    without restricting rules can manage their own follow-ups, while account limit stays owner-only.
+          const defaultFollowUps = Option.getOrThrow(
+            yield* Stream.runHead(
+              api.followUps.pipe(Stream.provideService(ChannelViewer, memberDefault)),
+            ),
+          );
+          expect(defaultFollowUps.agents.map((a) => a.id)).toContain(visibleBot.id);
+          const memberAccountDenied = yield* api
+            .followUpsAction({ _tag: "account", dailyLimitCents: 100 })
+            .pipe(Effect.provideService(ChannelViewer, memberDefault), Effect.flip);
+          expect(memberAccountDenied.reason).toBe("refused");
+
+          // Set explicit RBAC: secretBot is "none" for everyone; visibleBot is "view" for viewOnlyMember, "chat" for chatMember.
+          yield* api
+            .accessAction({
+              _tag: "saveAccess",
+              revision: 0,
+              everyone: { [visibleBot.id]: "none", [secretBot.id]: "none" },
+              roles: [
+                {
+                  id: "r-view",
+                  name: "Viewers",
+                  memberIds: [viewOnlyMember.id],
+                  agents: { [visibleBot.id]: "view" },
+                },
+                {
+                  id: "r-chat",
+                  name: "Chatters",
+                  memberIds: [chatMember.id],
+                  agents: { [visibleBot.id]: "chat" },
+                },
+              ],
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+
+          // 2. Workflow file gallery is refused for non-admins.
+          const galleryDenied = yield* api
+            .workflowAction({ _tag: "file", input: { _tag: "gallery" } })
+            .pipe(Effect.provideService(ChannelViewer, chatMember), Effect.flip);
+          expect(galleryDenied.reason).toBe("refused");
+
+          // 3. Extensions createOrg refuses non-admins.
+          const createOrgDenied = yield* api
+            .extensionsAction({ _tag: "createOrg", name: "Rogue Org" })
+            .pipe(Effect.provideService(ChannelViewer, chatMember), Effect.flip);
+          expect(createOrgDenied.reason).toBe("refused");
+
+          // 4. Meet RBAC: setModelSettings requires admin; join/leave/updateStatus/appendTranscript require chat access;
+          //    hidden bot calls are filtered from meet stream & listCalls.
+          const setMeetModelDenied = yield* api
+            .meetAction({
+              _tag: "setModelSettings",
+              callId: null,
+              modelId: "whisper-small",
+            })
+            .pipe(Effect.provideService(ChannelViewer, chatMember), Effect.flip);
+          expect(setMeetModelDenied.reason).toBe("refused");
+
+          const viewJoinDenied = yield* api
+            .meetAction({
+              _tag: "join",
+              agentId: visibleBot.id,
+              codeOrUrl: "abc-defg-hij",
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewOnlyMember), Effect.flip);
+          expect(viewJoinDenied.reason).toBe("refused");
+
+          const secretCallJoined = yield* api
+            .meetAction({
+              _tag: "join",
+              agentId: secretBot.id,
+              codeOrUrl: "xyz-uvwx-rst",
+            })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+          if (secretCallJoined._tag !== "call") throw new Error("Expected call");
+          yield* api
+            .meetAction({ _tag: "leave", callId: secretCallJoined.call.id })
+            .pipe(Effect.provideService(ChannelViewer, adminViewer));
+
+          const viewCallJoined = yield* api
+            .meetAction({
+              _tag: "join",
+              agentId: visibleBot.id,
+              codeOrUrl: "abc-defg-hij",
+            })
+            .pipe(Effect.provideService(ChannelViewer, chatMember));
+          if (viewCallJoined._tag !== "call") throw new Error("Expected call");
+
+          // viewOnlyMember cannot appendTranscript, updateStatus, or leave visibleBot's call.
+          const appendDenied = yield* api
+            .meetAction({
+              _tag: "appendTranscript",
+              callId: viewCallJoined.call.id,
+              speaker: "User",
+              text: "hello",
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewOnlyMember), Effect.flip);
+          expect(appendDenied.reason).toBe("refused");
+
+          const statusDenied = yield* api
+            .meetAction({
+              _tag: "updateStatus",
+              callId: viewCallJoined.call.id,
+              status: "joined",
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewOnlyMember), Effect.flip);
+          expect(statusDenied.reason).toBe("refused");
+
+          const leaveDenied = yield* api
+            .meetAction({ _tag: "leave", callId: viewCallJoined.call.id })
+            .pipe(Effect.provideService(ChannelViewer, viewOnlyMember), Effect.flip);
+          expect(leaveDenied.reason).toBe("refused");
+
+          // chatMember can see visibleBot's call in listCalls & meet stream, but NOT secretBot's call.
+          const chatMeetList = yield* api
+            .meetAction({ _tag: "listCalls", includeEnded: true })
+            .pipe(Effect.provideService(ChannelViewer, chatMember));
+          expect(chatMeetList._tag).toBe("calls");
+          if (chatMeetList._tag === "calls") {
+            expect(chatMeetList.calls.map((c) => c.agentId)).toEqual([visibleBot.id]);
+          }
+          const chatMeetStream = Option.getOrThrow(
+            yield* Stream.runHead(api.meet.pipe(Stream.provideService(ChannelViewer, chatMember))),
+          );
+          expect(chatMeetStream.calls.map((c) => c.agentId)).toEqual([visibleBot.id]);
+
+          // chatMember can appendTranscript & leave visibleBot's call.
+          const chatAppended = yield* api
+            .meetAction({
+              _tag: "appendTranscript",
+              callId: viewCallJoined.call.id,
+              speaker: "User",
+              text: "hello",
+            })
+            .pipe(Effect.provideService(ChannelViewer, chatMember));
+          expect(chatAppended._tag).toBe("call");
+          const chatLeft = yield* api
+            .meetAction({ _tag: "leave", callId: viewCallJoined.call.id })
+            .pipe(Effect.provideService(ChannelViewer, chatMember));
+          expect(chatLeft._tag).toBe("call");
+
+          // 5. Spreadsheet RBAC: non-admin cannot write shared spreadsheets, view-only cannot write workspace spreadsheets,
+          //    and unauthorized agents fail with not-found.
+          const sharedWriteDenied = yield* api
+            .spreadsheetAction({
+              _tag: "updateCells",
+              file: { kind: "shared", path: "budget.xlsx" },
+              sheet: "Sheet1",
+              edits: [{ row: 0, column: 0, input: "123" }],
+            })
+            .pipe(Effect.provideService(ChannelViewer, chatMember), Effect.flip);
+          expect(sharedWriteDenied.reason).toBe("refused");
+
+          const wsWriteViewDenied = yield* api
+            .spreadsheetAction({
+              _tag: "updateCells",
+              file: { kind: "workspace", agentId: visibleBot.id, path: "sheet.xlsx" },
+              sheet: "Sheet1",
+              edits: [{ row: 0, column: 0, input: "123" }],
+            })
+            .pipe(Effect.provideService(ChannelViewer, viewOnlyMember), Effect.flip);
+          expect(wsWriteViewDenied.reason).toBe("refused");
+
+          const wsReadHiddenDenied = yield* api
+            .spreadsheetAction({
+              _tag: "readSheet",
+              file: { kind: "workspace", agentId: secretBot.id, path: "sheet.xlsx" },
+            })
+            .pipe(Effect.provideService(ChannelViewer, chatMember), Effect.flip);
+          expect(wsReadHiddenDenied.reason).toBe("not-found");
+
+          // 6. routineCalendar & routineResults filter out unauthorized/hidden bots for non-admins.
+          const visibleRoutine = channels.agentRoutines.create({
+            agentId: visibleBot.id,
+            name: "Visible Standup",
+            instruction: "Report",
+            timezone: "UTC",
+            active: true,
+            schedule: { kind: "daily", time: "09:00" },
+          });
+          const secretRoutine = channels.agentRoutines.create({
+            agentId: secretBot.id,
+            name: "Secret Audit",
+            instruction: "Audit",
+            timezone: "UTC",
+            active: true,
+            schedule: { kind: "daily", time: "10:00" },
+          });
+          const from = "2027-01-01T00:00:00.000Z";
+          const to = "2027-01-08T00:00:00.000Z";
+          const adminCal = Option.getOrThrow(
+            yield* Stream.runHead(
+              api
+                .routineCalendar({ from, to })
+                .pipe(Stream.provideService(ChannelViewer, adminViewer)),
+            ),
+          );
+          expect(adminCal.routines.map((r) => r.id)).toContain(visibleRoutine.id);
+          expect(adminCal.routines.map((r) => r.id)).toContain(secretRoutine.id);
+
+          const memberCal = Option.getOrThrow(
+            yield* Stream.runHead(
+              api
+                .routineCalendar({ from, to })
+                .pipe(Stream.provideService(ChannelViewer, viewOnlyMember)),
+            ),
+          );
+          expect(memberCal.routines.map((r) => r.id)).toContain(visibleRoutine.id);
+          expect(memberCal.routines.map((r) => r.id)).not.toContain(secretRoutine.id);
+          expect(memberCal.runs.every((r) => r.routineId !== secretRoutine.id)).toBe(true);
+
+          const memberRoutineResultsActionDenied = yield* api
+            .routineResultsAction({ _tag: "options" })
+            .pipe(Effect.provideService(ChannelViewer, viewOnlyMember), Effect.flip);
+          expect(memberRoutineResultsActionDenied.reason).toBe("refused");
+
+          // 7. routineFlows stream refreshes on broadcast routineFlows event with empty botIds.
+          const flowFiber = yield* api
+            .routineFlows({ botId: visibleBot.id })
+            .pipe(
+              Stream.provideService(ChannelViewer, adminViewer),
+              Stream.take(2),
+              Stream.runCollect,
+              Effect.forkChild,
+            );
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(channels.events, { type: "routineFlows", botIds: [] });
+          const flowSnapshots = yield* Fiber.join(flowFiber);
+          expect(flowSnapshots).toHaveLength(2);
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

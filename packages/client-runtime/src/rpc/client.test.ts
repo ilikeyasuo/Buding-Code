@@ -1,4 +1,6 @@
 import {
+  AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
   EnvironmentId,
   type RelayClientInstallProgressEvent,
   type ServerConfig,
@@ -29,7 +31,7 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { runStream, subscribe, refreshVcsBranch } from "./client.ts";
+import { RpcPermissionGuard, runStream, subscribe, refreshVcsBranch } from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -544,5 +546,28 @@ it.effect(
       yield* Fiber.interrupt(fiber);
       expect(serverCalls).toBe(0);
       expect(expectedFailures).toHaveLength(1);
+    }),
+);
+
+it.effect(
+  "default RpcPermissionGuard rejects protected RPCs requiring scopes and allows unguarded calls",
+  () =>
+    Effect.gen(function* () {
+      const guard = yield* RpcPermissionGuard;
+      const issueTokenErr = yield* guard
+        .authorize(TARGET.environmentId, WS_METHODS.openbotClientBrowserAction, {
+          _tag: "issueToken",
+        })
+        .pipe(Effect.flip);
+      expect(issueTokenErr.requiredPermission).toBe(AuthAccessWriteScope);
+
+      const operateErr = yield* guard
+        .authorize(TARGET.environmentId, WS_METHODS.openbotClientBrowserAction, {
+          _tag: "setPresence",
+        })
+        .pipe(Effect.flip);
+      expect(operateErr.requiredPermission).toBe(AuthOrchestrationOperateScope);
+
+      yield* guard.authorize(TARGET.environmentId, WS_METHODS.serverProbe, {});
     }),
 );

@@ -255,6 +255,8 @@ export const getInitialServerConfig = Effect.fn("EnvironmentRpc.getInitialServer
   },
 );
 
+const DEFAULT_GRANTED_SCOPES: ReadonlySet<AuthEnvironmentScope> = new Set();
+
 /** Installed by the shared command boundary. A missing boundary denies protected writes. */
 export class RpcPermissionGuard extends Context.Reference<{
   readonly authorize: (
@@ -265,8 +267,10 @@ export class RpcPermissionGuard extends Context.Reference<{
 }>("@t3tools/client-runtime/rpc/RpcPermissionGuard", {
   defaultValue: () => ({
     authorize: (_environmentId, method, input) => {
-      const scope = clientRpcRequiredScopes(method, input)[0];
-      return scope === undefined ? Effect.void : Effect.fail(scopeRequiredError(scope));
+      const missing = clientRpcRequiredScopes(method, input).find(
+        (scope) => !DEFAULT_GRANTED_SCOPES.has(scope),
+      );
+      return missing === undefined ? Effect.void : Effect.fail(scopeRequiredError(missing));
     },
   }),
 }) {}
