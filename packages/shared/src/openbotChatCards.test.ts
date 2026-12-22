@@ -121,4 +121,26 @@ describe("openbotChatCards", () => {
     expect(fromTool).toHaveLength(1);
     expect(fromTool[0]?.kind).toBe("routine");
   });
+
+  it("preserves standard fenced code blocks and malformed openbot-card fences untouched", () => {
+    const input = [
+      "Standard snippets:",
+      "```ts",
+      "const x: number = 42;",
+      "```",
+      "```json",
+      '{"hello": "world"}',
+      "```",
+      "```html",
+      "<div>plain html block</div>",
+      "```",
+      "```openbot-card",
+      "{not valid json",
+      "```",
+    ].join("\n");
+
+    const parsed = parseOpenBotMessageCards(input);
+    expect(parsed.cards).toEqual([]);
+    expect(parsed.text).toBe(input);
+  });
 });

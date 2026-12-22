@@ -302,7 +302,10 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
     activeProxyEnabled && proxyState?.url === activeViewerUrl ? proxyState.handle : null;
   const proxyError =
     activeProxyEnabled && proxyState?.url === activeViewerUrl ? proxyState.error : null;
-  const effectiveViewerUrl = proxyHandle?.localUrl ?? activeViewerUrl;
+  const proxyStarting = activeProxyEnabled && !proxyHandle && !proxyError;
+  const effectiveViewerUrl = activeProxyEnabled
+    ? (proxyHandle?.localUrl ?? (proxyError ? activeViewerUrl : null))
+    : activeViewerUrl;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts and tears down the native 127.0.0.1 loopback proxy for the active stream URL
   useEffect(() => {
@@ -1272,7 +1275,13 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                 </View>
               ) : null}
 
-              {viewMode === "stream" && effectiveViewerUrl ? (
+              {viewMode === "stream" && proxyStarting ? (
+                <View className="h-64 items-center justify-center rounded-lg bg-black px-4">
+                  <Text className="text-xs text-white/80">
+                    {m(msg("Starting loopback viewer proxy…"))}
+                  </Text>
+                </View>
+              ) : viewMode === "stream" && effectiveViewerUrl ? (
                 <View className="h-64 overflow-hidden rounded-lg bg-black">
                   <WebView
                     key={effectiveViewerUrl}

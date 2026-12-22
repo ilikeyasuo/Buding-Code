@@ -1339,7 +1339,25 @@ function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: En
                   style={{ background: "#000000", cornerRadius: 10 }}
                 >
                   {(() => {
-                    const effectiveUrl = proxyHandle?.localUrl ?? activeViewerUrl;
+                    const effectiveUrl = activeProxyEnabled
+                      ? (proxyHandle?.localUrl ?? (proxyError ? activeViewerUrl : null))
+                      : activeViewerUrl;
+                    if (!effectiveUrl) {
+                      return (
+                        <View
+                          layout={{
+                            flex: 1,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            padding: 16,
+                          }}
+                        >
+                          <Text fontSize={12} color="#ffffffcc">
+                            {m(msg("Starting loopback viewer proxy…"))}
+                          </Text>
+                        </View>
+                      );
+                    }
                     return (
                       <WebView
                         key={effectiveUrl}

@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   OpenBotBrowserSecretCardData,
@@ -25,7 +27,11 @@ import { Text, View } from "nitro-ui-renderer";
 import { useState, type ReactNode } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { parseAppLink } from "../../navigation/appLinks.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -35,8 +41,126 @@ import { WebView } from "../../ui/WebView.tsx";
 export interface OpenBotChatCardListProps {
   readonly environmentId: EnvironmentId;
   readonly cards: ReadonlyArray<OpenBotChatCardPayload>;
+  readonly botId?: string | null | undefined;
   readonly onOpenLink?: ((url: string) => void) | undefined;
   readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
+}
+
+const OPENBOT_HUB_SECTIONS = new Set([
+  "search",
+  "followUps",
+  "tasks",
+  "dashboard",
+  "workflows",
+  "schedule",
+  "library",
+  "crm",
+  "remoteDesktop",
+  "computerUse",
+  "browserProfiles",
+  "vault",
+  "email",
+  "extensions",
+  "integrations",
+  "marketplace",
+  "notifications",
+  "policies",
+  "archivedThreads",
+  "transfer",
+]);
+
+const MARKETPLACE_AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,127}$/u;
+const MARKETPLACE_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+
+function resolveSettingTargetUrl(
+  environmentId: EnvironmentId,
+  card: OpenBotSettingLinkCardData,
+): string {
+  const env = encodeURIComponent(environmentId);
+  if (card.agentId) {
+    return `openbot://bots/${env}/${encodeURIComponent(card.agentId)}`;
+  }
+  const route = card.route?.trim() ?? "";
+  if (/^(?:openbot|https?):\/\//iu.test(route)) {
+    return route;
+  }
+  const settingId = card.settingId.trim();
+  if (OPENBOT_HUB_SECTIONS.has(settingId)) {
+    return `openbot://sections/${env}/${encodeURIComponent(settingId)}`;
+  }
+  const lower = settingId.toLowerCase();
+  const routePath = route.split("#")[0]?.toLowerCase() ?? "";
+  if (lower.includes("browser") || routePath === "/settings/browser") {
+    return `openbot://sections/${env}/browserProfiles`;
+  }
+  if (lower.includes("computer-use") || routePath === "/settings/remote-control") {
+    return `openbot://sections/${env}/remoteDesktop`;
+  }
+  if (
+    lower.includes("routine") ||
+    lower.startsWith("proactivity.") ||
+    routePath === "/settings/scheduled-tasks"
+  ) {
+    return `openbot://sections/${env}/schedule`;
+  }
+  if (lower.includes("skill") || routePath === "/settings/skills") {
+    return `openbot://sections/${env}/marketplace`;
+  }
+  if (lower.includes("notification")) {
+    return `openbot://sections/${env}/notifications`;
+  }
+  if (routePath === "/settings/secrets" || lower.includes("vault")) {
+    return `openbot://sections/${env}/vault`;
+  }
+  if (routePath === "/settings/tools" || lower.includes("plugin") || lower.includes("extension")) {
+    return `openbot://sections/${env}/extensions`;
+  }
+  if (routePath === "/settings/integrations" || lower.includes("integration")) {
+    return `openbot://sections/${env}/integrations`;
+  }
+  if (routePath === "/settings/dashboard" || lower.includes("dashboard")) {
+    return `openbot://sections/${env}/dashboard`;
+  }
+  if (lower.includes("workflow")) {
+    return `openbot://sections/${env}/workflows`;
+  }
+  if (lower.includes("email") || lower.includes("mail")) {
+    return `openbot://sections/${env}/email`;
+  }
+  return `openbot://sections/${env}/policies`;
+}
+
+function resolveMarketplaceUrl(
+  environmentId: EnvironmentId,
+  card: OpenBotMarketplaceSuggestionCardData,
+): string {
+  const shareUrl = card.shareUrl?.trim();
+  if (shareUrl) return shareUrl;
+  const env = encodeURIComponent(environmentId);
+  const id = card.appId.trim();
+  if (card.itemKind === "agent" && MARKETPLACE_AGENT_SLUG_RE.test(id)) {
+    return `openbot://marketplace/agents/${encodeURIComponent(id)}`;
+  }
+  if (card.itemKind === "skill" && MARKETPLACE_SKILL_SLUG_RE.test(id)) {
+    return `openbot://marketplace/skills/${encodeURIComponent(id)}`;
+  }
+  if (card.itemKind === "plugin" && id.length > 0) {
+    return `openbot://plugins/${encodeURIComponent(id)}?environmentId=${env}`;
+  }
+  return `openbot://sections/${env}/marketplace`;
+}
+
+async function sendReplyConfirmation(
+  onReply: OpenBotChatCardListProps["onReply"],
+  replyText: string,
+): Promise<boolean> {
+  if (!onReply) return false;
+  try {
+    const result = await Promise.resolve(onReply(replyText));
+    return result !== false;
+  } catch {
+    return false;
+  }
 }
 
 const TRACE_KIND_COLORS: Readonly<Record<string, string>> = {
@@ -59,6 +183,11 @@ function openExternalUrl(url: string, onOpenLink?: (url: string) => void): void 
   if (!trimmed) return;
   if (onOpenLink) {
     onOpenLink(trimmed);
+    return;
+  }
+  const appLink = parseAppLink(trimmed);
+  if (appLink !== null) {
+    openAppLink(appLink);
     return;
   }
   openUrl(trimmed);
@@ -176,19 +305,17 @@ function CardShell({
 }
 
 function SettingLinkCard({
+  environmentId,
   card,
   onOpenLink,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotSettingLinkCardData;
   readonly onOpenLink?: ((url: string) => void) | undefined;
 }) {
   const m = useMessages();
   const theme = useTheme();
-  const targetUrl =
-    card.route ??
-    (card.agentId
-      ? `openbot://bots/${encodeURIComponent(card.agentId)}`
-      : `openbot://sections/${encodeURIComponent(card.settingId)}`);
+  const targetUrl = resolveSettingTargetUrl(environmentId, card);
   return (
     <CardShell
       eyebrow={m(msg("Setting"))}
@@ -218,22 +345,215 @@ function SettingLinkCard({
 }
 
 function SkillSuggestionCard({
+  environmentId,
   card,
+  botId,
   onReply,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotSkillSuggestionCardData;
+  readonly botId?: string | null | undefined;
   readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
 }) {
   const m = useMessages();
   const theme = useTheme();
   const [expanded, setExpanded] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [settled, setSettled] = useState<"accepted" | "dismissed" | null>(null);
+  const canChangeSkill = useAtomValue(
+    serverEnvironment.changeOpenBotSkill.permissionAtom(environmentId),
+  );
+  const canUseMarketplace = useAtomValue(
+    serverEnvironment.openBotMarketplace.permissionAtom(environmentId),
+  );
+  const targetBotId = card.botId ?? botId ?? null;
+  const canDecide = Boolean(targetBotId && card.suggestionId && canChangeSkill);
+  const canInstallMarketplace = Boolean(
+    targetBotId && card.action === "install" && card.skillId && card.versionId && canUseMarketplace,
+  );
+  const canInstallVersion = Boolean(
+    targetBotId && card.action === "install" && card.skillId && card.version && canChangeSkill,
+  );
+  const canEnableSkill = Boolean(
+    targetBotId && card.action === "install" && card.skillId && canChangeSkill,
+  );
+  const canCreateSkill = Boolean(
+    targetBotId && card.action === "create" && card.instructions && canChangeSkill,
+  );
+  const canApprove =
+    canDecide ||
+    canInstallMarketplace ||
+    canInstallVersion ||
+    canEnableSkill ||
+    canCreateSkill ||
+    Boolean(onReply);
+  const canDismiss = canDecide || Boolean(onReply);
   const actionBadge =
     card.action === "update"
       ? m(msg("Update"))
       : card.action === "install"
         ? m(msg("Install"))
         : m(msg("New skill"));
+
+  const handleApprove = async () => {
+    if (pending || settled) return;
+    setPending(true);
+    setErrorText(null);
+    if (canDecide && targetBotId && card.suggestionId) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.changeOpenBotSkill,
+        {
+          environmentId,
+          input: {
+            botId: targetBotId,
+            change: { _tag: "decide", suggestionId: card.suggestionId, accept: true },
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setSettled("accepted");
+      } else {
+        setErrorText(m(msg("Could not apply the skill suggestion.")));
+      }
+      return;
+    }
+    if (canInstallMarketplace && targetBotId && card.skillId && card.versionId) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.openBotMarketplace,
+        {
+          environmentId,
+          input: {
+            _tag: "installSkill",
+            botId: targetBotId,
+            skillId: card.skillId,
+            versionId: card.versionId,
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setSettled("accepted");
+      } else {
+        setErrorText(m(msg("Could not install the skill from marketplace.")));
+      }
+      return;
+    }
+    if (canInstallVersion && targetBotId && card.skillId && card.version) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.changeOpenBotSkill,
+        {
+          environmentId,
+          input: {
+            botId: targetBotId,
+            change: { _tag: "install", skillId: card.skillId, version: card.version },
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setSettled("accepted");
+      } else {
+        setErrorText(m(msg("Could not install the skill.")));
+      }
+      return;
+    }
+    if (canEnableSkill && targetBotId && card.skillId) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.changeOpenBotSkill,
+        {
+          environmentId,
+          input: {
+            botId: targetBotId,
+            change: { _tag: "enable", skillId: card.skillId, enabled: true },
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setSettled("accepted");
+      } else {
+        setErrorText(m(msg("Could not enable the skill.")));
+      }
+      return;
+    }
+    if (canCreateSkill && targetBotId && card.instructions) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.changeOpenBotSkill,
+        {
+          environmentId,
+          input: {
+            botId: targetBotId,
+            change: {
+              _tag: "create",
+              name: card.skillName.slice(0, 80),
+              description: (card.description ?? card.question).slice(0, 500),
+              instructions: card.instructions.slice(0, 20_000),
+            },
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setSettled("accepted");
+      } else {
+        setErrorText(m(msg("Could not save the skill.")));
+      }
+      return;
+    }
+    const ok = await sendReplyConfirmation(onReply, `Approve skill suggestion: ${card.skillName}`);
+    setPending(false);
+    if (ok) {
+      setSettled("accepted");
+    } else {
+      setErrorText(m(msg("Could not apply the skill suggestion.")));
+    }
+  };
+
+  const handleDismiss = async () => {
+    if (pending || settled) return;
+    setPending(true);
+    setErrorText(null);
+    if (canDecide && targetBotId && card.suggestionId) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.changeOpenBotSkill,
+        {
+          environmentId,
+          input: {
+            botId: targetBotId,
+            change: { _tag: "decide", suggestionId: card.suggestionId, accept: false },
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setSettled("dismissed");
+      } else {
+        setErrorText(m(msg("Could not dismiss the skill suggestion.")));
+      }
+      return;
+    }
+    const ok = await sendReplyConfirmation(onReply, `Dismiss skill suggestion: ${card.skillName}`);
+    setPending(false);
+    if (ok) {
+      setSettled("dismissed");
+    } else {
+      setErrorText(m(msg("Could not dismiss the skill suggestion.")));
+    }
+  };
 
   return (
     <CardShell eyebrow={m(msg("Skill suggestion"))} title={card.skillName} badge={actionBadge}>
@@ -263,42 +583,53 @@ function SkillSuggestionCard({
           ) : null}
         </View>
       ) : null}
+      {errorText ? (
+        <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+          {errorText}
+        </Text>
+      ) : null}
       {settled ? (
         <Text fontSize={12} color={theme.secondary}>
           {settled === "accepted" ? m(msg("Approved")) : m(msg("Dismissed"))}
         </Text>
-      ) : (
+      ) : canApprove || canDismiss ? (
         <View
           layout={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}
         >
-          <Button
-            compact
-            tone="text"
-            label={m(msg("Dismiss"))}
-            onPress={() => {
-              setSettled("dismissed");
-              void onReply?.(`Dismiss skill suggestion: ${card.skillName}`);
-            }}
-          />
-          <Button
-            compact
-            tone="primary"
-            label={m(msg("Approve skill"))}
-            onPress={() => {
-              setSettled("accepted");
-              void onReply?.(`Approve skill suggestion: ${card.skillName}`);
-            }}
-          />
+          {canDismiss ? (
+            <Button
+              compact
+              tone="text"
+              disabled={pending}
+              label={m(msg("Dismiss"))}
+              onPress={() => {
+                void handleDismiss();
+              }}
+            />
+          ) : null}
+          {canApprove ? (
+            <Button
+              compact
+              tone="primary"
+              disabled={pending}
+              label={m(msg("Approve skill"))}
+              onPress={() => {
+                void handleApprove();
+              }}
+            />
+          ) : null}
         </View>
-      )}
+      ) : null}
     </CardShell>
   );
 }
 
 function GoogleAppsStopCard({
+  environmentId,
   card,
   onOpenLink,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotGoogleAppsStopCardData;
   readonly onOpenLink?: ((url: string) => void) | undefined;
 }) {
@@ -332,7 +663,12 @@ function GoogleAppsStopCard({
           compact
           tone="secondary"
           label={m(msg("Open integrations"))}
-          onPress={() => openExternalUrl("openbot://sections/integrations", onOpenLink)}
+          onPress={() =>
+            openExternalUrl(
+              `openbot://sections/${encodeURIComponent(environmentId)}/integrations`,
+              onOpenLink,
+            )
+          }
         />
       </View>
     </CardShell>
@@ -340,17 +676,26 @@ function GoogleAppsStopCard({
 }
 
 function BrowserSecretCard({
+  environmentId,
   card,
   onOpenLink,
   onReply,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotBrowserSecretCardData;
   readonly onOpenLink?: ((url: string) => void) | undefined;
   readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const [saveToVault, setSaveToVault] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [settled, setSettled] = useState<"submit" | "cancel" | "takeover" | null>(null);
+  const canVault = useAtomValue(serverEnvironment.openbotVaultAction.permissionAtom(environmentId));
+  const isPassword = card.method === "password";
+  const canOfferVaultSave = Boolean(canVault && card.vault && isPassword && !card.vault.blocked);
+  const canCancel = canVault || Boolean(onReply);
   const title =
     card.method === "password"
       ? m(msg("Enter password"))
@@ -361,11 +706,119 @@ function BrowserSecretCard({
           : card.method;
   const skipNote = card.vaultSkip ? (VAULT_SKIP_NOTES[card.vaultSkip] ?? card.vaultSkip) : null;
 
+  const handleSubmitSecret = async () => {
+    if (pending || settled) return;
+    if (!canVault) {
+      setErrorText(m(msg("Vault credential submission is unavailable on this connection.")));
+      return;
+    }
+    const entered = await promptSecret({
+      title,
+      placeholder: card.digits ? m(msg`${{ digits: card.digits }}-digit code`) : title,
+      confirmText: m(msg("Submit")),
+    });
+    const trimmed = entered?.trim() ?? "";
+    if (!trimmed) return;
+    setPending(true);
+    setErrorText(null);
+    const res = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.openbotVaultAction,
+      {
+        environmentId,
+        input: {
+          _tag: "respondSecretRequest",
+          requestId: card.requestId,
+          approved: true,
+          manualSecret: trimmed,
+          ...(canOfferVaultSave && saveToVault ? { saveToVault: true } : {}),
+        },
+      },
+      { reportFailure: false },
+    );
+    setPending(false);
+    if (res._tag === "Success") {
+      setSettled("submit");
+    } else {
+      setErrorText(m(msg("Failed to submit browser credential.")));
+    }
+  };
+
+  const handleCancel = async () => {
+    if (pending || settled) return;
+    setPending(true);
+    setErrorText(null);
+    if (canVault) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.openbotVaultAction,
+        {
+          environmentId,
+          input: {
+            _tag: "respondSecretRequest",
+            requestId: card.requestId,
+            approved: false,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (res._tag === "Success") {
+        setPending(false);
+        setSettled("cancel");
+        return;
+      }
+    }
+    const ok = await sendReplyConfirmation(
+      onReply,
+      `Cancel browser secret request ${card.requestId}`,
+    );
+    setPending(false);
+    if (ok) {
+      setSettled("cancel");
+    } else {
+      setErrorText(m(msg("Failed to cancel browser credential request.")));
+    }
+  };
+
+  const handleTakeover = async () => {
+    if (pending || settled || !card.previewUrl) return;
+    setErrorText(null);
+    if (canVault) {
+      setPending(true);
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.openbotVaultAction,
+        {
+          environmentId,
+          input: {
+            _tag: "dismissSecretRequest",
+            requestId: card.requestId,
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setSettled("takeover");
+        openExternalUrl(card.previewUrl, onOpenLink);
+      } else {
+        setErrorText(m(msg("Failed to request browser takeover.")));
+      }
+      return;
+    }
+    openExternalUrl(card.previewUrl, onOpenLink);
+  };
+
   return (
     <CardShell eyebrow={m(msg("Browser sign-in"))} title={title} badge={card.origin}>
       {skipNote ? (
         <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
           {skipNote}
+        </Text>
+      ) : null}
+      {errorText ? (
+        <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+          {errorText}
         </Text>
       ) : null}
       {settled ? (
@@ -377,48 +830,61 @@ function BrowserSecretCard({
               : m(msg("Cancelled"))}
         </Text>
       ) : (
-        <View
-          layout={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}
-        >
-          <Button
-            compact
-            tone="text"
-            label={m(msg("Cancel"))}
-            onPress={() => {
-              setSettled("cancel");
-              void onReply?.(`Cancel browser secret request ${card.requestId}`);
-            }}
-          />
-          {card.previewUrl ? (
-            <Button
-              compact
-              tone="secondary"
-              label={m(msg("Take over"))}
-              onPress={() => {
-                setSettled("takeover");
-                openExternalUrl(card.previewUrl!, onOpenLink);
-              }}
-            />
+        <View layout={{ gap: 8 }}>
+          {!canVault ? (
+            <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+              {m(msg("Vault credential submission is unavailable on this connection."))}
+            </Text>
+          ) : canOfferVaultSave ? (
+            <Pressable
+              disabled={pending}
+              onPress={() => setSaveToVault((prev) => !prev)}
+              layout={{ alignSelf: "flex-start" }}
+            >
+              <Text fontSize={12} color={theme.secondary}>
+                {saveToVault
+                  ? m(msg("☑ Save password to vault"))
+                  : m(msg("☐ Save password to vault"))}
+              </Text>
+            </Pressable>
           ) : null}
-          <Button
-            compact
-            tone="primary"
-            label={m(msg("Enter securely"))}
-            onPress={() => {
-              void promptSecret({
-                title,
-                placeholder: card.digits ? m(msg`${{ digits: card.digits }}-digit code`) : title,
-                confirmText: m(msg("Submit")),
-              }).then((entered) => {
-                if (entered !== undefined && entered.trim().length > 0) {
-                  setSettled("submit");
-                  void onReply?.(
-                    `Submitted browser ${card.method} for ${card.origin ?? card.requestId}`,
-                  );
-                }
-              });
-            }}
-          />
+          <View
+            layout={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}
+          >
+            {canCancel ? (
+              <Button
+                compact
+                tone="text"
+                disabled={pending}
+                label={m(msg("Cancel"))}
+                onPress={() => {
+                  void handleCancel();
+                }}
+              />
+            ) : null}
+            {card.previewUrl ? (
+              <Button
+                compact
+                tone="secondary"
+                disabled={pending}
+                label={m(msg("Take over"))}
+                onPress={() => {
+                  void handleTakeover();
+                }}
+              />
+            ) : null}
+            {canVault ? (
+              <Button
+                compact
+                tone="primary"
+                disabled={pending}
+                label={m(msg("Enter securely"))}
+                onPress={() => {
+                  void handleSubmitSecret();
+                }}
+              />
+            ) : null}
+          </View>
         </View>
       )}
     </CardShell>
@@ -426,9 +892,11 @@ function BrowserSecretCard({
 }
 
 function DashboardPageCard({
+  environmentId,
   card,
   onOpenLink,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotDashboardPageCardData;
   readonly onOpenLink?: ((url: string) => void) | undefined;
 }) {
@@ -453,7 +921,10 @@ function DashboardPageCard({
           tone="primary"
           label={m(msg("Open page"))}
           onPress={() =>
-            openExternalUrl(card.publicUrl ?? "openbot://sections/dashboard", onOpenLink)
+            openExternalUrl(
+              card.publicUrl ?? `openbot://sections/${encodeURIComponent(environmentId)}/dashboard`,
+              onOpenLink,
+            )
           }
         />
       </View>
@@ -623,9 +1094,11 @@ function ChatVisualCard({
 }
 
 function MarketplaceSuggestionCard({
+  environmentId,
   card,
   onOpenLink,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotMarketplaceSuggestionCardData;
   readonly onOpenLink?: ((url: string) => void) | undefined;
 }) {
@@ -643,12 +1116,7 @@ function MarketplaceSuggestionCard({
           compact
           tone="primary"
           label={m(msg("Open listing"))}
-          onPress={() =>
-            openExternalUrl(
-              card.shareUrl ?? `openbot://marketplace/${encodeURIComponent(card.appId)}`,
-              onOpenLink,
-            )
-          }
+          onPress={() => openExternalUrl(resolveMarketplaceUrl(environmentId, card), onOpenLink)}
         />
       </View>
     </CardShell>
@@ -656,9 +1124,11 @@ function MarketplaceSuggestionCard({
 }
 
 function RoutineCard({
+  environmentId,
   card,
   onOpenLink,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotRoutineCardData;
   readonly onOpenLink?: ((url: string) => void) | undefined;
 }) {
@@ -685,7 +1155,12 @@ function RoutineCard({
           compact
           tone="secondary"
           label={m(msg("Open schedule"))}
-          onPress={() => openExternalUrl("openbot://sections/schedule", onOpenLink)}
+          onPress={() =>
+            openExternalUrl(
+              `openbot://sections/${encodeURIComponent(environmentId)}/schedule`,
+              onOpenLink,
+            )
+          }
         />
       </View>
     </CardShell>
@@ -745,6 +1220,8 @@ function MediaApprovalCard({
   const m = useMessages();
   const theme = useTheme();
   const [selectedModel, setSelectedModel] = useState(card.model ?? card.models?.[0]?.id ?? "");
+  const [pending, setPending] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [settled, setSettled] = useState<"approved" | "declined" | null>(null);
   const meta = [
     selectedModel || card.model,
@@ -754,6 +1231,23 @@ function MediaApprovalCard({
     card.sizeBytes ? formatCompactBytes(card.sizeBytes) : null,
     card.costCredits !== undefined && card.costCredits !== null ? `${card.costCredits} cr` : null,
   ].filter(Boolean);
+
+  const handleDecision = async (decision: "approved" | "declined") => {
+    if (pending || settled || !onReply) return;
+    setPending(true);
+    setErrorText(null);
+    const replyText =
+      decision === "approved"
+        ? `Approve media request ${card.requestId ?? ""}${selectedModel ? ` using ${selectedModel}` : ""}`.trim()
+        : `Decline media request ${card.requestId ?? ""}`.trim();
+    const ok = await sendReplyConfirmation(onReply, replyText);
+    setPending(false);
+    if (ok) {
+      setSettled(decision);
+    } else {
+      setErrorText(m(msg("Could not send media decision.")));
+    }
+  };
 
   return (
     <CardShell
@@ -776,47 +1270,51 @@ function MediaApprovalCard({
           {meta.join(" · ")}
         </Text>
       ) : null}
-      {card.models && card.models.length > 1 ? (
+      {onReply && card.models && card.models.length > 1 ? (
         <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {card.models.map((option) => (
             <Button
               key={option.id}
               compact
               tone={selectedModel === option.id ? "primary" : "secondary"}
+              disabled={pending || settled !== null}
               label={option.name}
               onPress={() => setSelectedModel(option.id)}
             />
           ))}
         </View>
       ) : null}
+      {errorText ? (
+        <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+          {errorText}
+        </Text>
+      ) : null}
       {settled ? (
         <Text fontSize={12} color={theme.secondary}>
           {settled === "approved" ? m(msg("Approved")) : m(msg("Declined"))}
         </Text>
-      ) : (
+      ) : onReply ? (
         <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
           <Button
             compact
             tone="text"
+            disabled={pending}
             label={m(msg("Decline"))}
             onPress={() => {
-              setSettled("declined");
-              void onReply?.(`Decline media request ${card.requestId ?? ""}`.trim());
+              void handleDecision("declined");
             }}
           />
           <Button
             compact
             tone="primary"
+            disabled={pending}
             label={m(msg("Approve"))}
             onPress={() => {
-              setSettled("approved");
-              void onReply?.(
-                `Approve media request ${card.requestId ?? ""}${selectedModel ? ` using ${selectedModel}` : ""}`.trim(),
-              );
+              void handleDecision("approved");
             }}
           />
         </View>
-      )}
+      ) : null}
     </CardShell>
   );
 }
@@ -883,16 +1381,122 @@ function MeetTranscriptCard({ card }: { readonly card: OpenBotMeetTranscriptCard
 }
 
 function InstructionsChangeCard({
+  environmentId,
   card,
+  botId,
   onReply,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: OpenBotInstructionsChangeCardData;
+  readonly botId?: string | null | undefined;
   readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
 }) {
   const m = useMessages();
   const theme = useTheme();
   const [status, setStatus] = useState(card.status ?? "proposed");
+  const [pending, setPending] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const canSaveInstructions = useAtomValue(
+    serverEnvironment.saveOpenBotInstructions.permissionAtom(environmentId),
+  );
+  const targetBotId = card.agentId ?? botId ?? null;
+  const canSaveDirect = Boolean(targetBotId && canSaveInstructions);
+  const canApply = canSaveDirect || Boolean(onReply);
+  const canReject = Boolean(onReply);
+  const canUndo = canSaveDirect || Boolean(onReply);
   const diff = previewDiffLines(card.before, card.after);
+
+  const handleApply = async () => {
+    if (pending || status !== "proposed") return;
+    setPending(true);
+    setErrorText(null);
+    if (canSaveDirect && targetBotId) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.saveOpenBotInstructions,
+        {
+          environmentId,
+          input: {
+            botId: targetBotId,
+            text: card.after,
+            expected: card.before,
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setStatus("applied");
+      } else {
+        setErrorText(m(msg("Failed to apply instructions edit.")));
+      }
+      return;
+    }
+    const ok = await sendReplyConfirmation(
+      onReply,
+      `Apply instructions change${card.filePath ? ` to ${card.filePath}` : ""}`,
+    );
+    setPending(false);
+    if (ok) {
+      setStatus("applied");
+    } else {
+      setErrorText(m(msg("Failed to apply instructions edit.")));
+    }
+  };
+
+  const handleReject = async () => {
+    if (pending || status !== "proposed" || !onReply) return;
+    setPending(true);
+    setErrorText(null);
+    const ok = await sendReplyConfirmation(
+      onReply,
+      `Reject instructions change${card.filePath ? ` to ${card.filePath}` : ""}`,
+    );
+    setPending(false);
+    if (ok) {
+      setStatus("rejected");
+    } else {
+      setErrorText(m(msg("Failed to reject instructions edit.")));
+    }
+  };
+
+  const handleUndo = async () => {
+    if (pending || status !== "applied") return;
+    setPending(true);
+    setErrorText(null);
+    if (canSaveDirect && targetBotId) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.saveOpenBotInstructions,
+        {
+          environmentId,
+          input: {
+            botId: targetBotId,
+            text: card.before,
+            expected: card.after,
+          },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setStatus("undone");
+      } else {
+        setErrorText(m(msg("Failed to undo instructions edit.")));
+      }
+      return;
+    }
+    const ok = await sendReplyConfirmation(
+      onReply,
+      `Reverted instructions update${card.filePath ? ` to ${card.filePath}` : ""}`,
+    );
+    setPending(false);
+    if (ok) {
+      setStatus("undone");
+    } else {
+      setErrorText(m(msg("Failed to undo instructions edit.")));
+    }
+  };
 
   return (
     <CardShell
@@ -919,28 +1523,45 @@ function InstructionsChangeCard({
           ))}
         </View>
       ) : null}
-      {status === "proposed" ? (
+      {errorText ? (
+        <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+          {errorText}
+        </Text>
+      ) : null}
+      {status === "proposed" && (canApply || canReject) ? (
         <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+          {canReject ? (
+            <Button
+              compact
+              tone="text"
+              disabled={pending}
+              label={m(msg("Reject"))}
+              onPress={() => {
+                void handleReject();
+              }}
+            />
+          ) : null}
+          {canApply ? (
+            <Button
+              compact
+              tone="primary"
+              disabled={pending}
+              label={m(msg("Apply"))}
+              onPress={() => {
+                void handleApply();
+              }}
+            />
+          ) : null}
+        </View>
+      ) : status === "applied" && canUndo ? (
+        <View layout={{ flexDirection: "row", justifyContent: "flex-end" }}>
           <Button
             compact
-            tone="text"
-            label={m(msg("Reject"))}
+            tone="secondary"
+            disabled={pending}
+            label={m(msg("Undo"))}
             onPress={() => {
-              setStatus("rejected");
-              void onReply?.(
-                `Reject instructions change${card.filePath ? ` to ${card.filePath}` : ""}`,
-              );
-            }}
-          />
-          <Button
-            compact
-            tone="primary"
-            label={m(msg("Apply"))}
-            onPress={() => {
-              setStatus("applied");
-              void onReply?.(
-                `Apply instructions change${card.filePath ? ` to ${card.filePath}` : ""}`,
-              );
+              void handleUndo();
             }}
           />
         </View>
@@ -1073,9 +1694,62 @@ function TraceWaterfallCard({ card }: { readonly card: OpenBotTraceWaterfallCard
   );
 }
 
-function HealthRequestCard({ card }: { readonly card: OpenBotHealthRequestCardData }) {
+function HealthRequestCard({
+  environmentId,
+  card,
+  onReply,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly card: OpenBotHealthRequestCardData;
+  readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
+}) {
   const m = useMessages();
   const theme = useTheme();
+  const [declined, setDeclined] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const canMobileBridge = useAtomValue(
+    serverEnvironment.openbotMobileBridgeAction.permissionAtom(environmentId),
+  );
+  const canDecline =
+    !declined &&
+    card.status === "pending" &&
+    Boolean((card.requestId && canMobileBridge) || onReply);
+
+  const handleDecline = async () => {
+    if (pending || declined) return;
+    setPending(true);
+    setErrorText(null);
+    if (card.requestId && canMobileBridge) {
+      const res = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.openbotMobileBridgeAction,
+        {
+          environmentId,
+          input: { _tag: "decline", requestId: card.requestId },
+        },
+        { reportFailure: false },
+      );
+      setPending(false);
+      if (res._tag === "Success") {
+        setDeclined(true);
+      } else {
+        setErrorText(m(msg("Failed to decline request.")));
+      }
+      return;
+    }
+    const ok = await sendReplyConfirmation(
+      onReply,
+      `Declined health request${card.requestId ? ` (${card.requestId})` : ""}.`,
+    );
+    setPending(false);
+    if (ok) {
+      setDeclined(true);
+    } else {
+      setErrorText(m(msg("Failed to decline request.")));
+    }
+  };
+
   return (
     <CardShell
       eyebrow={m(msg("Health request"))}
@@ -1083,7 +1757,7 @@ function HealthRequestCard({ card }: { readonly card: OpenBotHealthRequestCardDa
         card.title ??
         (card.action === "write" ? m(msg("Write health data")) : m(msg("Read health data")))
       }
-      badge={card.status}
+      badge={declined ? m(msg("Declined")) : card.status}
     >
       <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
         {card.types.join(", ")}
@@ -1093,10 +1767,23 @@ function HealthRequestCard({ card }: { readonly card: OpenBotHealthRequestCardDa
           {card.outcome}
         </Text>
       ) : null}
-      {card.error ? (
+      {(errorText ?? card.error) ? (
         <Text fontSize={12} color={theme.danger} numberOfLines={0}>
-          {card.error}
+          {errorText ?? card.error}
         </Text>
+      ) : null}
+      {canDecline ? (
+        <View layout={{ flexDirection: "row", justifyContent: "flex-end" }}>
+          <Button
+            compact
+            tone="text"
+            disabled={pending}
+            label={m(msg("Decline"))}
+            onPress={() => {
+              void handleDecline();
+            }}
+          />
+        </View>
       ) : null}
     </CardShell>
   );
@@ -1147,7 +1834,13 @@ function InlineMediaCard({
   );
 }
 
-export function OpenBotChatCardList({ cards, onOpenLink, onReply }: OpenBotChatCardListProps) {
+export function OpenBotChatCardList({
+  environmentId,
+  cards,
+  botId,
+  onOpenLink,
+  onReply,
+}: OpenBotChatCardListProps) {
   if (cards.length === 0) return null;
 
   return (
@@ -1156,25 +1849,74 @@ export function OpenBotChatCardList({ cards, onOpenLink, onReply }: OpenBotChatC
         const key = `${card.kind}-${index}`;
         switch (card.kind) {
           case "setting-link":
-            return <SettingLinkCard key={key} card={card} onOpenLink={onOpenLink} />;
+            return (
+              <SettingLinkCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+              />
+            );
           case "skill-suggestion":
-            return <SkillSuggestionCard key={key} card={card} onReply={onReply} />;
+            return (
+              <SkillSuggestionCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                botId={botId}
+                onReply={onReply}
+              />
+            );
           case "google-apps-stop":
-            return <GoogleAppsStopCard key={key} card={card} onOpenLink={onOpenLink} />;
+            return (
+              <GoogleAppsStopCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+              />
+            );
           case "browser-secret":
             return (
-              <BrowserSecretCard key={key} card={card} onOpenLink={onOpenLink} onReply={onReply} />
+              <BrowserSecretCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+                onReply={onReply}
+              />
             );
           case "dashboard-page":
-            return <DashboardPageCard key={key} card={card} onOpenLink={onOpenLink} />;
+            return (
+              <DashboardPageCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+              />
+            );
           case "chart":
             return <ChartCard key={key} card={card} />;
           case "chat-visual":
             return <ChatVisualCard key={key} card={card} onOpenLink={onOpenLink} />;
           case "marketplace-suggestion":
-            return <MarketplaceSuggestionCard key={key} card={card} onOpenLink={onOpenLink} />;
+            return (
+              <MarketplaceSuggestionCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+              />
+            );
           case "routine":
-            return <RoutineCard key={key} card={card} onOpenLink={onOpenLink} />;
+            return (
+              <RoutineCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+              />
+            );
           case "routine-webhook":
             return <RoutineWebhookCard key={key} card={card} />;
           case "media-approval":
@@ -1182,13 +1924,28 @@ export function OpenBotChatCardList({ cards, onOpenLink, onReply }: OpenBotChatC
           case "meet-transcript":
             return <MeetTranscriptCard key={key} card={card} />;
           case "instructions-change":
-            return <InstructionsChangeCard key={key} card={card} onReply={onReply} />;
+            return (
+              <InstructionsChangeCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                botId={botId}
+                onReply={onReply}
+              />
+            );
           case "server-install":
             return <ServerInstallCard key={key} card={card} onOpenLink={onOpenLink} />;
           case "trace-waterfall":
             return <TraceWaterfallCard key={key} card={card} />;
           case "health-request":
-            return <HealthRequestCard key={key} card={card} />;
+            return (
+              <HealthRequestCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onReply={onReply}
+              />
+            );
           case "inline-media":
             return <InlineMediaCard key={key} card={card} onOpenLink={onOpenLink} />;
         }
