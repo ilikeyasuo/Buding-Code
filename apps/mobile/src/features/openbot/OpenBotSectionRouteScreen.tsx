@@ -48,6 +48,7 @@ import { BotSchedule } from "./BotSchedule";
 import { BotTransfer } from "./BotTransfer";
 import { BotVault } from "./BotVault";
 import { BotWorkflows } from "./BotWorkflows";
+import { BotWrapped } from "./BotWrapped";
 
 export type OpenBotHubSection =
   | "search"
@@ -70,7 +71,8 @@ export type OpenBotHubSection =
   | "notifications"
   | "policies"
   | "archivedThreads"
-  | "transfer";
+  | "transfer"
+  | "wrapped";
 
 export interface OpenBotHubSectionItem {
   readonly id: OpenBotHubSection;
@@ -101,6 +103,7 @@ export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "marketplace", icon: "square.grid.2x2", label: msg("Marketplace") },
   { id: "remoteDesktop", icon: "desktopcomputer", label: msg("Remote desktop") },
   { id: "email", icon: "envelope.badge", label: msg("Email") },
+  { id: "wrapped", icon: "star.fill", label: msg("Wrapped recap") },
 ];
 
 export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
@@ -236,6 +239,8 @@ function OpenBotSectionContent({
       return <BotExtensions environmentId={environmentId} openbot={openbot} />;
     case "remoteDesktop":
       return <BotRemoteDesktop environmentId={environmentId} />;
+    case "wrapped":
+      return <BotWrapped environmentId={environmentId} />;
     case "transfer":
       return (
         <View className="gap-5">
@@ -280,6 +285,7 @@ function OpenBotContextSectionContent({
     | "library"
     | "extensions"
     | "remoteDesktop"
+    | "wrapped"
     | "transfer"
   >;
   readonly focusTaskId: string | undefined;

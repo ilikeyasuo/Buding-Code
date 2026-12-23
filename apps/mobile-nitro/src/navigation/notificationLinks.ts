@@ -22,6 +22,7 @@ const OPENBOT_SECTIONS = new Set<OpenBotHubSection>([
   "notifications",
   "policies",
   "transfer",
+  "wrapped",
 ]);
 
 function nonEmptyString(value: unknown): string | null {

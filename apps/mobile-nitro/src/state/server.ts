@@ -3,6 +3,10 @@ import {
   createOutdatedServerDescriptionCommand,
   createOutdatedServerUpdateCommand,
 } from "@t3tools/client-runtime/state/outdatedServerUpdate";
+import {
+  createAtomCommandScheduler,
+  createEnvironmentRpcCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
 import {
   createEnvironmentSessionAtoms,
@@ -15,6 +19,7 @@ import {
   type ScheduledTaskId,
   type ScheduledTaskListResult,
   sessionGrantsScope,
+  WS_METHODS,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -30,6 +35,12 @@ export const environmentSession = createEnvironmentSessionAtoms(connectionAtomRu
 export const serverEnvironment = createServerEnvironmentAtoms(connectionAtomRuntime, {
   initialConfigValueAtom: environmentSession.initialConfigValueAtom,
   omitRefreshedProviders: true,
+});
+
+export const openbotChannelMessageMark = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:server:openbot-channel.message-mark",
+  tag: WS_METHODS.openbotChannelMessageMark,
+  scheduler: createAtomCommandScheduler(),
 });
 
 export const describeOutdatedServer = createOutdatedServerDescriptionCommand(connectionAtomRuntime);

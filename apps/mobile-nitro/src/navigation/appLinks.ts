@@ -151,6 +151,7 @@ const OPENBOT_SECTION_SET = new Set<OpenBotHubSection>([
   "notifications",
   "policies",
   "transfer",
+  "wrapped",
 ]);
 
 function asOpenBotSection(value: string | null | undefined): OpenBotHubSection | null {

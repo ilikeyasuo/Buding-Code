@@ -9,14 +9,17 @@ import type {
   OpenBotChartCardData,
   OpenBotChatCardPayload,
   OpenBotChatVisualCardData,
+  OpenBotCreditsHoldCardData,
   OpenBotDashboardPageCardData,
   OpenBotGoogleAppsStopCardData,
   OpenBotHealthRequestCardData,
   OpenBotInlineMediaCardData,
   OpenBotInstructionsChangeCardData,
   OpenBotMarketplaceSuggestionCardData,
+  OpenBotMcpSignInCardData,
   OpenBotMediaApprovalCardData,
   OpenBotMeetTranscriptCardData,
+  OpenBotNearPaymentRecordCardData,
   OpenBotRoutineCardData,
   OpenBotRoutineWebhookCardData,
   OpenBotServerInstallCardData,
@@ -36,6 +39,12 @@ import { appScheme } from "../../lib/appScheme";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  describeNearPaymentRecord,
+  displayMcpAddress,
+  resolveCreditsHoldPrimaryAction,
+  resolveMcpSignInTarget,
+} from "./openbotChatCardsLogic";
 
 export interface OpenBotChatCardListProps {
   readonly environmentId: EnvironmentId;
@@ -66,6 +75,7 @@ const OPENBOT_HUB_SECTIONS = new Set([
   "policies",
   "archivedThreads",
   "transfer",
+  "wrapped",
 ]);
 
 const MARKETPLACE_AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,127}$/u;
@@ -1762,6 +1772,293 @@ function InlineMediaCard({
   );
 }
 
+function CreditsHoldCard({
+  environmentId,
+  card,
+  onOpenLink,
+  onReply,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly card: OpenBotCreditsHoldCardData;
+  readonly onOpenLink?: ((url: string) => void) | undefined;
+  readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
+}) {
+  const m = useMessages();
+  const [dismissed, setDismissed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [resolvedText, setResolvedText] = useState<string | null>(null);
+
+  if (dismissed) return null;
+
+  const images = card.images ?? 0;
+  const videos = card.videos ?? 0;
+  const primaryAction = resolveCreditsHoldPrimaryAction(card);
+  const hasOwnCredits = primaryAction === "use-own";
+  const scheme = appScheme();
+
+  const title =
+    card.reason === "balance"
+      ? m(msg("More credits needed"))
+      : m(msg("Credits are turned off for bots"));
+
+  const summary =
+    card.message ??
+    (card.reason === "balance"
+      ? images > 0 && videos > 0
+        ? m(
+            msg`This media step costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
+          )
+        : videos > 0
+          ? m(
+              msg`Generating ${{ count: videos }} video(s) costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
+            )
+          : images > 0
+            ? m(
+                msg`Generating ${{ count: images }} image(s) costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
+              )
+            : m(
+                msg`This step costs ${{ cost: card.cost }} credits (balance: ${{ balance: card.balance ?? 0 }}).`,
+              )
+      : card.canEnable
+        ? m(msg("Bot credit spending is currently disabled on this server."))
+        : m(msg("Ask a server admin to enable bot credit spending.")));
+
+  const handleUseOwnCredits = async () => {
+    if (busy || resolvedText) return;
+    if (!onReply) {
+      setDismissed(true);
+      return;
+    }
+    setBusy(true);
+    const ok = await sendReplyConfirmation(
+      onReply,
+      m(msg("Use my personal credits for this step and continue.")),
+    );
+    setBusy(false);
+    if (ok) {
+      setResolvedText(m(msg("Continuing with personal credits")));
+    }
+  };
+
+  return (
+    <CardShell
+      eyebrow={m(msg("Credits hold"))}
+      title={title}
+      badge={m(msg`${{ cost: card.cost }} credits`)}
+    >
+      {typeof card.balance === "number" ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(msg`Balance: ${{ balance: card.balance }}`)}
+        </Text>
+      ) : null}
+      <Text className="text-xs text-foreground-secondary">{summary}</Text>
+      {hasOwnCredits ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(
+            msg`Your personal balance has ${{ own: card.own ?? 0 }} credits available for this step.`,
+          )}
+        </Text>
+      ) : null}
+      {resolvedText ? (
+        <Text className="text-xs text-foreground-muted">{resolvedText}</Text>
+      ) : (
+        <View className="flex-row flex-wrap justify-end gap-2">
+          <Button
+            size="compact"
+            tone="text"
+            disabled={busy}
+            label={m(msg("Skip"))}
+            onPress={() => setDismissed(true)}
+          />
+          {primaryAction === "buy-credits" ? (
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy}
+              label={m(msg("Buy credits"))}
+              onPress={() => openExternalUrl(`${scheme}://settings/provider-accounts`, onOpenLink)}
+            />
+          ) : null}
+          {primaryAction === "use-own" ? (
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy}
+              label={m(msg("Use my credits"))}
+              onPress={() => {
+                void handleUseOwnCredits();
+              }}
+            />
+          ) : null}
+          {primaryAction === "turn-on" ? (
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy}
+              label={m(msg("Turn on"))}
+              onPress={() =>
+                openExternalUrl(
+                  `openbot://sections/${encodeURIComponent(environmentId)}/policies`,
+                  onOpenLink,
+                )
+              }
+            />
+          ) : null}
+        </View>
+      )}
+    </CardShell>
+  );
+}
+
+function McpSignInCard({
+  environmentId,
+  card,
+  onOpenLink,
+  onReply,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly card: OpenBotMcpSignInCardData;
+  readonly onOpenLink?: ((url: string) => void) | undefined;
+  readonly onReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
+}) {
+  const m = useMessages();
+  const [signedIn, setSignedIn] = useState(card.signedIn === true);
+  const [sending, setSending] = useState(false);
+  const [continued, setContinued] = useState(false);
+  const address = displayMcpAddress(card.url);
+  const targetUrl = resolveMcpSignInTarget(environmentId, card);
+
+  const handleSignIn = () => {
+    openExternalUrl(targetUrl, onOpenLink);
+    setSignedIn(true);
+  };
+
+  const handleContinue = async () => {
+    if (sending || continued || !onReply) return;
+    setSending(true);
+    const ok = await sendReplyConfirmation(
+      onReply,
+      m(msg`I signed in to ${{ name: card.name }}. Please continue.`),
+    );
+    setSending(false);
+    if (ok) setContinued(true);
+  };
+
+  return (
+    <CardShell
+      eyebrow={m(msg("MCP sign-in"))}
+      title={card.name}
+      badge={signedIn ? m(msg("Signed in")) : m(msg("Sign-in required"))}
+    >
+      {address ? (
+        <Text className="font-mono text-[11px] text-foreground-muted" numberOfLines={2}>
+          {address}
+        </Text>
+      ) : null}
+      {card.note ? <Text className="text-xs text-foreground-secondary">{card.note}</Text> : null}
+      {continued ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(msg`Continued with ${{ name: card.name }}`)}
+        </Text>
+      ) : signedIn ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(msg("Signed in. Tap Continue to resume."))}
+        </Text>
+      ) : null}
+      <View className="flex-row flex-wrap justify-end gap-2">
+        <Button
+          size="compact"
+          tone={signedIn ? "secondary" : "primary"}
+          disabled={sending}
+          label={signedIn ? m(msg("Open MCP settings")) : m(msg("Sign in"))}
+          onPress={handleSignIn}
+        />
+        {onReply ? (
+          <Button
+            size="compact"
+            tone={signedIn ? "primary" : "secondary"}
+            disabled={sending || continued}
+            label={continued ? m(msg("Continued")) : m(msg("Continue"))}
+            onPress={() => {
+              void handleContinue();
+            }}
+          />
+        ) : null}
+      </View>
+    </CardShell>
+  );
+}
+
+function NearPaymentRecordCard({
+  card,
+  onOpenLink,
+}: {
+  readonly card: OpenBotNearPaymentRecordCardData;
+  readonly onOpenLink?: ((url: string) => void) | undefined;
+}) {
+  const m = useMessages();
+  const info = describeNearPaymentRecord(card);
+  const title =
+    card.state === "paid"
+      ? m(msg`Paid ${{ amount: info.formattedAmount }}`)
+      : card.state === "sending" || card.state === "uncertain"
+        ? m(msg`Paying ${{ amount: info.formattedAmount }}`)
+        : m(msg`Did not pay ${{ amount: info.formattedAmount }}`);
+  const badge =
+    card.state === "paid"
+      ? card.automatic
+        ? m(msg("Automatic"))
+        : m(msg("Approved"))
+      : card.state === "sending"
+        ? m(msg("Sending"))
+        : card.state === "rejected"
+          ? m(msg("Rejected"))
+          : card.state === "failed"
+            ? m(msg("Payment failed"))
+            : m(msg("Not confirmed"));
+
+  return (
+    <CardShell eyebrow={m(msg("NEAR payment"))} title={title} badge={badge} danger={info.danger}>
+      {info.subtitle ? (
+        <Text className="text-xs text-foreground-secondary">{info.subtitle}</Text>
+      ) : null}
+      {card.state === "sending" ? (
+        <Text className="text-xs text-foreground-muted">{m(msg("Sending payment…"))}</Text>
+      ) : card.detail && card.state !== "paid" ? (
+        <Text
+          className={
+            card.state === "failed"
+              ? "text-xs text-danger-foreground"
+              : "text-xs text-foreground-muted"
+          }
+        >
+          {card.detail}
+        </Text>
+      ) : null}
+      {info.transactionUrl || card.transactionHash ? (
+        <View className="flex-row flex-wrap justify-end gap-2">
+          {card.transactionHash ? (
+            <Button
+              size="compact"
+              tone="text"
+              label={m(msg("Copy hash"))}
+              onPress={() => copyTextWithHaptic(card.transactionHash!)}
+            />
+          ) : null}
+          {info.transactionUrl ? (
+            <Button
+              size="compact"
+              tone="secondary"
+              label={m(msg("Transaction"))}
+              onPress={() => openExternalUrl(info.transactionUrl!, onOpenLink)}
+            />
+          ) : null}
+        </View>
+      ) : null}
+    </CardShell>
+  );
+}
+
 export function OpenBotChatCardList({
   environmentId,
   cards,
@@ -1876,6 +2173,28 @@ export function OpenBotChatCardList({
             );
           case "inline-media":
             return <InlineMediaCard key={key} card={card} onOpenLink={onOpenLink} />;
+          case "credits-hold":
+            return (
+              <CreditsHoldCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+                onReply={onReply}
+              />
+            );
+          case "mcp-sign-in":
+            return (
+              <McpSignInCard
+                key={key}
+                environmentId={environmentId}
+                card={card}
+                onOpenLink={onOpenLink}
+                onReply={onReply}
+              />
+            );
+          case "near-payment-record":
+            return <NearPaymentRecordCard key={key} card={card} onOpenLink={onOpenLink} />;
         }
       })}
     </View>

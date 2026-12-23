@@ -52,6 +52,7 @@ import { parseOpenBotMessageCards } from "@t3tools/shared/openbotChatCards";
 import { MessageMarkdown } from "../thread/MessageMarkdown.tsx";
 import { OpenBotChatCardList } from "./OpenBotChatCards.tsx";
 import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars.tsx";
+import { CHANNEL_QUICK_REACTIONS, resolveMessageReactionChips } from "./openbotChannelMarks.ts";
 
 const MEDIA_WIDTH = 260;
 
@@ -61,6 +62,12 @@ export interface ChannelTimelineActions {
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
   readonly onTogglePin?: (entry: OpenBotChannelMessage) => void;
   readonly pinnedIds?: ReadonlySet<string>;
+  readonly onToggleReaction?: (entry: OpenBotChannelMessage, emoji: string) => void;
+  readonly reactionsByMessage?:
+    | Readonly<Record<string, Readonly<Record<string, ReadonlyArray<string>>>>>
+    | undefined;
+  readonly serverViewerReactions?: Readonly<Record<string, string>> | undefined;
+  readonly viewerReactions?: Readonly<Record<string, string>> | undefined;
   readonly onJumpToMessage?: (messageId: string) => void;
   readonly onSendCardReply?: ((replyText: string) => Promise<boolean> | boolean | void) | undefined;
 }
@@ -635,6 +642,15 @@ function MessageRow(props: {
           },
         ]
       : []),
+    ...(props.actions.onToggleReaction
+      ? CHANNEL_QUICK_REACTIONS.map((emoji) => ({
+          id: `react:${emoji}`,
+          title:
+            props.actions.viewerReactions?.[entry.id] === emoji
+              ? m(msg`Remove ${{ emoji }}`)
+              : m(msg`React ${{ emoji }}`),
+        }))
+      : []),
     ...(props.archived || streaming || (!own && !props.canAdmin)
       ? []
       : [
@@ -658,8 +674,66 @@ function MessageRow(props: {
       });
     } else if (id === "copy") copyText(displayText);
     else if (id === "pin") props.actions.onTogglePin?.(entry);
-    else if (id === "delete") props.actions.onDelete(entry);
+    else if (id.startsWith("react:")) {
+      const emoji = id.slice("react:".length);
+      if (emoji) props.actions.onToggleReaction?.(entry, emoji);
+    } else if (id === "delete") props.actions.onDelete(entry);
   };
+  const isPinned = props.actions.pinnedIds?.has(entry.id) === true;
+  const reactionChips = resolveMessageReactionChips({
+    messageId: entry.id,
+    serverReactionsByMessage: props.actions.reactionsByMessage,
+    serverViewerReactions: props.actions.serverViewerReactions,
+    viewerReactions: props.actions.viewerReactions,
+  });
+  const reactionsRow =
+    reactionChips.length > 0 ? (
+      <View
+        layout={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: own ? "flex-end" : "flex-start",
+          gap: 6,
+          marginTop: 4,
+        }}
+      >
+        {reactionChips.map((chip) => (
+          <Pressable
+            key={chip.emoji}
+            disabled={!props.actions.onToggleReaction}
+            onPress={() => props.actions.onToggleReaction?.(entry, chip.emoji)}
+          >
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingLeft: 8,
+                paddingRight: 8,
+                paddingTop: 2,
+                paddingBottom: 2,
+                borderWidth: 1,
+              }}
+              style={{
+                background: chip.reactedByViewer
+                  ? themeColorWithAlpha(theme.primary, 0.16)
+                  : theme.subtle,
+                borderColor: chip.reactedByViewer ? theme.primary : theme.border,
+                cornerRadius: 999,
+              }}
+            >
+              <Text fontSize={12} color={theme.foreground}>
+                {chip.emoji}
+              </Text>
+              <Text fontSize={11} fontWeight="medium" color={theme.secondary}>
+                {String(chip.count)}
+              </Text>
+            </View>
+          </Pressable>
+        ))}
+      </View>
+    ) : null;
   const time = formatMessageTimestamp(message.createdAt);
   const status =
     message.status === "failed" ? (
@@ -779,7 +853,9 @@ function MessageRow(props: {
               ) : null}
             </View>
           ) : null}
+          {reactionsRow}
           <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            {isPinned ? <Icon name="pin" size={11} color={theme.secondary} /> : null}
             {status}
             <Text fontSize={12} color={theme.secondary}>
               {time}
@@ -870,18 +946,22 @@ function MessageRow(props: {
             </Pressable>
           ) : null}
           {attachmentViews}
+          {reactionsRow}
           {props.decisionRoute ? (
             <View layout={{ alignSelf: "flex-start" }}>
               <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
             </View>
           ) : null}
-          {entry.author.kind == "agent" && !streaming && message.text.trim() ? (
-            <ReadAloudButton
-              id={`${environmentId}:${props.threadRef.threadId}:${entry.id}`}
-              text={message.text}
-            />
-          ) : null}
-          {status}
+          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            {isPinned ? <Icon name="pin" size={11} color={theme.secondary} /> : null}
+            {entry.author.kind == "agent" && !streaming && message.text.trim() ? (
+              <ReadAloudButton
+                id={`${environmentId}:${props.threadRef.threadId}:${entry.id}`}
+                text={message.text}
+              />
+            ) : null}
+            {status}
+          </View>
         </View>
       </View>
     </ContextMenu>

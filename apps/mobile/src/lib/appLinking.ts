@@ -22,6 +22,7 @@ const OPENBOT_SECTIONS = new Set([
   "policies",
   "archivedThreads",
   "transfer",
+  "wrapped",
 ]);
 
 function splitPathAndQuery(raw: string): {

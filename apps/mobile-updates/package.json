@@ -1,0 +1,13 @@
+{
+  "name": "@t3tools/mobile-updates",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "cf:typegen": "wrangler types",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "vp test run",
+    "typecheck": "effect-tsgo tsc --noEmit -p tsconfig.json"
+  }
+}

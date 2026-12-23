@@ -46,6 +46,7 @@ import type { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { MessageAttachmentList } from "../threads/ThreadFeed";
 import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars";
+import { CHANNEL_QUICK_REACTIONS, resolveMessageReactionChips } from "./openbotChannelMarks";
 
 type MarkdownNativeTextStyle = ReturnType<typeof useMarkdownPreviewStyles>["nativeTextStyle"];
 
@@ -55,6 +56,12 @@ export interface ChannelTimelineActions {
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
   readonly onTogglePin?: (entry: OpenBotChannelMessage) => void;
   readonly pinnedIds?: ReadonlySet<string>;
+  readonly onToggleReaction?: (entry: OpenBotChannelMessage, emoji: string) => void;
+  readonly reactionsByMessage?:
+    | Readonly<Record<string, Readonly<Record<string, ReadonlyArray<string>>>>>
+    | undefined;
+  readonly serverViewerReactions?: Readonly<Record<string, string>> | undefined;
+  readonly viewerReactions?: Readonly<Record<string, string>> | undefined;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onJumpToMessage?: (messageId: string) => void;
 }
@@ -796,8 +803,52 @@ function MessageRow(props: {
           },
         ]
       : []),
+    ...(ctx.actions.onToggleReaction
+      ? CHANNEL_QUICK_REACTIONS.map((emoji) => ({
+          id: `react:${emoji}`,
+          title:
+            ctx.actions.viewerReactions?.[entry.id] === emoji
+              ? gt`Remove ${{ emoji }}`
+              : gt`React ${{ emoji }}`,
+        }))
+      : []),
   ];
   const isPinned = ctx.actions.pinnedIds?.has(entry.id) === true;
+  const reactionChips = resolveMessageReactionChips({
+    messageId: entry.id,
+    serverReactionsByMessage: ctx.actions.reactionsByMessage,
+    serverViewerReactions: ctx.actions.serverViewerReactions,
+    viewerReactions: ctx.actions.viewerReactions,
+  });
+  const reactionsRow =
+    reactionChips.length > 0 ? (
+      <View
+        className={cn(
+          "mt-1 flex-row flex-wrap items-center gap-1.5",
+          own ? "justify-end" : "justify-start",
+        )}
+      >
+        {reactionChips.map((chip) => (
+          <Pressable
+            key={chip.emoji}
+            accessibilityRole="button"
+            disabled={!ctx.actions.onToggleReaction}
+            onPress={() => ctx.actions.onToggleReaction?.(entry, chip.emoji)}
+            className={cn(
+              "flex-row items-center gap-1 rounded-full border px-2 py-0.5 active:opacity-70",
+              chip.reactedByViewer
+                ? "border-primary/60 bg-primary/15"
+                : "border-border-subtle bg-subtle",
+            )}
+          >
+            <Text className="text-xs text-foreground">{chip.emoji}</Text>
+            <Text className="font-t3-medium text-[11px] tabular-nums text-foreground-secondary">
+              {chip.count}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+    ) : null;
   const tools = (
     <View className="flex-row items-center gap-1">
       {isPinned ? (
@@ -827,7 +878,10 @@ function MessageRow(props: {
             } else if (nativeEvent.event === "copy")
               copyTextWithHaptic(channelMessageCopyText(message.text));
             else if (nativeEvent.event === "pin") ctx.actions.onTogglePin?.(entry);
-            else if (nativeEvent.event === "delete") ctx.actions.onDelete(entry);
+            else if (nativeEvent.event.startsWith("react:")) {
+              const emoji = nativeEvent.event.slice("react:".length);
+              if (emoji) ctx.actions.onToggleReaction?.(entry, emoji);
+            } else if (nativeEvent.event === "delete") ctx.actions.onDelete(entry);
           }}
         >
           <View className="size-7 items-center justify-center">
@@ -906,6 +960,7 @@ function MessageRow(props: {
         {message.text.trim().length > 0 ? (
           <View className="max-w-[85%] rounded-2xl bg-primary/15 px-3.5 py-2.5">{markdown}</View>
         ) : null}
+        {reactionsRow}
         <View className="flex-row items-center gap-2">
           {status}
           {tools}
@@ -978,6 +1033,7 @@ function MessageRow(props: {
           </Pressable>
         ) : null}
         {attachments ? <View className="mt-1.5">{attachments}</View> : null}
+        {reactionsRow}
         {props.decisionRoute ? (
           <DecisionRoutePill route={props.decisionRoute} bots={ctx.bots} />
         ) : null}

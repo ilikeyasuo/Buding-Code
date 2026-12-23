@@ -101,7 +101,7 @@ import {
 } from "../../state/composerAttachments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { openbotChannelMessageMark, serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useIOSChromePosture, usesLargeIOSComposerControls } from "../../ui/chromePosture.ts";
 import {
@@ -139,6 +139,11 @@ import { BotSafeModeBanner } from "./BotSafeModeBanner.tsx";
 import { ChannelSearchBar } from "./ChannelSearchBar.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
+import {
+  resolveChannelPinnedIdSet,
+  resolveChannelPinnedMessages,
+  resolveViewerReactions,
+} from "./openbotChannelMarks.ts";
 import {
   loadChannelPinIds,
   openChannelPinsSheet,
@@ -667,26 +672,118 @@ function ChannelView(props: {
       ),
     [allMessages],
   );
-  const pinnedIdSet = useMemo(() => new Set(pinIds), [pinIds]);
-  const pinnedMessages = useMemo(
-    () => allMessages.filter((entry) => pinnedIdSet.has(entry.id)),
-    [allMessages, pinnedIdSet],
+  const canMarkMessage = useAtomValue(openbotChannelMessageMark.permissionAtom(environmentId));
+  const [pinOverrides, setPinOverrides] = useState<Readonly<Record<string, boolean>>>({});
+  const [reactionOverrides, setReactionOverrides] = useState<
+    Readonly<Record<string, string | null>>
+  >({});
+  const pinnedIdSet = useMemo(
+    () =>
+      resolveChannelPinnedIdSet({
+        serverPins: page.pins,
+        localPinIds: pinIds,
+        pinOverrides,
+      }),
+    [page.pins, pinIds, pinOverrides],
   );
-  const togglePin = (entry: OpenBotChannelMessage) => {
+  const pinnedMessages = useMemo(
+    () =>
+      resolveChannelPinnedMessages({
+        channelId: channel.id,
+        serverPins: page.pins,
+        messages: allMessages,
+        pinnedIds: pinnedIdSet,
+      }),
+    [channel.id, page.pins, allMessages, pinnedIdSet],
+  );
+  const viewerReactions = useMemo(
+    () =>
+      resolveViewerReactions({
+        serverReactions: page.reactions,
+        reactionOverrides,
+      }),
+    [page.reactions, reactionOverrides],
+  );
+  const applyPinChange = async (
+    messageId: string,
+    pinned: boolean,
+    metadata?: { readonly authorName: string; readonly text: string },
+  ) => {
+    setPinOverrides((prev) => ({ ...prev, [messageId]: pinned }));
     setPinIds((prev) => {
-      const next = prev.includes(entry.id)
-        ? prev.filter((id) => id !== entry.id)
-        : [entry.id, ...prev];
+      const next = pinned
+        ? prev.includes(messageId)
+          ? prev
+          : [messageId, ...prev]
+        : prev.filter((id) => id !== messageId);
       saveChannelPinIds(environmentId, channel.id, next);
       return next;
+    });
+    if (!canMarkMessage) return;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      openbotChannelMessageMark,
+      {
+        environmentId,
+        input: {
+          channelId: channel.id,
+          messageId,
+          change: {
+            _tag: "pin",
+            pinned,
+            ...(metadata
+              ? { authorName: metadata.authorName, text: metadata.text.slice(0, 400) }
+              : {}),
+          },
+        },
+      },
+      { reportFailure: false },
+    );
+    if (result._tag === "Success") {
+      setPinOverrides((prev) => {
+        if (!(messageId in prev)) return prev;
+        const next = { ...prev };
+        delete next[messageId];
+        return next;
+      });
+    }
+  };
+  const togglePin = (entry: OpenBotChannelMessage) => {
+    const nextPinned = !pinnedIdSet.has(entry.id);
+    void applyPinChange(entry.id, nextPinned, {
+      authorName: entry.author.name,
+      text: entry.message.text,
     });
   };
   const unpinMessage = (messageId: string) => {
-    setPinIds((prev) => {
-      const next = prev.filter((id) => id !== messageId);
-      saveChannelPinIds(environmentId, channel.id, next);
-      return next;
-    });
+    void applyPinChange(messageId, false);
+  };
+  const toggleReaction = async (entry: OpenBotChannelMessage, emoji: string) => {
+    if (!canMarkMessage) return;
+    const current = viewerReactions[entry.id] ?? null;
+    const nextEmoji = current === emoji ? null : emoji;
+    setReactionOverrides((prev) => ({ ...prev, [entry.id]: nextEmoji }));
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      openbotChannelMessageMark,
+      {
+        environmentId,
+        input: {
+          channelId: channel.id,
+          messageId: entry.id,
+          change: { _tag: "reaction", emoji: nextEmoji },
+        },
+      },
+      { reportFailure: false },
+    );
+    if (result._tag === "Success" || result._tag === "Failure") {
+      setReactionOverrides((prev) => {
+        if (!(entry.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[entry.id];
+        return next;
+      });
+    }
   };
 
   const liveActivityWorkingCount = working.length;
@@ -913,6 +1010,8 @@ function ChannelView(props: {
     onCite: handleCite,
     onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
     onTogglePin: togglePin,
+    onToggleReaction: (entry: OpenBotChannelMessage, emoji: string) =>
+      void toggleReaction(entry, emoji),
     onJumpToMessage: triggerJumpToMessage,
     onSendCardReply: (replyText: string) => onSend(replyText, []),
     loadOlder: () => void loadOlder(),
@@ -923,6 +1022,8 @@ function ChannelView(props: {
       onCite: handleCite,
       onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
       onTogglePin: togglePin,
+      onToggleReaction: (entry: OpenBotChannelMessage, emoji: string) =>
+        void toggleReaction(entry, emoji),
       onJumpToMessage: triggerJumpToMessage,
       onSendCardReply: (replyText: string) => onSend(replyText, []),
       loadOlder: () => void loadOlder(),
@@ -933,12 +1034,20 @@ function ChannelView(props: {
       onReply: (entry) => timelineHandlersRef.current.onReply(entry),
       onCite: (entry, citation) => timelineHandlersRef.current.onCite(entry, citation),
       onDelete: (entry) => timelineHandlersRef.current.onDelete(entry),
-      onTogglePin: (entry) => timelineHandlersRef.current.onTogglePin(entry),
+      onTogglePin: canMarkMessage
+        ? (entry) => timelineHandlersRef.current.onTogglePin(entry)
+        : undefined,
       pinnedIds: pinnedIdSet,
+      onToggleReaction: canMarkMessage
+        ? (entry, emoji) => timelineHandlersRef.current.onToggleReaction(entry, emoji)
+        : undefined,
+      reactionsByMessage: page.reactionsByMessage,
+      serverViewerReactions: page.reactions,
+      viewerReactions,
       onJumpToMessage: (messageId) => timelineHandlersRef.current.onJumpToMessage(messageId),
       onSendCardReply: (replyText) => timelineHandlersRef.current.onSendCardReply(replyText),
     }),
-    [pinnedIdSet],
+    [canMarkMessage, pinnedIdSet, page.reactionsByMessage, page.reactions, viewerReactions],
   );
 
   const [listDataSource] = useState(
