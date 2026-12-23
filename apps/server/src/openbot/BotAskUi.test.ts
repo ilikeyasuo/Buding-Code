@@ -302,4 +302,201 @@ describe("BotAskUi", () => {
       yield* askUi.close();
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
   );
+
+  it.effect(
+    "supports CT-6 choiceOptions, field.value defaults, confirmFields, and submitLabel",
+    () =>
+      Effect.gen(function* () {
+        const askUi = yield* makeBotAskUi(() => {});
+
+        // Validation: reject duplicate choiceOptions ids, multiple selected on single-choice,
+        // preset value on secret field, invalid default option, and reserved confirmFields select key.
+        const dupChoice = yield* askUi
+          .requestInput({
+            kind: "ask_ui",
+            agentId: "bot-alpha",
+            agentName: "Alpha",
+            title: "Pick one",
+            message: "Pick",
+            fields: [
+              {
+                id: "plan",
+                label: "Plan",
+                kind: "choice",
+                required: true,
+                choiceOptions: [
+                  { id: "pro", label: "Pro" },
+                  { id: "pro", label: "Pro Duplicate" },
+                ],
+              },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(dupChoice.reason).toBe("refused");
+
+        const multiPreselectSingle = yield* askUi
+          .requestInput({
+            kind: "ask_ui",
+            agentId: "bot-alpha",
+            agentName: "Alpha",
+            title: "Pick one",
+            message: "Pick",
+            fields: [
+              {
+                id: "plan",
+                label: "Plan",
+                kind: "choice",
+                required: true,
+                choiceOptions: [
+                  { id: "starter", label: "Starter", selected: true },
+                  { id: "pro", label: "Pro", selected: true },
+                ],
+              },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(multiPreselectSingle.reason).toBe("refused");
+
+        const secretWithDefault = yield* askUi
+          .requestInput({
+            kind: "ask_ui",
+            agentId: "bot-alpha",
+            agentName: "Alpha",
+            title: "API Key",
+            message: "Enter key",
+            fields: [
+              {
+                id: "token",
+                label: "Token",
+                kind: "password",
+                secret: true,
+                value: "leaked",
+                required: true,
+              },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(secretWithDefault.reason).toBe("refused");
+
+        const reservedConfirmKey = yield* askUi
+          .requestInput({
+            kind: "ask_ui",
+            agentId: "bot-alpha",
+            agentName: "Alpha",
+            title: "Confirm",
+            message: "Review",
+            confirmFields: [{ label: "Bad", select: "action", options: ["a", "b"] }],
+          })
+          .pipe(Effect.flip);
+        expect(reservedConfirmKey.reason).toBe("refused");
+
+        // Full CT-6 card: choiceOptions (with meta + selected), field.value default, confirmFields, submitLabel
+        const fiber = yield* Effect.forkChild(
+          askUi.requestInput({
+            kind: "ask_ui",
+            agentId: "bot-alpha",
+            agentName: "Alpha",
+            title: "Publish site",
+            message: "Review settings before publishing.",
+            submitLabel: "Publish now",
+            confirmFields: [
+              { label: "Target", value: "docs.openbot.site" },
+              { label: "Visibility", select: "visibility", options: ["public", "org", "private"] },
+            ],
+            fields: [
+              {
+                id: "region",
+                label: "Region",
+                kind: "select",
+                options: ["us-east", "eu-west"],
+                value: "eu-west",
+                required: true,
+              },
+              {
+                id: "addons",
+                label: "Add-ons",
+                kind: "choice",
+                multiple: true,
+                required: true,
+                choiceOptions: [
+                  { id: "cdn", label: "Edge CDN", meta: "Global caching", selected: true },
+                  { id: "analytics", label: "Analytics", meta: "Privacy-first" },
+                  { id: "ssl", label: "Auto SSL", selected: true },
+                ],
+              },
+            ],
+          }),
+        );
+        yield* Effect.yieldNow;
+
+        const pendingReq = askUi.snapshot().pendingRequests[0]!;
+        expect(pendingReq.submitLabel).toBe("Publish now");
+        expect(pendingReq.actions[0]?.label).toBe("Publish now");
+        expect(pendingReq.confirmFields).toEqual([
+          { label: "Target", value: "docs.openbot.site" },
+          { label: "Visibility", select: "visibility", options: ["public", "org", "private"] },
+        ]);
+        expect(pendingReq.fields[0]?.value).toBe("eu-west");
+        expect(pendingReq.fields[1]?.choiceOptions).toEqual([
+          { id: "cdn", label: "Edge CDN", meta: "Global caching", selected: true },
+          { id: "analytics", label: "Analytics", meta: "Privacy-first" },
+          { id: "ssl", label: "Auto SSL", selected: true },
+        ]);
+
+        // Invalid choiceOption id and invalid confirmFields select option are refused
+        const invalidChoice = yield* askUi
+          .action({
+            _tag: "respond",
+            requestId: pendingReq.requestId,
+            actionId: "confirm",
+            values: { addons: ["nonexistent"] },
+          })
+          .pipe(Effect.flip);
+        expect(invalidChoice.reason).toBe("refused");
+
+        const invalidConfirmSelect = yield* askUi
+          .action({
+            _tag: "respond",
+            requestId: pendingReq.requestId,
+            actionId: "confirm",
+            values: { visibility: "unlisted" },
+          })
+          .pipe(Effect.flip);
+        expect(invalidConfirmSelect.reason).toBe("refused");
+
+        // Submitting with empty values applies field.value, choiceOptions selected, and first confirmFields option
+        const responded = yield* askUi.action({
+          _tag: "respond",
+          requestId: pendingReq.requestId,
+          actionId: "confirm",
+          values: {},
+        });
+        const decision = yield* Fiber.join(fiber);
+        expect(decision).toEqual({
+          status: "answered",
+          requestId: pendingReq.requestId,
+          actionId: "confirm",
+          values: {
+            region: "eu-west",
+            addons: ["cdn", "ssl"],
+            visibility: "public",
+          },
+        });
+
+        const settled = responded.snapshot.settledRequests?.at(-1);
+        expect(settled?.request.submitLabel).toBe("Publish now");
+        expect(settled?.request.confirmFields).toEqual(pendingReq.confirmFields);
+        expect(settled?.request.fields[0]?.value).toBe("eu-west");
+        expect(settled?.request.fields[1]?.choiceOptions).toEqual(
+          pendingReq.fields[1]?.choiceOptions,
+        );
+        expect(settled?.values).toEqual({
+          region: "eu-west",
+          addons: ["cdn", "ssl"],
+          visibility: "public",
+        });
+
+        yield* askUi.close();
+      }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  );
 });

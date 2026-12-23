@@ -28,7 +28,41 @@ import * as McpGateway from "./McpGateway.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
+import {
+  ChannelViewer,
+  LOCAL_ACCESS_SERVER_ID,
+  LOCAL_CHANNEL_VIEWER,
+  type OpenBotViewer,
+} from "../openbot/AgentAccessStore.ts";
+import type { BotMcpAccessMember } from "../openbot/BotMcpAccess.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+
+/** Active viewer context recorded per thread by ProviderSessionManager for gateway MCP RBAC. */
+const threadMcpViewers = new Map<ThreadId, OpenBotViewer>();
+
+export const setThreadMcpViewer = (threadId: ThreadId, viewer: OpenBotViewer): void => {
+  threadMcpViewers.set(threadId, viewer);
+};
+
+export const clearThreadMcpViewer = (threadId: ThreadId): void => {
+  threadMcpViewers.delete(threadId);
+};
+
+const resolveGatewayMember = (
+  channels: OpenBotChannels["Service"],
+  viewer: OpenBotViewer,
+): BotMcpAccessMember => {
+  const levels = channels.agentAccess?.levels?.(LOCAL_ACCESS_SERVER_ID);
+  const roleIds =
+    levels && levels !== "closed"
+      ? levels.roles.filter((role) => role.memberIds.includes(viewer.id)).map((role) => role.id)
+      : [];
+  return {
+    id: viewer.id,
+    admin: viewer.admin,
+    roleIds,
+  };
+};
 
 /** JSON-RPC requests are small; a body past this is not one an MCP client sends. */
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
@@ -306,6 +340,7 @@ const makeHandler = Effect.gen(function* () {
 
   const notices = yield* McpSignInNotices.McpSignInNotices;
   const openbotChannelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+  const layerViewer = yield* ChannelViewer;
 
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -341,10 +376,33 @@ const makeHandler = Effect.gen(function* () {
       );
     }
     const route = yield* gateway.upstream(scope, name);
-    const isBotAllowedForServer = (serverName: string) =>
-      Option.isNone(openbotChannelsOpt) ||
-      !scope.openbotBotId ||
-      openbotChannelsOpt.value.mcpAccess.canAgentUseServer(serverName, scope.openbotBotId);
+    const fiberViewer = yield* ChannelViewer;
+    const isBotAllowedForServer = (serverName: string) => {
+      if (Option.isNone(openbotChannelsOpt)) return true;
+      const channels = openbotChannelsOpt.value;
+      if (
+        scope.openbotBotId &&
+        channels.mcpAccess?.canAgentUseServer &&
+        !channels.mcpAccess.canAgentUseServer(serverName, scope.openbotBotId)
+      ) {
+        return false;
+      }
+      const recordedViewer = threadMcpViewers.get(scope.thread.threadId);
+      const isCustomViewer = (viewer: OpenBotViewer) =>
+        !viewer.admin || viewer.id !== LOCAL_CHANNEL_VIEWER.id;
+      const effectiveViewer = isCustomViewer(fiberViewer)
+        ? fiberViewer
+        : isCustomViewer(layerViewer)
+          ? layerViewer
+          : recordedViewer;
+      if (effectiveViewer && channels.mcpAccess?.serverAccessLevelForMember) {
+        const member = resolveGatewayMember(channels, effectiveViewer);
+        if (channels.mcpAccess.serverAccessLevelForMember(serverName, member) === "none") {
+          return false;
+        }
+      }
+      return true;
+    };
     const allowed =
       route !== undefined &&
       isBotAllowedForServer(route.upstream.name) &&

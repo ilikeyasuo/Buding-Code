@@ -70,6 +70,7 @@ import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import { ChannelViewer } from "../openbot/AgentAccessStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -3229,6 +3230,118 @@ it.effect(
             { name: "Authorization", value: "Bearer gh-secret-token", sensitive: true },
           ]);
         }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            mcpConfigs,
+            serverSettingsLayer: settingsLayer,
+            openbotLayer: mockOpenBotLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 enforces per-member serverAccessLevelForMember on session MCP tools (CT-11)",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const botProjectId = ProjectId.make("project-openbot-member-rbac");
+      const mockOpenBotLayer = Layer.succeed(OpenBotChannels, {
+        links: {
+          byT3Thread: () => undefined,
+        },
+        bots: {
+          all: () => [],
+          forProject: (projectId: string) =>
+            projectId === botProjectId ? { id: "bot-shared", projectId } : undefined,
+        },
+        agentAccess: {
+          levels: () => ({
+            revision: 1,
+            everyone: {},
+            roles: [{ id: "role-ops", name: "Ops", memberIds: ["member-ops"], agents: {} }],
+          }),
+        },
+        mcpAccess: {
+          canAgentUseServer: () => true,
+          serverAccessLevelForMember: (
+            serverId: string,
+            member?: { id: string; admin: boolean; roleIds?: readonly string[] },
+          ) => {
+            if (!member || member.admin) return "manage";
+            if (serverId === "shared_tools") return "use";
+            if (serverId === "ops_tools" && member.roleIds?.includes("role-ops")) return "use";
+            return "none";
+          },
+        },
+        github: {
+          agentEnvironment: () => ({}),
+        },
+      } as unknown as OpenBotChannels["Service"]);
+
+      const settingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          shared_tools: {
+            enabled: true,
+            transport: { type: "stdio", command: "node", args: ["shared.js"], env: [] },
+          },
+          ops_tools: {
+            enabled: true,
+            transport: { type: "stdio", command: "node", args: ["ops.js"], env: [] },
+          },
+          admin_only: {
+            enabled: true,
+            transport: { type: "stdio", command: "node", args: ["admin.js"], env: [] },
+          },
+        },
+      } as Partial<ServerSettingsType>);
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-openbot-member-rbac");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              projectId: botProjectId,
+              now,
+            }),
+          ],
+        });
+        yield* manager
+          .open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+          })
+          .pipe(
+            Effect.provideService(ChannelViewer, {
+              id: "member-ops",
+              name: "Ops User",
+              admin: false,
+            }),
+          );
+        const configs = yield* Ref.get(mcpConfigs);
+        const servers = configs[0]?.tools?.servers ?? [];
+        assert.deepEqual(
+          servers.map((server) => server.name),
+          ["ops_tools", "shared_tools"],
+        );
       }).pipe(
         Effect.provide(
           layerTest({

@@ -40,6 +40,8 @@ import * as McpGatewayHttp from "./McpGatewayHttp.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { agentTools } from "./resolveAgentTools.ts";
+import { ChannelViewer } from "../openbot/AgentAccessStore.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 
 // Live clock throughout: the sign-in's expiry and the handler's refresh check must agree.
 
@@ -340,28 +342,33 @@ const handlerFor = (
     | EventSink.EventSinkV2
     | IdAllocator.IdAllocatorV2
   >,
-  options: { readonly enabled: boolean; readonly servers: ReadonlyArray<ResolvedMcpServer> },
+  options: {
+    readonly enabled: boolean;
+    readonly servers: ReadonlyArray<ResolvedMcpServer>;
+    readonly extraLayer?: Layer.Layer<OpenBotChannels>;
+  },
 ) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const layerServices = Layer.succeedContext(services);
-      return HttpRouter.toWebHandler(
-        McpGatewayHttp.layer.pipe(
-          Layer.provide(layerServices),
-          Layer.provide(registry),
-          Layer.provide(McpSignInNotices.layer.pipe(Layer.provide(layerServices))),
-          Layer.provide(
-            ServerSettings.ServerSettingsService.layerTest({
-              mcpGatewayEnabled: options.enabled,
-              mcpServers: Object.fromEntries(
-                options.servers.map((server) => [
-                  server.name,
-                  { enabled: true, transport: server.transport },
-                ]),
-              ),
-            }),
-          ),
+      const baseLayer = McpGatewayHttp.layer.pipe(
+        Layer.provide(layerServices),
+        Layer.provide(registry),
+        Layer.provide(McpSignInNotices.layer.pipe(Layer.provide(layerServices))),
+        Layer.provide(
+          ServerSettings.ServerSettingsService.layerTest({
+            mcpGatewayEnabled: options.enabled,
+            mcpServers: Object.fromEntries(
+              options.servers.map((server) => [
+                server.name,
+                { enabled: true, transport: server.transport },
+              ]),
+            ),
+          }),
         ),
+      );
+      return HttpRouter.toWebHandler(
+        options.extraLayer ? baseLayer.pipe(Layer.provide(options.extraLayer)) : baseLayer,
         { disableLogger: true },
       );
     }),
@@ -943,5 +950,88 @@ it.live(
       assert.isUndefined(
         disabledBody.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation,
       );
+    }).pipe(Effect.scoped),
+);
+
+it.live(
+  "McpGatewayHttp enforces per-member serverAccessLevelForMember alongside canAgentUseServer (CT-11)",
+  () =>
+    Effect.gen(function* () {
+      const { route, services, servers } = yield* setup;
+      yield* route();
+      const mockOpenBot = Layer.succeed(OpenBotChannels, {
+        agentAccess: {
+          levels: () => ({
+            revision: 1,
+            everyone: {},
+            roles: [{ id: "role-eng", name: "Engineering", memberIds: ["member-eng"], agents: {} }],
+          }),
+        },
+        mcpAccess: {
+          canAgentUseServer: () => true,
+          serverAccessLevelForMember: (
+            serverId: string,
+            member?: { id: string; admin: boolean; roleIds?: readonly string[] },
+          ) => {
+            if (!member || member.admin) return "manage";
+            if (serverId === "logs" && member.roleIds?.includes("role-eng")) return "use";
+            return "none";
+          },
+        },
+      } as unknown as OpenBotChannels["Service"]);
+
+      const { handler } = yield* handlerFor(services, {
+        enabled: true,
+        servers,
+        extraLayer: mockOpenBot,
+      });
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+
+      // Non-admin member without role is refused (404) when recorded on thread viewer
+      McpGatewayHttp.setThreadMcpViewer(threadA, {
+        id: "member-guest",
+        name: "Guest",
+        admin: false,
+      });
+      try {
+        const deniedRes = yield* call(handler, "/mcp/up/logs", {
+          bearer: "session-a",
+          body,
+        });
+        assert.strictEqual(deniedRes.status, 404);
+
+        // Non-admin member in allowed role ("role-eng") is permitted
+        McpGatewayHttp.setThreadMcpViewer(threadA, {
+          id: "member-eng",
+          name: "Engineer",
+          admin: false,
+        });
+        const allowedRoleRes = yield* call(handler, "/mcp/up/logs", {
+          bearer: "session-a",
+          body,
+        });
+        assert.strictEqual(allowedRoleRes.status, 200);
+
+        // Explicit ChannelViewer layer on the router also enforces member access
+        const { handler: viewerDeniedHandler } = yield* handlerFor(services, {
+          enabled: true,
+          servers,
+          extraLayer: Layer.mergeAll(
+            mockOpenBot,
+            Layer.succeed(ChannelViewer, {
+              id: "member-blocked",
+              name: "Blocked",
+              admin: false,
+            }),
+          ),
+        });
+        const fiberDeniedRes = yield* call(viewerDeniedHandler, "/mcp/up/logs", {
+          bearer: "session-a",
+          body,
+        });
+        assert.strictEqual(fiberDeniedRes.status, 404);
+      } finally {
+        McpGatewayHttp.clearThreadMcpViewer(threadA);
+      }
     }).pipe(Effect.scoped),
 );

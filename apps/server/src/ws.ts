@@ -3566,6 +3566,56 @@ const layerWsRpc = (
           );
           return agentAccessRank(level) < agentAccessRank("view");
         };
+        const assertCanChatWithVoiceThread = (
+          threadId: ThreadId,
+        ): Effect.Effect<void, OpenBotBotError> => {
+          if (channelViewer.admin) return Effect.void;
+          if (Option.isNone(openbotState)) return Effect.fail(openbotUnavailable());
+          return Effect.gen(function* () {
+            const shell = yield* threadManagement.getThreadShell(threadId).pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("openbot.voice.open-thread-failed", { threadId, cause }),
+              ),
+              Effect.mapError(
+                () =>
+                  new OpenBotBotError({
+                    reason: "not-found",
+                    message: "Open a bot conversation before starting a call.",
+                  }),
+              ),
+            );
+            const bot = shell
+              ? openbotState.value.bots
+                  .all()
+                  .find((candidate) => candidate.projectId === shell.projectId)
+              : undefined;
+            if (!bot || bot.hiddenAt) {
+              return yield* new OpenBotBotError({
+                reason: "not-found",
+                message: "Open a bot conversation before starting a call.",
+              });
+            }
+            const level = openbotState.value.agentAccess.levelForPerson(
+              channelViewer.id,
+              bot.id,
+              "manage",
+              LOCAL_ACCESS_SERVER_ID,
+              "member",
+            );
+            if (agentAccessRank(level) < agentAccessRank("view")) {
+              return yield* new OpenBotBotError({
+                reason: "not-found",
+                message: "Open a bot conversation before starting a call.",
+              });
+            }
+            if (agentAccessRank(level) < agentAccessRank("chat")) {
+              return yield* new OpenBotBotError({
+                reason: "failed",
+                message: "Chat access to this bot is required to start a voice call.",
+              });
+            }
+          });
+        };
         const assertCanViewBotSkills = (botId: string): Effect.Effect<void, OpenBotBotError> => {
           if (channelViewer.admin) return Effect.void;
           if (Option.isNone(openbotState)) return Effect.fail(openbotUnavailable());
@@ -4215,6 +4265,7 @@ const layerWsRpc = (
             Option.isSome(openbotVoice)
               ? Stream.unwrap(
                   guardBotSafeMode("chat").pipe(
+                    Effect.andThen(assertCanChatWithVoiceThread(input.threadId)),
                     Effect.as(openbotVoice.value.call(currentSessionId, input)),
                   ),
                 )
@@ -4255,10 +4306,12 @@ const layerWsRpc = (
               "manage",
             ),
           [WS_METHODS.openbotTransfer]: (input) =>
-            withBotsMutation(
-              (bots) => bots.transfer(input, currentSessionId, channelViewer),
-              "manage",
-            ),
+            input._tag === "summary"
+              ? withBots((bots) => bots.transfer(input, currentSessionId, channelViewer))
+              : withBotsMutation(
+                  (bots) => bots.transfer(input, currentSessionId, channelViewer),
+                  "manage",
+                ),
           [WS_METHODS.openbotMarketplace]: (input) =>
             input._tag === "account" ||
             input._tag === "skills" ||
