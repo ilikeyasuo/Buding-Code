@@ -3,11 +3,19 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationAdvancedRows, NotificationSettings } from "./NotificationSettings";
 import {
+  readOpenBotDesktopBridge,
   useDesktopKeepAwake,
   useDesktopLoginItem,
   useKeepRunningInBackground,
   useShowInDock,
 } from "../../openbotDesktopBridge";
+import {
+  DEFAULT_OPENBOT_PREFERENCES,
+  getOpenBotUseGpuAtStart,
+  setOpenBotPreference,
+  useOpenBotPreference,
+  useOpenBotPreferences,
+} from "../../lib/openbotPreferencesStore";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -151,6 +159,7 @@ import {
 import { StorageCleanupSections } from "./StorageSettings";
 import { T3CodeImportSection } from "./T3CodeImportCard";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
+import { openWhatsNewOverlay, WhatsNewInlineDialog } from "./WhatsNewOverlay";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
@@ -875,6 +884,8 @@ function AutoSettleDaysInput({
   );
 }
 
+const DEFAULT_OPENBOT_GPU_ENABLED = DEFAULT_OPENBOT_PREFERENCES.useGpu;
+
 export function GeneralSettingsPanel() {
   const gt = useGT();
   const m = useMessages();
@@ -885,7 +896,32 @@ export function GeneralSettingsPanel() {
   const showInDock = useShowInDock();
   const loginItem = useDesktopLoginItem();
   const keepAwake = useDesktopKeepAwake();
+  const openbotPrefs = useOpenBotPreferences();
+  const gpuEnabled = useOpenBotPreference("useGpu");
+  const [restartingGpu, setRestartingGpu] = useState(false);
+  const useGpuChanged = gpuEnabled !== getOpenBotUseGpuAtStart();
   const hasDesktopSection = backgroundTray.supported || loginItem.supported || keepAwake.supported;
+
+  const handleRestartForGpu = async () => {
+    if (restartingGpu) return;
+    const bridgeRelaunch =
+      readOpenBotDesktopBridge()?.relaunch ??
+      (window.desktopBridge as { readonly relaunch?: () => Promise<void> } | undefined)?.relaunch;
+    if (bridgeRelaunch) {
+      setRestartingGpu(true);
+      const ok = await bridgeRelaunch()
+        .then(() => true)
+        .catch(() => false);
+      setRestartingGpu(false);
+      if (ok) return;
+    }
+    toastManager.add(
+      stackedThreadToast({
+        type: "info",
+        title: gt`Quit and reopen the app to apply the graphics card setting.`,
+      }),
+    );
+  };
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -1295,6 +1331,106 @@ export function GeneralSettingsPanel() {
         </SettingsSection>
       ) : null}
 
+      <SettingsSection id="app-behavior" title={gt`App behavior`}>
+        <SettingsRow
+          id="openbot-restore-last-workspace"
+          title={gt`Restore the last workspace on launch`}
+          description={gt`Open the workspace and tasks from your previous session.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.restoreLastWorkspace !==
+            DEFAULT_OPENBOT_PREFERENCES.restoreLastWorkspace ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset restore last workspace to default`}
+                onClick={() =>
+                  setOpenBotPreference(
+                    "restoreLastWorkspace",
+                    DEFAULT_OPENBOT_PREFERENCES.restoreLastWorkspace,
+                  )
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={openbotPrefs.restoreLastWorkspace}
+              onCheckedChange={(checked) =>
+                setOpenBotPreference("restoreLastWorkspace", Boolean(checked))
+              }
+              aria-label={gt`Restore the last workspace on launch`}
+            />
+          }
+        />
+        <SettingsRow
+          id="openbot-keep-remote-sessions"
+          title={gt`Fast connection to servers`}
+          description={gt`Keep the connection to your joined servers between launches so the app starts faster.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.keepRemoteSessions !== DEFAULT_OPENBOT_PREFERENCES.keepRemoteSessions ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset fast connection to servers to default`}
+                onClick={() =>
+                  setOpenBotPreference(
+                    "keepRemoteSessions",
+                    DEFAULT_OPENBOT_PREFERENCES.keepRemoteSessions,
+                  )
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={openbotPrefs.keepRemoteSessions}
+              onCheckedChange={(checked) =>
+                setOpenBotPreference("keepRemoteSessions", Boolean(checked))
+              }
+              aria-label={gt`Fast connection to servers`}
+            />
+          }
+        />
+        <SettingsRow
+          id="openbot-use-gpu"
+          title={gt`Use the graphics card`}
+          description={gt`Turn this off if the Dynamic Island or the agent dock shows black spots. Animations are less smooth without it.`}
+          devicePreference
+          resetAction={
+            gpuEnabled !== DEFAULT_OPENBOT_GPU_ENABLED ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset graphics card setting to default`}
+                onClick={() => setOpenBotPreference("useGpu", DEFAULT_OPENBOT_GPU_ENABLED)}
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={gpuEnabled}
+              onCheckedChange={(checked) => setOpenBotPreference("useGpu", Boolean(checked))}
+              aria-label={gt`Use the graphics card`}
+            />
+          }
+        />
+        {useGpuChanged ? (
+          <SettingsRow
+            id="openbot-use-gpu-restart"
+            title={gt`Restart needed`}
+            description={gt`This choice applies after a restart.`}
+            devicePreference
+            control={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={restartingGpu}
+                onClick={() => void handleRestartForGpu()}
+              >
+                <T>Restart to apply</T>
+              </Button>
+            }
+          />
+        ) : null}
+      </SettingsSection>
+
       <SettingsSection id="display" title={gt`Display`}>
         <SettingsRow
           {...setting("usage-limits-show-used")}
@@ -1430,6 +1566,7 @@ export function ChatSettingsPanel() {
   ] as const;
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const openbotPrefs = useOpenBotPreferences();
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
   const settingsScope = useOptionalSettingsScope();
   const connectedEnvironment =
@@ -1721,6 +1858,60 @@ export function ChatSettingsPanel() {
 
       <SettingsSection id="activity" title={gt`Activity`}>
         <ToolCallVisibilityRow />
+        <SettingsRow
+          id="openbot-show-agent-steps"
+          title={gt`Show agent steps`}
+          description={gt`Open the thinking, tool steps and memory changes of each turn by default on this device and browser.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.showAgentSteps !== DEFAULT_OPENBOT_PREFERENCES.showAgentSteps ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset show agent steps to default`}
+                onClick={() =>
+                  setOpenBotPreference("showAgentSteps", DEFAULT_OPENBOT_PREFERENCES.showAgentSteps)
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={openbotPrefs.showAgentSteps}
+              onCheckedChange={(checked) =>
+                setOpenBotPreference("showAgentSteps", Boolean(checked))
+              }
+              aria-label={gt`Show agent steps`}
+            />
+          }
+        />
+        <SettingsRow
+          id="openbot-compact-message-actions"
+          title={gt`Compact message actions`}
+          description={gt`Show React, Reply and More beside a message, and the time between messages. When this is off, every action and the time show under each message.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.compactMessageActions !==
+            DEFAULT_OPENBOT_PREFERENCES.compactMessageActions ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset compact message actions to default`}
+                onClick={() =>
+                  setOpenBotPreference(
+                    "compactMessageActions",
+                    DEFAULT_OPENBOT_PREFERENCES.compactMessageActions,
+                  )
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={openbotPrefs.compactMessageActions}
+              onCheckedChange={(checked) =>
+                setOpenBotPreference("compactMessageActions", Boolean(checked))
+              }
+              aria-label={gt`Compact message actions`}
+            />
+          }
+        />
       </SettingsSection>
 
       {connectedEnvironment ? (
@@ -2895,6 +3086,14 @@ export function AboutSettingsPanel() {
   // The Welcome page sets up this computer, so it needs one.
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
+  const [whatsNewFallbackOpen, setWhatsNewFallbackOpen] = useState(false);
+
+  const handleOpenWhatsNew = () => {
+    if (!openWhatsNewOverlay()) {
+      setWhatsNewFallbackOpen(true);
+    }
+  };
+
   return (
     <SettingsPageContainer>
       <SettingsSection id="about" title={gt`App`}>
@@ -2928,6 +3127,17 @@ export function AboutSettingsPanel() {
             />
           </>
         )}
+        <SettingsRow
+          id="openbot-whats-new"
+          title={gt`What’s new`}
+          description={gt`See the new features, improvements, and fixes in recent releases.`}
+          control={
+            <Button type="button" size="sm" variant="outline" onClick={handleOpenWhatsNew}>
+              <T>View release notes</T>
+            </Button>
+          }
+        />
+        <WhatsNewInlineDialog open={whatsNewFallbackOpen} onOpenChange={setWhatsNewFallbackOpen} />
         <MobileAppSettingsRow />
         {primaryEnvironmentId === null ? null : (
           <SettingsRow

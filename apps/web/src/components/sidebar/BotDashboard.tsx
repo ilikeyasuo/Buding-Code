@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
-  OpenBotDashboardPageIcon as OpenBotDashboardPageIconSchema,
   type OpenBotDashboardAction,
   type OpenBotDashboardCard,
   type OpenBotDashboardPage,
@@ -22,47 +21,32 @@ import {
   AppWindowIcon,
   ArrowDownIcon,
   ArrowUpIcon,
-  BarChart3Icon,
-  BookOpenIcon,
-  BrainIcon,
-  BriefcaseIcon,
-  CalendarIcon,
   CheckIcon,
-  Code2Icon,
   CopyIcon,
   CpuIcon,
-  CreditCardIcon,
   ExternalLinkIcon,
-  FileTextIcon,
-  GiftIcon,
+  EyeIcon,
   GlobeIcon,
   LayoutGridIcon,
-  LifeBuoyIcon,
   LockIcon,
-  MailIcon,
-  MegaphoneIcon,
+  Maximize2Icon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
+  Minimize2Icon,
   MinusIcon,
   MoreHorizontalIcon,
-  PaletteIcon,
   PencilIcon,
   PinIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
-  SearchIcon,
   SendIcon,
   Share2Icon,
-  ShieldIcon,
   StarIcon,
-  StoreIcon,
-  SunIcon,
   Trash2Icon,
   UploadIcon,
-  WorkflowIcon,
   XIcon,
   ZapIcon,
-  type LucideIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -87,17 +71,30 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Kbd } from "../ui/kbd";
 import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { PortalContainerContext } from "../ui/portal-container";
+import { PortalContainerContext, usePortalContainer } from "../ui/portal-container";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DashboardCustomWidgetsSection } from "./CustomWidgetCard";
+import {
+  activeDashboardPageId,
+  DASHBOARD_CARDS_VIEW,
+  DashboardPageGlyph,
+  DashboardTabs,
+  PAGE_ICON_OPTIONS,
+  readPersistedDashboardView,
+  useDashboardTabs,
+  writePersistedDashboardView,
+} from "./DashboardTabs";
 import { openOpenBotShareCard } from "./OpenBotShareCard";
 import { type BotDashboardTab } from "./OpenBotWorkspaceModalsHost";
+
+type DashboardSectionMode = "dashboard" | "widgets";
 
 export default function BotDashboard({
   environments,
@@ -111,13 +108,19 @@ export default function BotDashboard({
   initialPageId?: string | null;
 }) {
   const gt = useGT();
-  const [tab, setTab] = useState<BotDashboardTab>(initialPageId ? "pages" : initialTab);
+  const [section, setSection] = useState<DashboardSectionMode>(
+    initialTab === "widgets" && !initialPageId ? "widgets" : "dashboard",
+  );
+  const [fullscreenTarget, setFullscreenTarget] = useState<{
+    readonly environmentId: string;
+    readonly pageId: string;
+  } | null>(null);
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open && fullscreenTarget === null) close();
       }}
     >
       <DialogPopup className="sm:max-w-6xl">
@@ -128,56 +131,57 @@ export default function BotDashboard({
             </DialogTitle>
             <ToggleGroup
               aria-label={gt`Dashboard view`}
-              value={[tab]}
+              value={[section]}
               onValueChange={(next) => {
                 const value = next[0];
-                if (value === "cards" || value === "widgets" || value === "pages") setTab(value);
+                if (value === "dashboard" || value === "widgets") {
+                  setSection(value);
+                  setFullscreenTarget(null);
+                }
               }}
             >
-              <Toggle value="cards">
+              <Toggle value="dashboard">
                 <LayoutGridIcon aria-hidden />
-                <T>Cards</T>
+                <T>Dashboard</T>
               </Toggle>
               <Toggle value="widgets">
                 <ZapIcon aria-hidden />
                 <T>Widgets</T>
-              </Toggle>
-              <Toggle value="pages">
-                <FileTextIcon aria-hidden />
-                <T>Pages</T>
               </Toggle>
             </ToggleGroup>
           </div>
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-5">
-            {tab === "cards"
+            {section === "widgets"
               ? environments.map((environment) => (
-                  <DashboardGrid
+                  <DashboardCustomWidgetsSection
+                    key={environment.environmentId}
+                    environmentId={environment.environmentId}
+                    label={environment.label}
+                    showLabel={environments.length > 1}
+                  />
+                ))
+              : environments.map((environment) => (
+                  <EnvironmentDashboard
                     key={environment.environmentId}
                     environment={environment}
                     showLabel={environments.length > 1}
+                    initialTab={initialTab}
+                    initialPageId={initialPageId}
                     close={close}
+                    fullscreenPageId={
+                      fullscreenTarget?.environmentId === environment.environmentId
+                        ? fullscreenTarget.pageId
+                        : null
+                    }
+                    onFullscreenPageIdChange={(pageId) =>
+                      setFullscreenTarget(
+                        pageId ? { environmentId: environment.environmentId, pageId } : null,
+                      )
+                    }
                   />
-                ))
-              : tab === "widgets"
-                ? environments.map((environment) => (
-                    <DashboardCustomWidgetsSection
-                      key={environment.environmentId}
-                      environmentId={environment.environmentId}
-                      label={environment.label}
-                      showLabel={environments.length > 1}
-                    />
-                  ))
-                : environments.map((environment) => (
-                    <DashboardPagesSection
-                      key={environment.environmentId}
-                      environment={environment}
-                      showLabel={environments.length > 1}
-                      initialPageId={initialPageId}
-                      close={close}
-                    />
-                  ))}
+                ))}
           </div>
         </DialogPanel>
       </DialogPopup>
@@ -429,43 +433,6 @@ const TREND_INSET = 4;
 const RING_RADIUS = 15;
 
 type DashboardStatBody = Extract<OpenBotDashboardCard["body"], { readonly kind: "stat" }>;
-
-const PAGE_ICON_COMPONENTS: Readonly<Record<OpenBotDashboardPageIcon, LucideIcon>> = {
-  megaphone: MegaphoneIcon,
-  chart: BarChart3Icon,
-  lifebuoy: LifeBuoyIcon,
-  search: SearchIcon,
-  briefcase: BriefcaseIcon,
-  code: Code2Icon,
-  globe: GlobeIcon,
-  mail: MailIcon,
-  calendar: CalendarIcon,
-  gift: GiftIcon,
-  palette: PaletteIcon,
-  brain: BrainIcon,
-  book: BookOpenIcon,
-  sparkles: SunIcon,
-  star: StarIcon,
-  zap: ZapIcon,
-  shield: ShieldIcon,
-  store: StoreIcon,
-  workflow: WorkflowIcon,
-  card: CreditCardIcon,
-};
-
-const PAGE_ICON_OPTIONS: ReadonlyArray<OpenBotDashboardPageIcon> =
-  OpenBotDashboardPageIconSchema.literals;
-
-function DashboardPageGlyph({
-  icon,
-  className = "size-4 shrink-0",
-}: {
-  readonly icon?: OpenBotDashboardPageIcon | undefined;
-  readonly className?: string;
-}) {
-  const Icon = icon ? PAGE_ICON_COMPONENTS[icon] : LayoutGridIcon;
-  return <Icon className={className} aria-hidden />;
-}
 
 function progressPercent(value: number, max: number): number {
   if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return 0;
@@ -2374,16 +2341,193 @@ function readDashboardSelectionQuote(
   return { text: text.slice(0, 600), left, top };
 }
 
-function DashboardPagesSection({
+const FULLSCREEN_STATIC_CSP = [
+  "default-src 'none'",
+  "style-src 'unsafe-inline'",
+  "img-src data: https:",
+  "font-src data:",
+  "form-action 'none'",
+  "base-uri 'none'",
+].join("; ");
+
+const FULLSCREEN_INTERACTIVE_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  "img-src data: https:",
+  "font-src data:",
+  "form-action 'none'",
+  "base-uri 'none'",
+].join("; ");
+
+function buildDashboardFullscreenHtmlSrcDoc(html: string, interactive: boolean): string {
+  const csp = interactive ? FULLSCREEN_INTERACTIVE_CSP : FULLSCREEN_STATIC_CSP;
+  const trimmed = html.trim();
+  const baseHead = [
+    '<meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
+    '<meta name="referrer" content="no-referrer">',
+    '<meta name="color-scheme" content="light dark">',
+    "<style>:root{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;}body{margin:0;padding:16px;overflow-x:auto;}</style>",
+  ].join("");
+
+  if (/<html[\s>]/iu.test(trimmed)) {
+    return /<head[\s>]/iu.test(trimmed)
+      ? trimmed.replace(/<head([^>]*)>/iu, `<head$1>${baseHead}`)
+      : trimmed.replace(/<html([^>]*)>/iu, `<html$1><head>${baseHead}</head>`);
+  }
+
+  return `<!doctype html><html><head>${baseHead}</head><body>${trimmed}</body></html>`;
+}
+
+function DashboardFullscreenPreview({
+  page,
+  isMain,
+  ownerName,
+  locale,
+  dark,
+  onOpenChat,
+  onPopout,
+  onExit,
+}: {
+  readonly page: OpenBotDashboardPage;
+  readonly isMain: boolean;
+  readonly ownerName: string;
+  readonly locale: string;
+  readonly dark: boolean;
+  readonly onOpenChat?: (() => void) | undefined;
+  readonly onPopout: () => void;
+  readonly onExit: () => void;
+}) {
+  const ownerWindow = useOwnerWindow();
+  const portalContainer = usePortalContainer();
+  const [interactive, setInteractive] = useState(false);
+
+  const handleExit = useEffectEvent(onExit);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Capture Escape key on ownerWindow while fullscreen preview is mounted so Esc exits fullscreen without closing the parent dialog.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      handleExit();
+    };
+    ownerWindow.addEventListener("keydown", onKeyDown, true);
+    return () => ownerWindow.removeEventListener("keydown", onKeyDown, true);
+  }, [ownerWindow]);
+
+  const target = portalContainer ?? ownerWindow.document.body;
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={page.title}
+      className="fixed inset-0 z-[120] flex flex-col bg-background text-foreground [-webkit-app-region:no-drag]"
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b bg-card px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <DashboardPageGlyph icon={page.icon} className="size-4 shrink-0 text-muted-foreground" />
+          <h2 className="truncate text-sm font-semibold">{page.title}</h2>
+          <span className="truncate text-xs text-muted-foreground">{ownerName}</span>
+          {isMain ? (
+            <Badge variant="info" size="sm">
+              <StarIcon aria-hidden />
+              <T>Main</T>
+            </Badge>
+          ) : null}
+          {page.nextRefreshAt ? (
+            <Badge variant="outline" size="sm">
+              <RefreshCwIcon aria-hidden />
+              <T>Live</T>
+            </Badge>
+          ) : null}
+          {page.html !== undefined ? (
+            <Badge variant={interactive ? "info" : "secondary"} size="sm">
+              {interactive ? <T>Interactive</T> : <T>Static preview</T>}
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {page.html !== undefined ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => setInteractive((current) => !current)}
+            >
+              {interactive ? <EyeIcon aria-hidden /> : <PlayIcon aria-hidden />}
+              {interactive ? <T>Return to static preview</T> : <T>Run scripts</T>}
+            </Button>
+          ) : null}
+          {onOpenChat ? (
+            <Button type="button" size="xs" variant="outline" onClick={onOpenChat}>
+              <MessageSquareIcon aria-hidden />
+              <T>Open chat</T>
+            </Button>
+          ) : null}
+          <Button type="button" size="xs" variant="outline" onClick={onPopout}>
+            <AppWindowIcon aria-hidden />
+            <T>Pop out</T>
+          </Button>
+          <Button type="button" size="xs" variant="secondary" onClick={onExit}>
+            <Minimize2Icon aria-hidden />
+            <T>Exit fullscreen</T>
+            <Kbd>Esc</Kbd>
+          </Button>
+        </div>
+      </header>
+      {page.html !== undefined ? (
+        <iframe
+          title={page.title}
+          sandbox={interactive ? "allow-scripts" : ""}
+          referrerPolicy="no-referrer"
+          srcDoc={buildDashboardFullscreenHtmlSrcDoc(page.html, interactive)}
+          className="block min-h-0 w-full flex-1 border-0 bg-background"
+        />
+      ) : page.markdown && page.markdown.length > 0 ? (
+        <div className="min-h-0 flex-1 overflow-auto p-6 scrollbar-gutter-both">
+          <div className="mx-auto max-w-6xl">
+            <DashboardRichPageView
+              markdown={page.markdown}
+              locale={locale}
+              dark={dark}
+              annotateMode={false}
+              pinnedNotes={[]}
+              dispatchedActions={new Set()}
+              onPinTarget={() => undefined}
+              onRunAction={() => undefined}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-1 items-center justify-center p-6">
+          <p className="text-sm text-muted-foreground">
+            <T>This page has no content yet.</T>
+          </p>
+        </div>
+      )}
+    </div>,
+    target,
+  );
+}
+
+function EnvironmentDashboard({
   environment,
   showLabel,
+  initialTab = "cards",
   initialPageId = null,
   close,
+  fullscreenPageId,
+  onFullscreenPageIdChange,
 }: {
   readonly environment: OpenBotEnvironment;
   readonly showLabel: boolean;
+  readonly initialTab?: BotDashboardTab;
   readonly initialPageId?: string | null;
   readonly close: () => void;
+  readonly fullscreenPageId: string | null;
+  readonly onFullscreenPageIdChange: (pageId: string | null) => void;
 }) {
   const { environmentId } = environment;
   const gt = useGT();
@@ -2403,6 +2547,9 @@ function DashboardPagesSection({
   const { copyToClipboard, isCopied: isPublicLinkCopied } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: gt`Public link copied` }),
   });
+  const cardsSnapshot = useAtomValue(
+    serverEnvironment.openbotDashboard({ environmentId, input: {} }),
+  );
   const snapshot = useAtomValue(
     serverEnvironment.openbotDashboardPages({ environmentId, input: {} }),
   );
@@ -2414,8 +2561,13 @@ function DashboardPagesSection({
   const [newTitle, setNewTitle] = useState("");
   const [newBody, setNewBody] = useState("");
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
-  const [selectedPageId, setSelectedPageId] = useState<string | null>(initialPageId);
-  const [closedTabIds, setClosedTabIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [preferPage, setPreferPage] = useState(initialTab === "pages" && initialPageId === null);
+  const [selectedView, setSelectedView] = useState<string | null>(() => {
+    if (initialPageId) return initialPageId;
+    const persisted = readPersistedDashboardView(environmentId);
+    if (initialTab === "pages" && persisted === DASHBOARD_CARDS_VIEW) return null;
+    return persisted;
+  });
   const [loadedPage, setLoadedPage] = useState<OpenBotDashboardPage | null>(null);
   const [failedReadPageId, setFailedReadPageId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -2469,24 +2621,53 @@ function DashboardPagesSection({
   const selectingQuoteRef = useRef(false);
   const popoutRef = useRef<DashboardPopoutHandle | null>(null);
 
+  const cardsList = AsyncResult.isSuccess(cardsSnapshot) ? cardsSnapshot.value : null;
   const list = AsyncResult.isSuccess(snapshot) ? snapshot.value : null;
-  const orderedPages = list
-    ? [
-        ...list.pages.filter((page) => page.id === list.mainPageId),
-        ...list.pages.filter((page) => page.id !== list.mainPageId),
-      ]
-    : [];
-  const openTabPages = orderedPages.filter((page) => !closedTabIds.has(page.id));
-  const closedPages = orderedPages.filter((page) => closedTabIds.has(page.id));
+  const pages = list?.pages ?? [];
+  const mainPageId = list?.mainPageId ?? null;
+  const hasCards = cardsList === null || cardsList.cards.length > 0;
+  const showCards = hasCards || pages.length === 0;
+  const knownViews: readonly string[] =
+    list !== null
+      ? showCards
+        ? [...pages.map((page) => page.id), DASHBOARD_CARDS_VIEW]
+        : pages.map((page) => page.id)
+      : [];
+  const resolvedPageId =
+    preferPage && selectedView === null && pages.length > 0
+      ? mainPageId && pages.some((page) => page.id === mainPageId)
+        ? mainPageId
+        : (pages[0]?.id ?? null)
+      : activeDashboardPageId(pages, hasCards, selectedView, mainPageId);
+  const activeView = resolvedPageId ?? DASHBOARD_CARDS_VIEW;
   const selectedSummary =
-    (selectedPageId !== null
-      ? (openTabPages.find((page) => page.id === selectedPageId) ??
-        orderedPages.find((page) => page.id === selectedPageId))
-      : undefined) ??
-    openTabPages[0] ??
-    null;
+    resolvedPageId !== null ? (pages.find((page) => page.id === resolvedPageId) ?? null) : null;
   const selectedId = selectedSummary?.id ?? null;
   const selectedUpdatedAt = selectedSummary?.updatedAt ?? null;
+  const activePage =
+    selectedSummary !== null && loadedPage?.id === selectedSummary.id ? loadedPage : null;
+  const isFullscreenOpen =
+    fullscreenPageId !== null && activePage !== null && activePage.id === fullscreenPageId;
+
+  const selectView = (view: string) => {
+    setPreferPage(false);
+    setSelectedView(view);
+    writePersistedDashboardView(environmentId, view);
+    setRenamingPageId(null);
+    setPinDraftTarget(null);
+    setPinDraftText("");
+    setPinnedNotes([]);
+    setBatchedChoices([]);
+    setProtectionDraft(null);
+    onFullscreenPageIdChange(null);
+  };
+
+  const tabControl = useDashboardTabs({
+    scopeId: environmentId,
+    activeView,
+    knownViews,
+    onSelect: selectView,
+  });
 
   const fetchSelectedPage = useEffectEvent((pageId: string, _revision: string | null) => {
     const seq = ++readSeq.current;
@@ -2552,17 +2733,6 @@ function DashboardPagesSection({
     [],
   );
 
-  if (AsyncResult.isFailure(snapshot)) {
-    return <p role="alert">{formatEnvironmentQueryError(snapshot.cause, m)}</p>;
-  }
-  if (!list) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        <T>Loading pages…</T>
-      </p>
-    );
-  }
-
   const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
   const modelChoices: readonly DashboardPageModelChoice[] = (serverConfig?.providers ?? []).flatMap(
     (provider) => {
@@ -2589,8 +2759,6 @@ function DashboardPagesSection({
   const effectiveAgentId = ownerOptions.some((owner) => owner.id === selectedAgentId)
     ? selectedAgentId
     : (ownerOptions[0]?.id ?? "code");
-  const activePage =
-    selectedSummary !== null && loadedPage?.id === selectedSummary.id ? loadedPage : null;
   const isReadingPage =
     selectedSummary !== null && activePage === null && failedReadPageId !== selectedSummary.id;
   const botNameOf = (agentId: string) =>
@@ -2610,42 +2778,10 @@ function DashboardPagesSection({
     return result;
   };
 
-  const selectTab = (pageId: string) => {
-    setClosedTabIds((current) => {
-      if (!current.has(pageId)) return current;
-      const next = new Set(current);
-      next.delete(pageId);
-      return next;
-    });
-    setSelectedPageId(pageId);
-    setRenamingPageId(null);
-    setPinDraftTarget(null);
-    setPinDraftText("");
-    setPinnedNotes([]);
-    setBatchedChoices([]);
-    setProtectionDraft(null);
-  };
-
-  const closeTab = (pageId: string) => {
-    const remaining = openTabPages.filter((page) => page.id !== pageId);
-    setClosedTabIds((current) => new Set([...current, pageId]));
-    if (selectedId === pageId) {
-      const nextPage = remaining[0] ?? null;
-      setSelectedPageId(nextPage?.id ?? null);
-      if (!nextPage) {
-        setLoadedPage(null);
-      }
-      setRenamingPageId(null);
-      setPinDraftTarget(null);
-      setPinDraftText("");
-      setPinnedNotes([]);
-      setBatchedChoices([]);
-      setProtectionDraft(null);
-    }
-  };
-
   const readPageNow = async (pageId: string) => {
-    setSelectedPageId(pageId);
+    setPreferPage(false);
+    setSelectedView(pageId);
+    writePersistedDashboardView(environmentId, pageId);
     setFailedReadPageId(null);
     const seq = ++readSeq.current;
     const result = await runAction({ environmentId, input: { _tag: "read", pageId } });
@@ -2670,7 +2806,7 @@ function DashboardPagesSection({
       setNewTitle("");
       setNewBody("");
       setCreating(false);
-      selectTab(result.value.pageId);
+      selectView(result.value.pageId);
       await readPageNow(result.value.pageId);
     }
   };
@@ -2947,11 +3083,13 @@ function DashboardPagesSection({
     });
     if (result._tag === "Success") {
       if (selectedId === page.id) {
-        setSelectedPageId(null);
+        setSelectedView(null);
+        writePersistedDashboardView(environmentId, null);
         setLoadedPage(null);
         setProtectionDraft(null);
         setPinnedNotes([]);
         setPinDraftTarget(null);
+        onFullscreenPageIdChange(null);
       }
     }
   };
@@ -2971,120 +3109,49 @@ function DashboardPagesSection({
     <section className="space-y-4">
       {showLabel ? <h3 className="font-medium">{environment.label}</h3> : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-        <div
-          role="tablist"
-          aria-label={gt`Dashboard pages`}
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5"
-        >
-          {openTabPages.map((page) => {
-            const isSelected = selectedSummary?.id === page.id;
-            const isMain = list.mainPageId === page.id;
-            return (
-              <div
-                key={page.id}
-                className={cn(
-                  "flex max-w-56 shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
-                  isSelected
-                    ? "border-ring bg-accent text-foreground"
-                    : "border-transparent bg-muted/40 text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                )}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => selectTab(page.id)}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-start outline-none"
-                >
-                  <DashboardPageGlyph icon={page.icon} className="size-3.5 shrink-0" />
-                  <span className="truncate font-medium">{page.title}</span>
-                  {isMain ? (
-                    <StarIcon className="size-3 shrink-0 text-info-foreground" aria-hidden />
-                  ) : null}
-                  {page.publicUrl ? (
-                    <GlobeIcon className="size-3 shrink-0 text-success-foreground" aria-hidden />
-                  ) : null}
-                </button>
-                <div className="flex shrink-0 items-center">
-                  {canEdit && isSelected ? (
-                    <Button
-                      type="button"
-                      size="icon-micro"
-                      variant="ghost"
-                      disabled={busyAction !== null}
-                      aria-label={gt`Rename ${{ title: page.title }}`}
-                      onClick={() => {
-                        setRenamingPageId(page.id);
-                        setRenameTitle(page.title);
-                      }}
-                    >
-                      <PencilIcon className="size-3" aria-hidden />
-                    </Button>
-                  ) : null}
-                  {openTabPages.length > 1 || closedPages.length > 0 ? (
-                    <Button
-                      type="button"
-                      size="icon-micro"
-                      variant="ghost"
-                      aria-label={gt`Close tab ${{ title: page.title }}`}
-                      onClick={() => closeTab(page.id)}
-                    >
-                      <XIcon className="size-3" aria-hidden />
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-          {closedPages.length > 0 ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    aria-label={gt`Open closed page tab`}
-                  />
-                }
-              >
-                <PlusIcon className="size-3" aria-hidden />
-                <T>Pages</T>
-              </MenuTrigger>
-              <MenuPopup align="start">
-                {orderedPages.map((page) => {
-                  const isOpen = !closedTabIds.has(page.id);
-                  return (
-                    <MenuItem key={page.id} onClick={() => selectTab(page.id)}>
-                      <DashboardPageGlyph icon={page.icon} className="size-3.5 shrink-0" />
-                      <span className="truncate">{page.title}</span>
-                      {isOpen ? <CheckIcon className="ml-auto size-3" aria-hidden /> : null}
-                    </MenuItem>
-                  );
-                })}
-              </MenuPopup>
-            </Menu>
-          ) : null}
-          {orderedPages.length === 0 ? (
+      {pages.length > 0 || (list !== null && canEdit) ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+          {pages.length > 0 ? (
+            <DashboardTabs
+              pages={pages}
+              mainPageId={mainPageId}
+              activeView={activeView}
+              showCards={showCards}
+              control={tabControl}
+              onSelect={selectView}
+              canRename={canEdit && busyAction === null}
+              onRenamePage={(page) => {
+                selectView(page.id);
+                setRenamingPageId(page.id);
+                setRenameTitle(page.title);
+              }}
+            />
+          ) : (
             <span className="text-xs text-muted-foreground">
-              <T>No saved pages yet</T>
+              {initialTab === "pages" ? <T>No saved pages yet</T> : null}
             </span>
+          )}
+          {canEdit ? (
+            <div className="shrink-0">
+              <Button
+                type="button"
+                size="xs"
+                variant={creating ? "outline" : "default"}
+                onClick={() => setCreating((open) => !open)}
+              >
+                {creating ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
+                {creating ? <T>Cancel</T> : <T>New page</T>}
+              </Button>
+            </div>
           ) : null}
         </div>
-        {canEdit ? (
-          <Button
-            type="button"
-            size="xs"
-            variant={creating ? "outline" : "default"}
-            className="shrink-0"
-            onClick={() => setCreating((open) => !open)}
-          >
-            {creating ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
-            {creating ? <T>Cancel</T> : <T>New page</T>}
-          </Button>
-        ) : null}
-      </div>
+      ) : null}
+
+      {AsyncResult.isFailure(snapshot) && initialTab === "pages" ? (
+        <p role="alert" className="text-sm text-destructive">
+          {formatEnvironmentQueryError(snapshot.cause, m)}
+        </p>
+      ) : null}
 
       {creating && canEdit ? (
         <form
@@ -3165,11 +3232,9 @@ function DashboardPagesSection({
         </form>
       ) : null}
 
-      {orderedPages.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">
-          <T>No dashboard pages saved yet. Create one here or ask an agent to build a page.</T>
-        </p>
-      ) : selectedSummary === null ? null : (
+      {selectedSummary === null ? (
+        <DashboardGrid environment={environment} showLabel={false} close={close} />
+      ) : (
         <div className="min-w-0 space-y-4 rounded-xl border bg-card p-4">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
             <div className="min-w-0 flex-1 space-y-1">
@@ -3261,9 +3326,26 @@ function DashboardPagesSection({
                     </Button>
                   </form>
                 ) : (
-                  <h4 className="truncate text-base font-semibold">{selectedSummary.title}</h4>
+                  <div className="flex min-w-0 items-center gap-1">
+                    <h4 className="truncate text-base font-semibold">{selectedSummary.title}</h4>
+                    {canEdit ? (
+                      <Button
+                        type="button"
+                        size="icon-micro"
+                        variant="ghost"
+                        disabled={busyAction !== null}
+                        aria-label={gt`Rename ${{ title: selectedSummary.title }}`}
+                        onClick={() => {
+                          setRenamingPageId(selectedSummary.id);
+                          setRenameTitle(selectedSummary.title);
+                        }}
+                      >
+                        <PencilIcon className="size-3" aria-hidden />
+                      </Button>
+                    ) : null}
+                  </div>
                 )}
-                {list.mainPageId === selectedSummary.id ? (
+                {mainPageId === selectedSummary.id ? (
                   <Badge variant="info" size="sm">
                     <StarIcon aria-hidden />
                     <T>Main</T>
@@ -3339,6 +3421,16 @@ function DashboardPagesSection({
               <Button
                 type="button"
                 size="xs"
+                variant={isFullscreenOpen ? "secondary" : "outline"}
+                disabled={activePage === null}
+                onClick={() => onFullscreenPageIdChange(selectedSummary.id)}
+              >
+                <Maximize2Icon aria-hidden />
+                <T>Fullscreen</T>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
                 variant={popout?.pageId === selectedSummary.id ? "secondary" : "outline"}
                 disabled={activePage === null}
                 onClick={() => handlePopoutPage(selectedSummary)}
@@ -3387,7 +3479,7 @@ function DashboardPagesSection({
                     type="button"
                     size="xs"
                     variant="outline"
-                    disabled={busyAction !== null || list.mainPageId === selectedSummary.id}
+                    disabled={busyAction !== null || mainPageId === selectedSummary.id}
                     onClick={() => void handleSetMain(selectedSummary)}
                   >
                     <StarIcon aria-hidden />
@@ -3400,7 +3492,7 @@ function DashboardPagesSection({
                           type="button"
                           size="xs"
                           variant="outline"
-                          disabled={busyAction !== null || list.canPublish !== true}
+                          disabled={busyAction !== null || list?.canPublish !== true}
                           onClick={() => void handlePublish(selectedSummary)}
                         >
                           <UploadIcon aria-hidden />
@@ -3422,7 +3514,7 @@ function DashboardPagesSection({
                       type="button"
                       size="xs"
                       variant="outline"
-                      disabled={busyAction !== null || list.canPublish !== true}
+                      disabled={busyAction !== null || list?.canPublish !== true}
                       onClick={() => void handlePublish(selectedSummary)}
                     >
                       <UploadIcon aria-hidden />
@@ -3444,7 +3536,7 @@ function DashboardPagesSection({
             </div>
           </div>
 
-          {canEdit && (selectedSummary.publicUrl || list.canPublish === true) ? (
+          {canEdit && (selectedSummary.publicUrl || list?.canPublish === true) ? (
             <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border bg-muted/30 p-3">
               <div className="space-y-1">
                 <span className="text-xs font-medium">
@@ -4000,6 +4092,33 @@ function DashboardPagesSection({
           ) : null}
         </div>
       )}
+
+      {isFullscreenOpen && activePage ? (
+        <DashboardFullscreenPreview
+          page={activePage}
+          isMain={mainPageId === activePage.id}
+          ownerName={botNameOf(activePage.agentId)}
+          locale={locale}
+          dark={resolvedTheme === "dark"}
+          onOpenChat={(() => {
+            const ownerBot = bots.find((bot) => bot.id === activePage.agentId);
+            return ownerBot
+              ? () => {
+                  onFullscreenPageIdChange(null);
+                  close();
+                  void botDms.open(environmentId, ownerBot);
+                }
+              : undefined;
+          })()}
+          onPopout={() => {
+            if (selectedSummary) {
+              onFullscreenPageIdChange(null);
+              handlePopoutPage(selectedSummary);
+            }
+          }}
+          onExit={() => onFullscreenPageIdChange(null)}
+        />
+      ) : null}
 
       {popout && activePage && popout.pageId === activePage.id
         ? createPortal(

@@ -109,6 +109,7 @@ vi.mock(import("../../state/server"), async (original) => {
       openbotBotMemoriesLive: (() => Atom.make(AsyncResult.success(state.memories))) as never,
       changeOpenBotBotMemory: {
         ...actual.serverEnvironment.changeOpenBotBotMemory,
+        permissionAtom: () => allowed,
         run: state.changeMemory,
       },
     },

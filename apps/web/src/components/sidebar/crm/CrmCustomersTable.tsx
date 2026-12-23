@@ -1,5 +1,10 @@
-import type { OpenBotBot, OpenBotCrmCustomer, OpenBotCrmOverview } from "@t3tools/contracts";
-import { T, useGT, useMessages, Var } from "gt-react";
+import type {
+  OpenBotBot,
+  OpenBotCrmCustomer,
+  OpenBotCrmMethod,
+  OpenBotCrmOverview,
+} from "@t3tools/contracts";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpDownIcon,
@@ -8,8 +13,12 @@ import {
   Columns3Icon,
   DownloadIcon,
   FilterIcon,
+  LinkIcon,
   LockIcon,
+  MergeIcon,
   PencilIcon,
+  SheetIcon,
+  TableIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -19,15 +28,19 @@ import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { Input } from "../../ui/input";
-import { Menu, MenuPopup, MenuTrigger } from "../../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../ui/table";
 import { toastManager } from "../../ui/toast";
+import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
+import { CrmColumnsMenu, CrmSheet } from "./CrmSheet";
 import {
   activePlans,
+  CRM_METHODS,
   type CrmChange,
   type CrmPrivateField,
+  type CrmTextField,
   daysBetween,
   downloadCsv,
   formatCurrencyTotals,
@@ -45,6 +58,21 @@ import {
   resolvePlanPrice,
   resolveStatusLabel,
 } from "./crmLabels";
+import {
+  filterCount,
+  filterRows,
+  majorUnits,
+  moveColumn,
+  orderColumns,
+  placeColumn,
+  readCustomerSheetState,
+  saveCustomerSheetState,
+  type SheetColumn,
+  type SheetRange,
+  type SheetState,
+  sortRows,
+  visibleColumns as getVisibleSheetColumns,
+} from "./crmSheetModel";
 
 type CustomerSortKey =
   | "name"
@@ -144,10 +172,470 @@ interface CrmCustomersTableProps {
   readonly loading: boolean;
   readonly canManage: boolean;
   readonly selectedCustomerId: string | null;
+  readonly duplicateGroupCount?: number;
   readonly onSelectCustomer: (customer: OpenBotCrmCustomer) => void;
   readonly onEditCustomer: (customer: OpenBotCrmCustomer) => void;
   readonly onDeleteCustomer: (customer: OpenBotCrmCustomer) => void;
   readonly onApplyChange?: (change: CrmChange) => Promise<unknown> | void;
+  readonly onOpenDuplicates?: () => void;
+  readonly onMergeSelected?: (customerIds: readonly string[]) => void;
+}
+
+function InlineEditableTextCell({
+  value,
+  placeholder,
+  disabled,
+  multiline = false,
+  mono = false,
+  icon = null,
+  onCommit,
+}: {
+  readonly value: string;
+  readonly placeholder: string;
+  readonly disabled: boolean;
+  readonly multiline?: boolean;
+  readonly mono?: boolean;
+  readonly icon?: React.ReactNode;
+  readonly onCommit: (nextValue: string) => void;
+}) {
+  const gt = useGT();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+
+  if (editing) {
+    const finish = () => {
+      setEditing(false);
+      const trimmed = draft.trim();
+      if (trimmed !== value) {
+        onCommit(trimmed);
+      }
+    };
+    return (
+      <div data-sheet-interactive onClick={(event) => event.stopPropagation()}>
+        <Input
+          size="sm"
+          autoFocus
+          value={draft}
+          placeholder={placeholder}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={finish}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              finish();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              setDraft(value);
+              setEditing(false);
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-sheet-interactive={!disabled ? "" : undefined}
+      onDoubleClick={(event) => {
+        if (disabled) return;
+        event.stopPropagation();
+        setDraft(value);
+        setEditing(true);
+      }}
+      className="group/cell flex min-h-6 items-center justify-between gap-1"
+    >
+      <span
+        className={
+          multiline
+            ? "line-clamp-2 max-w-60 text-muted-foreground"
+            : mono
+              ? "truncate font-mono text-2xs text-muted-foreground"
+              : "flex min-w-0 items-center gap-1 truncate text-muted-foreground"
+        }
+      >
+        {icon}
+        <span className="truncate">{value || ""}</span>
+      </span>
+      {!disabled ? (
+        <span className="opacity-0 transition-opacity group-hover/cell:opacity-100 focus-within:opacity-100">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={gt`Edit inline`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setDraft(value);
+              setEditing(true);
+            }}
+          >
+            <PencilIcon className="size-2.5" aria-hidden="true" />
+          </Button>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+interface CustomerSheetCellContext {
+  readonly overview: OpenBotCrmOverview;
+  readonly bots: readonly OpenBotBot[];
+  readonly today: string;
+  readonly canManage: boolean;
+  readonly hasApplyChange: boolean;
+  readonly pendingCustomerIds: ReadonlySet<string>;
+  readonly tagMap: ReadonlyMap<string, string>;
+  readonly statusMap: ReadonlyMap<string, OpenBotCrmOverview["statuses"][number]>;
+  readonly botName: (id: string | null) => string;
+  readonly onSelectCustomer: (customer: OpenBotCrmCustomer) => void;
+  readonly onEditCustomer: (customer: OpenBotCrmCustomer) => void;
+  readonly onDeleteCustomer: (customer: OpenBotCrmCustomer) => void;
+  readonly onInlineText: (customer: OpenBotCrmCustomer, field: CrmTextField, next: string) => void;
+  readonly onInlineStatus: (customer: OpenBotCrmCustomer, statusId: string) => void;
+  readonly onInlineOwner: (customer: OpenBotCrmCustomer, ownerAgentId: string | null) => void;
+  readonly onInlineMethod: (customer: OpenBotCrmCustomer, method: OpenBotCrmMethod | null) => void;
+}
+
+function CustomerSheetCell({
+  row,
+  columnId,
+  context,
+}: {
+  readonly row: OpenBotCrmCustomer;
+  readonly columnId: string;
+  readonly context: CustomerSheetCellContext;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const editable = context.canManage && context.hasApplyChange;
+
+  switch (columnId) {
+    case "name":
+      return (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              context.onSelectCustomer(row);
+            }}
+            className="truncate text-left font-medium text-foreground hover:underline focus-visible:underline focus-visible:outline-none"
+          >
+            {row.name}
+          </button>
+          <span className="shrink-0 text-2xs text-muted-foreground">#{row.number}</span>
+          {context.pendingCustomerIds.has(row.id) ? (
+            <BotIcon className="size-3 shrink-0 text-warning-foreground" aria-hidden="true" />
+          ) : null}
+          {row.source ? (
+            <Badge variant="outline" size="sm">
+              {row.source}
+            </Badge>
+          ) : null}
+        </div>
+      );
+    case "status": {
+      const status = context.statusMap.get(row.statusId);
+      const label = resolveStatusLabel(messages, context.overview, row.statusId);
+      if (!editable) {
+        return (
+          <Badge variant={toneToBadgeVariant(status?.tone)} size="sm">
+            {label}
+          </Badge>
+        );
+      }
+      return (
+        <div data-sheet-interactive onClick={(event) => event.stopPropagation()}>
+          <Menu>
+            <MenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={gt`Change status for ${{ name: row.name }}`}
+                  className="inline-flex rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                >
+                  <Badge variant={toneToBadgeVariant(status?.tone)} size="sm">
+                    {label}
+                  </Badge>
+                </button>
+              }
+            />
+            <MenuPopup align="start">
+              {context.overview.statuses.map((option) => (
+                <MenuItem key={option.id} onClick={() => context.onInlineStatus(row, option.id)}>
+                  {resolveStatusLabel(messages, context.overview, option.id)}
+                </MenuItem>
+              ))}
+            </MenuPopup>
+          </Menu>
+        </div>
+      );
+    }
+    case "nextDue": {
+      if (!row.nextDueOn) return null;
+      const isOverdue = daysBetween(context.today, row.nextDueOn) < 0;
+      return (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                className={
+                  isOverdue
+                    ? "font-medium text-destructive tabular-nums"
+                    : "text-muted-foreground tabular-nums"
+                }
+              >
+                {resolveDueLabel(messages, row.nextDueOn, context.today)}
+              </span>
+            }
+          />
+          <TooltipPopup>{formatShortDate(row.nextDueOn)}</TooltipPopup>
+        </Tooltip>
+      );
+    }
+    case "paid":
+      return row.paidMinor > 0 ? formatMoney(row.paidMinor, row.currency) : null;
+    case "open":
+      return row.openMinor > 0 ? (
+        <span className={row.lateMinor > 0 ? "font-medium text-destructive" : ""}>
+          {formatMoney(row.openMinor, row.currency)}
+        </span>
+      ) : null;
+    case "late":
+      return row.lateMinor > 0 ? (
+        <span className="font-medium text-destructive">
+          {formatMoney(row.lateMinor, row.currency)}
+        </span>
+      ) : null;
+    case "plan": {
+      const plans = activePlans(row, context.today);
+      if (plans.length === 0) return null;
+      return (
+        <span className="truncate text-foreground">
+          {plans
+            .map(
+              (item) =>
+                `${item.name} (${resolvePlanPrice(messages, item.amountMinor, item.every, row.currency)})`,
+            )
+            .join(", ")}
+        </span>
+      );
+    }
+    case "method": {
+      const label = row.method ? resolveMethodLabel(messages, row.method) : "";
+      if (!editable) {
+        return <span className="text-muted-foreground">{label}</span>;
+      }
+      return (
+        <div data-sheet-interactive onClick={(event) => event.stopPropagation()}>
+          <Menu>
+            <MenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={gt`Change payment method for ${{ name: row.name }}`}
+                  className="min-h-6 w-full truncate rounded px-1 text-left text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                >
+                  {label || "-"}
+                </button>
+              }
+            />
+            <MenuPopup align="start">
+              <MenuItem onClick={() => context.onInlineMethod(row, null)}>
+                <T>None</T>
+              </MenuItem>
+              {CRM_METHODS.map((method) => (
+                <MenuItem key={method} onClick={() => context.onInlineMethod(row, method)}>
+                  {resolveMethodLabel(messages, method)}
+                </MenuItem>
+              ))}
+            </MenuPopup>
+          </Menu>
+        </div>
+      );
+    }
+    case "tags":
+      return (
+        <div className="flex flex-wrap items-center gap-1">
+          {row.tagIds.map((id) => {
+            const tagLabel = context.tagMap.get(id);
+            return tagLabel ? (
+              <Badge key={id} variant="secondary" size="sm">
+                {tagLabel}
+              </Badge>
+            ) : null;
+          })}
+        </div>
+      );
+    case "owner": {
+      const label = context.botName(row.ownerAgentId);
+      if (!editable) {
+        return <span className="truncate text-muted-foreground">{label}</span>;
+      }
+      return (
+        <div data-sheet-interactive onClick={(event) => event.stopPropagation()}>
+          <Menu>
+            <MenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={gt`Change owner bot for ${{ name: row.name }}`}
+                  className="min-h-6 w-full truncate rounded px-1 text-left text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                >
+                  {label}
+                </button>
+              }
+            />
+            <MenuPopup align="start">
+              <MenuItem onClick={() => context.onInlineOwner(row, null)}>
+                <T>Unassigned</T>
+              </MenuItem>
+              {context.bots.map((bot) => (
+                <MenuItem key={bot.id} onClick={() => context.onInlineOwner(row, bot.id)}>
+                  {bot.name}
+                </MenuItem>
+              ))}
+            </MenuPopup>
+          </Menu>
+        </div>
+      );
+    }
+    case "lastPaid":
+      return row.lastPaidAt ? (
+        <span className="text-muted-foreground tabular-nums">
+          {formatShortDate(localDateOf(row.lastPaidAt))}
+        </span>
+      ) : null;
+    case "contactName":
+      return (
+        <InlineEditableTextCell
+          value={row.contactName}
+          placeholder={gt`Contact name`}
+          disabled={!editable}
+          onCommit={(next) => context.onInlineText(row, "contactName", next)}
+        />
+      );
+    case "contactEmail":
+      return (
+        <InlineEditableTextCell
+          value={row.contactEmail}
+          placeholder={gt`Contact email`}
+          disabled={!editable}
+          onCommit={(next) => context.onInlineText(row, "contactEmail", next)}
+        />
+      );
+    case "domain":
+      return (
+        <InlineEditableTextCell
+          value={row.domain}
+          placeholder={gt`Domain`}
+          disabled={!editable}
+          icon={
+            row.domain ? (
+              <LinkIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            ) : null
+          }
+          onCommit={(next) => context.onInlineText(row, "domain", next)}
+        />
+      );
+    case "phone":
+      return (
+        <InlineEditableTextCell
+          value={row.phone}
+          placeholder={gt`Phone`}
+          disabled={!editable}
+          onCommit={(next) => context.onInlineText(row, "phone", next)}
+        />
+      );
+    case "billingEmail":
+      return (
+        <InlineEditableTextCell
+          value={row.billingEmail}
+          placeholder={gt`Billing email`}
+          disabled={!editable}
+          onCommit={(next) => context.onInlineText(row, "billingEmail", next)}
+        />
+      );
+    case "taxId":
+      return (
+        <InlineEditableTextCell
+          value={row.taxId}
+          placeholder={gt`Tax ID`}
+          disabled={!editable}
+          mono
+          onCommit={(next) => context.onInlineText(row, "taxId", next)}
+        />
+      );
+    case "address":
+      return (
+        <InlineEditableTextCell
+          value={row.address}
+          placeholder={gt`Address`}
+          disabled={!editable}
+          onCommit={(next) => context.onInlineText(row, "address", next)}
+        />
+      );
+    case "stripeCustomerId":
+      return (
+        <InlineEditableTextCell
+          value={row.stripeCustomerId}
+          placeholder={gt`Stripe customer ID`}
+          disabled={!editable || row.source !== null}
+          mono
+          onCommit={(next) => context.onInlineText(row, "stripeCustomerId", next)}
+        />
+      );
+    case "notes":
+      return (
+        <InlineEditableTextCell
+          value={row.notes}
+          placeholder={gt`Notes`}
+          disabled={!editable}
+          multiline
+          onCommit={(next) => context.onInlineText(row, "notes", next)}
+        />
+      );
+    default:
+      return null;
+  }
+}
+
+function CustomerSheetAction({
+  row,
+  context,
+}: {
+  readonly row: OpenBotCrmCustomer;
+  readonly context: CustomerSheetCellContext;
+}) {
+  const gt = useGT();
+  return (
+    <div
+      data-sheet-interactive
+      className="inline-flex items-center gap-0.5"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        disabled={!context.canManage}
+        aria-label={gt`Edit customer`}
+        onClick={() => context.onEditCustomer(row)}
+      >
+        <PencilIcon className="size-3.5" aria-hidden />
+      </Button>
+      {!row.source ? (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          disabled={!context.canManage}
+          aria-label={gt`Delete customer`}
+          onClick={() => context.onDeleteCustomer(row)}
+        >
+          <Trash2Icon className="size-3.5" aria-hidden />
+        </Button>
+      ) : null}
+    </div>
+  );
 }
 
 export function CrmCustomersTable({
@@ -157,15 +645,21 @@ export function CrmCustomersTable({
   loading,
   canManage,
   selectedCustomerId,
+  duplicateGroupCount = 0,
   onSelectCustomer,
   onEditCustomer,
   onDeleteCustomer,
   onApplyChange,
+  onOpenDuplicates,
+  onMergeSelected,
 }: CrmCustomersTableProps) {
   const gt = useGT();
   const messages = useMessages();
   const today = todayIso();
 
+  const [viewMode, setViewMode] = useState<"sheet" | "table">("sheet");
+  const [sheetState, setSheetState] = useState<SheetState>(readCustomerSheetState);
+  const [pickedIds, setPickedIds] = useState<readonly string[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>(ALL_VALUE);
   const [tagFilter, setTagFilter] = useState<string>(ALL_VALUE);
@@ -182,6 +676,14 @@ export function CrmCustomersTable({
   const [columnFilters, setColumnFilters] = useState<
     Readonly<Partial<Record<CustomerColumnId, string>>>
   >({});
+
+  const updateSheetState = (updater: (current: SheetState) => SheetState) => {
+    setSheetState((current) => {
+      const next = updater(current);
+      saveCustomerSheetState(next);
+      return next;
+    });
+  };
 
   const pendingCustomerIds = new Set(
     overview.proposals.map((item) => item.customerId).filter((id): id is string => id !== null),
@@ -530,7 +1032,7 @@ export function CrmCustomersTable({
   const leadCount = sortedCustomers.filter((customer) => customer.statusId === "lead").length;
   const lateCustomerCount = sortedCustomers.filter((customer) => customer.lateMinor > 0).length;
 
-  const handleExportCsv = () => {
+  const handleExportCsv = (rowsToExport: readonly OpenBotCrmCustomer[] = sortedCustomers) => {
     const headers = [
       gt`Number`,
       gt`Company / Name`,
@@ -557,7 +1059,7 @@ export function CrmCustomersTable({
       gt`Updated`,
       gt`Created`,
     ];
-    const rows = sortedCustomers.map((customer) => {
+    const rows = rowsToExport.map((customer) => {
       const plansText = activePlans(customer, today)
         .map(
           (plan) =>
@@ -595,7 +1097,306 @@ export function CrmCustomersTable({
     downloadCsv(filename, headers, rows);
     toastManager.add({
       type: "success",
-      title: gt`Exported ${{ count: sortedCustomers.length }} customers to ${{ file: filename }}`,
+      title: gt`Exported ${{ count: rowsToExport.length }} customers to ${{ file: filename }}`,
+    });
+  };
+
+  const applyInlineTextField = (
+    customer: OpenBotCrmCustomer,
+    field: CrmTextField,
+    nextValue: string,
+  ) => {
+    if (!canManage || !onApplyChange) return;
+    if (field === "name" && nextValue.trim().length === 0) return;
+    void onApplyChange({
+      kind: "customer-update",
+      customerId: customer.id,
+      patch: { [field]: nextValue },
+      baseRevision: customer.revision,
+    });
+  };
+
+  const applyInlineStatus = (customer: OpenBotCrmCustomer, statusId: string) => {
+    if (!canManage || !onApplyChange || customer.statusId === statusId) return;
+    void onApplyChange({
+      kind: "customer-update",
+      customerId: customer.id,
+      patch: { statusId },
+      baseRevision: customer.revision,
+    });
+  };
+
+  const applyInlineOwner = (customer: OpenBotCrmCustomer, ownerAgentId: string | null) => {
+    if (!canManage || !onApplyChange || customer.ownerAgentId === ownerAgentId) return;
+    void onApplyChange({
+      kind: "customer-update",
+      customerId: customer.id,
+      patch: { ownerAgentId },
+      baseRevision: customer.revision,
+    });
+  };
+
+  const applyInlineMethod = (customer: OpenBotCrmCustomer, method: OpenBotCrmMethod | null) => {
+    if (!canManage || !onApplyChange || customer.method === method) return;
+    void onApplyChange({
+      kind: "customer-update",
+      customerId: customer.id,
+      patch: { method },
+      baseRevision: customer.revision,
+    });
+  };
+
+  const formatSheetSums = (
+    rows: readonly OpenBotCrmCustomer[],
+    getMinor: (customer: OpenBotCrmCustomer) => number,
+  ) => {
+    const totals = totalsByCurrency(rows, getMinor, (customer) => customer.currency);
+    return totals.length > 0 ? totals.map((item) => formatMoney(item.minor, item.currency)) : ["–"];
+  };
+
+  const sheetColumns: readonly SheetColumn<OpenBotCrmCustomer>[] = [
+    {
+      id: "name",
+      field: "name",
+      label: gt`Customer`,
+      width: 220,
+      sort: { kind: "text", value: (row) => row.name },
+      text: (row) => `${row.name} #${row.number}`,
+      total: (rows) => ({ label: gt`Count`, lines: [String(rows.length)] }),
+    },
+    {
+      id: "status",
+      field: "status",
+      label: gt`Status`,
+      width: 135,
+      sort: { kind: "number", value: (row) => statusIndexMap.get(row.statusId) ?? 999 },
+      text: (row) => resolveStatusLabel(messages, overview, row.statusId),
+      total: (rows) => ({
+        label: gt`Leads`,
+        lines: [String(rows.filter((row) => row.statusId === "lead").length)],
+      }),
+    },
+    {
+      id: "nextDue",
+      field: "dates",
+      label: gt`Next due`,
+      width: 135,
+      sort: { kind: "date", value: (row) => row.nextDueOn },
+      filter: "none",
+      text: (row) => row.nextDueOn ?? "",
+      total: (rows) => ({
+        label: gt`This week`,
+        lines: [
+          String(
+            rows.filter((row) => {
+              if (!row.nextDueOn) return false;
+              const diff = daysBetween(today, row.nextDueOn);
+              return diff >= 0 && diff <= 7;
+            }).length,
+          ),
+        ],
+      }),
+    },
+    {
+      id: "paid",
+      field: "amounts",
+      label: gt`Paid`,
+      width: 115,
+      numeric: true,
+      sort: { kind: "number", value: (row) => row.paidMinor || null },
+      filter: { range: (row) => majorUnits(row.paidMinor, row.currency) },
+      text: (row) => (row.paidMinor > 0 ? formatMoney(row.paidMinor, row.currency) : ""),
+      total: (rows) => ({ label: gt`Sum`, lines: formatSheetSums(rows, (row) => row.paidMinor) }),
+    },
+    {
+      id: "open",
+      field: "amounts",
+      label: gt`Open`,
+      width: 115,
+      numeric: true,
+      sort: { kind: "number", value: (row) => row.openMinor || null },
+      filter: { range: (row) => majorUnits(row.openMinor, row.currency) },
+      text: (row) => (row.openMinor > 0 ? formatMoney(row.openMinor, row.currency) : ""),
+      total: (rows) => ({ label: gt`Sum`, lines: formatSheetSums(rows, (row) => row.openMinor) }),
+    },
+    {
+      id: "late",
+      field: "amounts",
+      label: gt`Overdue`,
+      width: 115,
+      numeric: true,
+      sort: { kind: "number", value: (row) => row.lateMinor || null },
+      filter: { range: (row) => majorUnits(row.lateMinor, row.currency) },
+      text: (row) => (row.lateMinor > 0 ? formatMoney(row.lateMinor, row.currency) : ""),
+      total: (rows) => ({
+        label: gt`Late`,
+        lines: [String(rows.filter((row) => row.lateMinor > 0).length)],
+      }),
+    },
+    {
+      id: "plan",
+      field: "plans",
+      label: gt`Plans`,
+      width: 210,
+      sort: { kind: "number", value: (row) => planMrr(row) || null },
+      text: (row) =>
+        activePlans(row, today)
+          .map((item) => item.name)
+          .join(", "),
+      total: (rows) => ({
+        label: gt`Per month`,
+        lines: formatSheetSums(rows, planMrr),
+      }),
+    },
+    {
+      id: "method",
+      field: "method",
+      label: gt`Method`,
+      width: 130,
+      sort: {
+        kind: "text",
+        value: (row) => (row.method ? resolveMethodLabel(messages, row.method) : null),
+      },
+      text: (row) => (row.method ? resolveMethodLabel(messages, row.method) : ""),
+    },
+    {
+      id: "tags",
+      field: "tags",
+      label: gt`Tags`,
+      width: 180,
+      sort: { kind: "text", value: (row) => tagMap.get(row.tagIds[0] ?? "") ?? null },
+      text: (row) => row.tagIds.map((id) => tagMap.get(id) ?? "").join("; "),
+    },
+    {
+      id: "owner",
+      field: "owner",
+      label: gt`Owner`,
+      width: 145,
+      sort: { kind: "text", value: (row) => botName(row.ownerAgentId) },
+      text: (row) => botName(row.ownerAgentId),
+    },
+    {
+      id: "lastPaid",
+      field: "dates",
+      label: gt`Last paid`,
+      width: 115,
+      sort: { kind: "date", value: (row) => (row.lastPaidAt ? localDateOf(row.lastPaidAt) : null) },
+      filter: "none",
+      text: (row) => (row.lastPaidAt ? localDateOf(row.lastPaidAt) : ""),
+    },
+    {
+      id: "contactName",
+      field: "contactName",
+      label: gt`Contact name`,
+      width: 165,
+      sort: { kind: "text", value: (row) => row.contactName || null },
+      text: (row) => row.contactName,
+    },
+    {
+      id: "contactEmail",
+      field: "contactEmail",
+      label: gt`Contact email`,
+      width: 205,
+      sort: { kind: "text", value: (row) => row.contactEmail || null },
+      text: (row) => row.contactEmail,
+    },
+    {
+      id: "domain",
+      field: "domain",
+      label: gt`Domain`,
+      width: 175,
+      sort: { kind: "text", value: (row) => row.domain || null },
+      text: (row) => row.domain,
+    },
+    {
+      id: "phone",
+      field: "phone",
+      label: gt`Phone`,
+      width: 145,
+      sort: { kind: "text", value: (row) => row.phone || null },
+      text: (row) => row.phone,
+    },
+    {
+      id: "billingEmail",
+      field: "billingEmail",
+      label: gt`Billing email`,
+      width: 205,
+      sort: { kind: "text", value: (row) => row.billingEmail || null },
+      text: (row) => row.billingEmail,
+    },
+    {
+      id: "taxId",
+      field: "taxId",
+      label: gt`Tax ID`,
+      width: 140,
+      sort: { kind: "text", value: (row) => row.taxId || null },
+      text: (row) => row.taxId,
+    },
+    {
+      id: "address",
+      field: "address",
+      label: gt`Address`,
+      width: 220,
+      sort: { kind: "text", value: (row) => row.address || null },
+      text: (row) => row.address,
+    },
+    {
+      id: "stripeCustomerId",
+      field: "stripeCustomerId",
+      label: gt`Stripe ID`,
+      width: 180,
+      sort: { kind: "text", value: (row) => row.stripeCustomerId || null },
+      text: (row) => row.stripeCustomerId,
+    },
+    {
+      id: "notes",
+      field: "notes",
+      label: gt`Notes`,
+      width: 240,
+      sort: { kind: "text", value: (row) => row.notes || null },
+      text: (row) => row.notes,
+    },
+  ];
+
+  const sheetCellContext: CustomerSheetCellContext = {
+    overview,
+    bots,
+    today,
+    canManage,
+    hasApplyChange: Boolean(onApplyChange),
+    pendingCustomerIds,
+    tagMap,
+    statusMap,
+    botName,
+    onSelectCustomer,
+    onEditCustomer,
+    onDeleteCustomer,
+    onInlineText: applyInlineTextField,
+    onInlineStatus: applyInlineStatus,
+    onInlineOwner: applyInlineOwner,
+    onInlineMethod: applyInlineMethod,
+  };
+
+  const orderedSheetColumns = orderColumns(sheetColumns, sheetState.order);
+  const shownSheetColumns = getVisibleSheetColumns(orderedSheetColumns, sheetState.hidden);
+  const sheetRows = sortRows(
+    filterRows(filteredCustomers, shownSheetColumns, sheetState.find, sheetState.range),
+    sheetColumns,
+    sheetState.sort,
+  );
+  const sheetFilterCount = filterCount(shownSheetColumns, sheetState.find, sheetState.range);
+  const customerIdSet = new Set(customers.map((customer) => customer.id));
+  const validPickedIds = pickedIds.filter((id) => customerIdSet.has(id));
+  const pickedCustomers = sheetRows.filter((row) => validPickedIds.includes(row.id));
+
+  const handleExportSheetCsv = (rowsToExport: readonly OpenBotCrmCustomer[] = sheetRows) => {
+    const headers = shownSheetColumns.map((column) => column.label);
+    const rows = rowsToExport.map((row) => shownSheetColumns.map((column) => column.text(row)));
+    const filename = `crm-customers-${today}.csv`;
+    downloadCsv(filename, headers, rows);
+    toastManager.add({
+      type: "success",
+      title: gt`Exported ${{ count: rowsToExport.length }} customers to ${{ file: filename }}`,
     });
   };
 
@@ -800,56 +1601,103 @@ export function CrmCustomersTable({
             </SelectPopup>
           </Select>
         </div>
-        <Button
-          size="xs"
-          variant={
-            showColumnFilters || activeColumnFilterEntries.length > 0 ? "secondary" : "outline"
-          }
-          aria-pressed={showColumnFilters}
-          onClick={() => setShowColumnFilters((open) => !open)}
+        <ToggleGroup
+          aria-label={gt`Customers layout`}
+          variant="segmented"
+          value={[viewMode]}
+          onValueChange={(next) => {
+            const value = next[0];
+            if (value === "sheet" || value === "table") setViewMode(value);
+          }}
         >
-          <FilterIcon className="size-3" aria-hidden />
-          <T>Column filters</T>
-        </Button>
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button size="xs" variant="outline">
-                <Columns3Icon className="size-3" aria-hidden />
-                <T>Columns</T>
-              </Button>
-            }
+          <Toggle value="sheet" title={gt`Sheet view`}>
+            <SheetIcon className="size-3" aria-hidden="true" />
+            <T>Sheet</T>
+          </Toggle>
+          <Toggle value="table" title={gt`Table view`}>
+            <TableIcon className="size-3" aria-hidden="true" />
+            <T>Table</T>
+          </Toggle>
+        </ToggleGroup>
+        {duplicateGroupCount > 0 && onOpenDuplicates ? (
+          <Button size="xs" variant="outline" onClick={onOpenDuplicates}>
+            <MergeIcon className="size-3" aria-hidden="true" />
+            <T>Duplicates</T>
+            <Badge variant="warning" size="sm">
+              {duplicateGroupCount}
+            </Badge>
+          </Button>
+        ) : null}
+        {viewMode === "sheet" ? (
+          <CrmColumnsMenu
+            columns={orderedSheetColumns}
+            hidden={sheetState.hidden}
+            moved={sheetState.order.length > 0}
+            isPrivate={(field) => privateFieldSet.has(field)}
+            onChange={(hidden) => updateSheetState((prev) => ({ ...prev, hidden }))}
+            onResetOrder={() => updateSheetState((prev) => ({ ...prev, order: [] }))}
           />
-          <MenuPopup align="end" className="w-56">
-            <div className="space-y-1 p-1.5">
-              {ALL_COLUMNS.map((col) => {
-                const checked = visibleColumns.includes(col.id);
-                const isPrivate =
-                  col.privateField !== undefined && privateFieldSet.has(col.privateField);
-                return (
-                  <label
-                    key={col.id}
-                    className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-muted/60"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Checkbox
-                        checked={checked}
-                        disabled={col.locked}
-                        onCheckedChange={() => toggleColumnVisibility(col.id)}
-                      />
-                      <span>{columnLabel(col.id)}</span>
-                    </span>
-                    {isPrivate ? (
-                      <LockIcon className="size-3 text-muted-foreground" aria-hidden />
-                    ) : null}
-                  </label>
-                );
-              })}
-            </div>
-          </MenuPopup>
-        </Menu>
-        {activeFilterCount > 0 ? (
-          <Button size="xs" variant="ghost" onClick={clearFilters}>
+        ) : (
+          <>
+            <Button
+              size="xs"
+              variant={
+                showColumnFilters || activeColumnFilterEntries.length > 0 ? "secondary" : "outline"
+              }
+              aria-pressed={showColumnFilters}
+              onClick={() => setShowColumnFilters((open) => !open)}
+            >
+              <FilterIcon className="size-3" aria-hidden />
+              <T>Column filters</T>
+            </Button>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button size="xs" variant="outline">
+                    <Columns3Icon className="size-3" aria-hidden />
+                    <T>Columns</T>
+                  </Button>
+                }
+              />
+              <MenuPopup align="end" className="w-56">
+                <div className="space-y-1 p-1.5">
+                  {ALL_COLUMNS.map((col) => {
+                    const checked = visibleColumns.includes(col.id);
+                    const isPrivate =
+                      col.privateField !== undefined && privateFieldSet.has(col.privateField);
+                    return (
+                      <label
+                        key={col.id}
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-muted/60"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Checkbox
+                            checked={checked}
+                            disabled={col.locked}
+                            onCheckedChange={() => toggleColumnVisibility(col.id)}
+                          />
+                          <span>{columnLabel(col.id)}</span>
+                        </span>
+                        {isPrivate ? (
+                          <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                        ) : null}
+                      </label>
+                    );
+                  })}
+                </div>
+              </MenuPopup>
+            </Menu>
+          </>
+        )}
+        {activeFilterCount + (viewMode === "sheet" ? sheetFilterCount : 0) > 0 ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              clearFilters();
+              updateSheetState((prev) => ({ ...prev, find: {}, range: {} }));
+            }}
+          >
             <XIcon className="size-3" aria-hidden />
             <T>Clear</T>
           </Button>
@@ -857,18 +1705,159 @@ export function CrmCustomersTable({
         <Button
           size="xs"
           variant="outline"
-          disabled={sortedCustomers.length === 0}
-          onClick={handleExportCsv}
+          disabled={(viewMode === "sheet" ? sheetRows.length : sortedCustomers.length) === 0}
+          onClick={() => (viewMode === "sheet" ? handleExportSheetCsv() : handleExportCsv())}
         >
           <DownloadIcon className="size-3" aria-hidden />
           <T>Export CSV</T>
         </Button>
       </div>
 
+      {viewMode === "sheet" && validPickedIds.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
+          <span className="font-medium text-foreground">
+            {gt`${plural(
+              { count: validPickedIds.length },
+              {
+                one: part`${{ count: validPickedIds.length }} customer selected`,
+                other: part`${{ count: validPickedIds.length }} customers selected`,
+              },
+            )}`}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {validPickedIds.length >= 2 && onMergeSelected ? (
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={!canManage}
+                onClick={() => onMergeSelected(validPickedIds)}
+              >
+                <MergeIcon className="size-3" aria-hidden="true" />
+                <T>Merge selected</T>
+              </Button>
+            ) : null}
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={pickedCustomers.length === 0}
+              onClick={() => handleExportSheetCsv(pickedCustomers)}
+            >
+              <DownloadIcon className="size-3" aria-hidden="true" />
+              <T>Export selected</T>
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setPickedIds([])}>
+              <XIcon className="size-3" aria-hidden="true" />
+              <T>Clear selection</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {loading && customers.length === 0 ? (
         <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
           <T>Loading customers…</T>
         </div>
+      ) : viewMode === "sheet" ? (
+        <CrmSheet
+          label={gt`Customers`}
+          columns={shownSheetColumns}
+          rows={sheetRows}
+          rowId={(row) => row.id}
+          cellContext={sheetCellContext}
+          CellComponent={CustomerSheetCell}
+          sort={sheetState.sort}
+          widths={sheetState.widths}
+          onSort={(sort) => updateSheetState((prev) => ({ ...prev, sort }))}
+          onHide={(id) =>
+            updateSheetState((prev) => ({
+              ...prev,
+              hidden: prev.hidden.includes(id) ? prev.hidden : [...prev.hidden, id],
+            }))
+          }
+          onMove={(id, step) =>
+            updateSheetState((prev) => ({
+              ...prev,
+              order: moveColumn(
+                orderedSheetColumns.map((column) => column.id),
+                shownSheetColumns.map((column) => column.id),
+                id,
+                step,
+              ),
+            }))
+          }
+          onPlace={(id, target, after) =>
+            updateSheetState((prev) => ({
+              ...prev,
+              order: placeColumn(
+                orderedSheetColumns.map((column) => column.id),
+                id,
+                target,
+                after,
+              ),
+            }))
+          }
+          onWidth={(id, width) =>
+            updateSheetState((prev) => {
+              const nextWidths = { ...prev.widths };
+              if (width === null) delete nextWidths[id];
+              else nextWidths[id] = width;
+              return { ...prev, widths: nextWidths };
+            })
+          }
+          find={sheetState.find}
+          range={sheetState.range}
+          onFind={(id, text) =>
+            updateSheetState((prev) => {
+              const nextFind = { ...prev.find };
+              if (text === "") delete nextFind[id];
+              else nextFind[id] = text;
+              return { ...prev, find: nextFind };
+            })
+          }
+          onRange={(id, nextRange: SheetRange | null) =>
+            updateSheetState((prev) => {
+              const nextRanges = { ...prev.range };
+              if (nextRange === null) delete nextRanges[id];
+              else nextRanges[id] = nextRange;
+              return { ...prev, range: nextRanges };
+            })
+          }
+          onClearFilters={() => updateSheetState((prev) => ({ ...prev, find: {}, range: {} }))}
+          onOpen={(id) => {
+            const found = customers.find((customer) => customer.id === id);
+            if (found) onSelectCustomer(found);
+          }}
+          current={(row) => row.id === selectedCustomerId}
+          isPrivate={(field) => privateFieldSet.has(field)}
+          canManagePrivate={Boolean(canManage && onApplyChange)}
+          onPrivate={(field, isPrivateNow) => {
+            if (!canManage || !onApplyChange) return;
+            const kept = overview.privateFields.filter(
+              (entry): entry is CrmPrivateField => entry !== field,
+            );
+            const next = isPrivateNow ? [...kept, field] : kept;
+            void onApplyChange({ kind: "private-fields", fields: next });
+          }}
+          pick={{
+            ids: validPickedIds,
+            label: (row) => row.name,
+            onChange: setPickedIds,
+          }}
+          action={{
+            label: gt`Actions`,
+            width: 72,
+            Component: CustomerSheetAction,
+          }}
+          empty={
+            <p className="text-sm text-muted-foreground">
+              {customers.length === 0 ? (
+                <T>No customers yet. Add your first customer or connect Stripe.</T>
+              ) : (
+                <T>No customers match the current filters.</T>
+              )}
+            </p>
+          }
+        />
       ) : sortedCustomers.length === 0 ? (
         <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
           {customers.length === 0 ? (

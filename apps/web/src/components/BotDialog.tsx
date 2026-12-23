@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type AtomCommandResult,
@@ -11,27 +12,24 @@ import {
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
   type OpenBotBackupModels,
   type OpenBotBot,
-  OPENBOT_TASK_LIMITS,
-  type OpenBotRunSettings,
-  type OpenBotProfileDraft,
   OpenBotBotError,
   type OpenBotInstructions,
+  type OpenBotProfileDraft,
+  type OpenBotRunSettings,
+  type OpenBotSettingLinkId,
 } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
-import { getMessages, msg, T, useGT, useMessages, Var } from "gt-react";
+import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import {
   profileAppearance,
   profileDraft,
   profileDuties,
   type ProfileAppearance,
 } from "@t3tools/shared/openbotProfile";
-import { useAtomValue } from "@effect/atom-react";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
-import { MemberAvatar } from "./channels/ChannelAvatar";
-import { openOpenBotShareCard } from "./sidebar/OpenBotShareCard";
+import { getMessages, msg, T, useGT, useMessages, Var } from "gt-react";
 import { BotIcon, BrainIcon, Share2Icon, StoreIcon } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { create } from "zustand";
 
 import { requestConfirmDialog } from "../confirmDialog";
@@ -43,17 +41,32 @@ import {
   BotProviderGrid,
   useBotRuntime,
 } from "./BotModelFields";
+import {
+  BotProfileGenerator,
+  BotRunSettingsFields,
+  botSettingAnchorId,
+} from "./bots/BotCreateShared";
+import { BOT_ROLE_PRESETS, type BotRolePreset } from "./bots/botRolePresets";
+import {
+  BotBrowserProfileControl,
+  BotChatColorControl,
+  BotNotificationControl,
+  BotPolicySwitches,
+  BotQuickLinks,
+  BotVoiceControl,
+  BotWorkingDirectoryRow,
+} from "./bots/BotSettingsControls";
+import { BotPictureEditor } from "./channels/BotPictureEditor";
+import { MemberAvatar } from "./channels/ChannelAvatar";
+import { useEnvironmentBots } from "./channels/ChannelDialog";
 import { ChannelFolders } from "./channels/ChannelFolders";
 import { ChannelRoutines } from "./channels/ChannelRoutines";
 import { BotMarketplace, PublishAgentDialog } from "./settings/BotMarketplace";
-import { BotSkills } from "./settings/BotSkills";
-import { BotPictureEditor } from "./channels/BotPictureEditor";
-import { useEnvironmentBots } from "./channels/ChannelDialog";
-import { BOT_ROLE_PRESETS, type BotRolePreset } from "./bots/botRolePresets";
-import { useBotDirectMessages } from "./sidebar/botDirectMessages";
 import { BotMemoriesDialogHost, openBotMemoriesDialog } from "./settings/BotMemoriesDialog";
+import { BotSkills } from "./settings/BotSkills";
+import { useBotDirectMessages } from "./sidebar/botDirectMessages";
+import { openOpenBotShareCard } from "./sidebar/OpenBotShareCard";
 import { Button } from "./ui/button";
-import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
 import {
   Dialog,
   DialogDescription,
@@ -68,6 +81,8 @@ import { Label } from "./ui/label";
 import { Textarea } from "./ui/textarea";
 import { toastManager } from "./ui/toast";
 import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } from "./ui/wizard";
+
+export { botSettingAnchorId };
 
 const isOpenBotBotError = Schema.is(OpenBotBotError);
 
@@ -113,13 +128,14 @@ export function useRemoveBot() {
   };
 }
 
-type BotDialogRequest =
+export type BotDialogRequest =
   | { readonly kind: "create"; readonly environmentId: EnvironmentId }
   | {
       readonly kind: "edit";
       readonly environmentId: EnvironmentId;
       readonly bot: OpenBotBot;
       readonly initialAction?: "publish";
+      readonly focusSettingId?: OpenBotSettingLinkId;
     };
 
 const useRequest = create<{ request: BotDialogRequest | null }>(() => ({ request: null }));
@@ -146,7 +162,7 @@ export function BotDialogHost() {
 const dialogKey = (request: BotDialogRequest) =>
   request.kind === "create"
     ? `create:${request.environmentId}`
-    : `edit:${request.environmentId}:${request.bot.id}:${request.initialAction ?? "edit"}`;
+    : `edit:${request.environmentId}:${request.bot.id}:${request.initialAction ?? "edit"}:${request.focusSettingId ?? ""}`;
 
 function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const gt = useGT();
@@ -157,6 +173,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const titleId = useId();
   const dutiesId = useId();
   const providerLabelId = useId();
+  const panelContentRef = useRef<HTMLDivElement | null>(null);
   const { environmentId } = request;
   const canManageRoutines = useAtomValue(
     serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(environmentId),
@@ -165,6 +182,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     serverEnvironment.openBotMarketplace.permissionAtom(environmentId),
   );
   const editing = request.kind === "edit" ? request.bot : null;
+  const focusSettingId = request.kind === "edit" ? request.focusSettingId : undefined;
   const runtime = useBotRuntime(environmentId, editing);
   // The picture saves on its own, so show it as the server has it now.
   const liveBot = useEnvironmentBots(environmentId).find((bot) => bot.id === editing?.id);
@@ -182,18 +200,12 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const existingFolder = editing ? (layout?.agentAssignments[editing.id] ?? null) : null;
   const [folder, setFolder] = useState<string | null | undefined>(undefined);
   const [appearance, setAppearance] = useState<ProfileAppearance | null>(null);
-  const [prompt, setPrompt] = useState("");
   const [preview, setPreview] = useState<OpenBotProfileDraft | null>(null);
-  const generate = useAtomCommand(serverEnvironment.generateOpenBotProfile, {
-    reportFailure: false,
-  });
   const [step, setStep] = useState(0);
   const [name, setName] = useState(editing?.name ?? "");
   const [title, setTitle] = useState(editing?.title ?? "");
   const [runChanges, setRunChanges] = useState<OpenBotRunSettings>({});
-  const runSettings = { ...editing, ...runChanges };
-  const busyMode = runSettings.busyMessageMode ?? "default";
-  const taskLimit = runSettings.taskLimit ?? "default";
+  const runSettings: OpenBotRunSettings = { ...editing, ...runChanges };
   const [duties, setDuties] = useState("");
   // An edit loads the rules file first; a new bot has none yet.
   const [loaded, setLoaded] = useState<OpenBotInstructions | null>(null);
@@ -223,6 +235,22 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- One read when the form opens; Reload reads again.
   }, []);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls to and focuses the targeted setting anchor requested by SettingLinkChatCard
+  useEffect(() => {
+    if (!focusSettingId) return;
+    const container = panelContentRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(
+      `[data-setting-link-id="${focusSettingId}"]`,
+    );
+    if (!target) return;
+    target.scrollIntoView({ block: "center" });
+    const control = target.matches("button, input, textarea, select")
+      ? target
+      : target.querySelector<HTMLElement>("button:not(:disabled), input, textarea, select");
+    control?.focus({ preventScroll: true });
+  }, [focusSettingId]);
+
   const draft = profileDraft({
     bot: liveBot ?? editing,
     name,
@@ -231,23 +259,6 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     appearance,
     sectionId: folder === undefined ? existingFolder : folder,
   });
-  const generateProfile = async () => {
-    if (!runtime.selection || busy || !prompt.trim()) return;
-    setBusy(true);
-    const result = await generate({
-      environmentId,
-      input: {
-        modelSelection: runtime.selection,
-        prompt: prompt.trim(),
-        sections: folders.map(({ id, name }) => ({ id, name })),
-        ...(preview || draft ? { draft: preview ?? draft } : {}),
-      },
-    });
-    setBusy(false);
-    if (result._tag != "Success") return reportBotFailure(gt`Could not generate profile`, result);
-    setPreview(result.value);
-    setPrompt("");
-  };
   const applyProfile = (profile: OpenBotProfileDraft) => {
     setName(profile.name);
     setTitle(profile.title);
@@ -255,6 +266,9 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     setAppearance(profileAppearance(profile));
     setFolder(profile.sectionId);
     setPreview(null);
+  };
+  const mergeRunChanges = (patch: OpenBotRunSettings) => {
+    setRunChanges((current) => ({ ...current, ...patch }));
   };
   const folderChange =
     folder !== undefined && folder != existingFolder ? { sectionId: folder } : {};
@@ -366,6 +380,8 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     setPreview(null);
   };
 
+  const activeBot = liveBot ?? editing;
+
   const identityForm = (
     <form
       id={formId}
@@ -412,70 +428,18 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           </div>
         </div>
       ) : null}
-      {runtime.selection && (!editing || loaded) ? (
-        <details className="grid gap-2">
-          <summary className="cursor-pointer text-sm font-medium">
-            <T>Generate profile</T>
-          </summary>
-          <div className="mt-2 grid gap-2">
-            <Textarea
-              value={prompt}
-              placeholder={gt`Describe the bot or a change to its profile`}
-              disabled={busy}
-              onChange={(event) => setPrompt(event.target.value)}
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy || !prompt.trim() || (draft && draft.description.length > 2000)}
-              onClick={() => void generateProfile()}
-            >
-              {busy ? gt`Generating…` : gt`Generate`}
-            </Button>
-            {preview ? (
-              <div className="grid gap-2 rounded-lg border p-3 text-sm">
-                <div className="flex items-center gap-2">
-                  <MemberAvatar
-                    id={preview.avatarSeed}
-                    name={preview.name}
-                    avatarHue={preview.avatarHue}
-                    className="size-9"
-                  />
-                  <div className="min-w-0 break-words">
-                    <strong>{preview.name}</strong>
-                    <p className="text-muted-foreground">{preview.title}</p>
-                  </div>
-                </div>
-                <p className="max-h-44 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
-                  {preview.description}
-                </p>
-                {preview.sectionId ? (
-                  <span>{folders.find((f) => f.id == preview.sectionId)?.name}</span>
-                ) : null}
-                <div className="flex justify-end gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => setPreview(null)}
-                  >
-                    <T>Discard</T>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => applyProfile(preview)}
-                  >
-                    <T>Apply</T>
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </details>
+      {!editing || loaded ? (
+        <BotProfileGenerator
+          environmentId={environmentId}
+          modelSelection={runtime.selection}
+          folders={folders}
+          {...(draft ? { draft } : {})}
+          disabled={busy}
+          preview={preview}
+          onPreviewChange={setPreview}
+          onApply={applyProfile}
+          onBusyChange={setBusy}
+        />
       ) : null}
       {appearance ? (
         <div className="flex items-center gap-2">
@@ -488,7 +452,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           {folders.find((f) => f.id == folder)?.name}
         </div>
       ) : editing !== null ? (
-        <BotPictureEditor environmentId={environmentId} bot={liveBot ?? editing} />
+        <BotPictureEditor environmentId={environmentId} bot={activeBot ?? editing} />
       ) : null}
       <div className="grid gap-1.5">
         <Label htmlFor={nameId}>
@@ -515,100 +479,86 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           onChange={(event) => setTitle(event.target.value)}
         />
       </div>
-      {editing !== null ? <BotModelControls runtime={runtime} /> : null}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label>
-          <T>File access</T>
-        </Label>
-        <ToggleGroup
-          aria-label={gt`File access`}
-          value={[runSettings.access ?? "full"]}
-          onValueChange={([access]) => {
-            if (access == "workspace" || access == "full") setRunChanges({ ...runChanges, access });
-          }}
-        >
-          <ToggleGroupItem value="full">
-            <T>Full</T>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="workspace">
-            <T>Workspace only</T>
-          </ToggleGroupItem>
-        </ToggleGroup>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label>
-          <T>When busy</T>
-        </Label>
-        <ToggleGroup
-          aria-label={gt`When busy`}
-          value={[busyMode]}
-          onValueChange={([mode]) => {
-            if (mode == "queue" || mode == "steer" || mode == "default")
-              setRunChanges({
-                ...runChanges,
-                busyMessageMode: mode == "default" ? null : mode,
-              });
-          }}
-        >
-          <ToggleGroupItem value="default">
-            <T>Default</T>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="queue">
-            <T>Queue</T>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="steer">
-            <T>Steer</T>
-          </ToggleGroupItem>
-        </ToggleGroup>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label>
-          <T>Concurrent tasks</T>
-        </Label>
-        <ToggleGroup
-          aria-label={gt`Concurrent tasks`}
-          value={[String(taskLimit)]}
-          onValueChange={([value]) => {
-            if (value)
-              setRunChanges({
-                ...runChanges,
-                taskLimit: OPENBOT_TASK_LIMITS.find((limit) => String(limit) == value) ?? null,
-              });
-          }}
-        >
-          <ToggleGroupItem value="default">
-            <T>Default</T>
-          </ToggleGroupItem>
-          {OPENBOT_TASK_LIMITS.map((limit) => (
-            <ToggleGroupItem key={limit} value={String(limit)}>
-              {limit}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </div>
+      <BotChatColorControl
+        value={runSettings.chatColor}
+        disabled={busy}
+        onChange={(chatColor) => mergeRunChanges({ chatColor })}
+      />
       {editing !== null ? (
-        <BotBackupModels
-          runtime={runtime}
-          botName={trimmedName || editing.name}
-          value={backups}
-          onChange={setPickedBackups}
+        <div id={botSettingAnchorId("agent.model")} data-setting-link-id="agent.model">
+          <BotModelControls runtime={runtime} />
+        </div>
+      ) : null}
+      {editing !== null ? (
+        <div
+          id={botSettingAnchorId("agent.backup-models")}
+          data-setting-link-id="agent.backup-models"
+        >
+          <BotBackupModels
+            runtime={runtime}
+            botName={trimmedName || editing.name}
+            value={backups}
+            onChange={setPickedBackups}
+          />
+        </div>
+      ) : null}
+      {editing !== null ? (
+        <BotVoiceControl
+          liveVoice={runSettings.liveVoice}
+          spokenVoice={runSettings.spokenVoice}
+          disabled={busy}
+          onLiveChange={(liveVoice) => mergeRunChanges({ liveVoice })}
+          onSpokenChange={(spokenVoice) => mergeRunChanges({ spokenVoice })}
         />
       ) : null}
-      {editing ? <ChannelFolders environmentId={environmentId} bot={editing} /> : null}
+      <BotRunSettingsFields runSettings={runSettings} disabled={busy} onChange={mergeRunChanges} />
+      {editing !== null ? (
+        <BotPolicySwitches environmentId={environmentId} botId={editing.id} />
+      ) : null}
+      {editing !== null ? (
+        <BotBrowserProfileControl
+          environmentId={environmentId}
+          botId={editing.id}
+          onManageClose={close}
+        />
+      ) : null}
+      {editing !== null ? (
+        <BotNotificationControl
+          environmentId={environmentId}
+          bot={activeBot ?? editing}
+          onOpenSettingsClose={close}
+        />
+      ) : null}
+      {editing !== null ? (
+        <BotWorkingDirectoryRow workspacePath={(activeBot ?? editing).workspacePath} />
+      ) : null}
+      {editing ? (
+        <div id={botSettingAnchorId("agent.folders")} data-setting-link-id="agent.folders">
+          <ChannelFolders environmentId={environmentId} bot={editing} />
+        </div>
+      ) : null}
       {editing && runSettings.access == "workspace" ? (
         <ChannelFolders environmentId={environmentId} bot={editing} exclusions />
       ) : null}
       {editing && canManageRoutines ? (
-        <ChannelRoutines
-          environmentId={environmentId}
-          target={{ botId: editing.id }}
-          name={editing.name}
-        />
+        <div id={botSettingAnchorId("agent.routines")} data-setting-link-id="agent.routines">
+          <ChannelRoutines
+            environmentId={environmentId}
+            target={{ botId: editing.id }}
+            name={editing.name}
+          />
+        </div>
       ) : null}
       {editing?.workspacePath ? (
-        <BotSkills environmentId={environmentId} botId={editing.id} />
+        <div id={botSettingAnchorId("agent.skills")} data-setting-link-id="agent.skills">
+          <BotSkills environmentId={environmentId} botId={editing.id} />
+        </div>
       ) : null}
-      <div className="grid gap-1.5">
+      <div
+        id={botSettingAnchorId("agent.instructions")}
+        data-setting-link-id="agent.instructions"
+        className="grid gap-1.5"
+      >
         <Label htmlFor={dutiesId}>
           {editing === null ? <T>Duties (optional)</T> : <T>Duties</T>}
         </Label>
@@ -731,8 +681,17 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <div className="grid gap-4">
+          <div ref={panelContentRef} className="grid gap-4">
             {identityForm}
+            <BotQuickLinks
+              environmentId={environmentId}
+              bot={activeBot ?? editing}
+              onStartNewChat={async () => {
+                close();
+                await openDm(environmentId, activeBot ?? editing, true);
+              }}
+              onCloseParent={close}
+            />
             <BotMarketplace
               environmentId={environmentId}
               botId={editing.id}
@@ -754,15 +713,23 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
                 <T>Publish to Marketplace</T>
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() => openBotMemoriesDialog({ environmentId, bot: liveBot ?? editing })}
+            <span
+              id={botSettingAnchorId("agent.memories")}
+              data-setting-link-id="agent.memories"
+              className="inline-flex"
             >
-              <BrainIcon aria-hidden />
-              <T>Memories</T>
-            </Button>
+              <Button
+                id={botSettingAnchorId("agent.builtin-memory")}
+                data-setting-link-id="agent.builtin-memory"
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => openBotMemoriesDialog({ environmentId, bot: activeBot ?? editing })}
+              >
+                <BrainIcon aria-hidden />
+                <T>Memories</T>
+              </Button>
+            </span>
             <Button
               type="button"
               variant="outline"
@@ -797,7 +764,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       {canUseMarketplace ? (
         <PublishAgentDialog
           environmentId={environmentId}
-          bot={liveBot ?? editing}
+          bot={activeBot ?? editing}
           open={publishOpen}
           onOpenChange={setPublishOpen}
         />

@@ -41,7 +41,9 @@ import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { CrmCustomerDrawer } from "./crm/CrmCustomerDrawer";
 import { CrmCustomersTable } from "./crm/CrmCustomersTable";
+import { CrmDedupeDialog } from "./crm/CrmDedupeDialog";
 import { type CrmApplyOutcome, CrmDialogs } from "./crm/CrmDialogs";
+import { findDuplicateGroups } from "./crm/crmDedupe";
 import { type CrmChange, type CrmDialogState, payState, todayIso } from "./crm/crmHelpers";
 import { formatProposalDetails } from "./crm/crmLabels";
 import { CrmPaymentsView } from "./crm/CrmPaymentsView";
@@ -123,6 +125,11 @@ function CrmEnvironmentPanel({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<CrmDialogState | null>(null);
+  const [dedupeModal, setDedupeModal] = useState<
+    | { readonly kind: "auto" }
+    | { readonly kind: "manual"; readonly customerIds: readonly string[] }
+    | null
+  >(null);
 
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [detailPayments, setDetailPayments] = useState<ReadonlyArray<OpenBotCrmPayment>>([]);
@@ -279,6 +286,11 @@ function CrmEnvironmentPanel({
   const { overview } = snapshot;
   const today = todayIso();
   const overdueCount = openPayments.filter((item) => payState(item, today) === "late").length;
+  const duplicateGroups = findDuplicateGroups(customers);
+  const dedupeManualCustomers =
+    dedupeModal?.kind === "manual"
+      ? customers.filter((customer) => dedupeModal.customerIds.includes(customer.id))
+      : null;
 
   const selectedCustomer =
     selectedCustomerId === null
@@ -630,12 +642,21 @@ function CrmEnvironmentPanel({
             loading={loading}
             canManage={canManage}
             selectedCustomerId={selectedCustomerId}
+            duplicateGroupCount={duplicateGroups.length}
             onSelectCustomer={selectCustomer}
             onEditCustomer={(customer) =>
               setDialog({ kind: "customer-edit", customerId: customer.id })
             }
             onDeleteCustomer={handleDeleteCustomer}
             onApplyChange={handleApply}
+            onOpenDuplicates={() => {
+              void ensurePaidLoaded();
+              setDedupeModal({ kind: "auto" });
+            }}
+            onMergeSelected={(customerIds) => {
+              void ensurePaidLoaded();
+              setDedupeModal({ kind: "manual", customerIds });
+            }}
           />
           {selectedCustomer ? (
             <CrmCustomerDrawer
@@ -722,6 +743,21 @@ function CrmEnvironmentPanel({
         onClose={() => setDialog(null)}
         onApply={handleApply}
         onCustomerCreated={(customerId) => selectCustomerById(customerId)}
+      />
+
+      <CrmDedupeDialog
+        open={dedupeModal !== null}
+        onOpenChange={(open) => {
+          if (!open) setDedupeModal(null);
+        }}
+        groups={duplicateGroups}
+        initialCustomers={dedupeManualCustomers}
+        overview={overview}
+        allPayments={[...openPayments, ...paidPayments]}
+        bots={bots}
+        canManage={canManage}
+        onApply={handleApply}
+        onMerged={(primaryId) => selectCustomerById(primaryId)}
       />
     </div>
   );

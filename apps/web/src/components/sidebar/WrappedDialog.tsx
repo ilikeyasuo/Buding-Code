@@ -19,18 +19,23 @@ import {
   CopyIcon,
   CpuIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   FlameIcon,
+  PartyPopperIcon,
   PauseIcon,
   PlayIcon,
   RepeatIcon,
   RotateCcwIcon,
   Share2Icon,
   TrophyIcon,
+  Volume2Icon,
+  VolumeXIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useOpenBotPreference } from "../../lib/openbotPreferencesStore";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
@@ -40,7 +45,10 @@ import { MemberAvatar } from "../channels/ChannelAvatar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogPanel, DialogPopup } from "../ui/dialog";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { ConfettiBurst } from "./ConfettiBurst";
+import { createWrappedAudio, type WrappedAudioController } from "./WrappedAudio";
 
 export interface WrappedAgentMetric extends OpenBotWrappedBotMetric {
   readonly environmentId: EnvironmentId;
@@ -798,6 +806,67 @@ const SLIDE_IDS = [
   "reveal",
 ] as const;
 const SLIDE_DURATION_MS = 6500;
+const NAMED_PROFILES: ReadonlySet<OpenBotWrappedProfileKind> = new Set(["dynamicDuo", "automator"]);
+
+function easeOutExpo(progress: number): number {
+  return progress >= 1 ? 1 : 1 - 2 ** (-10 * progress);
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest(
+      'button,a,label,input,textarea,select,[role="button"],[role="switch"],[data-slot="switch"],[contenteditable="true"]',
+    ) !== null
+  );
+}
+
+function WrappedCountUp({
+  value,
+  locale,
+  duration = 1_100,
+}: {
+  readonly value: number;
+  readonly locale: string;
+  readonly duration?: number;
+}) {
+  const ownerWindow = useOwnerWindow();
+  const iconAnimations = useOpenBotPreference("iconAnimations");
+  const outputRef = useRef<HTMLSpanElement>(null);
+  const formattedTarget = new Intl.NumberFormat(locale).format(Math.round(value));
+  const animate = iconAnimations && !prefersReducedMotion(ownerWindow);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Run a one-shot eased count-up animation via requestAnimationFrame when the slide value mounts.
+  useEffect(() => {
+    const element = outputRef.current;
+    if (!element) return;
+    const formatter = new Intl.NumberFormat(locale);
+    if (!animate || value <= 0) {
+      element.textContent = formatter.format(Math.round(value));
+      return;
+    }
+    const start = ownerWindow.performance.now();
+    let frame = 0;
+    const tick = (now: number) => {
+      const progress = Math.min(Math.max((now - start) / duration, 0), 1);
+      element.textContent = formatter.format(Math.round(value * easeOutExpo(progress)));
+      if (progress < 1) {
+        frame = ownerWindow.requestAnimationFrame(tick);
+      }
+    };
+    frame = ownerWindow.requestAnimationFrame(tick);
+    return () => ownerWindow.cancelAnimationFrame(frame);
+  }, [animate, duration, locale, ownerWindow, value]);
+
+  return (
+    <>
+      <span className="sr-only">{formattedTarget}</span>
+      <span ref={outputRef} aria-hidden="true">
+        {animate && value > 0 ? "0" : formattedTarget}
+      </span>
+    </>
+  );
+}
 
 export default function WrappedDialog({
   environments,
@@ -897,11 +966,25 @@ export default function WrappedDialog({
   });
 
   const summary = mergeWrappedSummaries({ entries, serverLabel, locale });
+  const iconAnimations = useOpenBotPreference("iconAnimations");
+  const motionAllowed = iconAnimations && !prefersReducedMotion(ownerWindow);
   const [slideIndex, setSlideIndex] = useState(0);
   const [playing, setPlaying] = useState(() => !prefersReducedMotion(ownerWindow));
+  const [held, setHeld] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [includeNames, setIncludeNames] = useState(true);
+  const [confettiBurstKey, setConfettiBurstKey] = useState(0);
+  const [revealAnchorEl, setRevealAnchorEl] = useState<HTMLDivElement | null>(null);
+  const [cardTilt, setCardTilt] = useState({ x: 0, y: 0, gx: 50, gy: 50 });
+  const audioRef = useRef<WrappedAudioController | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const prevSlideRef = useRef(0);
+  const activeProgressBarRef = useRef<HTMLSpanElement | null>(null);
+  const progressAnimRef = useRef<Animation | null>(null);
 
   const totalSlides = SLIDE_IDS.length;
   const activeSlide = SLIDE_IDS[slideIndex] ?? "intro";
+  const effectivePlaying = playing && !held;
 
   const goPrev = () => setSlideIndex((current) => Math.max(0, current - 1));
   const goNext = () => setSlideIndex((current) => Math.min(totalSlides - 1, current + 1));
@@ -909,6 +992,75 @@ export default function WrappedDialog({
     setSlideIndex(0);
     setPlaying(!prefersReducedMotion(ownerWindow));
   };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Manage Web Audio controller lifecycle for optional Wrapped sound cues and ambient soundtrack.
+  useEffect(() => {
+    const controller = createWrappedAudio(ownerWindow);
+    audioRef.current = controller;
+    return () => {
+      controller.dispose();
+      audioRef.current = null;
+    };
+  }, [ownerWindow]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sync Wrapped audio mute/playback state with the Web Audio controller.
+  useEffect(() => {
+    const controller = audioRef.current;
+    if (!controller) return;
+    controller.setEnabled(soundEnabled);
+    controller.setPlaying(effectivePlaying && slideIndex < totalSlides - 1);
+  }, [effectivePlaying, slideIndex, soundEnabled, totalSlides]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Trigger one-shot confetti burst and audio cues when entering slides.
+  useEffect(() => {
+    const previous = prevSlideRef.current;
+    prevSlideRef.current = slideIndex;
+    if (activeSlide === "reveal") {
+      const timer = ownerWindow.setTimeout(() => {
+        setConfettiBurstKey((current) => current + 1);
+        audioRef.current?.playRevealFanfare();
+      }, 280);
+      return () => ownerWindow.clearTimeout(timer);
+    }
+    if (previous !== slideIndex) {
+      audioRef.current?.playSlideCue(slideIndex);
+    }
+    return undefined;
+  }, [activeSlide, ownerWindow, slideIndex]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Animate the active slide progress bar once per slide and pause/resume cleanly with playback state.
+  useEffect(() => {
+    progressAnimRef.current?.cancel();
+    progressAnimRef.current = null;
+    const bar = activeProgressBarRef.current;
+    if (!bar || slideIndex >= totalSlides - 1) return;
+    if (!motionAllowed || typeof bar.animate !== "function") {
+      bar.style.transform = "scaleX(1)";
+      return;
+    }
+    const anim = bar.animate([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], {
+      duration: SLIDE_DURATION_MS,
+      easing: "linear",
+      fill: "forwards",
+    });
+    if (!effectivePlaying) anim.pause();
+    progressAnimRef.current = anim;
+    return () => {
+      anim.cancel();
+      if (progressAnimRef.current === anim) progressAnimRef.current = null;
+    };
+  }, [effectivePlaying, motionAllowed, slideIndex, totalSlides]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clear any pending press-and-hold timer on unmount.
+  useEffect(
+    () => () => {
+      if (holdTimerRef.current !== null) {
+        ownerWindow.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+    },
+    [ownerWindow],
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-advance Wrapped story slides while playing and support Left/Right arrow navigation.
   useEffect(() => {
@@ -938,12 +1090,12 @@ export default function WrappedDialog({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Advance Wrapped story timer when playback is active and not on the final share slide.
   useEffect(() => {
-    if (!playing || slideIndex >= totalSlides - 1) return;
+    if (!effectivePlaying || slideIndex >= totalSlides - 1) return;
     const timer = ownerWindow.setTimeout(() => {
       setSlideIndex((current) => Math.min(totalSlides - 1, current + 1));
     }, SLIDE_DURATION_MS);
     return () => ownerWindow.clearTimeout(timer);
-  }, [ownerWindow, playing, slideIndex, totalSlides]);
+  }, [effectivePlaying, ownerWindow, slideIndex, totalSlides]);
 
   const peakHourText = new Intl.DateTimeFormat(locale, {
     hour: "numeric",
@@ -1016,6 +1168,20 @@ export default function WrappedDialog({
   );
   const hourlyMax = summary.hourlyActivity.reduce((best, count) => Math.max(best, count), 0);
 
+  const shareSummary =
+    includeNames || !NAMED_PROFILES.has(summary.profile) ? summary : { ...summary, topAgents: [] };
+
+  const sharePostUrl = `https://x.com/intent/post?text=${encodeURIComponent(
+    [
+      gt`OpenBot Wrapped ${{ year: summary.year }}`,
+      profileTitle,
+      summary.totalMessages > 0
+        ? gt`${{ count: numberFormatter.format(summary.totalMessages) }} messages`
+        : gt`${{ count: numberFormatter.format(summary.totalThreads) }} conversations`,
+      gt`${{ count: summary.activeDays }} active days`,
+    ].join(" · "),
+  )}`;
+
   const copySummary = async () => {
     const lines = [
       gt`OpenBot Wrapped: ${{ label: summary.serverLabel }}`,
@@ -1028,7 +1194,7 @@ export default function WrappedDialog({
       summary.estimatedTotalTokens > 0
         ? `${gt`Est. tokens`}: ${formattedTokens} · ${gt`Est. cost`}: ${formattedCost}`
         : "",
-      summary.topAgents[0] ? `${gt`Top bot`}: ${summary.topAgents[0].name}` : "",
+      shareSummary.topAgents[0] ? `${gt`Top bot`}: ${shareSummary.topAgents[0].name}` : "",
       summary.topModels[0] ? `${gt`Top model`}: ${summary.topModels[0].model}` : "",
     ].filter(Boolean);
     const clipboard = ownerWindow.navigator?.clipboard ?? navigator.clipboard;
@@ -1045,8 +1211,11 @@ export default function WrappedDialog({
     >
       <DialogPopup className="sm:max-w-xl" showCloseButton={false}>
         <DialogPanel>
-          <div className="flex min-h-[30rem] flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-card-foreground">
-            <div className="space-y-4">
+          <div className="relative flex min-h-[30rem] flex-col justify-between gap-4 overflow-hidden rounded-xl border border-border bg-card p-5 text-card-foreground">
+            {confettiBurstKey > 0 ? (
+              <ConfettiBurst origin={revealAnchorEl} burstKey={confettiBurstKey} />
+            ) : null}
+            <div className="relative z-1 space-y-4">
               <div
                 className="flex items-center gap-1.5"
                 role="tablist"
@@ -1060,13 +1229,17 @@ export default function WrappedDialog({
                     aria-selected={index === slideIndex}
                     aria-label={gt`Slide ${{ number: index + 1 }}`}
                     onClick={() => setSlideIndex(index)}
-                    className="h-1 flex-1 rounded-full bg-muted transition-colors hover:bg-muted-foreground/40"
+                    className="h-1 flex-1 overflow-hidden rounded-full bg-muted transition-colors hover:bg-muted-foreground/40"
                   >
                     <span
+                      ref={index === slideIndex ? activeProgressBarRef : null}
                       className={
-                        index <= slideIndex
-                          ? "block h-full w-full rounded-full bg-primary"
-                          : "block h-full w-0 rounded-full bg-primary"
+                        index < slideIndex ||
+                        (index === slideIndex && slideIndex >= totalSlides - 1)
+                          ? "block h-full w-full origin-left rounded-full bg-primary"
+                          : index === slideIndex
+                            ? "block h-full w-full origin-left rounded-full bg-primary"
+                            : "block h-full w-0 rounded-full bg-primary"
                       }
                     />
                   </button>
@@ -1083,6 +1256,16 @@ export default function WrappedDialog({
                   <span className="truncate">{summary.serverLabel}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-pressed={soundEnabled}
+                    aria-label={soundEnabled ? gt`Mute recap sound` : gt`Unmute recap sound`}
+                    onClick={() => setSoundEnabled((current) => !current)}
+                  >
+                    {soundEnabled ? <Volume2Icon aria-hidden /> : <VolumeXIcon aria-hidden />}
+                  </Button>
                   <Button
                     type="button"
                     size="icon-xs"
@@ -1105,7 +1288,39 @@ export default function WrappedDialog({
               </div>
             </div>
 
-            <div className="my-3 flex flex-1 flex-col justify-center gap-4">
+            <div
+              className="relative z-1 my-3 flex flex-1 flex-col justify-center gap-4 select-none"
+              onPointerDown={(event) => {
+                if (event.button !== 0 || isInteractiveTarget(event.target)) return;
+                if (holdTimerRef.current !== null) ownerWindow.clearTimeout(holdTimerRef.current);
+                holdTimerRef.current = ownerWindow.setTimeout(() => {
+                  setHeld(true);
+                }, 220);
+              }}
+              onPointerUp={(event) => {
+                if (event.button !== 0 || isInteractiveTarget(event.target)) return;
+                if (holdTimerRef.current !== null) {
+                  ownerWindow.clearTimeout(holdTimerRef.current);
+                  holdTimerRef.current = null;
+                }
+                if (held) {
+                  setHeld(false);
+                  return;
+                }
+                if (activeSlide === "reveal") return;
+                const rect = event.currentTarget.getBoundingClientRect();
+                const ratio = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
+                if (ratio < 0.3) goPrev();
+                else goNext();
+              }}
+              onPointerCancel={() => {
+                if (holdTimerRef.current !== null) {
+                  ownerWindow.clearTimeout(holdTimerRef.current);
+                  holdTimerRef.current = null;
+                }
+                setHeld(false);
+              }}
+            >
               {activeSlide === "intro" ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1135,7 +1350,7 @@ export default function WrappedDialog({
                   <div className="grid grid-cols-2 gap-3 pt-1">
                     <div className="rounded-xl border border-border bg-muted/40 p-3.5">
                       <div className="text-2xl font-bold tabular-nums">
-                        {numberFormatter.format(summary.totalThreads)}
+                        <WrappedCountUp value={summary.totalThreads} locale={locale} />
                       </div>
                       <div className="mt-0.5 text-xs text-muted-foreground">
                         {summary.archivedThreads > 0 ? (
@@ -1149,9 +1364,12 @@ export default function WrappedDialog({
                     </div>
                     <div className="rounded-xl border border-border bg-muted/40 p-3.5">
                       <div className="text-2xl font-bold tabular-nums">
-                        {summary.totalMessages > 0
-                          ? numberFormatter.format(summary.totalMessages)
-                          : numberFormatter.format(summary.totalBots)}
+                        <WrappedCountUp
+                          value={
+                            summary.totalMessages > 0 ? summary.totalMessages : summary.totalBots
+                          }
+                          locale={locale}
+                        />
                       </div>
                       <div className="mt-0.5 text-xs text-muted-foreground">
                         {summary.totalMessages > 0 ? (
@@ -1175,7 +1393,9 @@ export default function WrappedDialog({
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="rounded-xl border border-border bg-muted/40 p-3.5">
-                      <div className="text-3xl font-bold tabular-nums">{summary.activeDays}</div>
+                      <div className="text-3xl font-bold tabular-nums">
+                        <WrappedCountUp value={summary.activeDays} locale={locale} />
+                      </div>
                       <div className="mt-1 text-xs text-muted-foreground">
                         <T>Active days</T>
                       </div>
@@ -1379,13 +1599,17 @@ export default function WrappedDialog({
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="rounded-xl border border-border bg-muted/40 p-4">
-                      <div className="text-3xl font-bold tabular-nums">{summary.routineCount}</div>
+                      <div className="text-3xl font-bold tabular-nums">
+                        <WrappedCountUp value={summary.routineCount} locale={locale} />
+                      </div>
                       <div className="mt-1 text-xs text-muted-foreground">
                         <T>Scheduled routines</T>
                       </div>
                     </div>
                     <div className="rounded-xl border border-border bg-muted/40 p-4">
-                      <div className="text-3xl font-bold tabular-nums">{summary.routineRuns}</div>
+                      <div className="text-3xl font-bold tabular-nums">
+                        <WrappedCountUp value={summary.routineRuns} locale={locale} />
+                      </div>
                       <div className="mt-1 text-xs text-muted-foreground">
                         {summary.scheduledRoutineRuns > 0 ? (
                           <T>
@@ -1472,33 +1696,105 @@ export default function WrappedDialog({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                    <Share2Icon className="size-4 text-primary" aria-hidden />
-                    <T>Your builder profile</T>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                      <Share2Icon className="size-4 text-primary" aria-hidden />
+                      <T>Your builder profile</T>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => {
+                        setConfettiBurstKey((current) => current + 1);
+                        audioRef.current?.playRevealFanfare();
+                      }}
+                    >
+                      <PartyPopperIcon aria-hidden />
+                      <T>Celebrate</T>
+                    </Button>
                   </div>
-                  <h2 className="text-3xl font-bold tracking-tight">{profileTitle}</h2>
-                  <p className="text-sm text-muted-foreground">{profileLine}</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {summary.totalMessages > 0 ? (
-                      <Badge variant="secondary" size="sm">
-                        <T>
-                          <Var>{numberFormatter.format(summary.totalMessages)}</Var> messages
-                        </T>
-                      </Badge>
-                    ) : null}
-                    {summary.estimatedTotalTokens > 0 ? (
-                      <Badge variant="secondary" size="sm">
-                        <T>
-                          <Var>{formattedTokens}</Var> tokens · <Var>{formattedCost}</Var>
-                        </T>
-                      </Badge>
-                    ) : null}
-                    {summary.topModels[0] ? (
-                      <Badge variant="outline" size="sm">
-                        {summary.topModels[0].model}
-                      </Badge>
-                    ) : null}
+                  <div
+                    ref={setRevealAnchorEl}
+                    className="perspective-[900px]"
+                    onPointerMove={(event) => {
+                      if (!motionAllowed) return;
+                      const box = event.currentTarget.getBoundingClientRect();
+                      const px = (event.clientX - box.left) / Math.max(1, box.width);
+                      const py = (event.clientY - box.top) / Math.max(1, box.height);
+                      setCardTilt({
+                        x: (0.5 - py) * 10,
+                        y: (px - 0.5) * 14,
+                        gx: px * 100,
+                        gy: py * 100,
+                      });
+                    }}
+                    onPointerLeave={() => setCardTilt({ x: 0, y: 0, gx: 50, gy: 50 })}
+                  >
+                    <div
+                      className="relative overflow-hidden rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/15 via-muted/40 to-card p-4 shadow-sm transition-transform duration-150"
+                      style={
+                        motionAllowed
+                          ? {
+                              transform: `rotateX(${cardTilt.x}deg) rotateY(${cardTilt.y}deg)`,
+                            }
+                          : undefined
+                      }
+                    >
+                      {motionAllowed ? (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 opacity-60"
+                          style={{
+                            background: `radial-gradient(circle at ${cardTilt.gx}% ${cardTilt.gy}%, rgba(255,255,255,0.16), transparent 60%)`,
+                          }}
+                        />
+                      ) : null}
+                      <div className="relative space-y-2.5">
+                        <div className="text-2xs font-semibold uppercase tracking-wider text-primary">
+                          <T>
+                            OpenBot Wrapped <Var>{summary.year}</Var>
+                          </T>
+                        </div>
+                        <h2 className="text-3xl font-bold tracking-tight">{profileTitle}</h2>
+                        <p className="text-sm text-muted-foreground">{profileLine}</p>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {summary.totalMessages > 0 ? (
+                            <Badge variant="secondary" size="sm">
+                              <T>
+                                <Var>{numberFormatter.format(summary.totalMessages)}</Var> messages
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {summary.estimatedTotalTokens > 0 ? (
+                            <Badge variant="secondary" size="sm">
+                              <T>
+                                <Var>{formattedTokens}</Var> tokens · <Var>{formattedCost}</Var>
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {shareSummary.topAgents[0] ? (
+                            <Badge variant="outline" size="sm">
+                              {shareSummary.topAgents[0].name}
+                            </Badge>
+                          ) : null}
+                          {summary.topModels[0] ? (
+                            <Badge variant="outline" size="sm">
+                              {summary.topModels[0].model}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
                   </div>
+                  {NAMED_PROFILES.has(summary.profile) && summary.topAgents.length > 0 ? (
+                    <label className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs">
+                      <span className="text-muted-foreground">
+                        <T>Include bot names on share card</T>
+                      </span>
+                      <Switch checked={includeNames} onCheckedChange={setIncludeNames} />
+                    </label>
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Button
                       type="button"
@@ -1506,7 +1802,7 @@ export default function WrappedDialog({
                       variant="default"
                       onClick={() =>
                         downloadShareCardPng(
-                          summary,
+                          shareSummary,
                           profileTitle,
                           peakHourText,
                           locale,
@@ -1527,6 +1823,21 @@ export default function WrappedDialog({
                       <CopyIcon aria-hidden />
                       <T>Copy summary</T>
                     </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        if (ownerWindow.desktopBridge?.openExternal) {
+                          void ownerWindow.desktopBridge.openExternal(sharePostUrl);
+                        } else {
+                          ownerWindow.open(sharePostUrl, "_blank", "noopener,noreferrer");
+                        }
+                      }}
+                    >
+                      <ExternalLinkIcon aria-hidden />
+                      <T>Share post</T>
+                    </Button>
                     <Button type="button" size="sm" variant="ghost" onClick={replay}>
                       <RotateCcwIcon aria-hidden />
                       <T>Replay</T>
@@ -1536,7 +1847,7 @@ export default function WrappedDialog({
               )}
             </div>
 
-            <div className="flex items-center justify-between border-t border-border pt-3">
+            <div className="relative z-1 flex items-center justify-between border-t border-border pt-3">
               <Button
                 type="button"
                 size="xs"

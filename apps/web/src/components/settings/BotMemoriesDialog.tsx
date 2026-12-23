@@ -30,7 +30,7 @@ import {
   SettingsIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactElement, useState } from "react";
 import { create } from "zustand";
 
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -54,6 +54,23 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+
+function PermissionTooltip(props: {
+  readonly allowed: boolean;
+  readonly reason: string;
+  readonly children: ReactElement;
+}) {
+  if (props.allowed) return props.children;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+        {props.children}
+      </TooltipTrigger>
+      <TooltipPopup>{props.reason}</TooltipPopup>
+    </Tooltip>
+  );
+}
 
 const MEMORY_MODE_LABELS: Readonly<Record<OpenBotAgentMemoryMode, string>> = {
   openbot: msg("OpenBot built-in"),
@@ -108,6 +125,8 @@ function BotMemoryEditor(props: {
   readonly showInclusionPicker?: boolean;
   readonly saveLabel: string;
   readonly saving: boolean;
+  readonly canEdit: boolean;
+  readonly deniedReason: string;
   readonly onSave: (text: string, inclusion: OpenBotBotMemoryInclusion) => Promise<boolean>;
   readonly onCancel?: () => void;
 }) {
@@ -117,13 +136,14 @@ function BotMemoryEditor(props: {
     props.initialInclusion ?? "essential",
   );
   const trimmed = text.trim();
+  const disabled = !props.canEdit || props.saving;
   return (
     <form
       className="grid gap-2"
       onSubmit={async (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (trimmed.length === 0 || props.saving) return;
+        if (!props.canEdit || trimmed.length === 0 || props.saving) return;
         if (await props.onSave(trimmed, inclusion)) setText("");
       }}
     >
@@ -131,6 +151,7 @@ function BotMemoryEditor(props: {
         aria-label={props.label}
         placeholder={gt`A lasting fact or preference`}
         value={text}
+        disabled={disabled}
         maxLength={OPENBOT_BOT_MEMORY_MAX_LENGTH}
         rows={2}
         onChange={(event) => setText(event.target.value)}
@@ -138,26 +159,32 @@ function BotMemoryEditor(props: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         {props.showInclusionPicker ? (
           <div className="flex items-center gap-1" role="group" aria-label={gt`Memory inclusion`}>
-            <Button
-              type="button"
-              size="xs"
-              variant={inclusion === "essential" ? "secondary" : "ghost"}
-              aria-pressed={inclusion === "essential"}
-              onClick={() => setInclusion("essential")}
-            >
-              <PinIcon aria-hidden />
-              <T>Always included</T>
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant={inclusion === "searchable" ? "secondary" : "ghost"}
-              aria-pressed={inclusion === "searchable"}
-              onClick={() => setInclusion("searchable")}
-            >
-              <SearchIcon aria-hidden />
-              <T>Searchable</T>
-            </Button>
+            <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+              <Button
+                type="button"
+                size="xs"
+                variant={inclusion === "essential" ? "secondary" : "ghost"}
+                aria-pressed={inclusion === "essential"}
+                disabled={disabled}
+                onClick={() => setInclusion("essential")}
+              >
+                <PinIcon aria-hidden />
+                <T>Always included</T>
+              </Button>
+            </PermissionTooltip>
+            <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+              <Button
+                type="button"
+                size="xs"
+                variant={inclusion === "searchable" ? "secondary" : "ghost"}
+                aria-pressed={inclusion === "searchable"}
+                disabled={disabled}
+                onClick={() => setInclusion("searchable")}
+              >
+                <SearchIcon aria-hidden />
+                <T>Searchable</T>
+              </Button>
+            </PermissionTooltip>
           </div>
         ) : (
           <span />
@@ -168,13 +195,17 @@ function BotMemoryEditor(props: {
               <T>Cancel</T>
             </Button>
           ) : null}
-          <Button
-            type="submit"
-            size="sm"
-            disabled={trimmed.length === 0 || trimmed === props.initial || props.saving}
-          >
-            {props.saveLabel}
-          </Button>
+          <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={
+                !props.canEdit || trimmed.length === 0 || trimmed === props.initial || props.saving
+              }
+            >
+              {props.saveLabel}
+            </Button>
+          </PermissionTooltip>
         </div>
       </div>
     </form>
@@ -184,6 +215,8 @@ function BotMemoryEditor(props: {
 function BotMemoryRow(props: {
   readonly memory: OpenBotBotMemory;
   readonly saving: boolean;
+  readonly canEdit: boolean;
+  readonly deniedReason: string;
   readonly onChange: (change: MemoryChange, failure: string) => Promise<boolean>;
 }) {
   const gt = useGT();
@@ -191,6 +224,17 @@ function BotMemoryRow(props: {
   const [editing, setEditing] = useState(false);
   const { memory } = props;
   const essential = memory.inclusion === "essential";
+  const disabled = !props.canEdit || props.saving;
+
+  const confirmDelete = async () => {
+    if (disabled) return;
+    const preview = memory.text.length > 120 ? `${memory.text.slice(0, 120)}…` : memory.text;
+    const message = `${gt`Delete this memory?`}\n${preview}`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
+    if (!confirmed) return;
+    await props.onChange({ _tag: "delete", memoryId: memory.id }, gt`Could not delete the memory.`);
+  };
 
   if (editing) {
     return (
@@ -200,6 +244,8 @@ function BotMemoryRow(props: {
           initial={memory.text}
           saveLabel={gt`Save`}
           saving={props.saving}
+          canEdit={props.canEdit}
+          deniedReason={props.deniedReason}
           onCancel={() => setEditing(false)}
           onSave={async (text) => {
             const saved = await props.onChange(
@@ -226,90 +272,97 @@ function BotMemoryRow(props: {
             {memory.origin === "automatic" ? <T>Learned</T> : <T>Added by you</T>}
           </Badge>
           {memory.userControlled ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={props.saving}
-              onClick={() =>
-                void props.onChange(
-                  {
-                    _tag: "set-inclusion",
-                    memoryId: memory.id,
-                    inclusion: "automatic",
-                    ...(memory.revision === undefined ? {} : { expectedRevision: memory.revision }),
-                  },
-                  gt`Could not update memory inclusion.`,
-                )
-              }
-            >
-              <T>Let the bot choose</T>
-            </Button>
+            <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() =>
+                  void props.onChange(
+                    {
+                      _tag: "set-inclusion",
+                      memoryId: memory.id,
+                      inclusion: "automatic",
+                      ...(memory.revision === undefined
+                        ? {}
+                        : { expectedRevision: memory.revision }),
+                    },
+                    gt`Could not update memory inclusion.`,
+                  )
+                }
+              >
+                <T>Let the bot choose</T>
+              </Button>
+            </PermissionTooltip>
           ) : null}
           <span>{formatDateTimeTimestamp(memory.updatedAt, timestampFormat)}</span>
         </div>
       </div>
       <div className="flex shrink-0 gap-1">
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={essential ? gt`Make searchable only` : gt`Always include in prompts`}
-          disabled={props.saving}
-          onClick={() =>
-            void props.onChange(
-              {
-                _tag: "set-inclusion",
-                memoryId: memory.id,
-                inclusion: essential ? "searchable" : "essential",
-                ...(memory.revision === undefined ? {} : { expectedRevision: memory.revision }),
-              },
-              gt`Could not update memory inclusion.`,
-            )
-          }
-        >
-          {essential ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
-        </Button>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Edit memory`}
-          disabled={props.saving}
-          onClick={() => setEditing(true)}
-        >
-          <PencilIcon aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Archive memory`}
-          disabled={props.saving}
-          onClick={() =>
-            void props.onChange(
-              { _tag: "archive", memoryId: memory.id },
-              gt`Could not archive the memory.`,
-            )
-          }
-        >
-          <ArchiveIcon aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Delete memory`}
-          disabled={props.saving}
-          onClick={() =>
-            void props.onChange(
-              { _tag: "delete", memoryId: memory.id },
-              gt`Could not delete the memory.`,
-            )
-          }
-        >
-          <Trash2Icon aria-hidden />
-        </Button>
+        <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={essential ? gt`Make searchable only` : gt`Always include in prompts`}
+            disabled={disabled}
+            onClick={() =>
+              void props.onChange(
+                {
+                  _tag: "set-inclusion",
+                  memoryId: memory.id,
+                  inclusion: essential ? "searchable" : "essential",
+                  ...(memory.revision === undefined ? {} : { expectedRevision: memory.revision }),
+                },
+                gt`Could not update memory inclusion.`,
+              )
+            }
+          >
+            {essential ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
+          </Button>
+        </PermissionTooltip>
+        <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Edit memory`}
+            disabled={disabled}
+            onClick={() => setEditing(true)}
+          >
+            <PencilIcon aria-hidden />
+          </Button>
+        </PermissionTooltip>
+        <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Archive memory`}
+            disabled={disabled}
+            onClick={() =>
+              void props.onChange(
+                { _tag: "archive", memoryId: memory.id },
+                gt`Could not archive the memory.`,
+              )
+            }
+          >
+            <ArchiveIcon aria-hidden />
+          </Button>
+        </PermissionTooltip>
+        <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Delete memory`}
+            disabled={disabled}
+            onClick={() => void confirmDelete()}
+          >
+            <Trash2Icon aria-hidden />
+          </Button>
+        </PermissionTooltip>
       </div>
     </li>
   );
@@ -318,6 +371,8 @@ function BotMemoryRow(props: {
 function ArchivedMemoryRow(props: {
   readonly memory: OpenBotArchivedMemory;
   readonly saving: boolean;
+  readonly canEdit: boolean;
+  readonly deniedReason: string;
   readonly onRestore: (memoryId: string) => Promise<boolean>;
 }) {
   const gt = useGT();
@@ -341,17 +396,19 @@ function ArchivedMemoryRow(props: {
           </span>
         </div>
       </div>
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        disabled={props.saving}
-        aria-label={gt`Restore memory`}
-        onClick={() => void props.onRestore(memory.id)}
-      >
-        <ArchiveRestoreIcon className="size-3" aria-hidden />
-        <T>Restore</T>
-      </Button>
+      <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={!props.canEdit || props.saving}
+          aria-label={gt`Restore memory`}
+          onClick={() => void props.onRestore(memory.id)}
+        >
+          <ArchiveRestoreIcon className="size-3" aria-hidden />
+          <T>Restore</T>
+        </Button>
+      </PermissionTooltip>
     </li>
   );
 }
@@ -367,6 +424,8 @@ const DEFAULT_MEMORY_SETTINGS: OpenBotAgentMemorySettings = {
 function BotMemorySettingsForm(props: {
   readonly settings: OpenBotAgentMemorySettings;
   readonly saving: boolean;
+  readonly canEdit: boolean;
+  readonly deniedReason: string;
   readonly onSave: (change: Extract<MemoryChange, { _tag: "update-settings" }>) => Promise<boolean>;
 }) {
   const gt = useGT();
@@ -383,8 +442,10 @@ function BotMemorySettingsForm(props: {
   const bankId = bankIdDraft ?? props.settings.bankId ?? "";
   const mcpServerId = mcpServerIdDraft ?? props.settings.mcpServerId ?? "";
   const memoryEnabled = mode !== "off";
+  const disabled = !props.canEdit || props.saving;
 
   const handleSave = async () => {
+    if (!props.canEdit) return;
     const ok = await props.onSave({
       _tag: "update-settings",
       mode,
@@ -419,18 +480,20 @@ function BotMemorySettingsForm(props: {
             <T>Turn off to disable persistent memory retrieval and updates for this bot.</T>
           </p>
         </div>
-        <Switch
-          checked={memoryEnabled}
-          disabled={props.saving}
-          aria-label={gt`Enable bot memory`}
-          onCheckedChange={(checked) => {
-            if (!checked) {
-              setModeDraft("off");
-            } else {
-              setModeDraft(props.settings.mode === "off" ? "openbot" : props.settings.mode);
-            }
-          }}
-        />
+        <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+          <Switch
+            checked={memoryEnabled}
+            disabled={disabled}
+            aria-label={gt`Enable bot memory`}
+            onCheckedChange={(checked) => {
+              if (!checked) {
+                setModeDraft("off");
+              } else {
+                setModeDraft(props.settings.mode === "off" ? "openbot" : props.settings.mode);
+              }
+            }}
+          />
+        </PermissionTooltip>
       </div>
 
       <div className="space-y-1">
@@ -439,7 +502,7 @@ function BotMemorySettingsForm(props: {
         </div>
         <Select
           value={mode}
-          disabled={props.saving}
+          disabled={disabled}
           onValueChange={(value) => {
             if (typeof value === "string" && isMemoryMode(value)) setModeDraft(value);
           }}
@@ -465,19 +528,21 @@ function BotMemorySettingsForm(props: {
           <span className="text-2xs font-medium text-muted-foreground">
             <T>Local Hindsight URL</T>
           </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={props.saving}
-            onClick={() => setLocalUrlDraft(OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL)}
-          >
-            <T>Use local default</T>
-          </Button>
+          <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={disabled}
+              onClick={() => setLocalUrlDraft(OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL)}
+            >
+              <T>Use local default</T>
+            </Button>
+          </PermissionTooltip>
         </div>
         <Input
           size="sm"
-          disabled={props.saving}
+          disabled={disabled}
           value={localHindsightUrl}
           placeholder={OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL}
           onChange={(event) => setLocalUrlDraft(event.target.value)}
@@ -491,7 +556,7 @@ function BotMemorySettingsForm(props: {
           </div>
           <Input
             size="sm"
-            disabled={props.saving}
+            disabled={disabled}
             value={bankId}
             placeholder={gt`Optional memory bank ID`}
             onChange={(event) => setBankIdDraft(event.target.value)}
@@ -503,7 +568,7 @@ function BotMemorySettingsForm(props: {
           </div>
           <Input
             size="sm"
-            disabled={props.saving}
+            disabled={disabled}
             value={mcpServerId}
             placeholder={gt`Optional MCP server ID`}
             onChange={(event) => setMcpServerIdDraft(event.target.value)}
@@ -525,7 +590,7 @@ function BotMemorySettingsForm(props: {
         <Input
           size="sm"
           type="password"
-          disabled={props.saving || clearApiKey}
+          disabled={disabled || clearApiKey}
           value={apiKeyDraft}
           placeholder={
             props.settings.hasApiKey
@@ -539,20 +604,24 @@ function BotMemorySettingsForm(props: {
             <span>
               <T>Remove stored API key</T>
             </span>
-            <Switch
-              checked={clearApiKey}
-              disabled={props.saving}
-              onCheckedChange={(checked) => setClearApiKey(Boolean(checked))}
-            />
+            <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+              <Switch
+                checked={clearApiKey}
+                disabled={disabled}
+                onCheckedChange={(checked) => setClearApiKey(Boolean(checked))}
+              />
+            </PermissionTooltip>
           </div>
         ) : null}
       </div>
 
       <div className="flex justify-end pt-1">
-        <Button type="button" size="sm" disabled={props.saving} onClick={() => void handleSave()}>
-          <SaveIcon className="size-3.5" aria-hidden />
-          <T>Save settings</T>
-        </Button>
+        <PermissionTooltip allowed={props.canEdit} reason={props.deniedReason}>
+          <Button type="button" size="sm" disabled={disabled} onClick={() => void handleSave()}>
+            <SaveIcon className="size-3.5" aria-hidden />
+            <T>Save settings</T>
+          </Button>
+        </PermissionTooltip>
       </div>
     </div>
   );
@@ -578,6 +647,10 @@ function BotMemoriesModal({
   const archivedMemories = snapshot?.archivedMemories ?? [];
   const archivedCount = snapshot?.archivedCount ?? archivedMemories.length;
   const memorySettings = snapshot?.memorySettings ?? DEFAULT_MEMORY_SETTINGS;
+  const canEdit = useAtomValue(
+    serverEnvironment.changeOpenBotBotMemory.permissionAtom(environmentId),
+  );
+  const deniedReason = gt`You do not have permission to change bot memories on this environment.`;
   const change = useAtomCommand(serverEnvironment.changeOpenBotBotMemory, {
     reportFailure: false,
   });
@@ -586,6 +659,7 @@ function BotMemoriesModal({
   const [saving, setSaving] = useState(false);
 
   const run = async (next: MemoryChange, failure: string) => {
+    if (!canEdit) return false;
     setSaving(true);
     const outcome = await change({
       environmentId,
@@ -596,6 +670,7 @@ function BotMemoriesModal({
   };
 
   const clearAll = async () => {
+    if (!canEdit) return;
     const total = memories?.length ?? 0;
     const message = `${gt`Clear all memories?`}\n${gt`This permanently removes all ${{ total }} memories saved for ${{ name: bot.name }}.`}`;
     const confirmed =
@@ -675,6 +750,8 @@ function BotMemoriesModal({
               <BotMemorySettingsForm
                 settings={memorySettings}
                 saving={saving}
+                canEdit={canEdit}
+                deniedReason={deniedReason}
                 onSave={(next) => run(next, gt`Could not save memory settings.`)}
               />
             ) : tab === "archived" ? (
@@ -707,6 +784,8 @@ function BotMemoriesModal({
                           key={memory.id}
                           memory={memory}
                           saving={saving}
+                          canEdit={canEdit}
+                          deniedReason={deniedReason}
                           onRestore={(memoryId) =>
                             run(
                               { _tag: "restore", memoryId },
@@ -727,6 +806,8 @@ function BotMemoriesModal({
                   showInclusionPicker
                   saveLabel={gt`Add memory`}
                   saving={saving}
+                  canEdit={canEdit}
+                  deniedReason={deniedReason}
                   onSave={(text, inclusion) =>
                     run({ _tag: "create", text, inclusion }, gt`Could not save the memory.`)
                   }
@@ -764,6 +845,8 @@ function BotMemoriesModal({
                             key={memory.id}
                             memory={memory}
                             saving={saving}
+                            canEdit={canEdit}
+                            deniedReason={deniedReason}
                             onChange={run}
                           />
                         ))}
@@ -771,15 +854,17 @@ function BotMemoriesModal({
                     )}
                     {words.length === 0 ? (
                       <div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="destructive-outline"
-                          disabled={saving}
-                          onClick={() => void clearAll()}
-                        >
-                          <T>Clear all memories</T>
-                        </Button>
+                        <PermissionTooltip allowed={canEdit} reason={deniedReason}>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive-outline"
+                            disabled={!canEdit || saving}
+                            onClick={() => void clearAll()}
+                          >
+                            <T>Clear all memories</T>
+                          </Button>
+                        </PermissionTooltip>
                       </div>
                     ) : null}
                   </>

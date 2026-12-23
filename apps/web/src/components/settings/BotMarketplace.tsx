@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  AuthFilesystemReadScope,
   OPENBOT_MARKET_CATEGORIES,
   type EnvironmentId,
   type OpenBotBot,
@@ -18,8 +19,10 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
+  BookOpenIcon,
   BotIcon,
   CheckIcon,
+  ChevronRightIcon,
   CopyIcon,
   ExternalLinkIcon,
   Link2Icon,
@@ -36,6 +39,7 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { MemberAvatar } from "../channels/ChannelAvatar";
 import { Badge } from "../ui/badge";
@@ -58,6 +62,24 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
+import { BotSkillLibrary } from "./BotSkills";
+import {
+  MarketplaceAppGroupPage,
+  MarketplaceAppPage,
+  MarketplaceAppsBrowse,
+  MarketplaceServerPage,
+  useMarketplaceApps,
+} from "./MarketplaceAppPage";
+import {
+  MARKETPLACE_CATEGORY_LABELS,
+  MARKETPLACE_TAB_LABELS,
+  MarketplaceBreadcrumbs,
+  MarketplaceNav,
+  matchesMarketplaceApp,
+  type MarketplaceCategory,
+  type MarketplaceTab,
+  type MarketplaceView,
+} from "./MarketplaceNav";
 
 type MarketItem = ReturnType<typeof marketplaceItems>[number];
 
@@ -96,7 +118,8 @@ function splitMarketplaceItems(items: ReadonlyArray<MarketItem>, isListingPage: 
   return { controls, cards };
 }
 
-type SelectableBot = Pick<OpenBotBot, "id" | "name"> & { readonly title?: string | null };
+type SelectableBot = Pick<OpenBotBot, "id" | "name"> &
+  Partial<Pick<OpenBotBot, "title" | "avatarUrl" | "avatarHue" | "avatarSeed">>;
 
 interface AgentUpdateChangedSkill {
   readonly skillId: string;
@@ -660,6 +683,515 @@ function SkillBotPickerDialog({
   );
 }
 
+function initialMarketplaceTab(props: MarketplaceProps): MarketplaceTab {
+  if (props.incoming) {
+    if (props.incoming.preview._tag === "listingLink" && props.incoming.preview.kind === "skill") {
+      return "skills";
+    }
+    return "agents";
+  }
+  if (props.botId) return "skills";
+  if (props.modelSelection) return "agents";
+  return "apps";
+}
+
+function MarketplaceLocalSkillPanel({
+  environmentId,
+  fixedBotId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly fixedBotId: string | null;
+  readonly bots: readonly SelectableBot[];
+}) {
+  const gt = useGT();
+  const canRead = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const canChange = useAtomValue(
+    serverEnvironment.changeOpenBotSkill.permissionAtom(environmentId),
+  );
+  const [pickedBotId, setPickedBotId] = useState<string | null>(
+    () => fixedBotId ?? bots[0]?.id ?? null,
+  );
+  const activeBotId =
+    fixedBotId ??
+    (pickedBotId && bots.some((bot) => bot.id === pickedBotId)
+      ? pickedBotId
+      : (bots[0]?.id ?? null));
+
+  if (!canRead || !canChange) {
+    return (
+      <div className="rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
+        <T>Local skill management is not permitted on this environment.</T>
+      </div>
+    );
+  }
+
+  if (!activeBotId) {
+    return (
+      <div className="rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
+        <T>Create a bot first to manage its local skills.</T>
+      </div>
+    );
+  }
+
+  const activeBotName = bots.find((bot) => bot.id === activeBotId)?.name ?? activeBotId;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="space-y-0.5">
+          <h3 className="text-sm font-semibold text-foreground">
+            <T>Local skill library</T>
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            <T>Create, edit, enable, or import GitHub skills directly on your bots.</T>
+          </p>
+        </div>
+        {!fixedBotId && bots.length > 1 ? (
+          <Select
+            value={activeBotId}
+            onValueChange={(value) => {
+              if (value) setPickedBotId(value);
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Choose bot for local skills`}>
+              <SelectValue>
+                {(value: string) => bots.find((bot) => bot.id === value)?.name ?? activeBotName}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end">
+              {bots.map((bot) => (
+                <SelectItem key={bot.id} value={bot.id}>
+                  {bot.name}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        ) : null}
+      </div>
+      <div className="rounded-xl border bg-card p-3">
+        <BotSkillLibrary key={activeBotId} environmentId={environmentId} botId={activeBotId} />
+      </div>
+    </div>
+  );
+}
+
+function MarketplaceExpandedBody({
+  props,
+  state,
+  setState,
+  busy,
+  errorText,
+  availableBots,
+  run,
+  onOpenSkillPicker,
+  onOpenUpdateDialog,
+}: {
+  readonly props: MarketplaceProps & {
+    readonly environmentId: EnvironmentId;
+    readonly onInstall?: () => void;
+    readonly defaultOpen?: boolean;
+  };
+  readonly state: MarketplaceState | null;
+  readonly setState: (next: MarketplaceState | null) => void;
+  readonly busy: boolean;
+  readonly errorText: string | null;
+  readonly availableBots: readonly SelectableBot[];
+  readonly run: (input: MarketplaceAction) => Promise<void>;
+  readonly onOpenSkillPicker: () => void;
+  readonly onOpenUpdateDialog: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId } = props;
+  const canReadSkills = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const canChangeSkills = useAtomValue(
+    serverEnvironment.changeOpenBotSkill.permissionAtom(environmentId),
+  );
+
+  const [tab, setTab] = useState<MarketplaceTab>(() => initialMarketplaceTab(props));
+  const [stack, setStack] = useState<readonly MarketplaceView[]>(() => [{ kind: "browse" }]);
+  const [appQuery, setAppQuery] = useState("");
+
+  const topView = stack.at(-1) ?? { kind: "browse" };
+  const { apps, mcpServers, gatewayByName } = useMarketplaceApps(
+    environmentId,
+    availableBots,
+    tab === "apps",
+  );
+
+  const pushView = (view: MarketplaceView) => {
+    setStack((current) => [...current, view]);
+  };
+  const popView = () => {
+    setStack((current) => (current.length > 1 ? current.slice(0, -1) : current));
+  };
+  const backToIndex = (index: number) => {
+    setStack((current) => current.slice(0, Math.max(1, index + 1)));
+  };
+  const selectTab = (nextTab: MarketplaceTab) => {
+    setTab(nextTab);
+    setStack([{ kind: "browse" }]);
+    if (nextTab === "agents" || nextTab === "skills") {
+      if (!state) {
+        void run({ _tag: "account" });
+      } else if (nextTab === "agents" && state.page._tag === "skills") {
+        void run({ _tag: "agents" });
+      } else if (nextTab === "skills" && state.page._tag === "agents") {
+        void run({ _tag: "skills" });
+      }
+    }
+  };
+  const openAppView = (id: string, setup = false) => {
+    setTab("apps");
+    setStack([{ kind: "browse" }, { kind: "app", id, setup }]);
+  };
+  const pushAppView = (id: string, setup = false) => {
+    pushView({ kind: "app", id, setup });
+  };
+  const openAppGroup = (category: MarketplaceCategory) => {
+    pushView({ kind: "appGroup", category });
+  };
+  const openServerForm = (id: string | null) => {
+    pushView({ kind: "server", id });
+  };
+  const openLocalSkills = () => {
+    setTab("skills");
+    pushView({ kind: "localSkill", botId: props.botId });
+  };
+
+  const titleOfView = (view: MarketplaceView): string => {
+    switch (view.kind) {
+      case "browse":
+        return m(MARKETPLACE_TAB_LABELS[tab]);
+      case "app":
+        return apps.find((entry) => entry.id === view.id)?.name ?? m(MARKETPLACE_TAB_LABELS.apps);
+      case "appGroup":
+        return m(MARKETPLACE_CATEGORY_LABELS[view.category]);
+      case "server":
+        return view.id === null ? gt`Add custom server` : gt`Edit ${{ server: view.id }}`;
+      case "localSkill":
+        return gt`Local skill library`;
+    }
+  };
+
+  const idOfView = (view: MarketplaceView): string => {
+    switch (view.kind) {
+      case "browse":
+        return `browse:${tab}`;
+      case "app":
+        return `app:${view.id}`;
+      case "appGroup":
+        return `appGroup:${view.category}`;
+      case "server":
+        return `server:${view.id ?? "new"}`;
+      case "localSkill":
+        return `localSkill:${view.botId ?? "all"}`;
+    }
+  };
+
+  const crumbs = stack.map((view) => ({
+    id: idOfView(view),
+    label: titleOfView(view),
+  }));
+
+  const isListingPage = state?.page._tag === "skills" || state?.page._tag === "agents";
+  const isShowingSignIn = Boolean(
+    state?.page._tag === "account" && !state.page.email && state.showSignIn,
+  );
+  const activeSkillPage = state?.page._tag === "skill" ? state.page : null;
+  const activeAgentPage = state?.page._tag === "agent" ? state.page : null;
+  const activeDetailPage =
+    state &&
+    (state.page._tag === "agent" || state.page._tag === "template" || state.page._tag === "skill")
+      ? state.page
+      : null;
+  const showMultiBotSkillInstall = Boolean(
+    !props.botId && activeSkillPage && (!props.incoming || availableBots.length > 1),
+  );
+  const allItems = state ? marketplaceItems(state, props, m) : [];
+  const { controls, cards } = splitMarketplaceItems(allItems, isListingPage);
+
+  const filteredAppsCount = apps.filter((app) => matchesMarketplaceApp(app, appQuery)).length;
+  const tabCounts: Readonly<Record<MarketplaceTab, string | null>> = {
+    apps: String(filteredAppsCount),
+    agents: state?.page._tag === "agents" ? String(state.page.items.length) : null,
+    skills: state?.page._tag === "skills" ? String(state.page.items.length) : null,
+  };
+
+  const activeApp =
+    topView.kind === "app" ? apps.find((entry) => entry.id === topView.id) : undefined;
+  const rawGatewaySignIn =
+    activeApp?.kind === "custom" ? gatewayByName.get(activeApp.serverName)?.signIn : undefined;
+  const activeGatewaySignIn =
+    rawGatewaySignIn === "signed-in" || rawGatewaySignIn === "signed-out"
+      ? rawGatewaySignIn
+      : undefined;
+
+  const canShowLocalSkills =
+    canReadSkills && canChangeSkills && (props.botId !== null || availableBots.length > 0);
+
+  return (
+    <div className="flex max-h-[38rem] min-w-0 flex-col gap-3 overflow-auto rounded-lg border border-border bg-background p-3 sm:flex-row">
+      <MarketplaceNav
+        tab={tab}
+        topView={topView}
+        apps={apps}
+        searching={appQuery.trim().length > 0}
+        tabCounts={tabCounts}
+        onSelectTab={selectTab}
+        onOpenApp={(id) => openAppView(id)}
+      />
+
+      <div className="min-w-0 flex-1 space-y-3">
+        <MarketplaceBreadcrumbs crumbs={crumbs} onBack={popView} onSelectIndex={backToIndex} />
+
+        {topView.kind === "app" ? (
+          <MarketplaceAppPage
+            environmentId={environmentId}
+            app={activeApp}
+            bots={availableBots}
+            modelSelection={props.modelSelection}
+            setup={topView.setup === true}
+            gatewaySignInState={activeGatewaySignIn}
+            onEditServer={(serverName) => openServerForm(serverName)}
+            onBack={popView}
+          />
+        ) : topView.kind === "appGroup" ? (
+          <MarketplaceAppGroupPage
+            category={topView.category}
+            apps={apps}
+            query={appQuery}
+            onQueryChange={setAppQuery}
+            onOpenApp={(id, setup) => pushAppView(id, setup === true)}
+          />
+        ) : topView.kind === "server" ? (
+          <MarketplaceServerPage
+            environmentId={environmentId}
+            serverName={topView.id}
+            existingServers={mcpServers}
+            onSaved={(savedName, isNew) => {
+              if (isNew) {
+                setStack((current) => [
+                  ...current.slice(0, -1),
+                  { kind: "app", id: `custom:${savedName}` },
+                ]);
+              } else {
+                popView();
+              }
+            }}
+            onCancel={popView}
+          />
+        ) : topView.kind === "localSkill" ? (
+          <MarketplaceLocalSkillPanel
+            environmentId={environmentId}
+            fixedBotId={topView.botId}
+            bots={availableBots}
+          />
+        ) : tab === "apps" ? (
+          <MarketplaceAppsBrowse
+            environmentId={environmentId}
+            apps={apps}
+            query={appQuery}
+            onQueryChange={setAppQuery}
+            onOpenApp={(id, setup) => pushAppView(id, setup === true)}
+            onOpenGroup={openAppGroup}
+            onAddServer={() => openServerForm(null)}
+          />
+        ) : (
+          <div key={state?.page._tag ?? tab} className="grid min-w-0 gap-3">
+            {tab === "skills" && canShowLocalSkills && !activeDetailPage ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <BookOpenIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground">
+                      <T>Your local skills</T>
+                    </div>
+                    <p className="text-2xs text-muted-foreground">
+                      <T>Manage installed skills, edit instructions, or import from GitHub.</T>
+                    </p>
+                  </div>
+                </div>
+                <Button type="button" size="xs" variant="outline" onClick={openLocalSkills}>
+                  <T>Manage local skills</T>
+                  <ChevronRightIcon className="size-3" aria-hidden />
+                </Button>
+              </div>
+            ) : null}
+
+            {isShowingSignIn ? (
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Sign in with your OpenBot account email only if you want to publish bots/skills or
+                  import private share links.
+                </T>
+              </p>
+            ) : null}
+            {errorText ? (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+              >
+                {errorText}
+              </p>
+            ) : null}
+            {!state ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void run({ _tag: tab === "skills" ? "skills" : "agents" })}
+                >
+                  {tab === "skills" ? <T>Browse public skills</T> : <T>Browse public bots</T>}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void run({ _tag: "account" })}
+                >
+                  <T>Account &amp; share links</T>
+                </Button>
+              </div>
+            ) : null}
+            {controls.length > 0 ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {controls
+                  .filter((item) => !(activeDetailPage && item.kind === "text"))
+                  .map((item) => {
+                    if (item.kind == "field")
+                      return (
+                        <Input
+                          key={item.type}
+                          className="min-w-48 flex-1"
+                          aria-label={item.label}
+                          placeholder={item.label}
+                          value={state?.value ?? ""}
+                          maxLength={item.maxLength}
+                          disabled={busy}
+                          type={
+                            item.type == "code"
+                              ? "password"
+                              : item.type == "email"
+                                ? "email"
+                                : "text"
+                          }
+                          autoComplete={item.type == "code" ? "one-time-code" : "off"}
+                          onChange={(event) => {
+                            if (state) setState({ ...state, value: event.target.value });
+                          }}
+                        />
+                      );
+                    if (item.kind == "text")
+                      return (
+                        <p
+                          key={item.key}
+                          className={
+                            item.strong
+                              ? "w-full text-sm font-medium wrap-anywhere"
+                              : "w-full text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere"
+                          }
+                        >
+                          {item.text}
+                        </p>
+                      );
+                    return (
+                      <Button
+                        key={item.key}
+                        type="button"
+                        size="xs"
+                        variant={item.primary ? "default" : "outline"}
+                        disabled={busy || item.disabled}
+                        onClick={() => void run(item.action)}
+                      >
+                        {item.label}
+                      </Button>
+                    );
+                  })}
+              </div>
+            ) : null}
+
+            {activeDetailPage ? (
+              <MarketplaceDetailPane
+                environmentId={environmentId}
+                page={activeDetailPage}
+                bots={availableBots}
+                busy={busy}
+                onOpenUpdateDialog={
+                  activeAgentPage?.installedBotId ? onOpenUpdateDialog : undefined
+                }
+              />
+            ) : null}
+
+            {showMultiBotSkillInstall && activeSkillPage ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {availableBots.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Create a bot first to install this skill.</T>
+                  </p>
+                ) : (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={props.incoming ? "outline" : "default"}
+                    disabled={busy}
+                    onClick={onOpenSkillPicker}
+                  >
+                    <BotIcon className="size-3.5" aria-hidden />
+                    {props.incoming ? <T>Choose bots…</T> : <T>Install on bots…</T>}
+                  </Button>
+                )}
+              </div>
+            ) : null}
+
+            {cards.length > 0 ? (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {cards.map((card) => (
+                  <div
+                    key={card.key}
+                    className="flex flex-col justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="truncate text-sm font-medium">{card.title}</div>
+                      {card.lines.map((line) => (
+                        <p
+                          key={line.key}
+                          className="line-clamp-3 text-xs text-muted-foreground wrap-anywhere"
+                        >
+                          {line.text}
+                        </p>
+                      ))}
+                    </div>
+                    {card.actions.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {card.actions.map((action) => (
+                          <Button
+                            key={action.key}
+                            type="button"
+                            size="xs"
+                            variant={action.primary ? "default" : "outline"}
+                            disabled={busy || action.disabled}
+                            onClick={() => void run(action.action)}
+                          >
+                            {action.label}
+                          </Button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function BotMarketplace(
   props: MarketplaceProps & {
     environmentId: EnvironmentId;
@@ -669,6 +1201,9 @@ export function BotMarketplace(
 ) {
   const gt = useGT();
   const m = useMessages();
+  const [expanded, setExpanded] = useState(() =>
+    Boolean(props.incoming?.autoOpen || props.defaultOpen),
+  );
   const [state, setState] = useState<MarketplaceState | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -761,7 +1296,10 @@ export function BotMarketplace(
   };
   const opened = useRef(false);
   const previewLink = useEffectEvent(() => {
-    void run({ _tag: "account" });
+    setExpanded(true);
+    if (initialMarketplaceTab(props) !== "apps") {
+      void run({ _tag: "account" });
+    }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resume the inbound link or auto-open the marketplace when this host first grants access.
   useEffect(() => {
@@ -771,22 +1309,8 @@ export function BotMarketplace(
   }, [allowed, props.incoming?.autoOpen, props.defaultOpen]);
   if (!allowed) return null;
 
-  const isListingPage = state?.page._tag === "skills" || state?.page._tag === "agents";
-  const isShowingSignIn = Boolean(
-    state?.page._tag === "account" && !state.page.email && state.showSignIn,
-  );
   const activeSkillPage = state?.page._tag === "skill" ? state.page : null;
   const activeAgentPage = state?.page._tag === "agent" ? state.page : null;
-  const activeDetailPage =
-    state &&
-    (state.page._tag === "agent" || state.page._tag === "template" || state.page._tag === "skill")
-      ? state.page
-      : null;
-  const showMultiBotSkillInstall = Boolean(
-    !props.botId && activeSkillPage && (!props.incoming || availableBots.length > 1),
-  );
-  const allItems = state ? marketplaceItems(state, props, m) : [];
-  const { controls, cards } = splitMarketplaceItems(allItems, isListingPage);
 
   const applyAgentUpdate = async (replaceSkillIds: readonly string[]) => {
     if (!activeAgentPage || !activeAgentPage.installedBotId) return;
@@ -840,6 +1364,18 @@ export function BotMarketplace(
     });
   };
 
+  const handleToggleOpen = () => {
+    if (expanded) {
+      setExpanded(false);
+      setState(null);
+      return;
+    }
+    setExpanded(true);
+    if (initialMarketplaceTab(props) !== "apps") {
+      void run({ _tag: "account" });
+    }
+  };
+
   return (
     <section
       className="grid min-w-0 gap-2 rounded-lg border border-border/70 bg-muted/20 p-3"
@@ -856,12 +1392,12 @@ export function BotMarketplace(
           <p className="text-xs text-muted-foreground">
             {props.botId ? (
               <T>
-                Optional: browse public skills or paste a link to install (no sign-in required).
+                Browse apps, public skills, and local skills, or paste a marketplace link to
+                install.
               </T>
             ) : (
               <T>
-                Optional: browse public bots and skills or paste a marketplace link to import (no
-                sign-in required).
+                Connect apps and MCP servers, browse public bots and skills, or manage local skills.
               </T>
             )}
           </p>
@@ -872,155 +1408,29 @@ export function BotMarketplace(
           size="xs"
           className="shrink-0"
           disabled={busy}
-          onClick={() => (state ? setState(null) : void run({ _tag: "account" }))}
+          onClick={handleToggleOpen}
         >
-          {state ? <T>Collapse</T> : props.incoming ? <T>Preview</T> : <T>OpenBot marketplace</T>}
+          {expanded ? (
+            <T>Collapse</T>
+          ) : props.incoming ? (
+            <T>Preview</T>
+          ) : (
+            <T>OpenBot marketplace</T>
+          )}
         </Button>
       </div>
-      {state ? (
-        <div
-          key={state.page._tag}
-          className="grid max-h-[28rem] min-w-0 gap-3 overflow-auto rounded-lg border border-border bg-background p-3"
-        >
-          {isShowingSignIn ? (
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Sign in with your OpenBot account email only if you want to publish bots/skills or
-                import private share links.
-              </T>
-            </p>
-          ) : null}
-          {errorText ? (
-            <p
-              role="alert"
-              className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
-            >
-              {errorText}
-            </p>
-          ) : null}
-          {controls.length > 0 ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              {controls
-                .filter((item) => !(activeDetailPage && item.kind === "text"))
-                .map((item) => {
-                  if (item.kind == "field")
-                    return (
-                      <Input
-                        key={item.type}
-                        className="min-w-48 flex-1"
-                        aria-label={item.label}
-                        placeholder={item.label}
-                        value={state.value}
-                        maxLength={item.maxLength}
-                        disabled={busy}
-                        type={
-                          item.type == "code" ? "password" : item.type == "email" ? "email" : "text"
-                        }
-                        autoComplete={item.type == "code" ? "one-time-code" : "off"}
-                        onChange={(event) => setState({ ...state, value: event.target.value })}
-                      />
-                    );
-                  if (item.kind == "text")
-                    return (
-                      <p
-                        key={item.key}
-                        className={
-                          item.strong
-                            ? "w-full text-sm font-medium wrap-anywhere"
-                            : "w-full text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere"
-                        }
-                      >
-                        {item.text}
-                      </p>
-                    );
-                  return (
-                    <Button
-                      key={item.key}
-                      type="button"
-                      size="xs"
-                      variant={item.primary ? "default" : "outline"}
-                      disabled={busy || item.disabled}
-                      onClick={() => void run(item.action)}
-                    >
-                      {item.label}
-                    </Button>
-                  );
-                })}
-            </div>
-          ) : null}
-
-          {activeDetailPage ? (
-            <MarketplaceDetailPane
-              environmentId={environmentId}
-              page={activeDetailPage}
-              bots={availableBots}
-              busy={busy}
-              onOpenUpdateDialog={
-                activeAgentPage?.installedBotId ? () => setUpdateDialogOpen(true) : undefined
-              }
-            />
-          ) : null}
-
-          {showMultiBotSkillInstall && activeSkillPage ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {availableBots.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  <T>Create a bot first to install this skill.</T>
-                </p>
-              ) : (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={props.incoming ? "outline" : "default"}
-                  disabled={busy}
-                  onClick={() => setSkillPickerOpen(true)}
-                >
-                  <BotIcon className="size-3.5" aria-hidden />
-                  {props.incoming ? <T>Choose bots…</T> : <T>Install on bots…</T>}
-                </Button>
-              )}
-            </div>
-          ) : null}
-
-          {cards.length > 0 ? (
-            <div className="grid gap-2 sm:grid-cols-2">
-              {cards.map((card) => (
-                <div
-                  key={card.key}
-                  className="flex flex-col justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="truncate text-sm font-medium">{card.title}</div>
-                    {card.lines.map((line) => (
-                      <p
-                        key={line.key}
-                        className="line-clamp-3 text-xs text-muted-foreground wrap-anywhere"
-                      >
-                        {line.text}
-                      </p>
-                    ))}
-                  </div>
-                  {card.actions.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {card.actions.map((action) => (
-                        <Button
-                          key={action.key}
-                          type="button"
-                          size="xs"
-                          variant={action.primary ? "default" : "outline"}
-                          disabled={busy || action.disabled}
-                          onClick={() => void run(action.action)}
-                        >
-                          {action.label}
-                        </Button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
+      {expanded ? (
+        <MarketplaceExpandedBody
+          props={props}
+          state={state}
+          setState={setState}
+          busy={busy}
+          errorText={errorText}
+          availableBots={availableBots}
+          run={run}
+          onOpenSkillPicker={() => setSkillPickerOpen(true)}
+          onOpenUpdateDialog={() => setUpdateDialogOpen(true)}
+        />
       ) : null}
       {skillPickerOpen && activeSkillPage ? (
         <SkillBotPickerDialog

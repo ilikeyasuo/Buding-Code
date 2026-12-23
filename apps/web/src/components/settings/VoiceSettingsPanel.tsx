@@ -1,5 +1,6 @@
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { OpenBotVoiceGeminiLiveSection } from "./OpenBotAgentExtrasSettings";
+import { VoiceServerSection } from "./VoiceServerDialog";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
@@ -2105,6 +2106,7 @@ export function VoiceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
       <ReadAloudSettingsSection />
+      <VoiceServerSection />
       {settingsScope?.environment?.connection.phase === "connected" &&
       settingsScope.environment.serverConfig !== null ? (
         <OpenBotVoiceGeminiLiveSection

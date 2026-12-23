@@ -62,6 +62,7 @@ import {
   ZapIcon,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useOpenBotPreference } from "../../lib/openbotPreferencesStore";
 import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
@@ -72,6 +73,11 @@ import { Input } from "../ui/input";
 import { WorkflowMediaPreview } from "./WorkflowAssets";
 import { WorkflowMediaComposer } from "./WorkflowMediaComposer";
 import { buildSmoothInkPath, WorkflowMinimap, type CanvasBox } from "./WorkflowMinimap";
+import {
+  animateGraphMorph,
+  captureGraphLayout,
+  type GraphLayoutSnapshot,
+} from "./workflowBuilderMorph";
 
 const CARD_WIDTH = 202;
 const CARD_HEIGHT = 98;
@@ -300,6 +306,7 @@ type Props = {
   names: Map<string, string>;
   emailAccounts?: ReadonlyMap<string, string>;
   highlightedNodeIds?: ReadonlySet<string>;
+  morphToken?: number;
   referencedNodeIds?: ReadonlySet<string>;
   collaboratorSpots?: ReadonlyMap<string, number>;
   peerSpots?: readonly CanvasPeerSpot[];
@@ -712,6 +719,7 @@ export function WorkflowCanvas({
   names,
   emailAccounts,
   highlightedNodeIds,
+  morphToken = 0,
   referencedNodeIds,
   collaboratorSpots,
   peerSpots = [],
@@ -720,11 +728,42 @@ export function WorkflowCanvas({
 }: Props) {
   const gt = useGT();
   const m = useMessages();
+  const iconAnimations = useOpenBotPreference("iconAnimations");
   const arrow = useId().replaceAll(":", "");
   const runWorkflowAction = useAtomCommand(serverEnvironment.openbotWorkflowAction, {
     reportFailure: false,
   });
   const canvas = useRef<HTMLDivElement>(null);
+  const prevGraphLayoutRef = useRef<GraphLayoutSnapshot | null>(null);
+  const lastMorphTokenRef = useRef(morphToken);
+  const morphDisposeRef = useRef<(() => void) | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Trigger one-shot WAAPI morph transitions on canvas nodes/edges when AI builder edits arrive.
+  useLayoutEffect(() => {
+    const previous = prevGraphLayoutRef.current;
+    if (morphToken !== lastMorphTokenRef.current) {
+      lastMorphTokenRef.current = morphToken;
+      if (iconAnimations && previous && canvas.current) {
+        morphDisposeRef.current?.();
+        morphDisposeRef.current = animateGraphMorph(
+          canvas.current,
+          previous,
+          graph,
+          highlightedNodeIds,
+        );
+      }
+    }
+    prevGraphLayoutRef.current = captureGraphLayout(graph);
+  }, [graph, highlightedNodeIds, iconAnimations, morphToken]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel any running canvas morph WAAPI animations on unmount.
+  useEffect(
+    () => () => {
+      morphDisposeRef.current?.();
+      morphDisposeRef.current = null;
+    },
+    [],
+  );
   const [view, setView] = useState<Offset>({ x: 26, y: 32, zoom: 1 });
   const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
   const [nodeSearchQuery, setNodeSearchQuery] = useState("");
@@ -1463,6 +1502,7 @@ export function WorkflowCanvas({
                     className="pointer-events-auto cursor-pointer"
                   />
                   <path
+                    data-edge-line={edge.id}
                     d={d}
                     fill="none"
                     strokeWidth={isSelectedEdge ? 3 : active ? 2.4 : 1.6}

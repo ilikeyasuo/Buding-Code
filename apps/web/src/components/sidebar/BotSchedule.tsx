@@ -8,6 +8,7 @@ import {
   type OpenBotChannelSummary,
   type OpenBotRoutineCalendar,
   type OpenBotRoutineSchedule,
+  type OpenBotRoutineTarget,
 } from "@t3tools/contracts";
 import {
   calendarEntries,
@@ -16,7 +17,6 @@ import {
   calendarToday,
   calendarWindow,
   type CalendarEntry,
-  type CalendarSelection,
   type CalendarSlot,
   type CalendarView,
 } from "@t3tools/shared/openbotRoutineCalendar";
@@ -31,16 +31,23 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   GlobeIcon,
+  HistoryIcon,
   PauseCircleIcon,
+  PauseIcon,
+  PencilIcon,
+  PlayIcon,
   PlusIcon,
   RotateCwIcon,
+  Trash2Icon,
+  WebhookIcon,
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
@@ -48,17 +55,22 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ChannelAvatar, MemberAvatar, botLook } from "../channels/ChannelAvatar";
-import { ChannelRoutines } from "../channels/ChannelRoutines";
+import { BotRoutineFeed } from "../settings/BotRoutineFeed";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import {
+  BotScheduleRoutineDrawer,
+  type ScheduleDrawerRequest,
+  type ScheduleDrawerTab,
+} from "./BotScheduleRoutineDrawer";
 import type { LocalWorkflow } from "./BotWorkflows";
 import { WorkflowEditor } from "./WorkflowEditor";
 import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
@@ -216,11 +228,13 @@ type QuickScheduleKind = "once" | "daily" | "weekly";
 export default function BotSchedule({
   environments,
   close,
+  activeItemId = null,
   onOpenWorkflow,
   workflowsByEnvironment,
 }: {
   environments: readonly OpenBotEnvironment[];
   close: () => void;
+  activeItemId?: string | null;
   onOpenWorkflow?: (environmentId: EnvironmentId, workflowId: string) => void;
   workflowsByEnvironment?: ReadonlyMap<EnvironmentId, readonly CalendarWorkflow[]>;
 }) {
@@ -309,7 +323,9 @@ export default function BotSchedule({
                 view={view}
                 minute={minute}
                 today={today}
+                activeItemId={activeItemId}
                 showDay={showDay}
+                jumpToDay={setAnchor}
                 closeSchedule={close}
                 onOpenWorkflow={onOpenWorkflow}
                 extraWorkflows={workflowsByEnvironment?.get(environment.environmentId)}
@@ -614,15 +630,16 @@ function InlineSlotCreateCard({
                 {label}
               </Button>
             ))}
-            <Input
-              id={timeId}
-              size="sm"
-              type="time"
-              aria-label={gt`Time`}
-              className="w-28"
-              value={time}
-              onChange={(event) => setTime(event.target.value)}
-            />
+            <div className="w-28">
+              <Input
+                id={timeId}
+                size="sm"
+                type="time"
+                aria-label={gt`Time`}
+                value={time}
+                onChange={(event) => setTime(event.target.value)}
+              />
+            </div>
           </div>
           <p className="text-xs text-muted-foreground">
             {routineScheduleSummary(schedule, m)} · {zoneLabel(timeZone)}
@@ -690,6 +707,130 @@ function InlineSlotCreateCard({
   );
 }
 
+function resolveRoutineOwnerTarget(
+  routine: OpenBotRoutineCalendar["routines"][number],
+  bots: readonly OpenBotBot[],
+  channels: readonly OpenBotChannelSummary[],
+): {
+  readonly target: OpenBotRoutineTarget;
+  readonly name: string;
+  readonly owner:
+    | { readonly kind: "bot"; readonly bot: OpenBotBot }
+    | { readonly kind: "channel"; readonly channel: OpenBotChannelSummary };
+} | null {
+  if (routine.owner.kind === "agent") {
+    const botId = routine.owner.agentId;
+    const bot = bots.find((candidate) => candidate.id === botId) ?? null;
+    if (!bot) return null;
+    return { target: { botId: bot.id }, name: bot.name, owner: { kind: "bot", bot } };
+  }
+  const channelId = routine.owner.channelId;
+  const channel = channels.find((candidate) => candidate.id === channelId) ?? null;
+  if (!channel || channel.archived) return null;
+  return {
+    target: { channelId: channel.id },
+    name: `#${channel.name}`,
+    owner: { kind: "channel", channel },
+  };
+}
+
+function findMatchedScheduleActive(
+  activeItemId: string | null | undefined,
+  calendarData: OpenBotRoutineCalendar | null,
+  bots: readonly OpenBotBot[],
+  channels: readonly OpenBotChannelSummary[],
+  calendarWorkflows: readonly CalendarWorkflow[],
+  minute: string,
+  zone: string,
+) {
+  const targetId = activeItemId?.trim() ?? "";
+  if (!targetId || !calendarData) return null;
+  const matchedRun = calendarData.runs.find((run) => run.id === targetId);
+  if (matchedRun) {
+    const routine = calendarData.routines.find(
+      (candidate) => candidate.id === matchedRun.routineId,
+    );
+    if (routine) {
+      const resolved = resolveRoutineOwnerTarget(routine, bots, channels);
+      if (resolved) {
+        return {
+          kind: "routine" as const,
+          routineId: routine.id,
+          runId: matchedRun.id,
+          target: resolved.target,
+          targetName: resolved.name,
+          day: localDayOf(new Date(matchedRun.at), zone),
+        };
+      }
+    }
+  }
+  const matchedRoutine = calendarData.routines.find((candidate) => candidate.id === targetId);
+  if (matchedRoutine) {
+    const resolved = resolveRoutineOwnerTarget(matchedRoutine, bots, channels);
+    if (resolved) {
+      const routineRuns = calendarData.runs
+        .filter((run) => run.routineId === matchedRoutine.id)
+        .toSorted((left, right) => left.at.localeCompare(right.at));
+      const nowKey = minute + ":00.000Z";
+      const nearestRun = routineRuns.find((run) => run.at >= nowKey) ?? routineRuns.at(-1) ?? null;
+      return {
+        kind: "routine" as const,
+        routineId: matchedRoutine.id,
+        runId: null,
+        target: resolved.target,
+        targetName: resolved.name,
+        day: nearestRun ? localDayOf(new Date(nearestRun.at), zone) : null,
+      };
+    }
+  }
+  const matchedWorkflow = calendarWorkflows.find(
+    (workflow) =>
+      workflow.workflowId === targetId ||
+      `workflow:${workflow.workflowId}:${workflow.nodeId}` === targetId,
+  );
+  if (matchedWorkflow) {
+    return {
+      kind: "workflow" as const,
+      workflowId: matchedWorkflow.workflowId,
+    };
+  }
+  return null;
+}
+
+function useScheduleActiveScroll(props: {
+  readonly containerRef: RefObject<HTMLElement | null>;
+  readonly activeMatchKey: string | null;
+  readonly matchedRoutineId: string | null;
+  readonly matchedDay: string | null;
+  readonly shouldJumpDay: boolean;
+  readonly jumpToDay: (day: string) => void;
+}) {
+  const { containerRef, activeMatchKey, matchedRoutineId, matchedDay, shouldJumpDay, jumpToDay } =
+    props;
+  const lastScrolledRef = useRef<string | null>(null);
+  const lastJumpedRef = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll the deep-linked routine into view and jump the calendar range to its day when opened via activeItemId.
+  useEffect(() => {
+    if (!matchedRoutineId || !activeMatchKey) return;
+    if (shouldJumpDay && matchedDay && lastJumpedRef.current !== activeMatchKey) {
+      lastJumpedRef.current = activeMatchKey;
+      jumpToDay(matchedDay);
+    }
+    if (lastScrolledRef.current === activeMatchKey) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>("[data-schedule-routine-id]");
+    for (const node of nodes) {
+      if (node.dataset.scheduleRoutineId === matchedRoutineId) {
+        lastScrolledRef.current = activeMatchKey;
+        node.scrollIntoView?.({ block: "center", behavior: "smooth" });
+        return;
+      }
+    }
+  }, [activeMatchKey, containerRef, jumpToDay, matchedDay, matchedRoutineId, shouldJumpDay]);
+}
+
 function ScheduleGrid({
   environment,
   showLabel,
@@ -697,7 +838,9 @@ function ScheduleGrid({
   view,
   minute,
   today,
+  activeItemId = null,
   showDay,
+  jumpToDay,
   closeSchedule,
   onOpenWorkflow,
   extraWorkflows,
@@ -708,7 +851,9 @@ function ScheduleGrid({
   view: CalendarView;
   minute: string;
   today: string;
+  activeItemId?: string | null;
   showDay: (day: string) => void;
+  jumpToDay: (day: string) => void;
   closeSchedule: () => void;
   onOpenWorkflow?: ((environmentId: EnvironmentId, workflowId: string) => void) | undefined;
   extraWorkflows?: readonly CalendarWorkflow[] | undefined;
@@ -728,6 +873,9 @@ function ScheduleGrid({
   const allowed = useAtomValue(
     serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(environmentId),
   );
+  const canManageWebhooks = useAtomValue(
+    serverEnvironment.changeOpenBotWebhook.permissionAtom(environmentId),
+  );
   const workflowAllowed = useAtomValue(
     serverEnvironment.openbotWorkflowAction.permissionAtom(environmentId),
   );
@@ -736,12 +884,71 @@ function ScheduleGrid({
   );
   const changeRoutine = useAtomCommand(serverEnvironment.changeOpenBotChannelRoutine);
   const updateAdminPolicies = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction);
-  const [selection, select] = useState<CalendarSelection | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const [drawerRequest, setDrawerRequest] = useState<ScheduleDrawerRequest | null>(null);
+  const [highlightedRoutineId, setHighlightedRoutineId] = useState<string | null>(null);
+  const [seenActiveKey, setSeenActiveKey] = useState<string | null>(null);
   const [inlineSlot, setInlineSlot] = useState<InlineSlotDraft | null>(null);
   const [openedWorkflowId, setOpenedWorkflowId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [busyRoutineId, setBusyRoutineId] = useState<string | null>(null);
   const [dismissedZones, setDismissedZones] = useState<readonly string[]>([]);
   const [updatingTimezone, setUpdatingTimezone] = useState(false);
+
+  const calendarData = AsyncResult.isSuccess(result) ? result.value : null;
+  const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
+  const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];
+  const activeChannels = channels.filter((channel) => !channel.archived);
+  const calendarWorkflows =
+    extraWorkflows ?? (calendarData ? calendarWorkflowsOf(calendarData) : []);
+
+  const matchedActive = findMatchedScheduleActive(
+    activeItemId,
+    calendarData,
+    bots,
+    channels,
+    calendarWorkflows,
+    minute,
+    range.zone,
+  );
+
+  const activeMatchKey =
+    matchedActive === null
+      ? null
+      : matchedActive.kind === "routine"
+        ? `${activeItemId ?? ""}:routine:${matchedActive.routineId}:${matchedActive.runId ?? ""}`
+        : `${activeItemId ?? ""}:workflow:${matchedActive.workflowId}`;
+
+  if (activeMatchKey !== null && seenActiveKey !== activeMatchKey && matchedActive !== null) {
+    setSeenActiveKey(activeMatchKey);
+    if (matchedActive.kind === "routine") {
+      setHighlightedRoutineId(matchedActive.routineId);
+      setDrawerRequest({
+        mode: "routine",
+        target: matchedActive.target,
+        targetName: matchedActive.targetName,
+        routineId: matchedActive.routineId,
+        ...(matchedActive.runId
+          ? { highlightRunId: matchedActive.runId, initialTab: "history" as const }
+          : { initialTab: "details" as const }),
+      });
+    } else if (workflowAllowed) {
+      setOpenedWorkflowId(matchedActive.workflowId);
+    }
+  }
+
+  const matchedRoutineId = matchedActive?.kind === "routine" ? matchedActive.routineId : null;
+  const matchedDay = matchedActive?.kind === "routine" ? matchedActive.day : null;
+  const shouldJumpDay = matchedDay !== null && !range.days.includes(matchedDay);
+
+  useScheduleActiveScroll({
+    containerRef: sectionRef,
+    activeMatchKey,
+    matchedRoutineId,
+    matchedDay,
+    shouldJumpDay,
+    jumpToDay,
+  });
 
   if (AsyncResult.isFailure(result)) {
     return (
@@ -755,12 +962,10 @@ function ScheduleGrid({
       </section>
     );
   }
-  if (!AsyncResult.isSuccess(result)) return <p>{m(labels.loading)}</p>;
+  if (!calendarData) return <p>{m(labels.loading)}</p>;
 
-  const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
-  const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];
-  const base = calendarEntries(result.value, bots, channels, minute, locale);
-  const runAtById = new Map(result.value.runs.map((run) => [run.id, run.at]));
+  const base = calendarEntries(calendarData, bots, channels, minute, locale);
+  const runAtById = new Map(calendarData.runs.map((run) => [run.id, run.at]));
   const byDay = new Map<string, ScheduleEntry[]>();
   for (const [day, list] of base.byDay) {
     byDay.set(
@@ -784,7 +989,6 @@ function ScheduleGrid({
     hour: "numeric",
     timeZone: "UTC",
   });
-  const calendarWorkflows = extraWorkflows ?? calendarWorkflowsOf(result.value);
   const upcomingCandidates: ScheduleEntry[] = base.upcoming.map((item) => ({
     ...item,
     kind: "routine" as const,
@@ -819,7 +1023,7 @@ function ScheduleGrid({
   const nowMs = Date.parse(minute);
   const answeredZones = readAnsweredZones(environmentId, range.zone);
   const bySourceZone = new Map<string, OpenBotRoutineCalendar["routines"][number][]>();
-  for (const routine of result.value.routines) {
+  for (const routine of calendarData.routines) {
     if (!followsClock(routine, nowMs)) continue;
     if (
       routine.timezone === range.zone ||
@@ -893,6 +1097,140 @@ function ScheduleGrid({
     void navigate({
       to: "/channels/$environmentId/$channelId",
       params: { environmentId, channelId: channel.id },
+    });
+  };
+
+  const openRoutineDrawer = (
+    target: OpenBotRoutineTarget,
+    targetName: string,
+    routineId: string,
+    initialTab: ScheduleDrawerTab = "details",
+    highlightRunId?: string | null,
+  ) => {
+    setInlineSlot(null);
+    setHighlightedRoutineId(routineId);
+    setDrawerRequest({
+      mode: "routine",
+      target,
+      targetName,
+      routineId,
+      initialTab,
+      ...(highlightRunId !== undefined ? { highlightRunId } : {}),
+    });
+  };
+
+  const openCreateDrawer = (
+    target: OpenBotRoutineTarget,
+    targetName: string,
+    slot?: CalendarSlot,
+    initialWebhook?: boolean,
+  ) => {
+    setInlineSlot(null);
+    setHighlightedRoutineId(null);
+    setDrawerRequest({
+      mode: "create",
+      target,
+      targetName,
+      ...(slot ? { slot } : {}),
+      ...(initialWebhook ? { initialWebhook } : {}),
+    });
+  };
+
+  const toggleRoutineActive = async (
+    routine: OpenBotRoutineCalendar["routines"][number],
+    target: OpenBotRoutineTarget,
+  ) => {
+    if (!allowed || busyRoutineId === routine.id) return;
+    setBusyRoutineId(routine.id);
+    const res = await changeRoutine({
+      environmentId,
+      input: {
+        ...target,
+        change: { _tag: "update", routineId: routine.id, active: !routine.active },
+      },
+    });
+    setBusyRoutineId(null);
+    if (res._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: routine.active
+          ? gt`Paused ${{ name: routine.name }}`
+          : gt`Resumed ${{ name: routine.name }}`,
+      });
+      appAtomRegistry.refresh(calendarAtom);
+      return;
+    }
+    toastManager.add({
+      type: "error",
+      title: formatEnvironmentQueryError(res.cause, m),
+    });
+  };
+
+  const runRoutineNow = async (
+    routine: OpenBotRoutineCalendar["routines"][number],
+    target: OpenBotRoutineTarget,
+  ) => {
+    if (!allowed || busyRoutineId === routine.id) return;
+    setBusyRoutineId(routine.id);
+    const res = await changeRoutine({
+      environmentId,
+      input: {
+        ...target,
+        change: { _tag: "test", routineId: routine.id },
+      },
+    });
+    setBusyRoutineId(null);
+    if (res._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Started ${{ name: routine.name }}`,
+      });
+      appAtomRegistry.refresh(calendarAtom);
+      return;
+    }
+    toastManager.add({
+      type: "error",
+      title: formatEnvironmentQueryError(res.cause, m),
+    });
+  };
+
+  const deleteRoutine = async (
+    routine: OpenBotRoutineCalendar["routines"][number],
+    target: OpenBotRoutineTarget,
+  ) => {
+    if (!allowed || busyRoutineId === routine.id) return;
+    const forBot = "botId" in target;
+    const message = `${gt`Delete ${{ name: routine.name }}?`}\n${forBot ? gt`Its schedule stops running. Existing chats stay with the bot.` : gt`Its schedule stops running. Existing messages stay in the channel.`}`;
+    const confirmed = await Promise.resolve(
+      requestConfirmDialog(message, { variant: "destructive" }),
+    );
+    if (!confirmed) return;
+    setBusyRoutineId(routine.id);
+    const res = await changeRoutine({
+      environmentId,
+      input: {
+        ...target,
+        change: { _tag: "delete", routineId: routine.id },
+      },
+    });
+    setBusyRoutineId(null);
+    if (res._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Deleted ${{ name: routine.name }}`,
+      });
+      if (drawerRequest?.mode === "routine" && drawerRequest.routineId === routine.id) {
+        setDrawerRequest(null);
+      }
+      if (highlightedRoutineId === routine.id) {
+        setHighlightedRoutineId(null);
+      }
+      appAtomRegistry.refresh(calendarAtom);
+      return;
+    }
+    toastManager.add({
+      type: "error",
+      title: formatEnvironmentQueryError(res.cause, m),
     });
   };
 
@@ -1000,15 +1338,27 @@ function ScheduleGrid({
     ].join(" · ");
     const showRetry = status === "failed" && allowed;
     const isRetrying = retryingId === item.id;
+    const isHighlighted =
+      highlightedRoutineId === routine.id ||
+      (drawerRequest?.mode === "routine" && drawerRequest.routineId === routine.id);
     return (
-      <div key={item.id} className="flex min-w-0 items-center gap-1">
+      <div
+        key={item.id}
+        data-schedule-item-id={item.id}
+        data-active={isHighlighted ? "true" : undefined}
+        className={cn(
+          "flex min-w-0 items-center gap-1 rounded-md",
+          isHighlighted ? "bg-primary/10 ring-1 ring-primary/40" : undefined,
+        )}
+      >
         <Tooltip>
           <TooltipTrigger
             render={<button type="button" />}
-            className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none"
-            disabled={!allowed}
+            className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             aria-label={description}
-            onClick={() => select(itemSelection)}
+            onClick={() =>
+              openRoutineDrawer(itemSelection.target, itemSelection.name, routine.id, "details")
+            }
           >
             <StatusGlyph status={status} />
             <span className="min-w-0 flex-1">
@@ -1069,7 +1419,7 @@ function ScheduleGrid({
     );
   };
 
-  const isEmpty = result.value.routines.length === 0 && calendarWorkflows.length === 0;
+  const isEmpty = calendarData.routines.length === 0 && calendarWorkflows.length === 0;
   const limit = view == "month" ? 3 : view == "week" ? 4 : Infinity;
   const activeDay = range.days[0] ?? today;
   const activeDayEntries = byDay.get(activeDay) ?? [];
@@ -1083,10 +1433,108 @@ function ScheduleGrid({
     }
   }
   const daySlotAvailable = allowed && bots.length > 0 && calendarSlot(activeDay, minute) !== null;
+  const managedRoutines = calendarData.routines.flatMap((routine) => {
+    const resolved = resolveRoutineOwnerTarget(routine, bots, channels);
+    return resolved ? [{ routine, ...resolved }] : [];
+  });
+
+  const openDrawerOwner = () => {
+    if (!drawerRequest) return;
+    if ("botId" in drawerRequest.target) {
+      const botId = drawerRequest.target.botId;
+      const bot = bots.find((candidate) => candidate.id === botId);
+      if (bot) openBotTarget(bot);
+      return;
+    }
+    const channelId = drawerRequest.target.channelId;
+    const channel = channels.find((candidate) => candidate.id === channelId);
+    if (channel) openChannelTarget(channel);
+  };
 
   return (
-    <section className="@container">
-      {showLabel ? <h3 className="mb-2 text-sm font-medium">{environment.label}</h3> : null}
+    <section ref={sectionRef} className="@container space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {showLabel ? <h3 className="text-sm font-medium">{environment.label}</h3> : null}
+          {managedRoutines.length > 0 ? (
+            <Badge size="sm" variant="outline">
+              <Plural
+                n={managedRoutines.length}
+                one={
+                  <>
+                    <Var>{managedRoutines.length}</Var> routine
+                  </>
+                }
+              >
+                <Var>{managedRoutines.length}</Var> routines
+              </Plural>
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-start gap-2">
+          {allowed && (bots.length > 0 || activeChannels.length > 0) ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button type="button" size="sm" variant="outline">
+                    <PlusIcon aria-hidden className="size-3.5" />
+                    <T>New routine</T>
+                  </Button>
+                }
+              />
+              <MenuPopup align="end">
+                {bots.map((bot) => (
+                  <MenuItem
+                    key={`bot:${bot.id}`}
+                    onClick={() => openCreateDrawer({ botId: bot.id }, bot.name)}
+                  >
+                    <span className="flex items-center gap-2">
+                      <MemberAvatar
+                        id={bot.id}
+                        name={bot.name}
+                        {...botLook(environmentId, bots, bot.id)}
+                        className="size-4"
+                      />
+                      <span>{bot.name}</span>
+                    </span>
+                  </MenuItem>
+                ))}
+                {bots.length > 0 && activeChannels.length > 0 ? <MenuSeparator /> : null}
+                {activeChannels.map((channel) => (
+                  <MenuItem
+                    key={`channel:${channel.id}`}
+                    onClick={() => openCreateDrawer({ channelId: channel.id }, `#${channel.name}`)}
+                  >
+                    <span className="flex items-center gap-2">
+                      <ChannelAvatar
+                        environmentId={environmentId}
+                        channel={channel}
+                        bots={bots}
+                        className="size-4 rounded-sm"
+                      />
+                      <span>#{channel.name}</span>
+                    </span>
+                  </MenuItem>
+                ))}
+                {canManageWebhooks && bots[0] ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem
+                      onClick={() =>
+                        openCreateDrawer({ botId: bots[0]!.id }, bots[0]!.name, undefined, true)
+                      }
+                    >
+                      <WebhookIcon aria-hidden className="size-3.5" />
+                      <T>New webhook routine…</T>
+                    </MenuItem>
+                  </>
+                ) : null}
+              </MenuPopup>
+            </Menu>
+          ) : null}
+          <BotRoutineFeed environmentId={environmentId} />
+        </div>
+      </div>
       {timezoneMismatch ? (
         <div
           role="status"
@@ -1157,304 +1605,473 @@ function ScheduleGrid({
           onCreated={() => appAtomRegistry.refresh(calendarAtom)}
           onOpenAdvanced={(bot, advancedSlot) => {
             setInlineSlot(null);
-            select({ target: { botId: bot.id }, name: bot.name, slot: advancedSlot });
+            openCreateDrawer({ botId: bot.id }, bot.name, advancedSlot);
           }}
           onClose={() => setInlineSlot(null)}
         />
       ) : null}
-      {isEmpty ? (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed px-6 py-10 text-center">
-          <span className="grid size-10 place-items-center rounded-full bg-primary/10 text-primary">
-            <CalendarClockIcon aria-hidden className="size-5" />
-          </span>
-          <div className="max-w-md space-y-1">
-            <h4 className="text-sm font-medium">
-              <T>No scheduled routines yet</T>
-            </h4>
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Put recurring briefs, checks, and follow-ups on a calendar so your bots run them on
-                schedule.
-              </T>
-            </p>
-          </div>
-          {allowed && bots.length === 1 && bots[0] ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                const defaultSlot = calendarSlot(today, minute);
-                if (defaultSlot) {
-                  setInlineSlot({
-                    day: defaultSlot.date,
-                    time: defaultSlot.time,
-                    initialBotId: bots[0]!.id,
-                  });
-                } else {
-                  select({
-                    target: { botId: bots[0]!.id },
-                    name: bots[0]!.name,
-                    slot: { kind: "once", date: addCalendarDays(today, 1), time: "09:00" },
-                  });
-                }
-              }}
-            >
-              <PlusIcon aria-hidden className="size-4" />
-              <T>Create routine</T>
-            </Button>
-          ) : allowed && bots.length > 1 ? (
-            <Menu>
-              <MenuTrigger render={<Button type="button" size="sm" />}>
-                <PlusIcon aria-hidden className="size-4" />
-                <T>Create routine</T>
-              </MenuTrigger>
-              <MenuPopup align="center">
-                {bots.map((bot) => (
-                  <MenuItem
-                    key={bot.id}
-                    onClick={() => {
-                      const defaultSlot = calendarSlot(today, minute);
+      <div
+        className={cn(
+          "grid gap-4",
+          drawerRequest ? "@4xl:grid-cols-[minmax(0,1fr)_24rem]" : "grid-cols-1",
+        )}
+      >
+        <div className="min-w-0">
+          {isEmpty ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed px-6 py-10 text-center">
+              <span className="grid size-10 place-items-center rounded-full bg-primary/10 text-primary">
+                <CalendarClockIcon aria-hidden className="size-5" />
+              </span>
+              <div className="max-w-md space-y-1">
+                <h4 className="text-sm font-medium">
+                  <T>No scheduled routines yet</T>
+                </h4>
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    Put recurring briefs, checks, and follow-ups on a calendar so your bots run them
+                    on schedule.
+                  </T>
+                </p>
+              </div>
+              {allowed && bots.length === 1 && bots[0] ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    const defaultSlot = calendarSlot(today, minute);
+                    if (defaultSlot) {
                       setInlineSlot({
-                        day: defaultSlot?.date ?? today,
-                        time: defaultSlot?.time ?? "09:00",
-                        initialBotId: bot.id,
+                        day: defaultSlot.date,
+                        time: defaultSlot.time,
+                        initialBotId: bots[0]!.id,
                       });
-                    }}
-                  >
-                    <span className="flex items-center gap-2">
-                      <MemberAvatar
-                        id={bot.id}
-                        name={bot.name}
-                        {...botLook(environmentId, bots, bot.id)}
-                        className="size-4"
-                      />
-                      <span>{bot.name}</span>
-                    </span>
-                  </MenuItem>
-                ))}
-              </MenuPopup>
-            </Menu>
-          ) : bots.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              <T>Create a bot first to schedule routines.</T>
-            </p>
-          ) : null}
-        </div>
-      ) : (
-        <>
-          {view == "month" ? (
-            <div className="grid grid-cols-7 gap-1 @3xl:hidden">
-              {range.days.slice(0, 7).map((day) => (
-                <div className="truncate text-center text-xs text-muted-foreground" key={day}>
-                  {range.weekday(day)}
-                </div>
-              ))}
-              {range.days.map((day) => {
-                const entries = byDay.get(day) ?? [];
-                return (
-                  <button
-                    type="button"
-                    key={day}
-                    aria-label={range.date(day) + " · " + entries.length}
-                    aria-current={day == today ? "date" : undefined}
-                    className={
-                      "flex min-h-11 flex-col items-center justify-center gap-1 rounded-md text-sm tabular-nums hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring " +
-                      (range.outside(day)
-                        ? "text-muted-foreground/60"
-                        : day == today
-                          ? "bg-primary/10 font-medium text-primary"
-                          : "")
+                    } else {
+                      openCreateDrawer({ botId: bots[0]!.id }, bots[0]!.name, {
+                        kind: "once",
+                        date: addCalendarDays(today, 1),
+                        time: "09:00",
+                      });
                     }
-                    onClick={() => showDay(day)}
-                  >
-                    {Number(day.slice(-2))}
-                    <span aria-hidden className="flex h-1.5 gap-0.5">
-                      {entries.slice(0, 3).map((item) => (
-                        <span
-                          key={item.id}
-                          className={
-                            "size-1.5 rounded-full " +
-                            dots[item.kind == "workflow" ? "active" : item.status]
-                          }
-                        />
-                      ))}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          {view === "day" ? (
-            <div className="overflow-hidden rounded-lg border">
-              <div className="flex items-center justify-between border-b bg-muted/30 px-3 py-2">
-                <span
-                  className={"text-xs font-medium " + (activeDay === today ? "text-primary" : "")}
+                  }}
                 >
-                  {range.date(activeDay)}
-                </span>
-                {daySlotAvailable ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => openHourSlot(activeDay)}
-                  >
-                    <PlusIcon aria-hidden className="size-3.5" />
-                    <T>Add routine</T>
-                  </Button>
-                ) : null}
-              </div>
-              <div className="divide-y">
-                {HOURS.map((hour) => {
-                  const hourEntries = dayEntriesByHour.get(hour) ?? [];
-                  const hourLabel = hourFormatter.format(new Date(Date.UTC(2000, 0, 3, hour, 0)));
-                  const canCreateAtHour =
-                    allowed &&
-                    bots.length > 0 &&
-                    (activeDay > today || (activeDay === today && hour > currentHour));
-                  const isCurrentHour = activeDay === today && hour === currentHour;
-                  const isSelectedSlot =
-                    inlineSlot?.day === activeDay &&
-                    inlineSlot.time === `${String(hour).padStart(2, "0")}:00`;
-                  return (
-                    <div
-                      key={hour}
-                      className={
-                        "group flex min-h-10 items-stretch " +
-                        (isSelectedSlot ? "bg-primary/10" : isCurrentHour ? "bg-primary/5" : "")
-                      }
-                    >
-                      <div className="flex w-16 shrink-0 items-start justify-end border-r px-2 py-2 text-2xs tabular-nums text-muted-foreground">
-                        {hourLabel}
-                      </div>
-                      <div className="flex min-w-0 flex-1 flex-col gap-1 p-1.5">
-                        {hourEntries.map((item) => entry(item, false))}
-                        {canCreateAtHour ? (
-                          <button
-                            type="button"
-                            className={
-                              "flex items-center gap-1 rounded-md px-1.5 py-1 text-left text-2xs text-muted-foreground/80 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring " +
-                              (hourEntries.length === 0
-                                ? "min-h-6 w-full opacity-0 group-hover:opacity-100"
-                                : "self-start opacity-0 group-hover:opacity-100")
-                            }
-                            aria-label={gt`Add routine at ${{ time: hourLabel }}`}
-                            onClick={() => openHourSlot(activeDay, hour)}
-                          >
-                            <PlusIcon aria-hidden className="size-3" />
-                            <span>
-                              <T>
-                                New at <Var>{hourLabel}</Var>
-                              </T>
-                            </span>
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              {activeDayEntries.length === 0 ? (
-                <p className="border-t px-4 py-3 text-center text-xs text-muted-foreground">
-                  {m(labels.empty)}
+                  <PlusIcon aria-hidden className="size-4" />
+                  <T>Create routine</T>
+                </Button>
+              ) : allowed && bots.length > 1 ? (
+                <Menu>
+                  <MenuTrigger render={<Button type="button" size="sm" />}>
+                    <PlusIcon aria-hidden className="size-4" />
+                    <T>Create routine</T>
+                  </MenuTrigger>
+                  <MenuPopup align="center">
+                    {bots.map((bot) => (
+                      <MenuItem
+                        key={bot.id}
+                        onClick={() => {
+                          const defaultSlot = calendarSlot(today, minute);
+                          setInlineSlot({
+                            day: defaultSlot?.date ?? today,
+                            time: defaultSlot?.time ?? "09:00",
+                            initialBotId: bot.id,
+                          });
+                        }}
+                      >
+                        <span className="flex items-center gap-2">
+                          <MemberAvatar
+                            id={bot.id}
+                            name={bot.name}
+                            {...botLook(environmentId, bots, bot.id)}
+                            className="size-4"
+                          />
+                          <span>{bot.name}</span>
+                        </span>
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              ) : bots.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>Create a bot first to schedule routines.</T>
                 </p>
               ) : null}
             </div>
           ) : (
-            <div
-              className={
-                view == "month"
-                  ? "hidden @3xl:grid @3xl:grid-cols-7"
-                  : "grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-7"
-              }
-            >
-              {range.days.map((day) => {
-                const outside = range.outside(day);
-                const slot = allowed && bots.length && !outside ? calendarSlot(day, minute) : null;
-                const entries = byDay.get(day) ?? [];
-                return (
-                  <div
-                    key={day}
-                    className={
-                      "min-w-0 border p-1 @3xl:min-h-20 " +
-                      (outside ? "opacity-55" : day == today ? "bg-primary/5" : "")
-                    }
-                  >
-                    <div className="flex items-center justify-between">
+            <>
+              {view == "month" ? (
+                <div className="grid grid-cols-7 gap-1 @3xl:hidden">
+                  {range.days.slice(0, 7).map((day) => (
+                    <div className="truncate text-center text-xs text-muted-foreground" key={day}>
+                      {range.weekday(day)}
+                    </div>
+                  ))}
+                  {range.days.map((day) => {
+                    const entries = byDay.get(day) ?? [];
+                    return (
                       <button
                         type="button"
-                        className={
-                          "min-w-0 truncate rounded-md px-1.5 py-1 text-xs font-medium hover:bg-accent " +
-                          (day == today ? "text-primary" : "")
-                        }
+                        key={day}
+                        aria-label={range.date(day) + " · " + entries.length}
                         aria-current={day == today ? "date" : undefined}
+                        className={
+                          "flex min-h-11 flex-col items-center justify-center gap-1 rounded-md text-sm tabular-nums hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring " +
+                          (range.outside(day)
+                            ? "text-muted-foreground/60"
+                            : day == today
+                              ? "bg-primary/10 font-medium text-primary"
+                              : "")
+                        }
                         onClick={() => showDay(day)}
                       >
-                        {range.date(day)}
+                        {Number(day.slice(-2))}
+                        <span aria-hidden className="flex h-1.5 gap-0.5">
+                          {entries.slice(0, 3).map((item) => (
+                            <span
+                              key={item.id}
+                              className={
+                                "size-1.5 rounded-full " +
+                                dots[item.kind == "workflow" ? "active" : item.status]
+                              }
+                            />
+                          ))}
+                        </span>
                       </button>
-                      {slot ? (
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={m(labels.add) + " · " + range.date(day)}
-                              />
-                            }
-                          >
-                            <PlusIcon aria-hidden />
-                          </MenuTrigger>
-                          <MenuPopup align="end">
-                            <MenuItem
-                              onClick={() => setInlineSlot({ day: slot.date, time: slot.time })}
-                            >
-                              <T>Quick create…</T>
-                            </MenuItem>
-                            {bots.map((bot) => (
-                              <MenuItem
-                                key={bot.id}
-                                onClick={() =>
-                                  select({ target: { botId: bot.id }, name: bot.name, slot })
-                                }
-                              >
-                                {bot.name}
-                              </MenuItem>
-                            ))}
-                          </MenuPopup>
-                        </Menu>
-                      ) : null}
-                    </div>
-                    {entries.slice(0, limit).map((item) => entry(item, true))}
-                    {entries.length > limit ? (
-                      <Button variant="ghost" size="sm" onClick={() => showDay(day)}>
-                        +{entries.length - limit}
+                    );
+                  })}
+                </div>
+              ) : null}
+              {view === "day" ? (
+                <div className="overflow-hidden rounded-lg border">
+                  <div className="flex items-center justify-between border-b bg-muted/30 px-3 py-2">
+                    <span
+                      className={
+                        "text-xs font-medium " + (activeDay === today ? "text-primary" : "")
+                      }
+                    >
+                      {range.date(activeDay)}
+                    </span>
+                    {daySlotAvailable ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => openHourSlot(activeDay)}
+                      >
+                        <PlusIcon aria-hidden className="size-3.5" />
+                        <T>Add routine</T>
                       </Button>
                     ) : null}
                   </div>
-                );
-              })}
-            </div>
+                  <div className="divide-y">
+                    {HOURS.map((hour) => {
+                      const hourEntries = dayEntriesByHour.get(hour) ?? [];
+                      const hourLabel = hourFormatter.format(
+                        new Date(Date.UTC(2000, 0, 3, hour, 0)),
+                      );
+                      const canCreateAtHour =
+                        allowed &&
+                        bots.length > 0 &&
+                        (activeDay > today || (activeDay === today && hour > currentHour));
+                      const isCurrentHour = activeDay === today && hour === currentHour;
+                      const isSelectedSlot =
+                        inlineSlot?.day === activeDay &&
+                        inlineSlot.time === `${String(hour).padStart(2, "0")}:00`;
+                      return (
+                        <div
+                          key={hour}
+                          className={
+                            "group flex min-h-10 items-stretch " +
+                            (isSelectedSlot ? "bg-primary/10" : isCurrentHour ? "bg-primary/5" : "")
+                          }
+                        >
+                          <div className="flex w-16 shrink-0 items-start justify-end border-r px-2 py-2 text-2xs tabular-nums text-muted-foreground">
+                            {hourLabel}
+                          </div>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1 p-1.5">
+                            {hourEntries.map((item) => entry(item, false))}
+                            {canCreateAtHour ? (
+                              <button
+                                type="button"
+                                className={
+                                  "flex items-center gap-1 rounded-md px-1.5 py-1 text-left text-2xs text-muted-foreground/80 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring " +
+                                  (hourEntries.length === 0
+                                    ? "min-h-6 w-full opacity-0 group-hover:opacity-100"
+                                    : "self-start opacity-0 group-hover:opacity-100")
+                                }
+                                aria-label={gt`Add routine at ${{ time: hourLabel }}`}
+                                onClick={() => openHourSlot(activeDay, hour)}
+                              >
+                                <PlusIcon aria-hidden className="size-3" />
+                                <span>
+                                  <T>
+                                    New at <Var>{hourLabel}</Var>
+                                  </T>
+                                </span>
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {activeDayEntries.length === 0 ? (
+                    <p className="border-t px-4 py-3 text-center text-xs text-muted-foreground">
+                      {m(labels.empty)}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <div
+                  className={
+                    view == "month"
+                      ? "hidden @3xl:grid @3xl:grid-cols-7"
+                      : "grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-7"
+                  }
+                >
+                  {range.days.map((day) => {
+                    const outside = range.outside(day);
+                    const slot =
+                      allowed && bots.length && !outside ? calendarSlot(day, minute) : null;
+                    const entries = byDay.get(day) ?? [];
+                    return (
+                      <div
+                        key={day}
+                        className={
+                          "min-w-0 border p-1 @3xl:min-h-20 " +
+                          (outside ? "opacity-55" : day == today ? "bg-primary/5" : "")
+                        }
+                      >
+                        <div className="flex items-center justify-between">
+                          <button
+                            type="button"
+                            className={
+                              "min-w-0 truncate rounded-md px-1.5 py-1 text-xs font-medium hover:bg-accent " +
+                              (day == today ? "text-primary" : "")
+                            }
+                            aria-current={day == today ? "date" : undefined}
+                            onClick={() => showDay(day)}
+                          >
+                            {range.date(day)}
+                          </button>
+                          {slot ? (
+                            <Menu>
+                              <MenuTrigger
+                                render={
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={m(labels.add) + " · " + range.date(day)}
+                                  />
+                                }
+                              >
+                                <PlusIcon aria-hidden />
+                              </MenuTrigger>
+                              <MenuPopup align="end">
+                                <MenuItem
+                                  onClick={() => setInlineSlot({ day: slot.date, time: slot.time })}
+                                >
+                                  <T>Quick create…</T>
+                                </MenuItem>
+                                {bots.map((bot) => (
+                                  <MenuItem
+                                    key={bot.id}
+                                    onClick={() =>
+                                      openCreateDrawer({ botId: bot.id }, bot.name, slot)
+                                    }
+                                  >
+                                    {bot.name}
+                                  </MenuItem>
+                                ))}
+                              </MenuPopup>
+                            </Menu>
+                          ) : null}
+                        </div>
+                        {entries.slice(0, limit).map((item) => entry(item, true))}
+                        {entries.length > limit ? (
+                          <Button variant="ghost" size="sm" onClick={() => showDay(day)}>
+                            +{entries.length - limit}
+                          </Button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <h4 className="mt-4 mb-1 text-sm font-medium">{m(labels.upcoming)}</h4>
+              {upcoming.length ? (
+                <div className="grid grid-cols-1 gap-1 @md:grid-cols-2 @3xl:grid-cols-3">
+                  {upcoming.map((item) => entry(item, false, true))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">{m(labels.none)}</p>
+              )}
+              {managedRoutines.length > 0 ? (
+                <div className="mt-5 space-y-2">
+                  <h4 className="text-sm font-medium">
+                    <T>All routines</T>
+                  </h4>
+                  <ul className="divide-y rounded-lg border">
+                    {managedRoutines.map(({ routine, target, name: ownerName, owner }) => {
+                      const isActiveRow =
+                        highlightedRoutineId === routine.id ||
+                        (drawerRequest?.mode === "routine" &&
+                          drawerRequest.routineId === routine.id);
+                      const isBusy = busyRoutineId === routine.id;
+                      return (
+                        <li
+                          key={routine.id}
+                          data-schedule-routine-id={routine.id}
+                          data-active={isActiveRow ? "true" : undefined}
+                          className={cn(
+                            "flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition-colors",
+                            isActiveRow
+                              ? "bg-primary/5 ring-2 ring-inset ring-primary/35"
+                              : "hover:bg-accent/35",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            className="flex min-w-0 flex-1 items-start gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            onClick={() =>
+                              openRoutineDrawer(target, ownerName, routine.id, "details")
+                            }
+                          >
+                            <StatusGlyph status={routine.active ? "active" : "paused"} />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-medium text-foreground">
+                                  {routine.name}
+                                </span>
+                                <Badge size="sm" variant={routine.active ? "secondary" : "outline"}>
+                                  {routine.active ? m(labels.active) : m(labels.paused)}
+                                </Badge>
+                              </span>
+                              <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                                {owner.kind === "bot" ? (
+                                  <MemberAvatar
+                                    id={owner.bot.id}
+                                    name={owner.bot.name}
+                                    {...botLook(environmentId, bots, owner.bot.id)}
+                                    className="size-3.5"
+                                  />
+                                ) : (
+                                  <ChannelAvatar
+                                    environmentId={environmentId}
+                                    channel={owner.channel}
+                                    bots={bots}
+                                    className="size-3.5 rounded-sm"
+                                  />
+                                )}
+                                <span>{ownerName}</span>
+                                <span>·</span>
+                                <span>{routineScheduleSummary(routine.schedule, m)}</span>
+                                <span>·</span>
+                                <span>{zoneLabel(routine.timezone)}</span>
+                              </span>
+                            </span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {allowed ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={isBusy}
+                                  aria-label={
+                                    routine.active
+                                      ? gt`Pause ${{ name: routine.name }}`
+                                      : gt`Resume ${{ name: routine.name }}`
+                                  }
+                                  onClick={() => void toggleRoutineActive(routine, target)}
+                                >
+                                  {routine.active ? (
+                                    <PauseIcon aria-hidden className="size-3.5" />
+                                  ) : (
+                                    <PlayIcon aria-hidden className="size-3.5" />
+                                  )}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={isBusy}
+                                  aria-label={gt`Run ${{ name: routine.name }} now`}
+                                  onClick={() => void runRoutineNow(routine, target)}
+                                >
+                                  <RotateCwIcon aria-hidden className="size-3.5" />
+                                </Button>
+                              </>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Run history for ${{ name: routine.name }}`}
+                              onClick={() =>
+                                openRoutineDrawer(target, ownerName, routine.id, "history")
+                              }
+                            >
+                              <HistoryIcon aria-hidden className="size-3.5" />
+                            </Button>
+                            {allowed ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={isBusy}
+                                  aria-label={gt`Edit ${{ name: routine.name }}`}
+                                  onClick={() =>
+                                    openRoutineDrawer(target, ownerName, routine.id, "edit")
+                                  }
+                                >
+                                  <PencilIcon aria-hidden className="size-3.5" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost-destructive"
+                                  disabled={isBusy}
+                                  aria-label={gt`Delete ${{ name: routine.name }}`}
+                                  onClick={() => void deleteRoutine(routine, target)}
+                                >
+                                  <Trash2Icon aria-hidden className="size-3.5" />
+                                </Button>
+                              </>
+                            ) : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+            </>
           )}
-          <h4 className="mt-4 mb-1 text-sm font-medium">{m(labels.upcoming)}</h4>
-          {upcoming.length ? (
-            <div className="grid grid-cols-1 gap-1 @md:grid-cols-2 @3xl:grid-cols-3">
-              {upcoming.map((item) => entry(item, false, true))}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">{m(labels.none)}</p>
-          )}
-        </>
-      )}
-      {selection && allowed ? (
-        <ChannelRoutines
-          environmentId={environmentId}
-          target={selection.target}
-          name={selection.name}
-          selection={selection}
-          onClose={() => select(null)}
-        />
-      ) : null}
+        </div>
+        {drawerRequest ? (
+          <BotScheduleRoutineDrawer
+            environmentId={environmentId}
+            request={drawerRequest}
+            onChanged={() => appAtomRegistry.refresh(calendarAtom)}
+            onSelectRoutine={(routineId) =>
+              setDrawerRequest((current) =>
+                current
+                  ? {
+                      mode: "routine",
+                      target: current.target,
+                      targetName: current.targetName,
+                      routineId,
+                      initialTab: "details",
+                    }
+                  : null,
+              )
+            }
+            onOpenTarget={openDrawerOwner}
+            onClose={() => setDrawerRequest(null)}
+          />
+        ) : null}
+      </div>
       {openedWorkflowId && workflowAllowed ? (
         <ScheduleWorkflowDialog
           key={openedWorkflowId}

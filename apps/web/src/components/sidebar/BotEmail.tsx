@@ -82,6 +82,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { BotGoogleAppsPanel } from "./BotGoogleAppsPanel";
+import { BotOutlookPanel } from "./BotOutlookPanel";
 import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
 import {
@@ -636,6 +638,12 @@ export function BotEmailPanel({
 
   // Add account modal state
   const [addingAccount, setAddingAccount] = useState(false);
+  const [accountConnectMode, setAccountConnectMode] = useState<"imap" | "gmail" | "outlook">(
+    "imap",
+  );
+  const [detectedOAuthProvider, setDetectedOAuthProvider] = useState<
+    "gmail" | "outlook" | "any" | null
+  >(null);
   const [accAddress, setAccAddress] = useState("");
   const [accName, setAccName] = useState("");
   const [accUsername, setAccUsername] = useState("");
@@ -1576,10 +1584,17 @@ export function BotEmailPanel({
     }
   };
 
+  const openConnectMailbox = (mode: "imap" | "gmail" | "outlook" = "imap") => {
+    setAccountConnectMode(mode);
+    setDetectedOAuthProvider(null);
+    setAddingAccount(true);
+  };
+
   const detectSettings = async () => {
     if (!accAddress.trim()) return;
     setBusy(true);
     setDetectHint(null);
+    setDetectedOAuthProvider(null);
     const res = await runAction({
       environmentId,
       input: { _tag: "detect", address: accAddress.trim() },
@@ -1599,6 +1614,18 @@ export function BotEmailPanel({
         setSmtpSec(detected.smtp.security);
       }
       if (detected.auth === "oauth-only") {
+        const lowerAddress = accAddress.trim().toLowerCase();
+        const providerHint = detected.providerId ?? "";
+        if (providerHint === "gmail" || /@(gmail|googlemail)\./u.test(lowerAddress)) {
+          setDetectedOAuthProvider("gmail");
+        } else if (
+          providerHint === "outlook" ||
+          /@(outlook|hotmail|live|msn|office365)\./u.test(lowerAddress)
+        ) {
+          setDetectedOAuthProvider("outlook");
+        } else {
+          setDetectedOAuthProvider("any");
+        }
         setDetectHint(gt`This provider requires OAuth and does not accept password sign-in.`);
       } else if (detected.auth === "app-password") {
         setDetectHint(
@@ -2300,7 +2327,7 @@ export function BotEmailPanel({
             }}
           />
           {snapshot.enabled && canManage ? (
-            <Button size="xs" onClick={() => setAddingAccount(true)}>
+            <Button size="xs" onClick={() => openConnectMailbox("imap")}>
               <PlusIcon className="size-3.5" />
               <T>Add mailbox</T>
             </Button>
@@ -2469,9 +2496,34 @@ export function BotEmailPanel({
 
           {tab === "mail" ? (
             !activeAccount ? (
-              <p className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
-                <T>No mailboxes connected yet. Add an IMAP/SMTP account to begin syncing.</T>
-              </p>
+              <div className="space-y-3 rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
+                <p>
+                  <T>
+                    No mailboxes connected yet. Connect via IMAP/SMTP, or sign in with Gmail or
+                    Outlook OAuth to begin syncing.
+                  </T>
+                </p>
+                {canManage ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button size="xs" onClick={() => openConnectMailbox("imap")}>
+                      <PlusIcon className="size-3.5" aria-hidden />
+                      <T>Connect IMAP / SMTP</T>
+                    </Button>
+                    <Button size="xs" variant="outline" onClick={() => openConnectMailbox("gmail")}>
+                      <MailIcon className="size-3.5" aria-hidden />
+                      <T>Connect Gmail (OAuth)</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => openConnectMailbox("outlook")}
+                    >
+                      <MailIcon className="size-3.5" aria-hidden />
+                      <T>Connect Outlook (OAuth)</T>
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
             ) : (
               <div className="space-y-2">
                 <div className="grid gap-3 md:grid-cols-[200px_250px_1fr]">
@@ -4339,77 +4391,107 @@ export function BotEmailPanel({
               </div>
             </div>
           ) : (
-            <div className="space-y-3 rounded-lg border border-border p-3">
-              <div className="space-y-1">
-                <h4 className="text-xs font-medium uppercase text-muted-foreground">
-                  <T>Send email without asking</T>
-                </h4>
-                <p className="text-xs text-muted-foreground">
-                  <T>
-                    The agent sends email from your accounts without a confirmation card. You see
-                    each sent email in the chat.
-                  </T>
-                </p>
-              </div>
-              <div className="space-y-1.5">
-                {[
-                  ...(bots.some((bot) => bot.id === "code")
-                    ? []
-                    : [
-                        {
-                          id: "code",
-                          name: gt`Code`,
-                          title: gt`Default coding workspace`,
-                        },
-                      ]),
-                  ...bots.map((bot) => ({ id: bot.id, name: bot.name, title: bot.title })),
-                ].map((agent) => {
-                  const isAuto = (agentSendModes[agent.id] ?? "ask") === "auto";
-                  return (
-                    <div
-                      key={agent.id}
-                      className="flex items-center justify-between gap-3 rounded border border-border/60 px-3 py-2 text-xs"
+            <div className="space-y-3">
+              {canManage ? (
+                <div className="space-y-2.5 rounded-lg border border-border p-3">
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-medium uppercase text-muted-foreground">
+                      <T>OAuth mailbox connections</T>
+                    </h4>
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        Connect Gmail or Microsoft Outlook using OAuth instead of an app password.
+                      </T>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button size="xs" variant="outline" onClick={() => openConnectMailbox("gmail")}>
+                      <MailIcon className="size-3.5" aria-hidden />
+                      <T>Configure Gmail OAuth</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => openConnectMailbox("outlook")}
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-medium">
-                          <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{agent.name}</span>
-                          <Badge variant={isAuto ? "secondary" : "outline"}>
-                            {isAuto ? <T>Auto-send</T> : <T>Ask first</T>}
-                          </Badge>
-                        </div>
-                        {agent.title ? (
-                          <div className="truncate text-2xs text-muted-foreground">
-                            {agent.title}
+                      <MailIcon className="size-3.5" aria-hidden />
+                      <T>Configure Outlook OAuth</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              <div className="space-y-3 rounded-lg border border-border p-3">
+                <div className="space-y-1">
+                  <h4 className="text-xs font-medium uppercase text-muted-foreground">
+                    <T>Send email without asking</T>
+                  </h4>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      The agent sends email from your accounts without a confirmation card. You see
+                      each sent email in the chat.
+                    </T>
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  {[
+                    ...(bots.some((bot) => bot.id === "code")
+                      ? []
+                      : [
+                          {
+                            id: "code",
+                            name: gt`Code`,
+                            title: gt`Default coding workspace`,
+                          },
+                        ]),
+                    ...bots.map((bot) => ({ id: bot.id, name: bot.name, title: bot.title })),
+                  ].map((agent) => {
+                    const isAuto = (agentSendModes[agent.id] ?? "ask") === "auto";
+                    return (
+                      <div
+                        key={agent.id}
+                        className="flex items-center justify-between gap-3 rounded border border-border/60 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-medium">
+                            <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{agent.name}</span>
+                            <Badge variant={isAuto ? "secondary" : "outline"}>
+                              {isAuto ? <T>Auto-send</T> : <T>Ask first</T>}
+                            </Badge>
                           </div>
-                        ) : null}
-                      </div>
-                      <Switch
-                        checked={isAuto}
-                        disabled={!canManage || busy}
-                        aria-label={gt`Send email without asking for ${agent.name}`}
-                        onCheckedChange={async (checked) => {
-                          setBusy(true);
-                          const res = await runAction({
-                            environmentId,
-                            input: {
-                              _tag: "setAgentSendMode",
-                              agentId: agent.id,
-                              mode: checked ? "auto" : "ask",
-                            },
-                          });
-                          setBusy(false);
-                          if (res._tag === "Failure") {
-                            toastManager.add({
-                              type: "error",
-                              title: gt`Could not change the email setting. Try again.`,
+                          {agent.title ? (
+                            <div className="truncate text-2xs text-muted-foreground">
+                              {agent.title}
+                            </div>
+                          ) : null}
+                        </div>
+                        <Switch
+                          checked={isAuto}
+                          disabled={!canManage || busy}
+                          aria-label={gt`Send email without asking for ${agent.name}`}
+                          onCheckedChange={async (checked) => {
+                            setBusy(true);
+                            const res = await runAction({
+                              environmentId,
+                              input: {
+                                _tag: "setAgentSendMode",
+                                agentId: agent.id,
+                                mode: checked ? "auto" : "ask",
+                              },
                             });
-                          }
-                        }}
-                      />
-                    </div>
-                  );
-                })}
+                            setBusy(false);
+                            if (res._tag === "Failure") {
+                              toastManager.add({
+                                type: "error",
+                                title: gt`Could not change the email setting. Try again.`,
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -4419,114 +4501,201 @@ export function BotEmailPanel({
       {/* Add mailbox dialog */}
       {addingAccount ? (
         <Dialog open onOpenChange={(open) => !open && setAddingAccount(false)}>
-          <DialogPopup className="sm:max-w-lg">
+          <DialogPopup className={accountConnectMode === "imap" ? "sm:max-w-lg" : "sm:max-w-3xl"}>
             <DialogHeader>
               <DialogTitle>
                 <T>Connect email mailbox</T>
               </DialogTitle>
             </DialogHeader>
             <DialogPanel>
-              <div className="space-y-2.5">
-                <div className="flex gap-1.5">
-                  <Input
-                    value={accAddress}
-                    onChange={(e) => setAccAddress(e.target.value)}
-                    placeholder={gt`Email address`}
-                  />
+              <div className="space-y-3">
+                <div
+                  className="flex flex-wrap items-center gap-1.5 border-b border-border pb-2"
+                  role="tablist"
+                  aria-label={gt`Mailbox connection method`}
+                >
                   <Button
+                    type="button"
                     size="xs"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => void detectSettings()}
+                    role="tab"
+                    aria-selected={accountConnectMode === "imap"}
+                    variant={accountConnectMode === "imap" ? "secondary" : "outline"}
+                    onClick={() => setAccountConnectMode("imap")}
                   >
-                    <T>Detect</T>
+                    <T>IMAP / SMTP</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    role="tab"
+                    aria-selected={accountConnectMode === "gmail"}
+                    variant={accountConnectMode === "gmail" ? "secondary" : "outline"}
+                    onClick={() => setAccountConnectMode("gmail")}
+                  >
+                    <T>Gmail (OAuth)</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    role="tab"
+                    aria-selected={accountConnectMode === "outlook"}
+                    variant={accountConnectMode === "outlook" ? "secondary" : "outline"}
+                    onClick={() => setAccountConnectMode("outlook")}
+                  >
+                    <T>Outlook (OAuth)</T>
                   </Button>
                 </div>
-                {detectHint ? <p className="text-xs text-muted-foreground">{detectHint}</p> : null}
-                <Input
-                  value={accName}
-                  onChange={(e) => setAccName(e.target.value)}
-                  placeholder={gt`Display name (optional)`}
-                />
-                <Input
-                  value={accUsername}
-                  onChange={(e) => setAccUsername(e.target.value)}
-                  placeholder={gt`Username (defaults to email address)`}
-                />
-                <Input
-                  type="password"
-                  value={accPassword}
-                  onChange={(e) => setAccPassword(e.target.value)}
-                  placeholder={gt`Password or app password`}
-                />
-                <div className="grid grid-cols-3 gap-1.5">
-                  <Input
-                    value={imapHost}
-                    onChange={(e) => setImapHost(e.target.value)}
-                    placeholder={gt`IMAP host`}
-                    className="col-span-2"
-                  />
-                  <Input
-                    value={imapPort}
-                    onChange={(e) => setImapPort(e.target.value)}
-                    placeholder={gt`Port`}
-                  />
-                </div>
-                <div className="flex gap-1">
-                  {SECURITY_OPTIONS.map((opt) => (
-                    <Button
-                      key={`imap-${opt.value}`}
-                      size="xs"
-                      variant={imapSec === opt.value ? "secondary" : "outline"}
-                      onClick={() => setImapSec(opt.value)}
-                    >
-                      <T>
-                        IMAP <Var>{messages(opt.label)}</Var>
-                      </T>
-                    </Button>
-                  ))}
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <Input
-                    value={smtpHost}
-                    onChange={(e) => setSmtpHost(e.target.value)}
-                    placeholder={gt`SMTP host`}
-                    className="col-span-2"
-                  />
-                  <Input
-                    value={smtpPort}
-                    onChange={(e) => setSmtpPort(e.target.value)}
-                    placeholder={gt`Port`}
-                  />
-                </div>
-                <div className="flex gap-1">
-                  {SECURITY_OPTIONS.map((opt) => (
-                    <Button
-                      key={`smtp-${opt.value}`}
-                      size="xs"
-                      variant={smtpSec === opt.value ? "secondary" : "outline"}
-                      onClick={() => setSmtpSec(opt.value)}
-                    >
-                      <T>
-                        SMTP <Var>{messages(opt.label)}</Var>
-                      </T>
-                    </Button>
-                  ))}
-                </div>
+
+                {accountConnectMode === "gmail" ? (
+                  <BotGoogleAppsPanel environmentId={environmentId} />
+                ) : accountConnectMode === "outlook" ? (
+                  <BotOutlookPanel environmentId={environmentId} />
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex gap-1.5">
+                      <Input
+                        value={accAddress}
+                        onChange={(e) => setAccAddress(e.target.value)}
+                        placeholder={gt`Email address`}
+                      />
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void detectSettings()}
+                      >
+                        <T>Detect</T>
+                      </Button>
+                    </div>
+                    {detectHint ? (
+                      <div className="space-y-1.5">
+                        <p className="text-xs text-muted-foreground">{detectHint}</p>
+                        {detectedOAuthProvider ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {detectedOAuthProvider === "gmail" ||
+                            detectedOAuthProvider === "any" ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => setAccountConnectMode("gmail")}
+                              >
+                                <T>Continue with Gmail OAuth</T>
+                              </Button>
+                            ) : null}
+                            {detectedOAuthProvider === "outlook" ||
+                            detectedOAuthProvider === "any" ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => setAccountConnectMode("outlook")}
+                              >
+                                <T>Continue with Outlook OAuth</T>
+                              </Button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <Input
+                      value={accName}
+                      onChange={(e) => setAccName(e.target.value)}
+                      placeholder={gt`Display name (optional)`}
+                    />
+                    <Input
+                      value={accUsername}
+                      onChange={(e) => setAccUsername(e.target.value)}
+                      placeholder={gt`Username (defaults to email address)`}
+                    />
+                    <Input
+                      type="password"
+                      value={accPassword}
+                      onChange={(e) => setAccPassword(e.target.value)}
+                      placeholder={gt`Password or app password`}
+                    />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <Input
+                        value={imapHost}
+                        onChange={(e) => setImapHost(e.target.value)}
+                        placeholder={gt`IMAP host`}
+                        className="col-span-2"
+                      />
+                      <Input
+                        value={imapPort}
+                        onChange={(e) => setImapPort(e.target.value)}
+                        placeholder={gt`Port`}
+                      />
+                    </div>
+                    <div className="flex gap-1">
+                      {SECURITY_OPTIONS.map((opt) => (
+                        <Button
+                          key={`imap-${opt.value}`}
+                          size="xs"
+                          variant={imapSec === opt.value ? "secondary" : "outline"}
+                          onClick={() => setImapSec(opt.value)}
+                        >
+                          <T>
+                            IMAP <Var>{messages(opt.label)}</Var>
+                          </T>
+                        </Button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <Input
+                        value={smtpHost}
+                        onChange={(e) => setSmtpHost(e.target.value)}
+                        placeholder={gt`SMTP host`}
+                        className="col-span-2"
+                      />
+                      <Input
+                        value={smtpPort}
+                        onChange={(e) => setSmtpPort(e.target.value)}
+                        placeholder={gt`Port`}
+                      />
+                    </div>
+                    <div className="flex gap-1">
+                      {SECURITY_OPTIONS.map((opt) => (
+                        <Button
+                          key={`smtp-${opt.value}`}
+                          size="xs"
+                          variant={smtpSec === opt.value ? "secondary" : "outline"}
+                          onClick={() => setSmtpSec(opt.value)}
+                        >
+                          <T>
+                            SMTP <Var>{messages(opt.label)}</Var>
+                          </T>
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </DialogPanel>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setAddingAccount(false)}>
-                <T>Cancel</T>
-              </Button>
-              <Button
-                disabled={
-                  busy || !accAddress.trim() || !accPassword || !imapHost.trim() || !smtpHost.trim()
-                }
-                onClick={() => void saveAccount()}
-              >
-                <T>Connect</T>
-              </Button>
+              {accountConnectMode === "imap" ? (
+                <>
+                  <Button variant="outline" onClick={() => setAddingAccount(false)}>
+                    <T>Cancel</T>
+                  </Button>
+                  <Button
+                    disabled={
+                      busy ||
+                      !accAddress.trim() ||
+                      !accPassword ||
+                      !imapHost.trim() ||
+                      !smtpHost.trim()
+                    }
+                    onClick={() => void saveAccount()}
+                  >
+                    <T>Connect</T>
+                  </Button>
+                </>
+              ) : (
+                <Button variant="outline" onClick={() => setAddingAccount(false)}>
+                  <T>Done</T>
+                </Button>
+              )}
             </DialogFooter>
           </DialogPopup>
         </Dialog>

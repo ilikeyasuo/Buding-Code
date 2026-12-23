@@ -1,6 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  deletePendingAttachmentUpload,
+  runAttachmentUploadCycle,
+} from "@t3tools/client-runtime/state/attachments";
+import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -9,6 +13,9 @@ import {
   AuthOrchestrationOperateScope,
   MessageId,
   OPENBOT_LIBRARY_LIMITS,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
+  type AttachmentCreateUploadUrlInput,
   type EnvironmentId,
   type OpenBotLibraryFilePreview,
   type OpenBotLibraryFileSource,
@@ -23,7 +30,9 @@ import {
   type OfficePreviewKind,
 } from "@t3tools/shared/filePreview";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import { Plural, T, Var, part, plural, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
@@ -56,6 +65,7 @@ import {
   SearchIcon,
   StarIcon,
   Trash2Icon,
+  UploadIcon,
   UserIcon,
   XIcon,
   ZoomInIcon,
@@ -72,8 +82,10 @@ import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { useRemoteOpenResolution } from "../../remoteOpen";
 import { assetEnvironment } from "../../state/assets";
+import { attachmentEnvironment } from "../../state/attachments";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
+import { environmentProjects, projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { readPreparedConnection, useEnvironmentScope } from "../../state/session";
 import { shellEnvironment } from "../../state/shell";
@@ -159,9 +171,15 @@ export interface BotLibraryStorageOwner {
   readonly fileCount?: number;
 }
 
+export interface BotLibraryUploadContext {
+  readonly ownerId: string | null;
+  readonly folderId: string | null;
+}
+
 export interface BotLibraryPanelProps {
   readonly environmentId?: EnvironmentId;
   readonly label?: string | null;
+  readonly activeItemId?: string | null;
   readonly items?: readonly BotLibraryItem[];
   readonly folders?: readonly BotLibraryFolder[];
   readonly storageByOwner?: readonly BotLibraryStorageOwner[];
@@ -170,6 +188,7 @@ export interface BotLibraryPanelProps {
   readonly snapshotRevision?: number;
   readonly busy?: boolean;
   readonly canManage?: boolean;
+  readonly canUpload?: boolean;
   readonly canOpenExternal?: boolean;
   readonly revealLabel?: string;
   readonly resolveThumbnailUrl?: (item: BotLibraryItem) => Promise<string | null>;
@@ -185,6 +204,10 @@ export interface BotLibraryPanelProps {
   readonly onPlaceFile?: (itemId: string, folderId: string | null) => void | Promise<void>;
   readonly onDeleteFile?: (item: BotLibraryItem, deleteFromDisk: boolean) => void | Promise<void>;
   readonly onDownloadFile?: (item: BotLibraryItem) => void | Promise<void>;
+  readonly onUploadFiles?: (
+    files: readonly File[],
+    context: BotLibraryUploadContext,
+  ) => void | Promise<void>;
   readonly onOpenInSystem?: (item: BotLibraryItem) => void | Promise<void>;
   readonly onRevealInFileManager?: (item: BotLibraryItem) => void | Promise<void>;
   readonly onJumpToChat?: (item: BotLibraryItem) => void | Promise<void>;
@@ -515,6 +538,147 @@ interface RichLibraryPreviewState {
   readonly officeKind?: OfficePreviewKind;
   readonly src: string;
   readonly isBlobUrl: boolean;
+}
+
+const MAX_WORKSPACE_TEXT_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+function normalizeLibraryLookupPath(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/^\.\/+/u, "")
+    .replace(/^\/+/u, "");
+}
+
+function findLibraryItemByActiveId(
+  items: readonly BotLibraryItem[],
+  activeItemId: string | null | undefined,
+): BotLibraryItem | null {
+  const trimmed = activeItemId?.trim() ?? "";
+  if (!trimmed) return null;
+  const exactId = items.find((item) => item.id === trimmed);
+  if (exactId) return exactId;
+  const exactAbsolute = items.find((item) => item.absolutePath === trimmed);
+  if (exactAbsolute) return exactAbsolute;
+  const normalized = normalizeLibraryLookupPath(trimmed);
+  const exactPath = items.find(
+    (item) =>
+      item.path !== null &&
+      item.path !== undefined &&
+      normalizeLibraryLookupPath(item.path) === normalized,
+  );
+  if (exactPath) return exactPath;
+  const suffix = `/${normalized}`;
+  const suffixMatch = items.find((item) => {
+    const abs = item.absolutePath?.replace(/\\/gu, "/");
+    const rel = item.path?.replace(/\\/gu, "/");
+    return (abs && abs.endsWith(suffix)) || (rel && rel.endsWith(suffix));
+  });
+  if (suffixMatch) return suffixMatch;
+  return items.find((item) => item.name === trimmed) ?? null;
+}
+
+function sanitizeUploadFileName(rawName: string): string {
+  const base = rawName.split(/[\\/]/u).at(-1) ?? rawName;
+  const cleaned = base.replace(/\0/gu, "").trim();
+  return cleaned.length > 0 && cleaned !== "." && cleaned !== ".." ? cleaned : "uploaded-file";
+}
+
+async function decodeUtf8TextUpload(file: File): Promise<string | null> {
+  if (file.size > MAX_WORKSPACE_TEXT_UPLOAD_BYTES) return null;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const sampleLen = Math.min(bytes.byteLength, 8192);
+  for (let index = 0; index < sampleLen; index += 1) {
+    if (bytes[index] === 0) return null;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+class LibraryUploadTransportError extends Schema.TaggedError<LibraryUploadTransportError>()(
+  "LibraryUploadTransportError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+async function postLibraryUploadBytes(
+  url: string,
+  mimeType: string,
+  file: File,
+  signal: AbortSignal,
+): Promise<void> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": mimeType },
+    body: file,
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`Upload failed (${response.status})`);
+  }
+}
+
+async function uploadAttachmentToLibrary(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentId: EnvironmentId;
+  readonly file: File;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown }> {
+  const { registry, environmentId, file } = input;
+  const rawMime = file.type.trim().toLowerCase() || "application/octet-stream";
+  const imageMime = PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES.find(
+    (supported) => supported === rawMime,
+  );
+  const upload: AttachmentCreateUploadUrlInput =
+    imageMime && file.size > 0 && file.size <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+      ? {
+          type: "image",
+          name: sanitizeUploadFileName(file.name),
+          mimeType: imageMime,
+          sizeBytes: file.size,
+        }
+      : {
+          type: "file",
+          name: sanitizeUploadFileName(file.name),
+          mimeType: rawMime,
+          sizeBytes: Math.max(1, file.size),
+        };
+  const outcome = await Effect.runPromise(
+    runAttachmentUploadCycle({
+      registry,
+      createUploadUrl: attachmentEnvironment.createUploadUrl,
+      remove: attachmentEnvironment.remove,
+      environmentId,
+      upload,
+      resolveUploadUrl: (relativeUrl) => {
+        const connection = readPreparedConnection(environmentId);
+        return connection ? resolveAssetUrl(connection.httpBaseUrl, relativeUrl) : null;
+      },
+      transport: (url) =>
+        Effect.tryPromise({
+          try: (signal) => postLibraryUploadBytes(url, upload.mimeType, file, signal),
+          catch: (cause) =>
+            new LibraryUploadTransportError({
+              message: cause instanceof Error ? cause.message : "Upload failed",
+            }),
+        }),
+    }),
+  );
+  if (outcome.status === "uploaded") {
+    return { ok: true };
+  }
+  if (outcome.attachmentId) {
+    deletePendingAttachmentUpload({
+      registry,
+      remove: attachmentEnvironment.remove,
+      environmentId,
+      attachmentId: outcome.attachmentId,
+    });
+  }
+  return { ok: false, error: outcome.error };
 }
 
 function triggerFileDownload(preview: OpenBotLibraryFilePreview) {
@@ -981,6 +1145,7 @@ function LibraryMosaicGrid({
   selecting,
   canManage,
   selectedFileSet,
+  focusedItemId,
   folderById,
   selectedFolderId,
   getThumbnailUrl,
@@ -996,6 +1161,7 @@ function LibraryMosaicGrid({
   readonly selecting: boolean;
   readonly canManage: boolean;
   readonly selectedFileSet: ReadonlySet<string>;
+  readonly focusedItemId: string | null;
   readonly folderById: ReadonlyMap<string, BotLibraryFolder>;
   readonly selectedFolderId: string | null;
   readonly getThumbnailUrl?: ((item: BotLibraryItem) => string | null) | undefined;
@@ -1060,6 +1226,7 @@ function LibraryMosaicGrid({
           {column.items.map((item) => {
             const isImage = classifyFileType(item) === "image";
             const isSelected = selectedFileSet.has(item.id);
+            const isFocused = focusedItemId === item.id;
             const owner = ownerDisplayName(item);
             const folder = item.folderId ? folderById.get(item.folderId) : undefined;
             const subtitle =
@@ -1071,10 +1238,12 @@ function LibraryMosaicGrid({
               return (
                 <div
                   key={item.id}
+                  data-library-item-id={item.id}
+                  data-active={isFocused ? "true" : undefined}
                   className={cn(
                     "group relative overflow-hidden rounded-lg border bg-muted/20 transition-colors",
-                    isSelected
-                      ? "border-primary ring-2 ring-primary/30"
+                    isSelected || isFocused
+                      ? "border-primary ring-2 ring-primary/35"
                       : "hover:border-primary/40",
                   )}
                 >
@@ -1139,10 +1308,12 @@ function LibraryMosaicGrid({
             return (
               <div
                 key={item.id}
+                data-library-item-id={item.id}
+                data-active={isFocused ? "true" : undefined}
                 className={cn(
                   "group relative flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 transition-colors",
-                  isSelected
-                    ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                  isSelected || isFocused
+                    ? "border-primary bg-primary/5 ring-2 ring-primary/35"
                     : "hover:bg-accent/25",
                 )}
               >
@@ -1469,7 +1640,14 @@ function ConnectedBotLibraryPanel({
   const canManagePermission = useAtomValue(
     serverEnvironment.openbotLibraryAction.permissionAtom(environmentId),
   );
+  const canWriteWorkspaceFile = useAtomValue(
+    projectEnvironment.writeFile.permissionAtom(environmentId),
+  );
+  const canUploadAttachment = useAtomValue(
+    attachmentEnvironment.createUploadUrl.permissionAtom(environmentId),
+  );
   const runAction = useAtomCommand(serverEnvironment.openbotLibraryAction);
+  const writeProjectFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
     reportFailure: false,
@@ -1478,6 +1656,10 @@ function ConnectedBotLibraryPanel({
   const remoteOpen = useRemoteOpenResolution(environmentId);
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const configAtom = serverEnvironment.configValueAtom(environmentId);
+  const serverCwd = useAtomValue(configAtom, (config) => config?.cwd ?? null);
+  const envProjects = useAtomValue(environmentProjects.projectsAtom, (projects) =>
+    projects.filter((project) => project.environmentId === environmentId),
+  );
   const isLocalExec =
     remoteOpen.isResolved && remoteOpen.state.mode === "local-exec" && canOperateHost;
   const canOpenDefault = useAtomValue(
@@ -1851,6 +2033,132 @@ function ConnectedBotLibraryPanel({
     showFailureToast(gt`Could not update starred status`, result);
   };
 
+  const codeRootWritable =
+    serverCwd !== null && envProjects.some((project) => project.workspaceRoot === serverCwd);
+  const defaultBotRoot = bots.find((bot) => bot.workspacePath.trim().length > 0) ?? null;
+  const canUploadFiles = Boolean(
+    (canWriteWorkspaceFile && (defaultBotRoot !== null || codeRootWritable)) || canUploadAttachment,
+  );
+
+  const resolveWritableTarget = (
+    ownerId: string | null,
+  ): { readonly ownerId: string; readonly cwd: string } | null => {
+    if (!canWriteWorkspaceFile) return null;
+    if (ownerId !== null) {
+      const bot = botById.get(ownerId);
+      if (bot && bot.workspacePath.trim().length > 0) {
+        return { ownerId: bot.id, cwd: bot.workspacePath };
+      }
+    }
+    if (ownerId === null && codeRootWritable && serverCwd !== null) {
+      return { ownerId: "code", cwd: serverCwd };
+    }
+    if (defaultBotRoot !== null) {
+      return { ownerId: defaultBotRoot.id, cwd: defaultBotRoot.workspacePath };
+    }
+    if (codeRootWritable && serverCwd !== null) {
+      return { ownerId: "code", cwd: serverCwd };
+    }
+    return null;
+  };
+
+  const handleUploadFiles = async (files: readonly File[], context: BotLibraryUploadContext) => {
+    if (files.length === 0 || !canUploadFiles) return;
+    setActionBusy(true);
+    let uploadedCount = 0;
+    let firstError: string | null = null;
+    const workspaceTarget = resolveWritableTarget(context.ownerId);
+
+    for (const file of files) {
+      const safeName = sanitizeUploadFileName(file.name);
+      const textContent = workspaceTarget ? await decodeUtf8TextUpload(file) : null;
+      if (workspaceTarget && textContent !== null) {
+        const writeOutcome = await writeProjectFile({
+          environmentId,
+          input: {
+            cwd: workspaceTarget.cwd,
+            relativePath: safeName,
+            contents: textContent,
+          },
+        });
+        if (writeOutcome._tag === "Success") {
+          uploadedCount += 1;
+          if (context.folderId && canManagePermission) {
+            await runAction({
+              environmentId,
+              input: {
+                _tag: "placeFile",
+                fileId: `${workspaceTarget.ownerId}:workspace:${writeOutcome.value.relativePath}`,
+                folderId: context.folderId,
+              },
+            });
+          }
+          continue;
+        }
+        if (!canUploadAttachment) {
+          if (!isAtomCommandInterrupted(writeOutcome) && firstError === null) {
+            firstError =
+              thrownErrorMessage(squashAtomCommandFailure(writeOutcome), messages) ??
+              gt`Could not upload ${{ name: safeName }}`;
+          }
+          continue;
+        }
+      }
+
+      if (canUploadAttachment) {
+        if (file.size === 0) {
+          if (firstError === null) {
+            firstError = gt`${{ name: safeName }} is empty and cannot be uploaded as a binary attachment.`;
+          }
+          continue;
+        }
+        const uploadOutcome = await uploadAttachmentToLibrary({
+          registry,
+          environmentId,
+          file,
+        });
+        if (uploadOutcome.ok) {
+          uploadedCount += 1;
+        } else if (firstError === null) {
+          firstError =
+            thrownErrorMessage(uploadOutcome.error, messages) ??
+            gt`Could not upload ${{ name: safeName }}`;
+        }
+      } else if (firstError === null) {
+        firstError = gt`Binary file uploads require attachment upload permission.`;
+      }
+    }
+
+    if (uploadedCount > 0) {
+      const storageOutcome = await runAction({
+        environmentId,
+        input: { _tag: "storage" },
+      });
+      if (storageOutcome._tag === "Success" && storageOutcome.value._tag === "storage") {
+        setRefreshedStorage(storageOutcome.value.storage);
+      }
+      registry.refresh(serverEnvironment.openbotLibrary({ environmentId, input: {} }));
+      toastManager.add({
+        type: "success",
+        title: gt`Uploaded ${plural(
+          { count: uploadedCount },
+          {
+            one: part`${{ count: uploadedCount }} file`,
+            other: part`${{ count: uploadedCount }} files`,
+          },
+        )}`,
+      });
+    }
+    if (firstError !== null) {
+      toastManager.add({
+        type: "error",
+        title: gt`Upload failed`,
+        description: firstError,
+      });
+    }
+    setActionBusy(false);
+  };
+
   const handleOpenFile = async (item: BotLibraryItem) => {
     if (item.name.toLowerCase().endsWith(".xlsx") && item.path) {
       if (item.ownerId === "shared") {
@@ -1945,6 +2253,7 @@ function ConnectedBotLibraryPanel({
       <BotLibraryPanel
         environmentId={environmentId}
         label={label}
+        activeItemId={overrides.activeItemId ?? null}
         items={overrides.items ?? mapped?.items ?? EMPTY_ITEMS}
         folders={overrides.folders ?? mapped?.folders ?? EMPTY_FOLDERS}
         {...(overrides.storageByOwner !== undefined
@@ -1957,6 +2266,7 @@ function ConnectedBotLibraryPanel({
         snapshotRevision={overrides.snapshotRevision ?? snapshot?.revision ?? 0}
         busy={overrides.busy ?? (actionBusy || AsyncResult.isInitial(snapshotResult))}
         canManage={overrides.canManage ?? canManagePermission}
+        canUpload={overrides.canUpload ?? canUploadFiles}
         canOpenExternal={overrides.canOpenExternal ?? canOpenDefault}
         {...(overrides.revealLabel !== undefined
           ? { revealLabel: overrides.revealLabel }
@@ -1972,6 +2282,7 @@ function ConnectedBotLibraryPanel({
         onPlaceFile={overrides.onPlaceFile ?? handlePlaceFile}
         onDeleteFile={overrides.onDeleteFile ?? handleDeleteFile}
         onDownloadFile={overrides.onDownloadFile ?? handleDownloadFile}
+        onUploadFiles={overrides.onUploadFiles ?? handleUploadFiles}
         onOpenInSystem={overrides.onOpenInSystem ?? handleOpenInSystem}
         onRevealInFileManager={overrides.onRevealInFileManager ?? handleRevealInFileManager}
         onJumpToChat={overrides.onJumpToChat ?? handleJumpToChat}
@@ -2241,6 +2552,7 @@ export default function BotLibrary({
 function BotLibraryPanel({
   environmentId,
   label = null,
+  activeItemId = null,
   items = EMPTY_ITEMS,
   folders = EMPTY_FOLDERS,
   storageByOwner,
@@ -2249,6 +2561,7 @@ function BotLibraryPanel({
   snapshotRevision = 0,
   busy = false,
   canManage = true,
+  canUpload = false,
   canOpenExternal = false,
   revealLabel,
   resolveThumbnailUrl,
@@ -2260,6 +2573,7 @@ function BotLibraryPanel({
   onPlaceFile,
   onDeleteFile,
   onDownloadFile,
+  onUploadFiles,
   onOpenInSystem,
   onRevealInFileManager,
   onJumpToChat,
@@ -2273,6 +2587,9 @@ function BotLibraryPanel({
   const gt = useGT();
   const ownerWindow = useOwnerWindow();
   const codeLabel = gt`Code`;
+  const panelRootRef = useRef<HTMLDivElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const lastScrolledActiveRef = useRef<string | null>(null);
 
   const [sectionTab, setSectionTab] = useState<LibrarySectionTab>("files");
   const [scope, setScope] = useState<LibraryScope>(ALL_SCOPE);
@@ -2280,6 +2597,9 @@ function BotLibraryPanel({
   const [fileTypeFilter, setFileTypeFilter] = useState<FileTypeFilter>("all");
   const [sortMode, setSortMode] = useState<FileSortMode>("newest");
   const [viewMode, setViewMode] = useState<ViewMode>("mosaic");
+  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+  const [seenActiveMatchKey, setSeenActiveMatchKey] = useState<string | null>(null);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [newFolderOwnerId, setNewFolderOwnerId] = useState<string>(CODE_OWNER_SENTINEL);
@@ -2296,6 +2616,35 @@ function BotLibraryPanel({
 
   const [nowMs] = useState(() => Date.now());
   const now = new Date(nowMs);
+
+  const matchedActiveItem = findLibraryItemByActiveId(items, activeItemId);
+  const activeMatchKey = matchedActiveItem ? `${activeItemId ?? ""}:${matchedActiveItem.id}` : null;
+  if (activeMatchKey !== null && seenActiveMatchKey !== activeMatchKey && matchedActiveItem) {
+    setSeenActiveMatchKey(activeMatchKey);
+    setFocusedItemId(matchedActiveItem.id);
+    if (sectionTab !== "files") setSectionTab("files");
+    if (scope.kind !== "all") setScope(ALL_SCOPE);
+    if (searchQuery !== "") setSearchQuery("");
+    if (fileTypeFilter !== "all") setFileTypeFilter("all");
+  }
+
+  const hasFocusedItem = focusedItemId !== null && items.some((item) => item.id === focusedItemId);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll a deep-linked library file into view once its element mounts.
+  useEffect(() => {
+    if (!focusedItemId || !activeMatchKey || !hasFocusedItem || sectionTab !== "files") return;
+    if (lastScrolledActiveRef.current === `${activeMatchKey}:${viewMode}`) return;
+    const root = panelRootRef.current;
+    if (!root) return;
+    const nodes = root.querySelectorAll<HTMLElement>("[data-library-item-id]");
+    for (const node of nodes) {
+      if (node.dataset.libraryItemId === focusedItemId) {
+        lastScrolledActiveRef.current = `${activeMatchKey}:${viewMode}`;
+        node.scrollIntoView?.({ block: "center", behavior: "smooth" });
+        return;
+      }
+    }
+  }, [activeMatchKey, focusedItemId, hasFocusedItem, sectionTab, viewMode]);
 
   const itemIdSet = new Set(items.map((item) => item.id));
   const activeSelectedFileIds = selectedFileIds.filter((id) => itemIdSet.has(id));
@@ -2468,12 +2817,27 @@ function BotLibraryPanel({
   };
 
   const handleActivateItem = (item: BotLibraryItem, event: MouseEvent) => {
+    setFocusedItemId(item.id);
     if (canSelectAny && (selecting || isSelectModifierClick(event))) {
       event.preventDefault();
       toggleFileSelected(item, event);
       return;
     }
     openItemPreview(item);
+  };
+
+  const handleUploadPick = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || !onUploadFiles || !canUpload) return;
+    const picked = Array.from(fileList);
+    const ownerId =
+      scope.kind === "owner"
+        ? scope.ownerId
+        : selectedFolderId !== null
+          ? (folderById.get(selectedFolderId)?.ownerId ?? null)
+          : null;
+    setUploadingFiles(true);
+    await onUploadFiles(picked, { ownerId, folderId: selectedFolderId });
+    setUploadingFiles(false);
   };
 
   const handleBatchDownload = async () => {
@@ -2816,7 +3180,19 @@ function BotLibraryPanel({
       : [];
 
   return (
-    <div className="space-y-4">
+    <div ref={panelRootRef} className="space-y-4">
+      <input
+        ref={uploadInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        aria-label={gt`Upload files to library`}
+        onChange={(event) => {
+          const files = event.currentTarget.files;
+          void handleUploadPick(files);
+          event.currentTarget.value = "";
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
         <div className="flex items-center gap-2">
           {label ? <h3 className="text-sm font-semibold">{label}</h3> : null}
@@ -3366,6 +3742,18 @@ function BotLibraryPanel({
               </nav>
 
               <div className="flex shrink-0 items-center gap-1">
+                {canUpload && onUploadFiles && !selecting ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busy || uploadingFiles}
+                    onClick={() => uploadInputRef.current?.click()}
+                  >
+                    <UploadIcon className="size-3.5" aria-hidden />
+                    {uploadingFiles ? <T>Uploading…</T> : <T>Upload</T>}
+                  </Button>
+                ) : null}
                 {!selecting ? (
                   <div
                     className="flex items-center gap-0.5"
@@ -3562,6 +3950,17 @@ function BotLibraryPanel({
                   >
                     <T>Clear filters</T>
                   </Button>
+                ) : canUpload && onUploadFiles ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busy || uploadingFiles}
+                    onClick={() => uploadInputRef.current?.click()}
+                  >
+                    <UploadIcon className="size-3.5" aria-hidden />
+                    {uploadingFiles ? <T>Uploading…</T> : <T>Upload files</T>}
+                  </Button>
                 ) : null}
               </div>
             ) : viewMode === "mosaic" ? (
@@ -3570,6 +3969,7 @@ function BotLibraryPanel({
                 selecting={selecting}
                 canManage={canSelectAny}
                 selectedFileSet={selectedFileSet}
+                focusedItemId={focusedItemId}
                 folderById={folderById}
                 selectedFolderId={selectedFolderId}
                 getThumbnailUrl={getThumbnailUrl}
@@ -3648,13 +4048,16 @@ function BotLibraryPanel({
                   const folder = item.folderId ? folderById.get(item.folderId) : undefined;
                   const isImage = classifyFileType(item) === "image";
                   const isSelected = selectedFileSet.has(item.id);
+                  const isFocused = focusedItemId === item.id;
                   return (
                     <div
                       key={item.id}
+                      data-library-item-id={item.id}
+                      data-active={isFocused ? "true" : undefined}
                       className={cn(
                         "group flex flex-col justify-between gap-2 rounded-lg border p-2.5 transition-colors",
-                        isSelected
-                          ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                        isSelected || isFocused
+                          ? "border-primary bg-primary/5 ring-2 ring-primary/35"
                           : "hover:bg-accent/25",
                       )}
                     >
@@ -3755,6 +4158,7 @@ function BotLibraryPanel({
                         const folder = item.folderId ? folderById.get(item.folderId) : undefined;
                         const isImage = classifyFileType(item) === "image";
                         const isSelected = selectedFileSet.has(item.id);
+                        const isFocused = focusedItemId === item.id;
                         const dateDisplay = group.label
                           ? formatTimeOfDay(item.updatedAt)
                           : formatDayGroupLabel(
@@ -3768,9 +4172,13 @@ function BotLibraryPanel({
                         return (
                           <div
                             key={item.id}
+                            data-library-item-id={item.id}
+                            data-active={isFocused ? "true" : undefined}
                             className={cn(
                               "flex items-center gap-1 pr-2 transition-colors",
-                              isSelected ? "bg-primary/5" : "hover:bg-accent/25",
+                              isSelected || isFocused
+                                ? "bg-primary/5 ring-2 ring-inset ring-primary/35"
+                                : "hover:bg-accent/25",
                             )}
                           >
                             {canSelectAny ? (

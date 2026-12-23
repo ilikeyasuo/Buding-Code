@@ -129,6 +129,7 @@ export function WorkflowEditor({
   const [builderMounted, setBuilderMounted] = useState(false);
   const [referencedStepIds, setReferencedStepIds] = useState<string[]>([]);
   const [highlightedNodeIds, setHighlightedNodeIds] = useState<readonly string[]>([]);
+  const [morphToken, setMorphToken] = useState(0);
   const [fitVersion, setFitVersion] = useState(0);
   const [spotClientId] = useState(() => randomUUID());
   const lastSyncedSpotRef = useRef<string | null>(null);
@@ -431,6 +432,7 @@ export function WorkflowEditor({
   function applyBuilderGraph(next: WorkflowGraph, touchedIds: readonly string[]) {
     const wasEmpty = graph.nodes.length === 0 && next.nodes.length > 0;
     setHighlightedNodeIds(touchedIds);
+    setMorphToken((value) => value + 1);
     commit(editWorkflow(draft, next));
     if (wasEmpty) {
       setFitVersion((value) => value + 1);
@@ -755,6 +757,7 @@ export function WorkflowEditor({
           names={new Map(bots.map((b) => [b.id, b.name]))}
           emailAccounts={emailAccountNames}
           highlightedNodeIds={activeHighlightedNodeIds}
+          morphToken={morphToken}
           referencedNodeIds={activeReferencedSet}
           collaboratorSpots={collaboratorSpots}
           peerSpots={peerSpots}
@@ -829,6 +832,7 @@ export function WorkflowEditor({
           <div className={cn("flex min-h-0 min-w-0 flex-col", !builderOpen && "hidden")}>
             <WorkflowBuilderPanel
               environmentId={environmentId}
+              open={builderOpen}
               workflowId={workflowId}
               workflowTitle={summary.title}
               graph={graph}
@@ -846,6 +850,7 @@ export function WorkflowEditor({
               onBeforeServerSend={() => save()}
               onServerRevisionApplied={() => {
                 setConflict(null);
+                setMorphToken((value) => value + 1);
                 update(null);
               }}
               onSelectNode={(id) => {

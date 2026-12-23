@@ -38,22 +38,18 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  ArrowDownIcon,
+  ArrowUpDownIcon,
+  ArrowUpIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  Columns3Icon,
-  CopyIcon,
   ExternalLinkIcon,
   FileSpreadsheetIcon,
   FolderOpenIcon,
   FunctionSquareIcon,
-  Grid3X3Icon,
   PlusIcon,
-  RefreshCwIcon,
-  RotateCcwIcon,
-  Rows3Icon,
-  SaveIcon,
-  Table2Icon,
   Trash2Icon,
+  UploadIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -76,19 +72,135 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
+import {
+  addWorksheet,
+  applyCsvImportToSheet,
+  applyStyleToRange,
+  buildPersistedWorkbookMetadata,
+  canRedo,
+  canUndo,
+  cellAddressKey,
+  clearAllColumnFilters,
+  clearCellRange,
+  columnLetters,
+  computeSheetPendingEdits,
+  computeVisibleRowIndices,
+  countWorkbookPendingEdits,
+  createUndoHistory,
+  createWorkbookFromCsv,
+  createWorkbookFromServerSheet,
+  deleteColumnInSheet,
+  deleteRowInSheet,
+  deleteWorksheet,
+  editMapKey,
+  findMergeAtCell,
+  getActiveSheet,
+  getSheetCellDisplayValue,
+  getSheetCellRawInput,
+  hasActiveColumnFilters,
+  hasOverlappingMerge,
+  hydrateServerSheetInWorkbook,
+  insertColumnInSheet,
+  insertRowInSheet,
+  isCellDirty,
+  markWorkbookBaselineSaved,
+  mergeCells,
+  parseCsv,
+  pushUndoHistory,
+  rangeAddressLabel,
+  readPersistedWorkbookMetadata,
+  redoHistory,
+  renameWorksheet,
+  replaceUndoPresent,
+  serializeCsv,
+  setCellInput,
+  setColumnFilter,
+  setFreezePanes,
+  sortSheetByColumn,
+  spreadsheetMetaStorageKey,
+  type CellCoord,
+  type CellStyle,
+  type FreezePanes,
+  type UndoHistory,
+  type WorkbookModel,
+  undoHistory,
+  unmergeCells,
+  updateActiveSheet,
+  validateSheetName,
+  writePersistedWorkbookMetadata,
+} from "./botSpreadsheetOps";
+import {
+  BotSpreadsheetSheetTabs,
+  BotSpreadsheetToolbar,
+  CELL_ALIGN_CLASS,
+  CELL_BG_CLASS,
+  CELL_TEXT_COLOR_CLASS,
+} from "./botSpreadsheetToolbar";
 
-interface LoadedSheetState {
-  readonly file: OpenBotSpreadsheetFile;
-  readonly sheetNames: readonly string[];
-  readonly sheet: string;
-  readonly rowCount: number;
-  readonly columnCount: number;
-  readonly rows: readonly (readonly string[])[];
-  readonly formulas: Readonly<Record<string, string>>;
-  readonly loadedMaxRows: number;
-  readonly loadedMaxColumns: number;
+type SpreadsheetSession =
+  | {
+      readonly kind: "server";
+      readonly file: OpenBotSpreadsheetFile;
+      readonly originalServerSheetNames: readonly string[];
+      readonly loadedMaxRows: number;
+      readonly loadedMaxColumns: number;
+    }
+  | {
+      readonly kind: "csv";
+      readonly fileName: string;
+    };
+
+const HEADER_ROW_HEIGHT_PX = 28;
+const FILTER_ROW_HEIGHT_PX = 32;
+const DATA_ROW_HEIGHT_PX = 28;
+const ROW_NUM_COL_WIDTH_PX = 40;
+const DATA_COL_WIDTH_PX = 112;
+
+function spreadsheetFileKey(file: OpenBotSpreadsheetFile): string {
+  const normalized = file.path.replaceAll("\\", "/").replace(/^\/+/u, "");
+  return file.kind === "workspace"
+    ? `workspace:${file.agentId}:${normalized}`
+    : `shared:${normalized}`;
+}
+
+function fileStemName(fileName: string): string {
+  const base = fileName.replace(/^.*[/\\]/u, "");
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- Standard spreadsheet worksheet identifier fallback.
+  return base.replace(/\.[^.]+$/u, "") || "Sheet1";
+}
+
+async function readFileTextSafe(file: File): Promise<string | null> {
+  try {
+    return await file.text();
+  } catch {
+    return null;
+  }
+}
+
+function triggerCsvDownload(ownerWindow: Window, fileName: string, csvText: string): boolean {
+  try {
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = globalThis.URL.createObjectURL(blob);
+    const link = ownerWindow.document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    ownerWindow.document.body.appendChild(link);
+    link.click();
+    link.remove();
+    globalThis.URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readWindowStorage(ownerWindow: Window): Storage | null {
+  try {
+    return ownerWindow.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 const DEFAULT_LOAD_ROWS = 500;
@@ -411,29 +523,7 @@ function paintCanvasHeadersAndSelection(
   ctx.restore();
 }
 
-function columnLetters(index: number): string {
-  let n = index + 1;
-  let result = "";
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    result = String.fromCharCode(65 + rem) + result;
-    n = Math.floor((n - 1) / 26);
-  }
-  return result;
-}
-
-function cellAddressKey(row: number, col: number): string {
-  return `${columnLetters(col)}${row + 1}`;
-}
-
-function editMapKey(row: number, col: number): string {
-  return `${row}:${col}`;
-}
-
-interface CellAddr {
-  readonly row: number;
-  readonly col: number;
-}
+type CellAddr = CellCoord;
 
 interface CellSelection {
   readonly anchor: CellAddr;
@@ -928,7 +1018,9 @@ export function BotSpreadsheetEditorPanel({
     initialFile?.kind === "workspace" ? initialFile.agentId : "",
   );
   const [filePath, setFilePath] = useState<string>(initialFile?.path ?? "");
-  const [loaded, setLoaded] = useState<LoadedSheetState | null>(null);
+  const [session, setSession] = useState<SpreadsheetSession | null>(null);
+  const [history, setHistory] = useState<UndoHistory<WorkbookModel> | null>(null);
+  const [metaDirty, setMetaDirty] = useState(false);
   const [styledBytes, setStyledBytes] = useState<Uint8Array | null>(null);
   const [viewMode, setViewMode] = useState<"styled" | "grid">("styled");
   const [styledFailed, setStyledFailed] = useState(false);
@@ -936,29 +1028,30 @@ export function BotSpreadsheetEditorPanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selection, setSelection] = useState<CellSelection | null>(null);
   const [editingCell, setEditingCell] = useState<CellAddr | null>(null);
-  const [editRestore, setEditRestore] = useState<{
-    readonly key: string;
-    readonly previous: OpenBotSpreadsheetCellEdit | undefined;
-  } | null>(null);
-  const [dirtyEdits, setDirtyEdits] = useState<
-    Readonly<Record<string, OpenBotSpreadsheetCellEdit>>
-  >({});
+  const [inlineDraft, setInlineDraft] = useState<string>("");
+  const [filterRowOpen, setFilterRowOpen] = useState(false);
   const [rowPage, setRowPage] = useState(0);
   const [colPage, setColPage] = useState(0);
   const gridContainerRef = useRef<HTMLDivElement>(null);
+  const csvFileInputRef = useRef<HTMLInputElement>(null);
   const draggingSelectionRef = useRef(false);
   const ownerWindow = useOwnerWindow();
 
+  const workbook = history?.present ?? null;
+  const activeSheet = workbook ? getActiveSheet(workbook) : null;
   const effectiveAgentId = selectedAgentId || bots[0]?.id || "";
-  const dirtyList = Object.values(dirtyEdits);
-  const dirtyCount = dirtyList.length;
+  const isServerBacked = session?.kind === "server";
+  const dirtyCellCount = workbook ? countWorkbookPendingEdits(workbook) : 0;
+  const hasUnsavedChanges = dirtyCellCount > 0 || (isServerBacked && metaDirty);
+  const dirtyReportCount =
+    dirtyCellCount + (isServerBacked && metaDirty && dirtyCellCount === 0 ? 1 : 0);
   const selectedCell = selection?.focus ?? null;
   const selectedRange = selection ? normalizeSelection(selection) : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Notify parent modal of unsaved edit count so closing the dialog prompts before discarding.
   useEffect(() => {
-    onDirtyCountChange?.(dirtyCount);
-  }, [dirtyCount, onDirtyCountChange]);
+    onDirtyCountChange?.(dirtyReportCount);
+  }, [dirtyReportCount, onDirtyCountChange]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release pointer drag range selection when the mouse button is released anywhere in the window.
   useEffect(() => {
@@ -974,10 +1067,10 @@ export function BotSpreadsheetEditorPanel({
   }, [ownerWindow]);
 
   const confirmDiscardDirty = async (): Promise<boolean> => {
-    if (dirtyCount === 0) return true;
+    if (!hasUnsavedChanges) return true;
     return Boolean(
       await requestConfirmDialog(
-        gt`You have ${{ count: dirtyCount }} unsaved spreadsheet edits. Discard unsaved changes?`,
+        gt`You have unsaved spreadsheet changes. Discard unsaved changes?`,
         { variant: "destructive" },
       ),
     );
@@ -1017,21 +1110,20 @@ export function BotSpreadsheetEditorPanel({
     setStyledBytes(null);
   };
 
-  const loadSheet = async (
+  const loadServerWorkbook = async (
     file: OpenBotSpreadsheetFile,
     sheet?: string,
     limits?: { readonly maxRows: number; readonly maxColumns: number },
   ) => {
+    const prevMaxRows = session?.kind === "server" ? session.loadedMaxRows : DEFAULT_LOAD_ROWS;
+    const prevMaxCols = session?.kind === "server" ? session.loadedMaxColumns : DEFAULT_LOAD_COLS;
     const maxRows = Math.min(
       MAX_CONTRACT_ROWS,
-      Math.max(DEFAULT_LOAD_ROWS, limits?.maxRows ?? loaded?.loadedMaxRows ?? DEFAULT_LOAD_ROWS),
+      Math.max(DEFAULT_LOAD_ROWS, limits?.maxRows ?? prevMaxRows),
     );
     const maxColumns = Math.min(
       MAX_CONTRACT_COLS,
-      Math.max(
-        DEFAULT_LOAD_COLS,
-        limits?.maxColumns ?? loaded?.loadedMaxColumns ?? DEFAULT_LOAD_COLS,
-      ),
+      Math.max(DEFAULT_LOAD_COLS, limits?.maxColumns ?? prevMaxCols),
     );
     setBusy(true);
     setErrorMessage(null);
@@ -1047,20 +1139,28 @@ export function BotSpreadsheetEditorPanel({
     });
     setBusy(false);
     if (result._tag === "Success" && result.value._tag === "sheet") {
-      setLoaded({
-        file,
+      const metaKey = spreadsheetMetaStorageKey(environmentId, spreadsheetFileKey(file));
+      const metadata = readPersistedWorkbookMetadata(readWindowStorage(ownerWindow), metaKey);
+      const nextWorkbook = createWorkbookFromServerSheet({
         sheetNames: result.value.sheetNames,
-        sheet: result.value.sheet,
+        activeSheetName: result.value.sheet,
         rowCount: result.value.rowCount,
         columnCount: result.value.columnCount,
         rows: result.value.rows,
         formulas: result.value.formulas,
+        metadata,
+      });
+      setSession({
+        kind: "server",
+        file,
+        originalServerSheetNames: result.value.sheetNames,
         loadedMaxRows: maxRows,
         loadedMaxColumns: maxColumns,
       });
-      setDirtyEdits({});
+      setHistory(createUndoHistory(nextWorkbook));
+      setMetaDirty(false);
       setEditingCell(null);
-      setEditRestore(null);
+      setInlineDraft("");
       setRowPage(0);
       setColPage(0);
       setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
@@ -1092,20 +1192,28 @@ export function BotSpreadsheetEditorPanel({
     }).then((result) => {
       if (cancelled) return;
       if (result._tag === "Success" && result.value._tag === "sheet") {
-        setLoaded({
-          file: initialFile,
+        const metaKey = spreadsheetMetaStorageKey(environmentId, spreadsheetFileKey(initialFile));
+        const metadata = readPersistedWorkbookMetadata(readWindowStorage(ownerWindow), metaKey);
+        const nextWorkbook = createWorkbookFromServerSheet({
           sheetNames: result.value.sheetNames,
-          sheet: result.value.sheet,
+          activeSheetName: result.value.sheet,
           rowCount: result.value.rowCount,
           columnCount: result.value.columnCount,
           rows: result.value.rows,
           formulas: result.value.formulas,
+          metadata,
+        });
+        setSession({
+          kind: "server",
+          file: initialFile,
+          originalServerSheetNames: result.value.sheetNames,
           loadedMaxRows: DEFAULT_LOAD_ROWS,
           loadedMaxColumns: DEFAULT_LOAD_COLS,
         });
-        setDirtyEdits({});
+        setHistory(createUndoHistory(nextWorkbook));
+        setMetaDirty(false);
         setEditingCell(null);
-        setEditRestore(null);
+        setInlineDraft("");
         setRowPage(0);
         setColPage(0);
         setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
@@ -1122,13 +1230,13 @@ export function BotSpreadsheetEditorPanel({
     return () => {
       cancelled = true;
     };
-  }, [environmentId, gt, initialFile, messages, runAction]);
+  }, [environmentId, gt, initialFile, messages, ownerWindow, runAction]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch raw XLSX bytes for @betteroffice/xlsx styled canvas rendering when a workbook is open and indexed in the File Library.
   useEffect(() => {
-    if (!loaded || styledBytes !== null) return;
-    const targetOwner = loaded.file.kind === "workspace" ? loaded.file.agentId : "shared";
-    const normalizedPath = loaded.file.path.replaceAll("\\", "/").replace(/^\/+/u, "");
+    if (session?.kind !== "server" || styledBytes !== null) return;
+    const targetOwner = session.file.kind === "workspace" ? session.file.agentId : "shared";
+    const normalizedPath = session.file.path.replaceAll("\\", "/").replace(/^\/+/u, "");
     const matched = libraryEntries.find(
       (entry) =>
         entry.ownerId === targetOwner &&
@@ -1161,10 +1269,66 @@ export function BotSpreadsheetEditorPanel({
     return () => {
       cancelled = true;
     };
-  }, [environmentId, libraryEntries, loaded, runLibraryAction, styledBytes]);
+  }, [environmentId, libraryEntries, runLibraryAction, session, styledBytes]);
 
-  const canRenderStyledCanvas = styledBytes !== null && !styledFailed;
-  const showingStyledCanvas = canRenderStyledCanvas && viewMode === "styled" && dirtyCount === 0;
+  const hasLocalSheetCustomizations =
+    activeSheet !== null &&
+    (Object.keys(activeSheet.styles).length > 0 ||
+      activeSheet.merges.length > 0 ||
+      activeSheet.freeze.rows > 0 ||
+      activeSheet.freeze.cols > 0 ||
+      hasActiveColumnFilters(activeSheet) ||
+      activeSheet.serverSheetName === null);
+
+  const canRenderStyledCanvas =
+    isServerBacked &&
+    styledBytes !== null &&
+    !styledFailed &&
+    activeSheet?.serverSheetName !== null;
+  const showingStyledCanvas =
+    canRenderStyledCanvas &&
+    viewMode === "styled" &&
+    !hasUnsavedChanges &&
+    !hasLocalSheetCustomizations &&
+    !filterRowOpen;
+
+  const commitWorkbookMutation = (
+    updater: (wb: WorkbookModel) => WorkbookModel,
+    mutationLabel: string,
+    options?: {
+      readonly groupKey?: string;
+      readonly marksMeta?: boolean;
+      readonly switchToGrid?: boolean;
+    },
+  ) => {
+    setHistory((prev) => {
+      if (!prev) return prev;
+      const next = updater(prev.present);
+      if (next === prev.present) return prev;
+      return pushUndoHistory(prev, next, mutationLabel, options?.groupKey);
+    });
+    if (options?.marksMeta) setMetaDirty(true);
+    if (options?.switchToGrid !== false && viewMode === "styled") {
+      setViewMode("grid");
+    }
+  };
+
+  const handleUndo = () => {
+    if (!history || !canUndo(history) || busy) return;
+    setEditingCell(null);
+    setInlineDraft("");
+    setHistory((prev) => (prev ? undoHistory(prev) : prev));
+    if (viewMode === "styled") setViewMode("grid");
+  };
+
+  const handleRedo = () => {
+    if (!history || !canRedo(history) || busy) return;
+    setEditingCell(null);
+    setInlineDraft("");
+    setHistory((prev) => (prev ? redoHistory(prev) : prev));
+    if (viewMode === "styled") setViewMode("grid");
+  };
+
   const handleOpenPath = async () => {
     const trimmed = filePath.trim();
     if (!trimmed) return;
@@ -1172,59 +1336,216 @@ export function BotSpreadsheetEditorPanel({
     if (!(await confirmDiscardDirty())) return;
     setStyledBytes(null);
     setStyledFailed(false);
+    setFilterRowOpen(false);
     if (sourceKind === "workspace") {
-      await loadSheet({ kind: "workspace", agentId: effectiveAgentId, path: trimmed });
+      await loadServerWorkbook({ kind: "workspace", agentId: effectiveAgentId, path: trimmed });
       return;
     }
-    await loadSheet({ kind: "shared", path: trimmed });
+    await loadServerWorkbook({ kind: "shared", path: trimmed });
   };
 
-  const handleSwitchSheet = async (sheetName: string) => {
-    if (!loaded || loaded.sheet === sheetName || busy) return;
-    if (!(await confirmDiscardDirty())) return;
-    await loadSheet(loaded.file, sheetName);
+  const handleSelectSheet = async (index: number) => {
+    if (!workbook || index < 0 || index >= workbook.sheets.length || busy) return;
+    if (index === workbook.activeSheetIndex) return;
+    setEditingCell(null);
+    setInlineDraft("");
+    setRowPage(0);
+    setColPage(0);
+    setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+    setHistory((prev) =>
+      prev ? replaceUndoPresent(prev, { ...prev.present, activeSheetIndex: index }) : prev,
+    );
+
+    const target = workbook.sheets[index];
+    if (target && !target.hydrated && target.serverSheetName && session?.kind === "server") {
+      setBusy(true);
+      const result = await runAction({
+        environmentId,
+        input: {
+          _tag: "readSheet",
+          file: session.file,
+          sheet: target.serverSheetName,
+          maxRows: session.loadedMaxRows,
+          maxColumns: session.loadedMaxColumns,
+        },
+      });
+      setBusy(false);
+      if (result._tag === "Success" && result.value._tag === "sheet") {
+        const sheetData = result.value;
+        setHistory((prev) =>
+          prev
+            ? replaceUndoPresent(
+                prev,
+                hydrateServerSheetInWorkbook(prev.present, index, {
+                  rowCount: sheetData.rowCount,
+                  columnCount: sheetData.columnCount,
+                  rows: sheetData.rows,
+                  formulas: sheetData.formulas,
+                }),
+              )
+            : prev,
+        );
+      } else if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt`Could not load worksheet`,
+          description:
+            error instanceof Error
+              ? (thrownErrorMessage(error, messages) ?? error.message)
+              : undefined,
+        });
+      }
+    }
+  };
+
+  const handleAddSheet = () => {
+    if (!canManage || !workbook || busy) return;
+    setEditingCell(null);
+    setInlineDraft("");
+    commitWorkbookMutation((wb) => addWorksheet(wb), "Add worksheet", { marksMeta: true });
+    setRowPage(0);
+    setColPage(0);
+    setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+  };
+
+  const handleRenameSheet = (index: number, nextName: string): boolean => {
+    if (!canManage || !workbook || busy) return false;
+    const validation = validateSheetName(workbook, nextName, index);
+    if (!validation.ok) {
+      const description =
+        validation.reason === "empty"
+          ? gt`Worksheet name cannot be empty.`
+          : validation.reason === "invalid_chars"
+            ? gt`Worksheet names cannot contain [ ] : * ? / or \\.`
+            : validation.reason === "too_long"
+              ? gt`Worksheet names must be 31 characters or fewer.`
+              : gt`A worksheet with that name already exists.`;
+      toastManager.add({
+        type: "error",
+        title: gt`Invalid worksheet name`,
+        description,
+      });
+      return false;
+    }
+    commitWorkbookMutation(
+      (wb) => renameWorksheet(wb, index, validation.name),
+      "Rename worksheet",
+      {
+        marksMeta: true,
+      },
+    );
+    return true;
+  };
+
+  const handleDeleteSheet = async (index: number) => {
+    if (!canManage || !workbook || busy || workbook.sheets.length <= 1) return;
+    const target = workbook.sheets[index];
+    if (!target) return;
+    const confirmed = await requestConfirmDialog(
+      gt`Delete worksheet "${{ sheet: target.name }}"?`,
+      { variant: "destructive" },
+    );
+    if (!confirmed) return;
+    setEditingCell(null);
+    setInlineDraft("");
+    commitWorkbookMutation((wb) => deleteWorksheet(wb, index), "Delete worksheet", {
+      marksMeta: true,
+    });
+    setRowPage(0);
+    setColPage(0);
+    setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
   };
 
   const handleReloadSheet = async () => {
-    if (!loaded || busy) return;
+    if (session?.kind !== "server" || !activeSheet || busy) return;
     if (!(await confirmDiscardDirty())) return;
-    await loadSheet(loaded.file, loaded.sheet);
+    await loadServerWorkbook(session.file, activeSheet.serverSheetName ?? undefined);
   };
 
   const handleLoadMoreSheet = async () => {
-    if (!loaded || busy) return;
+    if (session?.kind !== "server" || !activeSheet || busy) return;
     if (!(await confirmDiscardDirty())) return;
-    await loadSheet(loaded.file, loaded.sheet, {
-      maxRows: Math.min(MAX_CONTRACT_ROWS, loaded.loadedMaxRows + 500),
-      maxColumns: Math.min(MAX_CONTRACT_COLS, loaded.loadedMaxColumns + 50),
+    await loadServerWorkbook(session.file, activeSheet.serverSheetName ?? undefined, {
+      maxRows: Math.min(MAX_CONTRACT_ROWS, session.loadedMaxRows + 500),
+      maxColumns: Math.min(MAX_CONTRACT_COLS, session.loadedMaxColumns + 50),
     });
   };
 
-  const rawCellInput = (row: number, col: number): string => {
-    if (!loaded) return "";
-    const addr = cellAddressKey(row, col);
-    const formula = loaded.formulas[addr];
-    if (formula) return formula.startsWith("=") ? formula : `=${formula}`;
-    return loaded.rows[row]?.[col] ?? "";
+  const handleCsvFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const text = await readFileTextSafe(file);
+    if (text === null) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not read CSV file`,
+      });
+      return;
+    }
+    const parsedRows = parseCsv(text);
+    if (!workbook || !activeSheet) {
+      const csvWorkbook = createWorkbookFromCsv(fileStemName(file.name), parsedRows);
+      setSession({ kind: "csv", fileName: file.name });
+      setHistory(createUndoHistory(csvWorkbook));
+      setMetaDirty(false);
+      setStyledBytes(null);
+      setStyledFailed(false);
+      setViewMode("grid");
+      setErrorMessage(null);
+      setRowPage(0);
+      setColPage(0);
+      setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+      toastManager.add({
+        type: "success",
+        title: gt`Opened CSV "${{ name: file.name }}" (${{ rows: parsedRows.length }} rows)`,
+      });
+      return;
+    }
+    if (!canManage) return;
+    setEditingCell(null);
+    setInlineDraft("");
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => applyCsvImportToSheet(sheet, parsedRows)),
+      "Import CSV",
+      { marksMeta: true },
+    );
+    setRowPage(0);
+    setColPage(0);
+    setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+    toastManager.add({
+      type: "success",
+      title: gt`Imported ${{ rows: parsedRows.length }} rows from "${{ name: file.name }}"`,
+    });
   };
 
-  const displayCellInput = (row: number, col: number): string => {
-    const dirty = dirtyEdits[editMapKey(row, col)];
-    if (dirty !== undefined) return dirty.input;
-    return rawCellInput(row, col);
-  };
-
-  const displayCellValue = (row: number, col: number): string => {
-    const dirty = dirtyEdits[editMapKey(row, col)];
-    if (dirty !== undefined) return dirty.input;
-    return loaded?.rows[row]?.[col] ?? "";
-  };
-
-  const setCellDraft = (row: number, col: number, input: string) => {
-    setDirtyEdits((prev) => ({
-      ...prev,
-      [editMapKey(row, col)]: { row, column: col, input },
-    }));
+  const handleExportCsv = () => {
+    if (!activeSheet) return;
+    const visible = computeVisibleRowIndices(activeSheet);
+    const rowsToExport = hasActiveColumnFilters(activeSheet)
+      ? visible.map((r) => activeSheet.rows[r] ?? [])
+      : activeSheet.rows;
+    const csv = serializeCsv(rowsToExport);
+    const baseName =
+      session?.kind === "server"
+        ? fileStemName(session.file.path)
+        : session?.kind === "csv"
+          ? fileStemName(session.fileName)
+          : "spreadsheet";
+    const downloadName = `${baseName}-${activeSheet.name}.csv`;
+    const ok = triggerCsvDownload(ownerWindow, downloadName, csv);
+    if (ok) {
+      toastManager.add({
+        type: "info",
+        title: gt`Exported "${{ name: downloadName }}"`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not export CSV`,
+      });
+    }
   };
 
   const commitBatchedEdits = async (
@@ -1261,244 +1582,256 @@ export function BotSpreadsheetEditorPanel({
     return true;
   };
 
-  const handleSaveCells = async () => {
-    if (!loaded || dirtyList.length === 0) return;
+  const handleSaveWorkbook = async () => {
+    if (!workbook || session?.kind !== "server" || !hasUnsavedChanges || busy) return;
     setBusy(true);
-    const ok = await commitBatchedEdits(loaded.file, loaded.sheet, dirtyList);
-    setBusy(false);
-    if (ok) {
-      toastManager.add({
-        type: "success",
-        title: gt`Saved ${{ count: dirtyList.length }} cells`,
-      });
-      await loadSheet(loaded.file, loaded.sheet);
+    let totalSavedCells = 0;
+    const savedSheetIds = new Set<string>();
+    for (const sheet of workbook.sheets) {
+      if (!sheet.hydrated || sheet.serverSheetName === null) continue;
+      const edits = computeSheetPendingEdits(sheet);
+      if (edits.length === 0) continue;
+      const ok = await commitBatchedEdits(session.file, sheet.serverSheetName, edits);
+      if (!ok) {
+        setBusy(false);
+        return;
+      }
+      totalSavedCells += edits.length;
+      savedSheetIds.add(sheet.id);
     }
-  };
 
-  const handleAddRow = async (atRow?: number) => {
-    if (!loaded) return;
-    if (!(await confirmDiscardDirty())) return;
-    const cols = Math.max(1, loaded.columnCount);
-    setBusy(true);
-    const result = await runAction({
-      environmentId,
-      input: {
-        _tag: "addRow",
-        file: loaded.file,
-        sheet: loaded.sheet,
-        values: Array.from({ length: cols }, () => ""),
-        ...(atRow !== undefined ? { atRow } : {}),
-      },
-    });
-    setBusy(false);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Row inserted` });
-      await loadSheet(
-        loaded.file,
-        loaded.sheet,
-        result.value._tag === "updated"
-          ? {
-              maxRows: Math.max(loaded.loadedMaxRows, result.value.rowCount),
-              maxColumns: Math.max(loaded.loadedMaxColumns, result.value.columnCount),
-            }
-          : undefined,
-      );
-      return;
-    }
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not insert row`,
-        description:
-          error instanceof Error
-            ? (thrownErrorMessage(error, messages) ?? error.message)
-            : undefined,
-      });
-    }
-  };
-
-  const handleDeleteRow = async (rowIndex: number) => {
-    if (!loaded) return;
-    if (!(await confirmDiscardDirty())) return;
-    const confirmed = await Promise.resolve(
-      requestConfirmDialog(
-        gt`Delete row ${{ row: rowIndex + 1 }} from "${{ sheet: loaded.sheet }}"?`,
-        {
-          variant: "destructive",
-        },
-      ),
+    const metaKey = spreadsheetMetaStorageKey(environmentId, spreadsheetFileKey(session.file));
+    writePersistedWorkbookMetadata(
+      readWindowStorage(ownerWindow),
+      metaKey,
+      buildPersistedWorkbookMetadata(workbook, session.originalServerSheetNames),
     );
-    if (!confirmed) return;
-    setBusy(true);
-    const result = await runAction({
-      environmentId,
-      input: {
-        _tag: "deleteRow",
-        file: loaded.file,
-        sheet: loaded.sheet,
-        row: rowIndex,
-      },
-    });
     setBusy(false);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "info", title: gt`Row deleted` });
-      await loadSheet(loaded.file, loaded.sheet);
-      return;
-    }
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete row`,
-        description:
-          error instanceof Error
-            ? (thrownErrorMessage(error, messages) ?? error.message)
-            : undefined,
-      });
-    }
-  };
 
-  const handleInsertColumn = async (atCol: number) => {
-    if (!loaded) return;
-    if (!(await confirmDiscardDirty())) return;
-    setBusy(true);
-    const result = await runAction({
-      environmentId,
-      input: {
-        _tag: "addColumn",
-        file: loaded.file,
-        sheet: loaded.sheet,
-        values: [],
-        atColumn: atCol,
-      },
-    });
-    setBusy(false);
-    if (result._tag === "Success") {
-      toastManager.add({
-        type: "success",
-        title: gt`Inserted column ${{ col: columnLetters(atCol) }}`,
-      });
-      await loadSheet(
-        loaded.file,
-        loaded.sheet,
-        result.value._tag === "updated"
-          ? {
-              maxRows: Math.max(loaded.loadedMaxRows, result.value.rowCount),
-              maxColumns: Math.max(loaded.loadedMaxColumns, result.value.columnCount),
-            }
-          : undefined,
+    if (savedSheetIds.size > 0) {
+      setHistory((prev) =>
+        prev
+          ? replaceUndoPresent(prev, markWorkbookBaselineSaved(prev.present, savedSheetIds))
+          : prev,
       );
-      return;
+      void loadStyledWorkbookBytes(session.file);
     }
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not insert column`,
-        description:
-          error instanceof Error
-            ? (thrownErrorMessage(error, messages) ?? error.message)
-            : undefined,
-      });
-    }
-  };
-
-  const handleDeleteColumn = async (colIndex: number) => {
-    if (!loaded) return;
-    if (!(await confirmDiscardDirty())) return;
-    const colLabel = columnLetters(colIndex);
-    const confirmed = await Promise.resolve(
-      requestConfirmDialog(
-        gt`Delete column ${{ col: colLabel }} from "${{ sheet: loaded.sheet }}"?`,
-        { variant: "destructive" },
-      ),
-    );
-    if (!confirmed) return;
-    setBusy(true);
-    const result = await runAction({
-      environmentId,
-      input: {
-        _tag: "deleteColumn",
-        file: loaded.file,
-        sheet: loaded.sheet,
-        column: colIndex,
-      },
+    setMetaDirty(false);
+    toastManager.add({
+      type: "success",
+      title:
+        totalSavedCells > 0
+          ? gt`Saved ${{ count: totalSavedCells }} cells`
+          : gt`Saved spreadsheet layout and worksheets`,
     });
-    setBusy(false);
-    if (result._tag === "Success") {
-      toastManager.add({
-        type: "info",
-        title: gt`Deleted column ${{ col: colLabel }}`,
-      });
-      await loadSheet(loaded.file, loaded.sheet);
-      return;
-    }
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete column`,
-        description:
-          error instanceof Error
-            ? (thrownErrorMessage(error, messages) ?? error.message)
-            : undefined,
-      });
-    }
   };
 
-  const loadedRowCount = loaded?.rows.length ?? 0;
-  const loadedColumnCount = Math.max(1, loaded?.columnCount ?? 0);
-  const totalRowPages = Math.max(1, Math.ceil(loadedRowCount / PAGE_ROWS));
-  const totalColPages = Math.max(1, Math.ceil(loadedColumnCount / PAGE_COLS));
+  const handleDiscardChanges = async () => {
+    if (session?.kind !== "server" || !activeSheet || busy) return;
+    await loadServerWorkbook(session.file, activeSheet.serverSheetName ?? undefined);
+  };
+
+  const handleAddRow = (atRow?: number) => {
+    if (!canManage || !activeSheet || busy) return;
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => insertRowInSheet(sheet, atRow)),
+      "Insert row",
+    );
+  };
+
+  const handleDeleteRow = (rowIndex: number) => {
+    if (!canManage || !activeSheet || busy) return;
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => deleteRowInSheet(sheet, rowIndex)),
+      "Delete row",
+    );
+  };
+
+  const handleInsertColumn = (atCol: number) => {
+    if (!canManage || !activeSheet || busy) return;
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => insertColumnInSheet(sheet, atCol)),
+      "Insert column",
+    );
+  };
+
+  const handleDeleteColumn = (colIndex: number) => {
+    if (!canManage || !activeSheet || busy || activeSheet.columnCount <= 1) return;
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => deleteColumnInSheet(sheet, colIndex)),
+      "Delete column",
+    );
+  };
+
+  const handleStylePatch = (patch: Partial<CellStyle>) => {
+    if (!canManage || !selectedRange || busy) return;
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => applyStyleToRange(sheet, selectedRange, patch)),
+      "Style cells",
+      { marksMeta: true },
+    );
+  };
+
+  const handleMergeToggle = () => {
+    if (!canManage || !activeSheet || !selectedRange || busy) return;
+    const overlapping = hasOverlappingMerge(activeSheet.merges, selectedRange);
+    commitWorkbookMutation(
+      (wb) =>
+        updateActiveSheet(wb, (sheet) =>
+          overlapping ? unmergeCells(sheet, selectedRange) : mergeCells(sheet, selectedRange),
+        ),
+      overlapping ? "Unmerge cells" : "Merge cells",
+      { marksMeta: true },
+    );
+  };
+
+  const handleSetFreeze = (nextFreeze: FreezePanes) => {
+    if (!activeSheet || busy) return;
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => setFreezePanes(sheet, nextFreeze)),
+      "Freeze panes",
+      { marksMeta: true },
+    );
+  };
+
+  const handleSortColumn = (col: number, direction: "asc" | "desc") => {
+    if (!canManage || !activeSheet || busy) return;
+    commitWorkbookMutation(
+      (wb) =>
+        updateActiveSheet(wb, (sheet) =>
+          sortSheetByColumn(sheet, col, direction, sheet.freeze.rows),
+        ),
+      "Sort column",
+    );
+  };
+
+  const handleFilterChange = (col: number, query: string) => {
+    if (!activeSheet) return;
+    setRowPage(0);
+    setHistory((prev) =>
+      prev
+        ? replaceUndoPresent(
+            prev,
+            updateActiveSheet(prev.present, (sheet) => setColumnFilter(sheet, col, query)),
+          )
+        : prev,
+    );
+    if (viewMode === "styled") setViewMode("grid");
+  };
+
+  const handleClearFilters = () => {
+    if (!activeSheet) return;
+    setRowPage(0);
+    setHistory((prev) =>
+      prev
+        ? replaceUndoPresent(
+            prev,
+            updateActiveSheet(prev.present, (sheet) => clearAllColumnFilters(sheet)),
+          )
+        : prev,
+    );
+  };
+
+  const loadedRowCount = activeSheet?.rows.length ?? 0;
+  const loadedColumnCount = Math.max(1, activeSheet?.columnCount ?? 0);
+  const freezeRows = activeSheet?.freeze.rows ?? 0;
+  const freezeCols = activeSheet?.freeze.cols ?? 0;
+  const filtersActive = activeSheet ? hasActiveColumnFilters(activeSheet) : false;
+  const activeFilterCount = activeSheet
+    ? Object.values(activeSheet.columnFilters).filter((q) => q.trim().length > 0).length
+    : 0;
+
+  const visibleRowIndices = activeSheet ? computeVisibleRowIndices(activeSheet) : [];
+  const pinnedRowIndices = visibleRowIndices.filter((r) => r < freezeRows);
+  const scrollableRowIndices = visibleRowIndices.filter((r) => r >= freezeRows);
+
+  const totalRowPages = Math.max(1, Math.ceil(scrollableRowIndices.length / PAGE_ROWS));
   const safeRowPage = Math.min(rowPage, totalRowPages - 1);
-  const safeColPage = Math.min(colPage, totalColPages - 1);
-  const rowStart = safeRowPage * PAGE_ROWS;
-  const rowEnd = Math.min(loadedRowCount, rowStart + PAGE_ROWS);
-  const colStart = safeColPage * PAGE_COLS;
-  const colEnd = Math.min(loadedColumnCount, colStart + PAGE_COLS);
+  const scrollRowStart = safeRowPage * PAGE_ROWS;
+  const scrollRowEnd = Math.min(scrollableRowIndices.length, scrollRowStart + PAGE_ROWS);
+  const renderedRowIndices = [
+    ...pinnedRowIndices,
+    ...scrollableRowIndices.slice(scrollRowStart, scrollRowEnd),
+  ];
 
-  const columnDescriptors = Array.from({ length: Math.max(0, colEnd - colStart) }, (_, offset) => {
-    const index = colStart + offset;
-    return { index, letter: columnLetters(index) };
-  });
-  const rowDescriptors = (loaded?.rows ?? []).slice(rowStart, rowEnd).map((cells, offset) => {
-    const index = rowStart + offset;
-    return {
-      index,
-      rowKey: `${loaded?.sheet ?? "sheet"}:row:${index + 1}`,
-      cells,
-    };
-  });
+  const pinnedColIndices = Array.from(
+    { length: Math.min(freezeCols, loadedColumnCount) },
+    (_, i) => i,
+  );
+  const scrollableColCount = Math.max(0, loadedColumnCount - pinnedColIndices.length);
+  const totalColPages = Math.max(1, Math.ceil(scrollableColCount / PAGE_COLS));
+  const safeColPage = Math.min(colPage, totalColPages - 1);
+  const scrollColStart = pinnedColIndices.length + safeColPage * PAGE_COLS;
+  const scrollColEnd = Math.min(loadedColumnCount, scrollColStart + PAGE_COLS);
+  const renderedColIndices = [
+    ...pinnedColIndices,
+    ...Array.from(
+      { length: Math.max(0, scrollColEnd - scrollColStart) },
+      (_, i) => scrollColStart + i,
+    ),
+  ];
+
+  const columnDescriptors = renderedColIndices.map((index) => ({
+    index,
+    letter: columnLetters(index),
+  }));
+  const rowDescriptors = renderedRowIndices.map((index) => ({
+    index,
+    rowKey: `${activeSheet?.id ?? "sheet"}:row:${index + 1}`,
+  }));
 
   const hasMoreRowsOnServer =
-    loaded !== null &&
-    loaded.rowCount > loaded.rows.length &&
-    loaded.loadedMaxRows < MAX_CONTRACT_ROWS;
+    session?.kind === "server" &&
+    activeSheet !== null &&
+    activeSheet.rowCount > activeSheet.rows.length &&
+    session.loadedMaxRows < MAX_CONTRACT_ROWS;
   const hasMoreColsOnServer =
-    loaded !== null &&
-    loaded.columnCount > loaded.loadedMaxColumns &&
-    loaded.loadedMaxColumns < MAX_CONTRACT_COLS;
+    session?.kind === "server" &&
+    activeSheet !== null &&
+    activeSheet.columnCount > session.loadedMaxColumns &&
+    session.loadedMaxColumns < MAX_CONTRACT_COLS;
 
   const selectedAddress = selectedCell ? cellAddressKey(selectedCell.row, selectedCell.col) : null;
   const selectedRangeLabel = selection ? selectionAddressLabel(selection) : null;
   const selectedFormula =
-    selectedAddress && loaded ? (loaded.formulas[selectedAddress] ?? null) : null;
+    selectedAddress && activeSheet ? (activeSheet.formulas[selectedAddress] ?? null) : null;
   const selectedEvaluatedValue =
-    selectedCell && loaded ? (loaded.rows[selectedCell.row]?.[selectedCell.col] ?? "") : "";
+    selectedCell && activeSheet
+      ? getSheetCellDisplayValue(activeSheet, selectedCell.row, selectedCell.col)
+      : "";
+  const selectedRawInput =
+    selectedCell && activeSheet
+      ? getSheetCellRawInput(activeSheet, selectedCell.row, selectedCell.col)
+      : "";
+  const selectedStyle: CellStyle =
+    selectedCell && activeSheet
+      ? (activeSheet.styles[editMapKey(selectedCell.row, selectedCell.col)] ?? {})
+      : {};
+  const selectionHasMerge =
+    activeSheet !== null &&
+    selectedRange !== null &&
+    hasOverlappingMerge(activeSheet.merges, selectedRange);
+  const activeCellMerge =
+    activeSheet && selectedCell
+      ? findMergeAtCell(activeSheet.merges, selectedCell.row, selectedCell.col)
+      : null;
   const selectedHyperlink =
-    selectedCell && loaded
-      ? parseCellHyperlink(
-          displayCellValue(selectedCell.row, selectedCell.col),
-          displayCellInput(selectedCell.row, selectedCell.col),
-        )
+    selectedCell && activeSheet
+      ? parseCellHyperlink(selectedEvaluatedValue, selectedRawInput)
       : null;
 
   const ensureCellOnVisiblePage = (addr: CellAddr) => {
-    const nextRowPage = Math.floor(addr.row / PAGE_ROWS);
-    const nextColPage = Math.floor(addr.col / PAGE_COLS);
-    if (nextRowPage !== safeRowPage) setRowPage(nextRowPage);
-    if (nextColPage !== safeColPage) setColPage(nextColPage);
+    if (addr.row >= freezeRows) {
+      const pos = scrollableRowIndices.indexOf(addr.row);
+      if (pos >= 0) {
+        const nextRowPage = Math.floor(pos / PAGE_ROWS);
+        if (nextRowPage !== safeRowPage) setRowPage(nextRowPage);
+      }
+    }
+    if (addr.col >= pinnedColIndices.length) {
+      const nextColPage = Math.floor((addr.col - pinnedColIndices.length) / PAGE_COLS);
+      if (nextColPage !== safeColPage) setColPage(nextColPage);
+    }
   };
 
   const selectSingleCell = (addr: CellAddr) => {
@@ -1508,7 +1841,7 @@ export function BotSpreadsheetEditorPanel({
 
   const moveFocusBy = (rowDelta: number, colDelta: number, extendRange = false) => {
     if (loadedRowCount === 0 || loadedColumnCount === 0) return;
-    const currentFocus = selectedCell ?? { row: rowStart, col: colStart };
+    const currentFocus = selectedCell ?? { row: renderedRowIndices[0] ?? 0, col: 0 };
     const nextFocus: CellAddr = {
       row: Math.max(0, Math.min(loadedRowCount - 1, currentFocus.row + rowDelta)),
       col: Math.max(0, Math.min(loadedColumnCount - 1, currentFocus.col + colDelta)),
@@ -1522,37 +1855,34 @@ export function BotSpreadsheetEditorPanel({
   };
 
   const beginInlineEdit = (addr: CellAddr, initialChar?: string) => {
-    if (!canManage || busy) return;
-    const key = editMapKey(addr.row, addr.col);
-    setEditRestore({ key, previous: dirtyEdits[key] });
+    if (!canManage || busy || !activeSheet) return;
     setEditingCell(addr);
     selectSingleCell(addr);
-    if (initialChar !== undefined) {
-      setCellDraft(addr.row, addr.col, initialChar);
-    }
+    setInlineDraft(
+      initialChar !== undefined
+        ? initialChar
+        : getSheetCellRawInput(activeSheet, addr.row, addr.col),
+    );
   };
 
   const cancelInlineEdit = () => {
-    if (editRestore) {
-      const { key, previous } = editRestore;
-      setDirtyEdits((prev) => {
-        if (previous !== undefined) {
-          return { ...prev, [key]: previous };
-        }
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-    }
     setEditingCell(null);
-    setEditRestore(null);
+    setInlineDraft("");
     gridContainerRef.current?.focus({ preventScroll: true });
   };
 
   const commitInlineEdit = (move?: { readonly rowDelta: number; readonly colDelta: number }) => {
+    if (editingCell && activeSheet) {
+      const target = editingCell;
+      const draftValue = inlineDraft;
+      commitWorkbookMutation(
+        (wb) =>
+          updateActiveSheet(wb, (sheet) => setCellInput(sheet, target.row, target.col, draftValue)),
+        "Edit cell",
+      );
+    }
     setEditingCell(null);
-    setEditRestore(null);
+    setInlineDraft("");
     if (move) {
       moveFocusBy(move.rowDelta, move.colDelta, false);
     }
@@ -1560,14 +1890,14 @@ export function BotSpreadsheetEditorPanel({
   };
 
   const copySelectedRangeTsv = async () => {
-    if (!loaded || !selectedRange || !selectedRangeLabel) return;
+    if (!activeSheet || !selectedRange || !selectedRangeLabel) return;
     const rows: string[] = [];
     const maxRow = Math.min(selectedRange.bottom, selectedRange.top + 500, loadedRowCount - 1);
     const maxCol = Math.min(selectedRange.right, selectedRange.left + 200, loadedColumnCount - 1);
     for (let r = selectedRange.top; r <= maxRow; r += 1) {
       const values: string[] = [];
       for (let c = selectedRange.left; c <= maxCol; c += 1) {
-        values.push(displayCellValue(r, c));
+        values.push(getSheetCellDisplayValue(activeSheet, r, c));
       }
       rows.push(values.join("\t"));
     }
@@ -1582,21 +1912,48 @@ export function BotSpreadsheetEditorPanel({
 
   const clearSelectedRange = () => {
     if (!canManage || busy || !selectedRange) return;
-    setDirtyEdits((prev) => {
-      const next = { ...prev };
-      const maxRow = Math.min(selectedRange.bottom, loadedRowCount - 1);
-      const maxCol = Math.min(selectedRange.right, loadedColumnCount - 1);
-      for (let r = selectedRange.top; r <= maxRow; r += 1) {
-        for (let c = selectedRange.left; c <= maxCol; c += 1) {
-          next[editMapKey(r, c)] = { row: r, column: c, input: "" };
-        }
-      }
-      return next;
-    });
+    commitWorkbookMutation(
+      (wb) => updateActiveSheet(wb, (sheet) => clearCellRange(sheet, selectedRange)),
+      "Clear cells",
+    );
   };
 
+  const frozenTopOffset = HEADER_ROW_HEIGHT_PX + (filterRowOpen ? FILTER_ROW_HEIGHT_PX : 0);
+
   return (
-    <div className="space-y-3 text-xs">
+    <div
+      className="space-y-3 text-xs"
+      onKeyDown={(event) => {
+        if (event.target instanceof HTMLElement && event.target.closest("input,textarea")) {
+          return;
+        }
+        if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+          const lower = event.key.toLowerCase();
+          if (lower === "z" && !event.shiftKey && canManage) {
+            event.preventDefault();
+            handleUndo();
+            return;
+          }
+          if (((lower === "z" && event.shiftKey) || lower === "y") && canManage) {
+            event.preventDefault();
+            handleRedo();
+            return;
+          }
+          if (lower === "s" && hasUnsavedChanges && isServerBacked && canManage && !busy) {
+            event.preventDefault();
+            void handleSaveWorkbook();
+          }
+        }
+      }}
+    >
+      <input
+        ref={csvFileInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        className="hidden"
+        onChange={(event) => void handleCsvFileSelected(event)}
+      />
+
       {label ? <h3 className="text-sm font-semibold">{label}</h3> : null}
 
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 p-2.5">
@@ -1665,6 +2022,18 @@ export function BotSpreadsheetEditorPanel({
           <FolderOpenIcon className="size-3" aria-hidden />
           <T>Open</T>
         </Button>
+
+        {canManage ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            onClick={() => csvFileInputRef.current?.click()}
+          >
+            <UploadIcon className="size-3" aria-hidden />
+            <T>Import CSV</T>
+          </Button>
+        ) : null}
       </div>
 
       {errorMessage ? (
@@ -1676,145 +2045,80 @@ export function BotSpreadsheetEditorPanel({
         </p>
       ) : null}
 
-      {!loaded ? (
+      {!workbook || !activeSheet ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-8 text-center text-muted-foreground">
           <FileSpreadsheetIcon className="size-6 opacity-60" aria-hidden />
           <p>
             <T>
-              Enter the relative path to an .xlsx workbook in shared storage or a bot workspace, or
-              open one directly from the File Library.
+              Enter the relative path to an .xlsx workbook in shared storage or a bot workspace,
+              import a local .csv file, or open one directly from the File Library.
             </T>
           </p>
         </div>
       ) : (
         <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
-              {loaded.sheetNames.map((name) => (
-                <Button
-                  key={name}
-                  size="xs"
-                  variant={loaded.sheet === name ? "secondary" : "ghost"}
-                  disabled={busy}
-                  onClick={() => void handleSwitchSheet(name)}
-                >
-                  {name}
-                </Button>
-              ))}
-              <Badge size="sm" variant="outline">
-                <T>
-                  <Var>{loaded.rowCount}</Var> rows × <Var>{loaded.columnCount}</Var> cols
-                </T>
-              </Badge>
-            </div>
+          <BotSpreadsheetSheetTabs
+            sheets={workbook.sheets}
+            activeSheetIndex={workbook.activeSheetIndex}
+            rowCount={activeSheet.rowCount}
+            columnCount={activeSheet.columnCount}
+            canManage={canManage}
+            busy={busy}
+            onSelectSheet={(idx) => void handleSelectSheet(idx)}
+            onAddSheet={handleAddSheet}
+            onRenameSheet={handleRenameSheet}
+            onDeleteSheet={(idx) => void handleDeleteSheet(idx)}
+          />
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {canRenderStyledCanvas ? (
-                <ToggleGroup
-                  aria-label={gt`Spreadsheet view mode`}
-                  size="sm"
-                  value={[showingStyledCanvas ? "styled" : "grid"]}
-                  onValueChange={(next) => {
-                    const value = next[0];
-                    if (value === "styled" || value === "grid") {
-                      setViewMode(value);
-                    }
-                  }}
-                >
-                  <Toggle value="styled" disabled={dirtyCount > 0}>
-                    <Table2Icon className="size-3" aria-hidden />
-                    <T>Styled</T>
-                  </Toggle>
-                  <Toggle value="grid">
-                    <Grid3X3Icon className="size-3" aria-hidden />
-                    <T>Grid</T>
-                  </Toggle>
-                </ToggleGroup>
-              ) : null}
-              {selectedRange ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void copySelectedRangeTsv()}
-                >
-                  <CopyIcon className="size-3" aria-hidden />
-                  <T>Copy</T>
-                </Button>
-              ) : null}
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void handleReloadSheet()}
-              >
-                <RefreshCwIcon className="size-3" aria-hidden />
-                <T>Reload</T>
-              </Button>
-              {canManage ? (
-                <>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => void handleAddRow()}
-                  >
-                    <Rows3Icon className="size-3" aria-hidden />
-                    <T>Add row</T>
-                  </Button>
-                  {selectedCell ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void handleAddRow(selectedCell.row)}
-                    >
-                      <PlusIcon className="size-3" aria-hidden />
-                      <T>Insert row above</T>
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleInsertColumn(
-                        selectedCell
-                          ? Math.min(selectedCell.col + 1, loaded.columnCount)
-                          : loaded.columnCount,
-                      )
-                    }
-                  >
-                    <Columns3Icon className="size-3" aria-hidden />
-                    <T>Insert column</T>
-                  </Button>
-                  {dirtyList.length > 0 ? (
-                    <>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => setDirtyEdits({})}
-                      >
-                        <RotateCcwIcon className="size-3" aria-hidden />
-                        <T>Discard</T>
-                      </Button>
-                      <Button size="xs" disabled={busy} onClick={() => void handleSaveCells()}>
-                        <SaveIcon className="size-3" aria-hidden />
-                        <T>
-                          Save (<Var>{dirtyList.length}</Var>)
-                        </T>
-                      </Button>
-                    </>
-                  ) : null}
-                </>
-              ) : (
-                <Badge size="sm" variant="outline">
-                  <T>Read-only</T>
-                </Badge>
-              )}
-            </div>
-          </div>
+          <BotSpreadsheetToolbar
+            canManage={canManage}
+            busy={busy}
+            isServerBacked={isServerBacked}
+            canRenderStyledCanvas={canRenderStyledCanvas}
+            showingStyledCanvas={showingStyledCanvas}
+            canUndoAction={history !== null && canUndo(history)}
+            canRedoAction={history !== null && canRedo(history)}
+            dirtyCount={dirtyCellCount}
+            hasUnsavedChanges={hasUnsavedChanges}
+            selectedCell={selectedCell}
+            selectedRange={selectedRange}
+            activeStyle={selectedStyle}
+            selectionHasMerge={selectionHasMerge}
+            freeze={activeSheet.freeze}
+            filterRowOpen={filterRowOpen}
+            activeFilterCount={activeFilterCount}
+            onSetViewMode={(mode) => setViewMode(mode)}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onStylePatch={handleStylePatch}
+            onMergeToggle={handleMergeToggle}
+            onSetFreeze={handleSetFreeze}
+            onSortActiveColumn={(direction) => {
+              if (selectedCell) handleSortColumn(selectedCell.col, direction);
+            }}
+            onToggleFilterRow={() => {
+              setFilterRowOpen((open) => !open);
+              if (viewMode === "styled") setViewMode("grid");
+            }}
+            onClearFilters={handleClearFilters}
+            onAddRow={() => handleAddRow()}
+            onInsertRowAbove={() => {
+              if (selectedCell) handleAddRow(selectedCell.row);
+            }}
+            onInsertColumn={() =>
+              handleInsertColumn(
+                selectedCell
+                  ? Math.min(selectedCell.col + 1, activeSheet.columnCount)
+                  : activeSheet.columnCount,
+              )
+            }
+            onCopyRange={() => void copySelectedRangeTsv()}
+            onReload={() => void handleReloadSheet()}
+            onImportCsvClick={() => csvFileInputRef.current?.click()}
+            onExportCsv={handleExportCsv}
+            onDiscard={() => void handleDiscardChanges()}
+            onSave={() => void handleSaveWorkbook()}
+          />
 
           {selectedCell && selectedAddress ? (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5">
@@ -1827,27 +2131,36 @@ export function BotSpreadsheetEditorPanel({
                   size="sm"
                   disabled={!canManage || busy}
                   aria-label={gt`Formula or value for cell ${{ cell: selectedAddress }}`}
-                  value={displayCellInput(selectedCell.row, selectedCell.col)}
+                  value={selectedRawInput}
                   placeholder={gt`Enter value or formula (=SUM(A1:A5))`}
-                  onChange={(event) =>
-                    setCellDraft(selectedCell.row, selectedCell.col, event.target.value)
-                  }
+                  onChange={(event) => {
+                    const nextValue = event.target.value;
+                    commitWorkbookMutation(
+                      (wb) =>
+                        updateActiveSheet(wb, (sheet) =>
+                          setCellInput(sheet, selectedCell.row, selectedCell.col, nextValue),
+                        ),
+                      "Edit cell",
+                      {
+                        groupKey: `formula:${activeSheet.id}:${selectedCell.row}:${selectedCell.col}`,
+                      },
+                    );
+                  }}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && dirtyList.length > 0) {
+                    if (event.key === "Enter" && hasUnsavedChanges && isServerBacked) {
                       event.preventDefault();
-                      void handleSaveCells();
-                    } else if (event.key === "Escape") {
-                      setDirtyEdits((prev) => {
-                        const key = editMapKey(selectedCell.row, selectedCell.col);
-                        if (!(key in prev)) return prev;
-                        const next = { ...prev };
-                        delete next[key];
-                        return next;
-                      });
+                      void handleSaveWorkbook();
                     }
                   }}
                 />
               </div>
+              {activeCellMerge ? (
+                <Badge size="sm" variant="outline">
+                  <T>
+                    Merged <Var>{rangeAddressLabel(activeCellMerge)}</Var>
+                  </T>
+                </Badge>
+              ) : null}
               {selectedHyperlink ? (
                 <a
                   href={selectedHyperlink.url}
@@ -1872,13 +2185,18 @@ export function BotSpreadsheetEditorPanel({
           {showingStyledCanvas && styledBytes ? (
             <BetterOfficeStyledCanvas
               bytes={styledBytes}
-              activeSheetName={loaded.sheet}
+              activeSheetName={activeSheet.serverSheetName ?? activeSheet.name}
               selection={selection}
               onSelect={(next) => {
                 setSelection(next);
                 ensureCellOnVisiblePage(next.focus);
               }}
-              onSwitchSheet={(sheetName) => void handleSwitchSheet(sheetName)}
+              onSwitchSheet={(sheetName) => {
+                const idx = workbook.sheets.findIndex(
+                  (s) => s.serverSheetName === sheetName || s.name === sheetName,
+                );
+                if (idx >= 0) void handleSelectSheet(idx);
+              }}
               onEditCell={(addr) => {
                 setViewMode("grid");
                 beginInlineEdit(addr);
@@ -1904,7 +2222,7 @@ export function BotSpreadsheetEditorPanel({
               ref={gridContainerRef}
               tabIndex={0}
               role="grid"
-              aria-label={loaded.sheet}
+              aria-label={activeSheet.name}
               className="max-h-96 overflow-auto rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               onKeyDown={(event) => {
                 if (editingCell) return;
@@ -1917,13 +2235,6 @@ export function BotSpreadsheetEditorPanel({
                 if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
                   event.preventDefault();
                   void copySelectedRangeTsv();
-                  return;
-                }
-                if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-                  if (dirtyList.length > 0 && canManage && !busy) {
-                    event.preventDefault();
-                    void handleSaveCells();
-                  }
                   return;
                 }
                 if (event.key === "ArrowUp") {
@@ -2012,9 +2323,9 @@ export function BotSpreadsheetEditorPanel({
               }}
             >
               <table className="w-full border-collapse text-xs select-none">
-                <thead className="sticky top-0 z-10 bg-muted/80">
-                  <tr>
-                    <th className="w-10 border-e border-b border-border p-0 text-center font-mono text-2xs text-muted-foreground">
+                <thead className="sticky top-0 z-20 bg-muted">
+                  <tr className="h-7">
+                    <th className="sticky left-0 z-30 w-10 min-w-10 border-e border-b border-border bg-muted p-0 text-center font-mono text-2xs text-muted-foreground">
                       <button
                         type="button"
                         aria-label={gt`Select all cells`}
@@ -2033,19 +2344,31 @@ export function BotSpreadsheetEditorPanel({
                         #
                       </button>
                     </th>
-                    {columnDescriptors.map((col) => {
+                    {columnDescriptors.map((col, colRenderIdx) => {
                       const colInRange =
                         selectedRange !== null &&
                         col.index >= selectedRange.left &&
                         col.index <= selectedRange.right;
+                      const isFrozenCol = col.index < freezeCols;
+                      const isLastFrozenCol = isFrozenCol && col.index === freezeCols - 1;
+                      const activeSortDir =
+                        activeSheet.sort?.col === col.index ? activeSheet.sort.direction : null;
+                      const nextSortDir: "asc" | "desc" = activeSortDir === "asc" ? "desc" : "asc";
                       return (
                         <th
                           key={col.letter}
-                          className={`min-w-28 border-e border-b border-border px-2 py-1 text-start font-mono text-2xs ${
+                          style={
+                            isFrozenCol
+                              ? { left: ROW_NUM_COL_WIDTH_PX + colRenderIdx * DATA_COL_WIDTH_PX }
+                              : undefined
+                          }
+                          className={`w-28 min-w-28 border-e border-b border-border px-1.5 py-1 text-start font-mono text-2xs ${
+                            isFrozenCol ? "sticky z-20 bg-muted" : ""
+                          } ${isLastFrozenCol ? "border-e-2 border-e-primary/50" : ""} ${
                             colInRange ? "bg-primary/15 text-foreground" : "text-muted-foreground"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center justify-between gap-0.5">
                             <button
                               type="button"
                               aria-label={gt`Select column ${{ col: col.letter }}`}
@@ -2059,42 +2382,94 @@ export function BotSpreadsheetEditorPanel({
                                   gridContainerRef.current?.focus({ preventScroll: true });
                                 }
                               }}
-                              className="flex-1 text-left font-mono hover:underline"
+                              className="min-w-0 flex-1 truncate text-left font-mono hover:underline"
                             >
                               {col.letter}
                             </button>
-                            {canManage ? (
-                              <div className="flex items-center gap-0.5">
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {canManage ? (
                                 <Button
                                   size="icon-micro"
-                                  variant="ghost"
+                                  variant={activeSortDir ? "secondary" : "ghost"}
                                   disabled={busy}
-                                  aria-label={gt`Insert column before ${{ col: col.letter }}`}
-                                  onClick={() => void handleInsertColumn(col.index)}
+                                  aria-label={gt`Sort column ${{ col: col.letter }}`}
+                                  onClick={() => handleSortColumn(col.index, nextSortDir)}
                                 >
-                                  <PlusIcon className="size-2.5" aria-hidden />
+                                  {activeSortDir === "asc" ? (
+                                    <ArrowUpIcon className="size-2.5" aria-hidden />
+                                  ) : activeSortDir === "desc" ? (
+                                    <ArrowDownIcon className="size-2.5" aria-hidden />
+                                  ) : (
+                                    <ArrowUpDownIcon className="size-2.5" aria-hidden />
+                                  )}
                                 </Button>
-                                {loaded.columnCount > 1 ? (
+                              ) : null}
+                              {canManage ? (
+                                <>
                                   <Button
                                     size="icon-micro"
                                     variant="ghost"
                                     disabled={busy}
-                                    aria-label={gt`Delete column ${{ col: col.letter }}`}
-                                    onClick={() => void handleDeleteColumn(col.index)}
+                                    aria-label={gt`Insert column before ${{ col: col.letter }}`}
+                                    onClick={() => handleInsertColumn(col.index)}
                                   >
-                                    <Trash2Icon className="size-2.5" aria-hidden />
+                                    <PlusIcon className="size-2.5" aria-hidden />
                                   </Button>
-                                ) : null}
-                              </div>
-                            ) : null}
+                                  {activeSheet.columnCount > 1 ? (
+                                    <Button
+                                      size="icon-micro"
+                                      variant="ghost"
+                                      disabled={busy}
+                                      aria-label={gt`Delete column ${{ col: col.letter }}`}
+                                      onClick={() => handleDeleteColumn(col.index)}
+                                    >
+                                      <Trash2Icon className="size-2.5" aria-hidden />
+                                    </Button>
+                                  ) : null}
+                                </>
+                              ) : null}
+                            </div>
                           </div>
                         </th>
                       );
                     })}
                     {canManage ? (
-                      <th className="w-10 border-b border-border px-1 py-1 text-center text-2xs text-muted-foreground" />
+                      <th className="w-10 border-b border-border bg-muted px-1 py-1 text-center text-2xs text-muted-foreground" />
                     ) : null}
                   </tr>
+                  {filterRowOpen ? (
+                    <tr className="h-8 bg-muted/90">
+                      <th className="sticky left-0 z-30 w-10 min-w-10 border-e border-b border-border bg-muted px-1 text-center text-2xs text-muted-foreground" />
+                      {columnDescriptors.map((col, colRenderIdx) => {
+                        const isFrozenCol = col.index < freezeCols;
+                        const isLastFrozenCol = isFrozenCol && col.index === freezeCols - 1;
+                        return (
+                          <th
+                            key={`filter:${col.letter}`}
+                            style={
+                              isFrozenCol
+                                ? { left: ROW_NUM_COL_WIDTH_PX + colRenderIdx * DATA_COL_WIDTH_PX }
+                                : undefined
+                            }
+                            className={`border-e border-b border-border px-1 py-0.5 ${
+                              isFrozenCol ? "sticky z-20 bg-muted" : ""
+                            } ${isLastFrozenCol ? "border-e-2 border-e-primary/50" : ""}`}
+                          >
+                            <Input
+                              size="sm"
+                              aria-label={gt`Filter column ${{ col: col.letter }}`}
+                              placeholder={gt`Filter…`}
+                              value={activeSheet.columnFilters[col.index] ?? ""}
+                              onChange={(event) =>
+                                handleFilterChange(col.index, event.target.value)
+                              }
+                            />
+                          </th>
+                        );
+                      })}
+                      {canManage ? <th className="border-b border-border bg-muted" /> : null}
+                    </tr>
+                  ) : null}
                 </thead>
                 <tbody>
                   {rowDescriptors.length === 0 ? (
@@ -2103,22 +2478,34 @@ export function BotSpreadsheetEditorPanel({
                         colSpan={columnDescriptors.length + (canManage ? 2 : 1)}
                         className="p-4 text-center text-muted-foreground"
                       >
-                        <T>This sheet is empty. Click Add row to insert data.</T>
+                        {filtersActive ? (
+                          <T>No rows match the active column filters.</T>
+                        ) : (
+                          <T>This sheet is empty. Click Add row to insert data.</T>
+                        )}
                       </td>
                     </tr>
                   ) : (
-                    rowDescriptors.map(({ index: rowIndex, rowKey }) => {
+                    rowDescriptors.map(({ index: rowIndex, rowKey }, rowRenderIdx) => {
                       const rowInRange =
                         selectedRange !== null &&
                         rowIndex >= selectedRange.top &&
                         rowIndex <= selectedRange.bottom;
+                      const isFrozenRow = rowIndex < freezeRows;
+                      const isLastFrozenRow = isFrozenRow && rowIndex === freezeRows - 1;
+                      const frozenRowTop = isFrozenRow
+                        ? frozenTopOffset + rowRenderIdx * DATA_ROW_HEIGHT_PX
+                        : undefined;
                       return (
-                        <tr key={rowKey} className="hover:bg-muted/20">
+                        <tr key={rowKey} className="h-7 hover:bg-muted/20">
                           <td
-                            className={`border-e border-b border-border p-0 text-center font-mono text-2xs ${
+                            style={isFrozenRow ? { top: frozenRowTop } : undefined}
+                            className={`sticky left-0 w-10 min-w-10 border-e border-b border-border p-0 text-center font-mono text-2xs ${
+                              isFrozenRow ? "z-20" : "z-10"
+                            } ${isLastFrozenRow ? "border-b-2 border-b-primary/50" : ""} ${
                               rowInRange
                                 ? "bg-primary/15 text-foreground"
-                                : "bg-muted/30 text-muted-foreground"
+                                : "bg-muted text-muted-foreground"
                             }`}
                           >
                             <button
@@ -2128,7 +2515,10 @@ export function BotSpreadsheetEditorPanel({
                                 setEditingCell(null);
                                 setSelection({
                                   anchor: { row: rowIndex, col: 0 },
-                                  focus: { row: rowIndex, col: Math.max(0, loadedColumnCount - 1) },
+                                  focus: {
+                                    row: rowIndex,
+                                    col: Math.max(0, loadedColumnCount - 1),
+                                  },
                                 });
                                 gridContainerRef.current?.focus({ preventScroll: true });
                               }}
@@ -2137,7 +2527,34 @@ export function BotSpreadsheetEditorPanel({
                               {rowIndex + 1}
                             </button>
                           </td>
-                          {columnDescriptors.map(({ index: colIndex, letter }) => {
+                          {columnDescriptors.map(({ index: colIndex, letter }, colRenderIdx) => {
+                            let rowSpan: number | undefined;
+                            let colSpan: number | undefined;
+                            if (!filtersActive && activeSheet.merges.length > 0) {
+                              const merge = findMergeAtCell(activeSheet.merges, rowIndex, colIndex);
+                              if (merge) {
+                                const visibleTop = renderedRowIndices.find(
+                                  (r) => r >= merge.top && r <= merge.bottom,
+                                );
+                                const visibleLeft = renderedColIndices.find(
+                                  (c) => c >= merge.left && c <= merge.right,
+                                );
+                                if (rowIndex !== visibleTop || colIndex !== visibleLeft) {
+                                  return null;
+                                }
+                                let rSpan = 0;
+                                for (const r of renderedRowIndices) {
+                                  if (r >= merge.top && r <= merge.bottom) rSpan += 1;
+                                }
+                                let cSpan = 0;
+                                for (const c of renderedColIndices) {
+                                  if (c >= merge.left && c <= merge.right) cSpan += 1;
+                                }
+                                if (rSpan > 1) rowSpan = rSpan;
+                                if (cSpan > 1) colSpan = cSpan;
+                              }
+                            }
+
                             const isFocused =
                               selectedCell?.row === rowIndex && selectedCell?.col === colIndex;
                             const isInRange =
@@ -2148,25 +2565,52 @@ export function BotSpreadsheetEditorPanel({
                               colIndex <= selectedRange.right;
                             const isEditing =
                               editingCell?.row === rowIndex && editingCell?.col === colIndex;
-                            const isDirty =
-                              dirtyEdits[editMapKey(rowIndex, colIndex)] !== undefined;
+                            const isDirty = isCellDirty(activeSheet, rowIndex, colIndex);
                             const hasFormula =
-                              loaded.formulas[cellAddressKey(rowIndex, colIndex)] !== undefined;
-                            const cellText = displayCellValue(rowIndex, colIndex);
-                            const cellRawInput = displayCellInput(rowIndex, colIndex);
+                              activeSheet.formulas[cellAddressKey(rowIndex, colIndex)] !==
+                              undefined;
+                            const cellText = getSheetCellDisplayValue(
+                              activeSheet,
+                              rowIndex,
+                              colIndex,
+                            );
+                            const cellRawInput = getSheetCellRawInput(
+                              activeSheet,
+                              rowIndex,
+                              colIndex,
+                            );
                             const cellLink = !isEditing
                               ? parseCellHyperlink(cellText, cellRawInput)
                               : null;
+                            const style = activeSheet.styles[editMapKey(rowIndex, colIndex)] ?? {};
+                            const isFrozenCol = colIndex < freezeCols;
+                            const isLastFrozenCol = isFrozenCol && colIndex === freezeCols - 1;
+                            const stickyLeft = isFrozenCol
+                              ? ROW_NUM_COL_WIDTH_PX + colRenderIdx * DATA_COL_WIDTH_PX
+                              : undefined;
+                            const stickyStyle =
+                              isFrozenRow || isFrozenCol
+                                ? {
+                                    ...(frozenRowTop !== undefined ? { top: frozenRowTop } : {}),
+                                    ...(stickyLeft !== undefined ? { left: stickyLeft } : {}),
+                                  }
+                                : undefined;
+                            const bgTokenClass = style.bg ? CELL_BG_CLASS[style.bg] : "";
+                            const textColorClass = CELL_TEXT_COLOR_CLASS[style.color ?? "default"];
+                            const alignClass = CELL_ALIGN_CLASS[style.align ?? "left"];
+
                             return (
                               <td
                                 key={`${rowKey}:${letter}`}
                                 role="gridcell"
                                 aria-selected={isInRange}
+                                rowSpan={rowSpan}
+                                colSpan={colSpan}
+                                style={stickyStyle}
                                 onPointerDown={(event) => {
                                   if (event.button !== 0 || isEditing) return;
                                   if (editingCell) {
-                                    setEditingCell(null);
-                                    setEditRestore(null);
+                                    commitInlineEdit();
                                   }
                                   const addr: CellAddr = { row: rowIndex, col: colIndex };
                                   if (event.shiftKey && selection) {
@@ -2198,13 +2642,21 @@ export function BotSpreadsheetEditorPanel({
                                     ownerWindow.open(cellLink.url, "_blank", "noopener,noreferrer");
                                   }
                                 }}
-                                className={`border-e border-b border-border p-0 ${
+                                className={`w-28 min-w-28 border-e border-b border-border p-0 ${
+                                  isFrozenRow && isFrozenCol
+                                    ? "sticky z-20 bg-background"
+                                    : isFrozenRow || isFrozenCol
+                                      ? "sticky z-10 bg-background"
+                                      : ""
+                                } ${isLastFrozenRow ? "border-b-2 border-b-primary/50" : ""} ${
+                                  isLastFrozenCol ? "border-e-2 border-e-primary/50" : ""
+                                } ${
                                   isFocused
                                     ? "ring-2 ring-inset ring-primary"
                                     : isInRange
                                       ? "bg-primary/10"
-                                      : ""
-                                } ${isDirty ? "bg-warning/10" : hasFormula && !isInRange ? "bg-info/5" : ""}`}
+                                      : bgTokenClass
+                                } ${isDirty ? "bg-warning/10" : hasFormula && !isInRange && !bgTokenClass ? "bg-info/5" : ""}`}
                               >
                                 {isEditing ? (
                                   <input
@@ -2212,10 +2664,8 @@ export function BotSpreadsheetEditorPanel({
                                     autoFocus
                                     readOnly={!canManage || busy}
                                     aria-label={gt`Cell ${{ cell: cellAddressKey(rowIndex, colIndex) }}`}
-                                    value={cellRawInput}
-                                    onChange={(event) =>
-                                      setCellDraft(rowIndex, colIndex, event.target.value)
-                                    }
+                                    value={inlineDraft}
+                                    onChange={(event) => setInlineDraft(event.target.value)}
                                     onBlur={() => commitInlineEdit()}
                                     onKeyDown={(event) => {
                                       if (event.key === "Enter") {
@@ -2239,7 +2689,11 @@ export function BotSpreadsheetEditorPanel({
                                     className="w-full bg-background px-2 py-1 text-xs text-foreground outline-none select-text"
                                   />
                                 ) : cellLink ? (
-                                  <div className="flex min-h-6 items-center gap-1 px-2 py-1 text-xs">
+                                  <div
+                                    className={`flex min-h-6 items-center gap-1 px-2 py-1 text-xs ${alignClass} ${
+                                      style.bold ? "font-semibold" : ""
+                                    } ${style.italic ? "italic" : ""}`}
+                                  >
                                     <a
                                       href={cellLink.url}
                                       target="_blank"
@@ -2256,7 +2710,11 @@ export function BotSpreadsheetEditorPanel({
                                     />
                                   </div>
                                 ) : (
-                                  <div className="min-h-6 truncate px-2 py-1 text-xs text-foreground">
+                                  <div
+                                    className={`min-h-6 truncate px-2 py-1 text-xs ${textColorClass} ${alignClass} ${
+                                      style.bold ? "font-semibold" : ""
+                                    } ${style.italic ? "italic" : ""}`}
+                                  >
                                     {cellText}
                                   </div>
                                 )}
@@ -2264,13 +2722,18 @@ export function BotSpreadsheetEditorPanel({
                             );
                           })}
                           {canManage ? (
-                            <td className="border-b border-border px-1 py-0.5 text-center">
+                            <td
+                              style={isFrozenRow ? { top: frozenRowTop } : undefined}
+                              className={`border-b border-border px-1 py-0.5 text-center ${
+                                isFrozenRow ? "sticky z-10 bg-background" : ""
+                              } ${isLastFrozenRow ? "border-b-2 border-b-primary/50" : ""}`}
+                            >
                               <Button
                                 size="icon-xs"
                                 variant="ghost"
                                 disabled={busy}
                                 aria-label={gt`Delete row ${{ row: rowIndex + 1 }}`}
-                                onClick={() => void handleDeleteRow(rowIndex)}
+                                onClick={() => handleDeleteRow(rowIndex)}
                               >
                                 <Trash2Icon className="size-3" />
                               </Button>
@@ -2298,10 +2761,18 @@ export function BotSpreadsheetEditorPanel({
                   <ChevronLeftIcon className="size-3" aria-hidden />
                 </Button>
                 <span className="tabular-nums">
-                  <T>
-                    Rows <Var>{loadedRowCount === 0 ? 0 : rowStart + 1}</Var>–<Var>{rowEnd}</Var> of{" "}
-                    <Var>{loadedRowCount}</Var>
-                  </T>
+                  {filtersActive ? (
+                    <T>
+                      Showing <Var>{visibleRowIndices.length}</Var> of <Var>{loadedRowCount}</Var>{" "}
+                      rows (filtered)
+                    </T>
+                  ) : (
+                    <T>
+                      Rows <Var>{loadedRowCount === 0 ? 0 : scrollRowStart + 1}</Var>–
+                      <Var>{pinnedRowIndices.length + scrollRowEnd}</Var> of{" "}
+                      <Var>{loadedRowCount}</Var>
+                    </T>
+                  )}
                 </span>
                 <Button
                   size="icon-xs"
@@ -2326,7 +2797,8 @@ export function BotSpreadsheetEditorPanel({
                     <ChevronLeftIcon className="size-3" aria-hidden />
                   </Button>
                   <span className="font-mono tabular-nums">
-                    {columnLetters(colStart)}–{columnLetters(Math.max(colStart, colEnd - 1))}
+                    {columnLetters(scrollColStart)}–
+                    {columnLetters(Math.max(scrollColStart, scrollColEnd - 1))}
                   </span>
                   <Button
                     size="icon-xs"
@@ -2396,12 +2868,12 @@ export default function BotSpreadsheetEditor({
       <DialogPopup className="sm:max-w-5xl">
         <DialogHeader>
           <DialogTitle>
-            <T>Spreadsheet Editor (XLSX)</T>
+            <T>Spreadsheet Editor</T>
           </DialogTitle>
           <DialogDescription>
             <T>
-              View and edit Excel workbooks stored in shared files or bot workspaces with inline
-              cell editing and formula support.
+              View and edit Excel (.xlsx) and CSV workbooks with formulas, undo/redo, worksheet
+              tabs, sorting, filtering, frozen panes, and merged cells.
             </T>
           </DialogDescription>
         </DialogHeader>

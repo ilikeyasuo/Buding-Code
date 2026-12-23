@@ -1,12 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentId,
-  OPENBOT_AVATAR_HUES,
   OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_BOT_TITLE_MAX_LENGTH,
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
   type OpenBotAvatarHue,
+  type OpenBotProfileDraft,
+  type OpenBotRunSettings,
 } from "@t3tools/contracts";
+import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
+import { profileAppearance, profileDraft } from "@t3tools/shared/openbotProfile";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowRightIcon, BotIcon, CheckIcon } from "lucide-react";
@@ -21,6 +24,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { reportBotFailure } from "../BotDialog";
 import { BotModelControls, BotProviderGrid, useBotRuntime } from "../BotModelFields";
 import { MemberAvatar } from "../channels/ChannelAvatar";
+import { BotMarketplace } from "../settings/BotMarketplace";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { useSidebarSection } from "../sidebar/SidebarBots";
 import { Badge } from "../ui/badge";
@@ -30,7 +34,9 @@ import { Label } from "../ui/label";
 import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { BotAvatarLookPicker, BotProfileGenerator, BotRunSettingsFields } from "./BotCreateShared";
 import { BOT_ROLE_PRESETS, type BotRolePreset } from "./botRolePresets";
+import { BotChatColorControl } from "./BotSettingsControls";
 
 interface FirstBotOnboardingState {
   readonly dismissed: boolean;
@@ -87,6 +93,11 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
   const createBot = useAtomCommand(serverEnvironment.createOpenBotBot, { reportFailure: false });
   const { open: openDm } = useBotDirectMessages();
   const runtime = useBotRuntime(environmentId, null);
+  const layout = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotSidebarLayout({ environmentId, input: {} })),
+    () => null,
+  );
+  const folders = openBotSidebarFolders(layout);
 
   const [selectedId, setSelectedId] = useState<BotRolePreset["id"]>(DEFAULT_PRESET.id);
   const selectedPreset =
@@ -96,6 +107,9 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
   const [dutiesOverride, setDutiesOverride] = useState<string | null>(null);
   const [avatarHue, setAvatarHue] = useState<OpenBotAvatarHue | null>(DEFAULT_PRESET.avatarHue);
   const [avatarSeed, setAvatarSeed] = useState<string>(DEFAULT_PRESET.avatarSeed);
+  const [sectionId, setSectionId] = useState<string | null>(null);
+  const [runChanges, setRunChanges] = useState<OpenBotRunSettings>({});
+  const [preview, setPreview] = useState<OpenBotProfileDraft | null>(null);
   const [busy, setBusy] = useState(false);
 
   const name = nameOverride ?? m(selectedPreset.name);
@@ -115,13 +129,35 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
     setDutiesOverride(null);
     setAvatarHue(preset.avatarHue);
     setAvatarSeed(preset.avatarSeed);
+    setPreview(null);
   };
+
+  const applyGeneratedProfile = (profile: OpenBotProfileDraft) => {
+    setNameOverride(profile.name);
+    setTitleOverride(profile.title);
+    setDutiesOverride(profile.description);
+    const look = profileAppearance(profile);
+    setAvatarSeed(look.avatarSeed);
+    setAvatarHue(look.avatarHue);
+    setSectionId(profile.sectionId);
+    setPreview(null);
+  };
+
+  const draft = profileDraft({
+    bot: null,
+    name,
+    title,
+    duties,
+    appearance: { avatarSeed, avatarHue },
+    sectionId,
+  });
 
   const trimmedName = name.trim();
   const trimmedTitle = title.trim();
   const canSubmit =
     canCreate &&
     !busy &&
+    !preview &&
     trimmedName.length > 0 &&
     duties.length <= OPENBOT_INSTRUCTIONS_MAX_LENGTH;
 
@@ -131,11 +167,13 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
     const result = await createBot({
       environmentId,
       input: {
+        ...(sectionId ? { sectionId } : {}),
         name: trimmedName,
         title: trimmedTitle,
         duties,
         avatarHue,
         avatarSeed,
+        ...runChanges,
         ...(runtime.selection ? { modelSelection: runtime.selection } : {}),
         runtimeMode: runtime.runtimeMode,
       },
@@ -168,7 +206,7 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
               <p className="max-w-2xl text-sm text-muted-foreground">
                 <T>
                   Start with Boss A to oversee your projects and spin up dedicated role teams in one
-                  sentence, or pick any standard engineering role below.
+                  sentence, pick a standard role, generate a custom profile, or install a template.
                 </T>
               </p>
             </div>
@@ -184,9 +222,9 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
               aria-pressed={selectedId === DEFAULT_PRESET.id}
               onClick={() => applyPreset(DEFAULT_PRESET)}
               className={cn(
-                "flex w-full cursor-pointer items-start gap-4 rounded-xl border p-4 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                "flex w-full cursor-pointer items-start gap-4 rounded-xl border p-4 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 selectedId === DEFAULT_PRESET.id
-                  ? "border-primary bg-primary/5 ring-1 ring-inset ring-primary/30"
+                  ? "border-primary bg-primary/5 ring-1 ring-primary/30 ring-inset"
                   : "border-border bg-card hover:bg-accent/40",
               )}
             >
@@ -230,9 +268,9 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
                     aria-pressed={active}
                     onClick={() => applyPreset(preset)}
                     className={cn(
-                      "flex cursor-pointer flex-col gap-2 rounded-xl border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      "flex cursor-pointer flex-col gap-2 rounded-xl border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                       active
-                        ? "border-primary bg-primary/5 ring-1 ring-inset ring-primary/30"
+                        ? "border-primary bg-primary/5 ring-1 ring-primary/30 ring-inset"
                         : "border-border/80 bg-card hover:bg-accent/40",
                     )}
                   >
@@ -270,37 +308,27 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
             }}
             className="flex flex-col gap-5 rounded-xl border border-border bg-card p-5"
           >
-            <div className="flex flex-wrap items-center gap-4">
-              <MemberAvatar
-                id={avatarSeed}
-                name={trimmedName || m(DEFAULT_PRESET.name)}
-                avatarSeed={avatarSeed}
-                avatarHue={avatarHue}
-                className="size-12"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-foreground">
-                  <T>Customize this bot</T>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {OPENBOT_AVATAR_HUES.map((hue) => (
-                    <button
-                      key={hue}
-                      type="button"
-                      disabled={busy}
-                      aria-label={gt`Avatar color ${{ hue: String(hue) }}`}
-                      aria-pressed={avatarHue === hue}
-                      onClick={() => setAvatarHue(hue)}
-                      className={cn(
-                        "size-5 cursor-pointer rounded-full transition-transform hover:scale-110 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                        avatarHue === hue && "ring-2 ring-inset ring-foreground",
-                      )}
-                      style={{ backgroundColor: `oklch(0.72 0.14 ${hue})` }}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
+            <BotAvatarLookPicker
+              name={trimmedName || m(DEFAULT_PRESET.name)}
+              appearance={{ avatarSeed, avatarHue }}
+              disabled={busy}
+              onChange={(next) => {
+                setAvatarSeed(next.avatarSeed);
+                setAvatarHue(next.avatarHue);
+              }}
+            />
+
+            <BotProfileGenerator
+              environmentId={environmentId}
+              modelSelection={runtime.selection}
+              folders={folders}
+              {...(draft ? { draft } : {})}
+              disabled={busy}
+              preview={preview}
+              onPreviewChange={setPreview}
+              onApply={applyGeneratedProfile}
+              onBusyChange={setBusy}
+            />
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="grid gap-1.5">
@@ -354,6 +382,30 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
               />
               <BotModelControls runtime={runtime} />
             </div>
+
+            <details className="grid gap-3 border-t border-border/70 pt-4">
+              <summary className="cursor-pointer text-sm font-medium text-foreground">
+                <T>More options & templates</T>
+              </summary>
+              <div className="mt-3 grid gap-4">
+                <BotChatColorControl
+                  value={runChanges.chatColor}
+                  disabled={busy}
+                  onChange={(chatColor) => setRunChanges((current) => ({ ...current, chatColor }))}
+                />
+                <BotRunSettingsFields
+                  runSettings={runChanges}
+                  disabled={busy}
+                  onChange={(patch) => setRunChanges((current) => ({ ...current, ...patch }))}
+                />
+                <BotMarketplace
+                  environmentId={environmentId}
+                  botId={null}
+                  modelSelection={runtime.selection}
+                  onInstall={dismiss}
+                />
+              </div>
+            </details>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4">
               <p className="text-xs text-muted-foreground">

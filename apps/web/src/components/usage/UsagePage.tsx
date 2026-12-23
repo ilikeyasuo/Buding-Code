@@ -7,6 +7,7 @@ import { Atom } from "effect/reactivity";
 import {
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
+  type OpenBotWrappedSummary,
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
@@ -39,6 +40,8 @@ import {
 } from "../../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
 import { usePrimarySettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { useOpenBotEnvironments } from "../../state/botProjects";
 import { resolveHour12 } from "../../timestampFormat";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
@@ -91,12 +94,16 @@ import {
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
 import { AgentUsageReport } from "./AgentUsageReport";
+import { ProfileActivity, type ProfileActivityPhase } from "./ProfileActivity";
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsageMachineMeter, UsageMachineMeterTrigger } from "./UsageMachineMeter";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
+import { UsageSavingsBand } from "./UsageSavingsBand";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
+import { buildProfileStats, type ProfileAgentSummary } from "./profileStats";
+import { computeUsageSavings, type UsageSavingsProvider } from "./usageSavings";
 import {
   breakdownHourLabel,
   costTypeSegments,
@@ -584,6 +591,7 @@ export function UsagePage() {
               <UsageOverview
                 merged={merged}
                 shownWindow={shownWindow}
+                windowDays={windowDays}
                 hour12={hour12}
                 days={days}
                 hours={hours}
@@ -593,6 +601,16 @@ export function UsagePage() {
                 hiddenProviders={hiddenProviders}
                 refreshingUsage={refreshingUsage}
                 showChatGptSharing={showChatGptSharing}
+                savingsCollapsed={preferences.savingsCollapsed ?? false}
+                savingsPlans={preferences.savingsPlans ?? {}}
+                onSavingsCollapsedChange={(collapsed) =>
+                  updatePreferences({ savingsCollapsed: collapsed })
+                }
+                onSavingsPlanChange={(provider, planId) =>
+                  updatePreferences({
+                    savingsPlans: { ...preferences.savingsPlans, [provider]: planId },
+                  })
+                }
                 onSelectModel={selectUsageModel}
               />
             )}
@@ -632,6 +650,7 @@ export function UsagePage() {
 function UsageOverview({
   merged,
   shownWindow,
+  windowDays,
   hour12,
   days,
   hours,
@@ -641,10 +660,15 @@ function UsageOverview({
   hiddenProviders,
   refreshingUsage,
   showChatGptSharing,
+  savingsCollapsed,
+  savingsPlans,
+  onSavingsCollapsedChange,
+  onSavingsPlanChange,
   onSelectModel,
 }: {
   readonly merged: MergedUsage;
   readonly shownWindow: UsageSummaryInput;
+  readonly windowDays: number;
   readonly hour12: boolean;
   readonly days: readonly string[];
   readonly hours: readonly string[];
@@ -654,12 +678,112 @@ function UsageOverview({
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly refreshingUsage: boolean;
   readonly showChatGptSharing: boolean;
+  readonly savingsCollapsed: boolean;
+  readonly savingsPlans: Readonly<Record<string, string>>;
+  readonly onSavingsCollapsedChange: (collapsed: boolean) => void;
+  readonly onSavingsPlanChange: (provider: UsageSavingsProvider, planId: string) => void;
   readonly onSelectModel: (key: string) => void;
 }) {
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
   const [breakdown, setBreakdown] = useState<"model" | "time">("model");
+  const [wrappedReloadNonce, setWrappedReloadNonce] = useState(0);
+  const [wrappedState, setWrappedState] = useState<{
+    readonly key: string;
+    readonly summaries: readonly {
+      readonly environmentId: EnvironmentId;
+      readonly summary: OpenBotWrappedSummary;
+    }[];
+    readonly failed: boolean;
+  } | null>(null);
+  const runWrappedSummary = useAtomCommand(serverEnvironment.openbotWrappedSummary, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const fetchWrappedSummary = useStableCallback(runWrappedSummary);
+  const openBotEnvironments = useOpenBotEnvironments();
+  const connectedEnvIdsKey = selectedEnvironments
+    .filter((environment) => environment.isConnected)
+    .map((environment) => environment.environmentId)
+    .join("\0");
+  const wrappedQueryKey = `${connectedEnvIdsKey}\u0001${shownWindow.timeZone}\u0001${wrappedReloadNonce}`;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queries server-side openbotWrappedSummary for selected environments to populate ProfileActivity
+  useEffect(() => {
+    if (!connectedEnvIdsKey) return;
+    const envIds = connectedEnvIdsKey.split("\0") as EnvironmentId[];
+    const controller = new AbortController();
+    let active = true;
+
+    const load = async () => {
+      const results = await Promise.all(
+        envIds.map(async (environmentId) => {
+          const result = await fetchWrappedSummary(
+            { environmentId, input: { timeZone: shownWindow.timeZone } },
+            { signal: controller.signal },
+          );
+          return {
+            environmentId,
+            summary: result._tag === "Success" ? result.value : null,
+          };
+        }),
+      );
+      if (!active || controller.signal.aborted) return;
+      const summaries = results.filter(
+        (
+          entry,
+        ): entry is {
+          readonly environmentId: EnvironmentId;
+          readonly summary: OpenBotWrappedSummary;
+        } => entry.summary !== null,
+      );
+      setWrappedState({
+        key: wrappedQueryKey,
+        summaries,
+        failed: summaries.length === 0 && envIds.length > 0,
+      });
+    };
+    void load();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [connectedEnvIdsKey, fetchWrappedSummary, shownWindow.timeZone, wrappedQueryKey]);
+
+  const liveAgents = new Map<string, ProfileAgentSummary>();
+  for (const environment of openBotEnvironments) {
+    const listed = AsyncResult.getOrElse(environment.bots, () => null);
+    for (const bot of listed?.bots ?? []) {
+      if (!liveAgents.has(bot.id)) {
+        liveAgents.set(bot.id, {
+          id: bot.id,
+          name: bot.name,
+          environmentId: environment.environmentId,
+          avatarUrl: bot.avatarUrl,
+          avatarHue: bot.avatarHue,
+          ...(bot.avatarSeed !== undefined ? { avatarSeed: bot.avatarSeed } : {}),
+        });
+      }
+    }
+  }
+
+  const wrappedLoaded = wrappedState !== null && wrappedState.key === wrappedQueryKey;
+  const wrappedSummaries = wrappedLoaded ? wrappedState.summaries : [];
+  const profilePhase: ProfileActivityPhase =
+    !wrappedLoaded && connectedEnvIdsKey.length > 0 && merged.totalTokens === 0
+      ? "loading"
+      : wrappedLoaded && wrappedState.failed && merged.totalTokens === 0
+        ? "error"
+        : "ready";
+  const profileStats = buildProfileStats({
+    merged,
+    windowDays: days,
+    wrappedSummaries,
+    liveAgents,
+  });
+  const savings = computeUsageSavings(merged, days, savingsPlans, windowDays);
   const shownHourly = shownWindow.resolution === "hour";
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
   // Copy the primitive; JSX reads of loading.partial would merge all derivations into one compiler cache
@@ -857,6 +981,16 @@ function UsageOverview({
           />
         </div>
       </section>
+
+      {savings.rows.length > 0 ? (
+        <UsageSavingsBand
+          savings={savings}
+          collapsed={savingsCollapsed}
+          onCollapsedChange={onSavingsCollapsedChange}
+          plans={savingsPlans}
+          onPlan={onSavingsPlanChange}
+        />
+      ) : null}
 
       <section className="flex flex-col gap-2">
         <h2 className="text-sm font-medium text-foreground">
@@ -1150,6 +1284,15 @@ function UsageOverview({
           </div>
         )}
       </section>
+
+      <ProfileActivity
+        phase={profilePhase}
+        stats={profileStats}
+        serverName={
+          selectedEnvironments.length === 1 ? (selectedEnvironments[0]?.label ?? null) : null
+        }
+        onRetry={() => setWrappedReloadNonce((nonce) => nonce + 1)}
+      />
 
       <UsageMachineMeter machine={merged.machine} machines={merged.machines} />
     </div>

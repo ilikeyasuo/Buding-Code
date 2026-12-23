@@ -20,6 +20,8 @@ import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   BotIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   PaperclipIcon,
   PlusIcon,
   Redo2Icon,
@@ -29,8 +31,10 @@ import {
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useOpenBotPreference } from "../../lib/openbotPreferencesStore";
 import { cn, newMessageId, newThreadId, randomUUID } from "../../lib/utils";
 import { resolveDefaultProviderModelSelection } from "../../providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -54,6 +58,7 @@ import {
   type ModifiedWorkflowNode,
   type WorkflowGraphDiff,
 } from "./workflowBuilderChanges";
+import { createPanelMorph } from "./workflowBuilderMorph";
 
 const sameGraphValue = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
@@ -191,6 +196,7 @@ type BuilderEntry =
 
 export interface WorkflowBuilderPanelProps {
   readonly environmentId: EnvironmentId;
+  readonly open?: boolean;
   readonly workflowId?: string;
   readonly workflowTitle: string;
   readonly graph: WorkflowGraph;
@@ -402,6 +408,7 @@ function ChangeSummaryCard({
 
 export function WorkflowBuilderPanel({
   environmentId,
+  open = true,
   workflowId,
   workflowTitle,
   graph,
@@ -425,6 +432,7 @@ export function WorkflowBuilderPanel({
 }: WorkflowBuilderPanelProps) {
   const gt = useGT();
   const m = useMessages();
+  const iconAnimations = useOpenBotPreference("iconAnimations");
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const settings = useEnvironmentSettings(environmentId);
   const providers =
@@ -462,6 +470,9 @@ export function WorkflowBuilderPanel({
   >([]);
 
   const subscriptionRef = useRef<(() => void) | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const morphRef = useRef<ReturnType<typeof createPanelMorph> | null>(null);
+  const [minimized, setMinimized] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const latestGraphRef = useRef(graph);
@@ -715,13 +726,29 @@ export function WorkflowBuilderPanel({
     };
   }, [act, applyServerBuilderState, workflowId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clean up the active thread reply subscription if the builder unmounts mid-turn.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clean up the active thread reply subscription and panel morph animations if the builder unmounts mid-turn.
   useEffect(() => {
+    const box = panelRef.current;
+    if (!morphRef.current) {
+      morphRef.current = createPanelMorph(() => undefined);
+    }
     return () => {
       subscriptionRef.current?.();
       subscriptionRef.current = null;
+      morphRef.current?.dispose(box);
     };
   }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Run one-shot spring entrance animation whenever the AI Builder drawer opens.
+  useEffect(() => {
+    if (!open || !iconAnimations) return;
+    const box = panelRef.current;
+    if (!box) return;
+    if (!morphRef.current) {
+      morphRef.current = createPanelMorph(() => undefined);
+    }
+    morphRef.current.enter(box);
+  }, [iconAnimations, open]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the builder chat log scrolled to the newest message or status update via DOM observation.
   useEffect(() => {
@@ -1177,17 +1204,47 @@ export function WorkflowBuilderPanel({
     !working &&
     (hasServerBuilder || (canOperate && selectedBot !== null && modelSelection !== null));
 
+  function toggleMinimized() {
+    const box = panelRef.current;
+    const next = !minimized;
+    if (!box) {
+      setMinimized(next);
+      return;
+    }
+    if (!morphRef.current) {
+      morphRef.current = createPanelMorph(() => undefined);
+    }
+    morphRef.current.resize(box, () => {
+      flushSync(() => {
+        setMinimized(next);
+      });
+    });
+  }
+
   return (
     <section
+      ref={panelRef}
+      data-minimized={minimized ? "" : undefined}
       aria-label={gt`AI Workflow Builder`}
-      className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card"
+      className={cn(
+        "flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card",
+        minimized ? "self-end" : "min-h-0 flex-1",
+      )}
     >
-      <header className="flex items-center gap-1.5 border-b px-3 py-2">
+      <header
+        data-wfb-header=""
+        className={cn("flex items-center gap-1.5 px-3 py-2", !minimized && "border-b")}
+      >
         <BotIcon aria-hidden className="size-4 shrink-0 text-primary" />
         <h4 className="min-w-0 flex-1 truncate text-sm font-medium">
           <T>AI Builder</T>
         </h4>
-        {entries.length > 0 && !working ? (
+        {minimized && working ? (
+          <Badge size="sm" variant="secondary">
+            <T>Updating…</T>
+          </Badge>
+        ) : null}
+        {entries.length > 0 && !working && !minimized ? (
           <Button
             type="button"
             variant="ghost"
@@ -1202,6 +1259,16 @@ export function WorkflowBuilderPanel({
           type="button"
           variant="ghost"
           size="icon-xs"
+          aria-expanded={!minimized}
+          aria-label={minimized ? gt`Expand AI Builder` : gt`Minimize AI Builder`}
+          onClick={toggleMinimized}
+        >
+          {minimized ? <ChevronUpIcon aria-hidden /> : <ChevronDownIcon aria-hidden />}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
           aria-label={gt`Close AI Builder`}
           onClick={onClose}
         >
@@ -1209,7 +1276,10 @@ export function WorkflowBuilderPanel({
         </Button>
       </header>
 
-      <div className="grid gap-1.5 border-b bg-muted/25 px-3 py-2">
+      <div
+        data-wfb-body=""
+        className={cn("grid gap-1.5 border-b bg-muted/25 px-3 py-2", minimized && "hidden")}
+      >
         <div className="flex items-center gap-2">
           <BotIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="text-xs text-muted-foreground">
@@ -1258,9 +1328,13 @@ export function WorkflowBuilderPanel({
 
       <div
         ref={logRef}
+        data-wfb-body=""
         role="log"
         aria-live="polite"
-        className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3",
+          minimized && "hidden",
+        )}
       >
         {!hasServerBuilder && bots.length === 0 ? (
           <p className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
@@ -1401,7 +1475,8 @@ export function WorkflowBuilderPanel({
       </div>
 
       <form
-        className="grid gap-2 border-t bg-muted/15 p-2.5"
+        data-wfb-body=""
+        className={cn("grid gap-2 border-t bg-muted/15 p-2.5", minimized && "hidden")}
         onSubmit={(event) => {
           event.preventDefault();
           void sendPrompt();

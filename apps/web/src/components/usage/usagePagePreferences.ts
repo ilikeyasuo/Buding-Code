@@ -8,6 +8,8 @@ const UsagePagePreferencesSchema = Schema.Struct({
   metric: Schema.Literals(["cost", "tokens", "limits"]),
   windowDays: Schema.Literals([1, 7, 30, 90]),
   hiddenProviders: Schema.optional(Schema.Array(UsageProviderKind)),
+  savingsCollapsed: Schema.optional(Schema.Boolean),
+  savingsPlans: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 export type UsagePagePreferences = typeof UsagePagePreferencesSchema.Type;
 

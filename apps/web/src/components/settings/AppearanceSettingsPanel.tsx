@@ -24,7 +24,21 @@ import { useCustomThemes } from "../../hooks/useCustomThemes";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
 import { useDesktopWindowAppearance } from "../../openbotDesktopBridge";
+import {
+  DEFAULT_OPENBOT_PREFERENCES,
+  OPENBOT_INTERFACE_SIZES,
+  type OpenBotInterfaceSize,
+  setOpenBotPreference,
+  useOpenBotPreferences,
+} from "../../lib/openbotPreferencesStore";
+import { applyChatBackdropSelection } from "../../lib/openbotCustomBackdropsPreference";
 import BotPanelSettings from "../desktop/bots/BotPanelSettings";
+import { ChatBackdropSetting } from "./ChatBackdropSetting";
+import { ChatBackgroundSetting } from "./ChatBackgroundSetting";
+import { ChatBubbleStyleSelect } from "./ChatBubbleStyleSelect";
+import { OwnChatColorTrigger } from "./ChatColorSetting";
+import { LogoColorPicker } from "./LogoColorPicker";
+import { MotionSwitches } from "./MotionSwitches";
 import { OpenBotHomeWidgetsSection } from "./OpenBotAgentExtrasSettings";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
@@ -115,6 +129,7 @@ export function AppearanceSettingsPanel() {
   const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const openbotPrefs = useOpenBotPreferences();
   const windowAppearance = useDesktopWindowAppearance();
   const settingsScope = useOptionalSettingsScope();
   const connectedEnvironment =
@@ -277,6 +292,48 @@ export function AppearanceSettingsPanel() {
                 type="range"
                 value={settings.glassOpacity}
               />
+            </div>
+          }
+        />
+
+        <SettingsRow
+          id="openbot-interface-size"
+          title={gt`Interface size`}
+          description={gt`The size of text and controls in the app.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.interfaceSize !== DEFAULT_OPENBOT_PREFERENCES.interfaceSize ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset interface size to default`}
+                onClick={() =>
+                  setOpenBotPreference("interfaceSize", DEFAULT_OPENBOT_PREFERENCES.interfaceSize)
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-40">
+              <Select
+                value={String(openbotPrefs.interfaceSize)}
+                onValueChange={(value) => {
+                  const parsed = Number(value);
+                  const matched = OPENBOT_INTERFACE_SIZES.find((size) => size === parsed);
+                  if (matched !== undefined) {
+                    setOpenBotPreference("interfaceSize", matched as OpenBotInterfaceSize);
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`Interface size`}>
+                  <SelectValue>{openbotPrefs.interfaceSize}%</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {OPENBOT_INTERFACE_SIZES.map((size) => (
+                    <SelectItem key={size} hideIndicator value={String(size)}>
+                      {size}%
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
             </div>
           }
         />
@@ -582,7 +639,144 @@ export function AppearanceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
 
+      <SettingsSection id="appearance-chat" title={gt`Chat appearance`}>
+        <SettingsRow
+          id="openbot-logo-color"
+          title={gt`Logo color`}
+          description={gt`Shown in the Dock, the taskbar and the Dynamic Island.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.logoColor !== DEFAULT_OPENBOT_PREFERENCES.logoColor ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset logo color to default`}
+                onClick={() =>
+                  setOpenBotPreference("logoColor", DEFAULT_OPENBOT_PREFERENCES.logoColor)
+                }
+              />
+            ) : null
+          }
+          control={
+            <LogoColorPicker
+              value={openbotPrefs.logoColor}
+              onChange={(logoColor) => setOpenBotPreference("logoColor", logoColor)}
+            />
+          }
+        />
+
+        <SettingsRow
+          id="openbot-own-chat-color"
+          title={gt`Chat color`}
+          description={gt`Tints the bubbles of your messages.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.ownChatColor !== DEFAULT_OPENBOT_PREFERENCES.ownChatColor ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset chat color to default`}
+                onClick={() =>
+                  setOpenBotPreference("ownChatColor", DEFAULT_OPENBOT_PREFERENCES.ownChatColor)
+                }
+              />
+            ) : null
+          }
+          control={
+            <OwnChatColorTrigger
+              value={openbotPrefs.ownChatColor}
+              onChange={(ownChatColor) => setOpenBotPreference("ownChatColor", ownChatColor)}
+            />
+          }
+        />
+
+        <SettingsRow
+          id="openbot-chat-bubble-style"
+          title={gt`Your bubbles`}
+          description={gt`In a chat with an agent, your bubbles take the agent's color. Only you see it.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.chatBubbleStyle !== DEFAULT_OPENBOT_PREFERENCES.chatBubbleStyle ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset bubble style to default`}
+                onClick={() =>
+                  setOpenBotPreference(
+                    "chatBubbleStyle",
+                    DEFAULT_OPENBOT_PREFERENCES.chatBubbleStyle,
+                  )
+                }
+              />
+            ) : null
+          }
+          control={
+            <ChatBubbleStyleSelect
+              value={openbotPrefs.chatBubbleStyle}
+              onChange={(chatBubbleStyle) =>
+                setOpenBotPreference("chatBubbleStyle", chatBubbleStyle)
+              }
+            />
+          }
+        />
+
+        <SettingsRow
+          id="openbot-chat-background"
+          title={gt`Chat background`}
+          description={gt`Each theme keeps its own color. A color that makes text hard to read becomes darker or lighter.`}
+          devicePreference
+          resetAction={
+            (resolvedTheme === "dark"
+              ? openbotPrefs.chatBackgroundDark
+              : openbotPrefs.chatBackgroundLight) !== null ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset chat background to default`}
+                onClick={() =>
+                  setOpenBotPreference(
+                    resolvedTheme === "dark" ? "chatBackgroundDark" : "chatBackgroundLight",
+                    null,
+                  )
+                }
+              />
+            ) : null
+          }
+          control={
+            <ChatBackgroundSetting
+              scheme={resolvedTheme}
+              light={openbotPrefs.chatBackgroundLight}
+              dark={openbotPrefs.chatBackgroundDark}
+              onChange={(scheme, value) =>
+                setOpenBotPreference(
+                  scheme === "light" ? "chatBackgroundLight" : "chatBackgroundDark",
+                  value,
+                )
+              }
+            />
+          }
+        />
+
+        <SettingsRow
+          id="openbot-chat-backdrop"
+          title={gt`Backdrop`}
+          description={gt`A scene, picture, GIF or video behind the whole window on this device. Ask an agent to make a scene, then choose Use as backdrop on its reply.`}
+          devicePreference
+          resetAction={
+            openbotPrefs.chatBackdrop !== DEFAULT_OPENBOT_PREFERENCES.chatBackdrop ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset chat backdrop to default`}
+                onClick={() => {
+                  void applyChatBackdropSelection({
+                    choice: null,
+                    dark: resolvedTheme === "dark",
+                    label: "",
+                  });
+                }}
+              />
+            ) : null
+          }
+          control={<ChatBackdropSetting />}
+        />
+      </SettingsSection>
+
       <TypographySection />
+
+      <SettingsSection id="appearance-motion" title={gt`Motion`}>
+        <MotionSwitches />
+      </SettingsSection>
 
       <BotPanelSettings environmentId={connectedEnvironment?.environmentId} />
       {connectedEnvironment ? (
