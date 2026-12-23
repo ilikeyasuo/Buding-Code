@@ -266,7 +266,7 @@ function handleWidgetInteractionTarget(target: string): void {
     if (
       target.startsWith("/") ||
       /^https?:\/\//i.test(target) ||
-      /^(?:budcode|t3code)(?:-dev|-preview)?:\/\//i.test(target) ||
+      /^(?:budingcode|budcode|t3code)(?:-dev|-preview)?:\/\//i.test(target) ||
       target.startsWith(`${scheme}://`)
     ) {
       void tryOpenExternalUrl(target.startsWith("/") ? `${scheme}://${target.slice(1)}` : target);
@@ -335,11 +335,12 @@ async function pushCurrentSnapshotToNative(): Promise<void> {
     text: homeWidgetText(lastPublishedResolve),
     widgets,
   };
-  const [{ default: widget }, { addUserInteractionListener }] = await Promise.all([
+  const [{ default: widget }, expoWidgets] = await Promise.all([
     import("./HomeWidget"),
     import("expo-widgets"),
   ]);
-  if (!interactionListening) {
+  const addUserInteractionListener = expoWidgets?.addUserInteractionListener;
+  if (!interactionListening && typeof addUserInteractionListener === "function") {
     interactionListening = true;
     addUserInteractionListener((event) => {
       if (event.source === "HomeWidget") {
@@ -347,7 +348,7 @@ async function pushCurrentSnapshotToNative(): Promise<void> {
       }
     });
   }
-  if (typeof widget.setConfigurationParameterEnum === "function") {
+  if (typeof widget?.setConfigurationParameterEnum === "function") {
     widget.setConfigurationParameterEnum("widgetId", [
       { name: lastPublishedResolve(msg("Automatic (Latest)")), value: "auto" },
       ...widgets.map((entry) => ({
@@ -357,7 +358,9 @@ async function pushCurrentSnapshotToNative(): Promise<void> {
       })),
     ]);
   }
-  widget.updateSnapshot(payload);
+  if (typeof widget?.updateSnapshot === "function") {
+    widget.updateSnapshot(payload);
+  }
 }
 
 export async function publishHomeWidgets(
