@@ -21,6 +21,7 @@ import { makeTurnUsageCheckpoints } from "./turnUsageCheckpoints.ts";
 import * as DateTime from "effect/DateTime";
 
 import {
+  extractFinishCheckContextLines,
   makeProviderEventRoutingState,
   makeProviderSnapshotFilter,
   type ProviderEventRouteIdentity,
@@ -692,6 +693,107 @@ describe("RunExecutionService provider event routing", () => {
       { id: TurnItemId.make("turn-item:selection:live"), runId: interrupted.id },
       { id: TurnItemId.make("turn-item:selection:failed"), runId: failed.id },
       { id: TurnItemId.make("turn-item:selection:cancelled"), runId: cancelled.id },
+    ]);
+  });
+
+  it("extracts recent non-commentary conversation lines prior to the current turn for finish checks", () => {
+    const threadId = ThreadId.make("thread:finish-check");
+    const priorRun = RunId.make("run:finish-check:1");
+    const currentRun = RunId.make("run:finish-check:2");
+    const commentaryId = MessageId.make("msg:commentary");
+    const currentMsgId = MessageId.make("msg:current-user");
+    const nodeId = NodeId.make("node:1");
+    const lines = extractFinishCheckContextLines(
+      {
+        messages: [
+          {
+            id: MessageId.make("msg:u1"),
+            threadId,
+            runId: priorRun,
+            nodeId,
+            role: "user",
+            text: "First request",
+            attachments: [],
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+            createdBy: "user",
+            creationSource: "web",
+          },
+          {
+            id: commentaryId,
+            threadId,
+            runId: priorRun,
+            nodeId,
+            role: "assistant",
+            text: "Thinking out loud...",
+            attachments: [],
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+            createdBy: "agent",
+            creationSource: "provider",
+          },
+          {
+            id: MessageId.make("msg:a1"),
+            threadId,
+            runId: priorRun,
+            nodeId,
+            role: "assistant",
+            text: "Done with step 1.",
+            attachments: [],
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+            createdBy: "agent",
+            creationSource: "provider",
+          },
+          {
+            id: currentMsgId,
+            threadId,
+            runId: currentRun,
+            nodeId,
+            role: "user",
+            text: "Now finish step 2",
+            attachments: [],
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+            createdBy: "user",
+            creationSource: "web",
+          },
+        ],
+        turnItems: [
+          {
+            id: TurnItemId.make("item:commentary"),
+            threadId,
+            runId: priorRun,
+            nodeId,
+            providerThreadId: ProviderThreadId.make("pt:1"),
+            providerTurnId: ProviderTurnId.make("pturn:1"),
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "assistant_message",
+            status: "completed",
+            title: "Commentary",
+            messageId: commentaryId,
+            text: "Thinking out loud...",
+            streaming: false,
+            phase: "commentary",
+            startedAt: at,
+            updatedAt: at,
+            completedAt: at,
+          },
+        ],
+      },
+      currentMsgId,
+      currentRun,
+    );
+
+    assert.deepEqual(lines, [
+      { author: "user", text: "First request" },
+      { author: "assistant", text: "Done with step 1." },
     ]);
   });
 });

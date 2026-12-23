@@ -1911,16 +1911,31 @@ export const layer: Layer.Layer<
         const hostPolicies = openbot.value.adminPolicies.turnPromptBlock();
         if (hostPolicies) openbotPrefixParts.push(hostPolicies);
         const bot = openbot.value.bots.forProject(projection.thread.projectId);
-        if (bot) {
-          const viewer = yield* ChannelViewer;
-          const developerBlocks = yield* openbot.value.buildTurnContext({
-            threadKey: projection.thread.id,
-            agentId: bot.id,
-            inChannel: false,
-            messageText: promptText,
+        const targetAgentId = bot ? bot.id : "code";
+        const viewer = yield* ChannelViewer;
+        const developerBlocks = yield* openbot.value.buildTurnContext({
+          threadKey: projection.thread.id,
+          agentId: targetAgentId,
+          inChannel: false,
+          messageText: promptText,
+          memberId: viewer.id,
+        });
+        openbotPrefixParts.push(...developerBlocks);
+        if (!bot && developerBlocks.length === 0) {
+          const followUpGuidance = openbot.value.followUps?.getChatGuidance("code", {
+            threadId: projection.thread.id,
             memberId: viewer.id,
+            text: promptText,
           });
-          openbotPrefixParts.push(...developerBlocks);
+          if (
+            followUpGuidance !== null &&
+            followUpGuidance !== undefined &&
+            followUpGuidance.length > 0
+          ) {
+            openbotPrefixParts.push(followUpGuidance);
+          }
+        }
+        if (bot) {
           const skillSuggestionNote = openbot.value.skills.pendingSuggestionNote(
             bot.id,
             projection.thread.id,
@@ -3687,6 +3702,26 @@ export const layer: Layer.Layer<
               }),
             ),
           loadUnsettledWork: runControls.loadUnsettledWork,
+          rawUserText: promptText,
+          loadRecentConversationContext: () =>
+            projectionStore.getThreadProjection(projection.thread.id).pipe(
+              Effect.map((current) =>
+                RunExecutionService.extractFinishCheckContextLines(
+                  current,
+                  message.id,
+                  runningRun.id,
+                ),
+              ),
+              Effect.catchCause(() =>
+                Effect.succeed(
+                  RunExecutionService.extractFinishCheckContextLines(
+                    projection,
+                    message.id,
+                    runningRun.id,
+                  ),
+                ),
+              ),
+            ),
           message: {
             messageId: message.id,
             text: userText,

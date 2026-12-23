@@ -1,9 +1,11 @@
 import {
   leavesWorkUndone,
   waitsForUser,
+  type FinishCheckChatLine,
   type FinishCheckPlan,
   type FinishCheckStep,
 } from "../openbot/BotApprovalAutomation.ts";
+import type { FollowUpCompletedMessage } from "../openbot/BotFollowUps.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -12,6 +14,8 @@ import {
   isOpenBotWorkThreadId,
   isOrchestrationV2WorkActive,
   CommandId,
+  OPENBOT_ID_PREFIX,
+  OPENBOT_LOCAL_MEMBER_ID,
   type EventId,
   type ModelSelection,
   type NodeId,
@@ -26,6 +30,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   type ProviderSessionId,
   type ProviderThreadId,
@@ -70,6 +75,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
 import {
   knownProviderFailureMessage,
@@ -717,6 +723,35 @@ export const RunExecutionServiceV2Error = Schema.Union([
 ]);
 export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
+const FINISH_CHECK_CONTEXT_MESSAGES = 6;
+
+export function extractFinishCheckContextLines(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  currentMessageId: string,
+  currentRunId: OrchestrationV2Run["id"],
+): ReadonlyArray<FinishCheckChatLine> {
+  const commentaryMessageIds = new Set(
+    projection.turnItems.flatMap((item) =>
+      item.type === "assistant_message" && item.phase === "commentary" ? [item.messageId] : [],
+    ),
+  );
+  return projection.messages
+    .filter(
+      (message) =>
+        message.id !== currentMessageId &&
+        message.runId !== currentRunId &&
+        !message.streaming &&
+        message.text.trim().length > 0 &&
+        (message.role === "user" ||
+          (message.role === "assistant" && !commentaryMessageIds.has(message.id))),
+    )
+    .slice(-FINISH_CHECK_CONTEXT_MESSAGES)
+    .map((message): FinishCheckChatLine => ({
+      author: message.role === "assistant" ? "assistant" : "user",
+      text: message.text,
+    }));
+}
+
 export interface RunExecutionServiceV2StartRootRunInput {
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
@@ -770,6 +805,9 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
+  /** Raw user prompt before OpenBot developer/context prefixes are prepended. */
+  readonly rawUserText?: string;
+  readonly loadRecentConversationContext?: () => Effect.Effect<ReadonlyArray<FinishCheckChatLine>>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }
@@ -817,6 +855,7 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const openbot = yield* Effect.serviceOption(OpenBotChannels);
+    const projectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -2375,7 +2414,7 @@ export const layer: Layer.Layer<
               Effect.forkIn(scope),
             );
           }
-          if (botDmAgent !== undefined) {
+          if (openbot._tag === "Some" && !isOpenBotWorkThreadId(input.appThread.id)) {
             if (event.type === "turn_item.updated" && event.turnItem.runId === input.run.id) {
               if (
                 event.turnItem.type === "assistant_message" &&
@@ -2383,7 +2422,10 @@ export const layer: Layer.Layer<
                 event.turnItem.text.trim().length > 0
               ) {
                 botDmAssistantTexts.set(event.turnItem.id, event.turnItem.text);
-              } else if (countedMaxTurnStepTypes.has(event.turnItem.type)) {
+              } else if (
+                botDmAgent !== undefined &&
+                countedMaxTurnStepTypes.has(event.turnItem.type)
+              ) {
                 botDmToolSteps.set(event.turnItem.id, {
                   kind: "tool",
                   tool: event.turnItem.type,
@@ -2391,6 +2433,7 @@ export const layer: Layer.Layer<
                 });
               }
             } else if (
+              botDmAgent !== undefined &&
               event.type === "plan.updated" &&
               event.plan.kind === "todo_list" &&
               event.plan.threadId === input.appThread.id
@@ -2479,106 +2522,174 @@ export const layer: Layer.Layer<
             yield* Ref.set(rootTerminalSeen, true);
             yield* launches.finish(input.attempt.id, event.status === "completed");
             yield* finalizeRootRun(event);
-            if (openbot._tag === "Some" && botDmAgent !== undefined) {
+            if (openbot._tag === "Some") {
               const channels = openbot.value;
-              if (event.status !== "completed") {
-                channels.approvalAutomation.continuation.cancel(botDmAgent.id, input.appThread.id);
-              } else {
-                const isEligibleTurn =
-                  (input.message.createdBy === "user" || isBotDmContinuationTurn) &&
-                  !input.message.messageId.startsWith("idle-compact:") &&
-                  !channels.turns.quietTurn(input.run.id);
-                const latestAnswer = [...botDmAssistantTexts.values()].at(-1) ?? "";
-                const shouldConsiderContinuation =
-                  isEligibleTurn &&
-                  channels.approvalAutomation.continuation.limit > 0 &&
-                  channels.safeMode.isOperationAllowed("chat");
-                if (shouldConsiderContinuation) {
-                  const steps = [...botDmToolSteps.values()];
-                  const plan = botDmLatestPlan;
-                  const requestText = input.message.text;
-                  const continuationWork = Effect.gen(function* () {
-                    const continueMode = waitsForUser(latestAnswer)
-                      ? ("only" as const)
-                      : ("allowed" as const);
-                    const finishCheckMode =
-                      channels.approvalAutomation.finishCheckEnabled() &&
-                      (steps.length > 0 ||
-                        leavesWorkUndone(latestAnswer) ||
-                        isBotDmContinuationTurn)
-                        ? continueMode
-                        : ("no" as const);
-                    const decision = channels.approvalAutomation.continuation.consider({
-                      agentId: botDmAgent.id,
-                      taskId: input.appThread.id,
-                      deliveryIds: [botDmContinuationOrigin],
-                      plan,
-                      answer: latestAnswer,
-                      finishCheck: finishCheckMode,
-                      worked: steps.length > 0,
-                      origin: botDmContinuationOrigin,
-                      request: requestText,
-                    });
-                    let continuationPrompt: string | null = null;
-                    if (decision?.kind === "nextStep" || decision?.kind === "plan") {
-                      continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
-                        botDmAgent.id,
-                        input.appThread.id,
-                        botDmContinuationOrigin,
-                      );
-                    } else if (decision?.kind === "check") {
-                      const originalRequest =
-                        channels.approvalAutomation.continuation.chainRequest(
+              const latestAnswer = [...botDmAssistantTexts.values()].at(-1) ?? "";
+              const userPromptText = input.rawUserText ?? input.message.text;
+              const isDirectUserDmTurn =
+                !isOpenBotWorkThreadId(input.appThread.id) &&
+                !input.appThread.id.startsWith("inbox-") &&
+                !isDelegatedAppThread(input.appThread) &&
+                input.appThread.lineage.relationshipToParent !== "subagent" &&
+                input.message.createdBy === "user" &&
+                !isBotDmContinuationTurn &&
+                !input.message.messageId.startsWith("idle-compact:") &&
+                !input.message.messageId.startsWith(OPENBOT_ID_PREFIX) &&
+                !channels.turns.quietTurn(input.run.id);
+              if (event.status === "completed" && isDirectUserDmTurn) {
+                const completedAt = DateTime.formatIso(yield* DateTime.now);
+                const followUpAgentId = botDmAgent?.id ?? "code";
+                const followUpMessages: FollowUpCompletedMessage[] = [
+                  {
+                    id: input.message.messageId,
+                    text: userPromptText,
+                    createdAt: completedAt,
+                    author: "user",
+                    source: "user",
+                    status: "completed",
+                    senderMemberId: OPENBOT_LOCAL_MEMBER_ID,
+                  },
+                ];
+                if (latestAnswer.trim().length > 0) {
+                  followUpMessages.push({
+                    id: `${input.run.id}:assistant`,
+                    text: latestAnswer,
+                    createdAt: completedAt,
+                    author: "assistant",
+                    source: "assistant",
+                    status: "completed",
+                  });
+                }
+                channels.followUps?.onTurnCompleted(followUpAgentId, followUpMessages);
+              }
+              if (botDmAgent !== undefined) {
+                if (event.status !== "completed") {
+                  channels.approvalAutomation.continuation.cancel(
+                    botDmAgent.id,
+                    input.appThread.id,
+                  );
+                } else {
+                  const isEligibleTurn =
+                    (input.message.createdBy === "user" || isBotDmContinuationTurn) &&
+                    !input.message.messageId.startsWith("idle-compact:") &&
+                    !channels.turns.quietTurn(input.run.id);
+                  const shouldConsiderContinuation =
+                    isEligibleTurn &&
+                    channels.approvalAutomation.continuation.limit > 0 &&
+                    channels.safeMode.isOperationAllowed("chat");
+                  if (shouldConsiderContinuation) {
+                    const steps = [...botDmToolSteps.values()];
+                    const plan = botDmLatestPlan;
+                    const requestText = userPromptText;
+                    const continuationWork = Effect.gen(function* () {
+                      const continueMode = waitsForUser(latestAnswer)
+                        ? ("only" as const)
+                        : ("allowed" as const);
+                      const finishCheckMode =
+                        channels.approvalAutomation.finishCheckEnabled() &&
+                        (steps.length > 0 ||
+                          leavesWorkUndone(latestAnswer) ||
+                          isBotDmContinuationTurn)
+                          ? continueMode
+                          : ("no" as const);
+                      const decision = channels.approvalAutomation.continuation.consider({
+                        agentId: botDmAgent.id,
+                        taskId: input.appThread.id,
+                        deliveryIds: [botDmContinuationOrigin],
+                        plan,
+                        answer: latestAnswer,
+                        finishCheck: finishCheckMode,
+                        worked: steps.length > 0,
+                        origin: botDmContinuationOrigin,
+                        request: requestText,
+                      });
+                      let continuationPrompt: string | null = null;
+                      if (decision?.kind === "nextStep" || decision?.kind === "plan") {
+                        continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
                           botDmAgent.id,
                           input.appThread.id,
-                        ) ?? requestText;
-                      const checked = yield* channels
-                        .runFinishCheck(botDmAgent.id, {
-                          request: [originalRequest],
-                          context: [],
-                          steps,
-                          plan,
-                          answer: latestAnswer,
-                          earlierGaps: decision.earlierGaps,
-                          continuations: decision.continuations,
-                        })
-                        .pipe(
-                          Effect.catchCause(() =>
-                            Effect.succeed({ verdict: "done" as const, gap: null }),
-                          ),
+                          botDmContinuationOrigin,
                         );
-                      if (checked.gap !== null) {
-                        const next = channels.approvalAutomation.continuation.afterFinishCheck(
-                          botDmAgent.id,
-                          input.appThread.id,
-                          checked.gap,
-                        );
-                        if (next) {
-                          continuationPrompt = channels.approvalAutomation.continuation.claimPrompt(
+                      } else if (decision?.kind === "check") {
+                        const originalRequest =
+                          channels.approvalAutomation.continuation.chainRequest(
                             botDmAgent.id,
                             input.appThread.id,
-                            botDmContinuationOrigin,
+                          ) ?? requestText;
+                        const contextLines: ReadonlyArray<FinishCheckChatLine> =
+                          input.loadRecentConversationContext !== undefined
+                            ? yield* input
+                                .loadRecentConversationContext()
+                                .pipe(
+                                  Effect.catchCause(() =>
+                                    Effect.succeed([] as ReadonlyArray<FinishCheckChatLine>),
+                                  ),
+                                )
+                            : Option.isSome(projectionStore)
+                              ? yield* projectionStore.value
+                                  .getThreadProjection(input.appThread.id)
+                                  .pipe(
+                                    Effect.map((projection) =>
+                                      extractFinishCheckContextLines(
+                                        projection,
+                                        input.message.messageId,
+                                        input.run.id,
+                                      ),
+                                    ),
+                                    Effect.catchCause(() =>
+                                      Effect.succeed([] as ReadonlyArray<FinishCheckChatLine>),
+                                    ),
+                                  )
+                              : [];
+                        const checked = yield* channels
+                          .runFinishCheck(botDmAgent.id, {
+                            request: [originalRequest],
+                            context: contextLines,
+                            steps,
+                            plan,
+                            answer: latestAnswer,
+                            earlierGaps: decision.earlierGaps,
+                            continuations: decision.continuations,
+                          })
+                          .pipe(
+                            Effect.catchCause(() =>
+                              Effect.succeed({ verdict: "done" as const, gap: null }),
+                            ),
                           );
+                        if (checked.gap !== null) {
+                          const next = channels.approvalAutomation.continuation.afterFinishCheck(
+                            botDmAgent.id,
+                            input.appThread.id,
+                            checked.gap,
+                          );
+                          if (next) {
+                            continuationPrompt =
+                              channels.approvalAutomation.continuation.claimPrompt(
+                                botDmAgent.id,
+                                input.appThread.id,
+                                botDmContinuationOrigin,
+                              );
+                          }
                         }
                       }
-                    }
-                    if (continuationPrompt !== null) {
-                      const hooks = channels.botDmOrchestrator();
-                      if (hooks !== null) {
-                        yield* hooks.continueTurn({
-                          threadId: input.appThread.id,
-                          text: continuationPrompt,
-                          originMessageId: botDmContinuationOrigin,
-                        });
+                      if (continuationPrompt !== null) {
+                        const hooks = channels.botDmOrchestrator();
+                        if (hooks !== null) {
+                          yield* hooks.continueTurn({
+                            threadId: input.appThread.id,
+                            text: continuationPrompt,
+                            originMessageId: botDmContinuationOrigin,
+                          });
+                        }
                       }
-                    }
-                  }).pipe(Effect.ignore);
-                  yield* Effect.forkIn(continuationWork, scope);
+                    }).pipe(Effect.ignore);
+                    yield* Effect.forkIn(continuationWork, scope);
+                  }
+                  channels.armCacheExpiryCompaction({
+                    agentId: botDmAgent.id,
+                    threadId: input.appThread.id,
+                  });
                 }
-                channels.armCacheExpiryCompaction({
-                  agentId: botDmAgent.id,
-                  threadId: input.appThread.id,
-                });
               }
             }
           }
