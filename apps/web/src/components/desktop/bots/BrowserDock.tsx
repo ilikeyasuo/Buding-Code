@@ -11,6 +11,7 @@ import {
   type EnvironmentId,
   type OpenBotBot,
   type OpenBotChannelSummary,
+  type PreviewAnnotationPayload,
   type PreviewSessionSnapshot,
   type PreviewTakeover,
   type PreviewTeachCommand,
@@ -35,6 +36,7 @@ import {
   ChevronUpIcon,
   CircleIcon,
   CircleStopIcon,
+  CrosshairIcon,
   ExternalLinkIcon,
   EyeOffIcon,
   GlobeIcon,
@@ -42,6 +44,7 @@ import {
   GripVerticalIcon,
   HandIcon,
   LinkIcon,
+  LocateFixedIcon,
   MailIcon,
   MessageSquareIcon,
   MonitorIcon,
@@ -66,6 +69,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { previewRuntimeTabId } from "../../../browser/previewRuntimeTabId";
+import { useComposerDraftStore } from "../../../composerDraftStore";
 import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import { useNowSecond } from "../../../hooks/useNowSecond";
 import { getClientSettings } from "../../../hooks/useSettings";
@@ -77,17 +81,18 @@ import {
   startAttachmentUpload,
 } from "../../../lib/attachmentUploadQueue";
 import { observeResize } from "../../../lib/observeResize";
-import { OwnerWindowContext } from "../../../lib/ownerWindow";
+import { OwnerWindowContext, useOwnerWindow } from "../../../lib/ownerWindow";
 import { cn, newMessageId, newThreadId, randomUUID } from "../../../lib/utils";
 import {
   useOpenBotBrowserWindowState,
+  type OpenBotBrowserSessionDescriptor,
   type OpenBotBrowserWindowEvent,
 } from "../../../openbotDesktopBridge";
 import { usePreviewMiniPlayerStore } from "../../../previewMiniPlayerStore";
 import {
   readThreadPreviewState,
+  setActivePreviewTab,
   useActivePreviewSessions,
-  type ThreadPreviewState,
 } from "../../../previewStateStore";
 import { resolveProjectDefaultProviderModelSelection } from "../../../providerInstances";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../../../rightPanelStore";
@@ -105,6 +110,7 @@ import { MemberRequest } from "../../channels/ChannelRequests";
 import { BotEmailConfirmCard } from "../../chat/BotEmailConfirmCard";
 import { BotVaultApprovalCard } from "../../chat/BotVaultApprovalCard";
 import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
+import { closePreviewSession } from "../../preview/closePreviewSession";
 import { openPreviewSession } from "../../preview/openPreviewSession";
 import { previewBridge } from "../../preview/previewBridge";
 import { OpenBotClientBrowserHubPanel } from "../../settings/OpenBotClientBrowserHubPanel";
@@ -166,13 +172,63 @@ function detectBrowserDockCompletion(
 const BrowserDockNoteSchema = Schema.Struct({
   id: Schema.String,
   urlKey: Schema.String,
+  pageUrl: Schema.optionalKey(Schema.String),
+  tabId: Schema.optionalKey(Schema.String),
   text: Schema.String,
+  selector: Schema.optionalKey(Schema.String),
+  anchorText: Schema.optionalKey(Schema.String),
+  snippet: Schema.optionalKey(Schema.String),
+  tagName: Schema.optionalKey(Schema.String),
+  componentName: Schema.optionalKey(Schema.String),
+  source: Schema.optionalKey(Schema.String),
+  origin: Schema.optionalKey(Schema.Literals(["local", "preview-annotation"])),
   createdAt: Schema.String,
 });
-type BrowserDockNote = typeof BrowserDockNoteSchema.Type;
+export type BrowserDockNote = typeof BrowserDockNoteSchema.Type;
 const BrowserDockNotesSchema = Schema.Array(BrowserDockNoteSchema);
 
-function normalizeBrowserNoteUrlKey(rawUrl: string | null): string {
+export interface BrowserDockWindowTabDescriptor {
+  readonly tabId: string;
+  readonly threadId: string;
+  readonly environmentId: string;
+  readonly url: string | null;
+  readonly title: string | null;
+  readonly botId: string | null;
+  readonly botName: string | null;
+  readonly profileId: string | null;
+  readonly controller: "human" | "agent" | "none";
+  readonly takeoverActive: boolean;
+  readonly loading: boolean;
+  readonly active: boolean;
+}
+
+export type BrowserDockWindowSessionDescriptor = OpenBotBrowserSessionDescriptor & {
+  readonly activeTabId?: string | null;
+  readonly tabs?: readonly BrowserDockWindowTabDescriptor[];
+};
+
+const EMPTY_PREVIEW_ANNOTATIONS: readonly PreviewAnnotationPayload[] = [];
+
+function collapseNoteLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function inlineNoteCode(value: string): string {
+  const runs = value.match(/`+/g) ?? [];
+  const fence = "`".repeat(Math.max(0, ...runs.map((run) => run.length)) + 1);
+  const padding = value.startsWith("`") || value.endsWith("`") ? " " : "";
+  return `${fence}${padding}${value}${padding}${fence}`;
+}
+
+export function extractAnchorTextFromHtml(html: string): string {
+  const stripped = html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return stripped.slice(0, 120);
+}
+
+export function normalizeBrowserNoteUrlKey(rawUrl: string | null): string {
   if (!rawUrl) return "general";
   try {
     const parsed = new URL(rawUrl);
@@ -182,7 +238,71 @@ function normalizeBrowserNoteUrlKey(rawUrl: string | null): string {
   }
 }
 
-function formatBrowserNotesPrompt(
+export function previewAnnotationToBrowserDockNote(
+  annotation: PreviewAnnotationPayload,
+  tabId?: string | null,
+): BrowserDockNote {
+  const firstElement = annotation.elements[0]?.element ?? null;
+  const selector = firstElement?.selector?.trim() || undefined;
+  const componentName = firstElement?.componentName?.trim() || undefined;
+  const tagName = firstElement?.tagName?.trim().toLowerCase() || undefined;
+  const htmlSnippet = firstElement?.htmlPreview?.trim().slice(0, 400) || undefined;
+  const htmlText = htmlSnippet ? extractAnchorTextFromHtml(htmlSnippet) : "";
+  const anchorText =
+    componentName ||
+    htmlText ||
+    (tagName ? `<${tagName}>` : undefined) ||
+    (selector ? selector.slice(0, 80) : undefined);
+  const sourceFrame = firstElement?.source;
+  const source =
+    sourceFrame?.fileName != null
+      ? `${sourceFrame.fileName}${sourceFrame.lineNumber != null ? `:${sourceFrame.lineNumber}` : ""}`
+      : undefined;
+  const comment = annotation.comment.trim();
+  const fallbackText = anchorText ? `Note on ${anchorText}` : "Pinned page element";
+
+  return {
+    id: annotation.id,
+    urlKey: normalizeBrowserNoteUrlKey(annotation.pageUrl),
+    pageUrl: annotation.pageUrl,
+    ...(tabId ? { tabId } : {}),
+    text: (comment || fallbackText).slice(0, 500),
+    ...(selector ? { selector } : {}),
+    ...(anchorText ? { anchorText } : {}),
+    ...(htmlSnippet ? { snippet: htmlSnippet } : {}),
+    ...(tagName ? { tagName } : {}),
+    ...(componentName ? { componentName } : {}),
+    ...(source ? { source } : {}),
+    origin: "preview-annotation",
+    createdAt: annotation.createdAt,
+  };
+}
+
+export function mergeBrowserDockNotes(input: {
+  readonly localNotes: readonly BrowserDockNote[];
+  readonly liveAnnotations: readonly PreviewAnnotationPayload[];
+  readonly urlKey: string;
+  readonly tabId?: string | null;
+}): readonly BrowserDockNote[] {
+  const merged = new Map<string, BrowserDockNote>();
+  for (const annotation of input.liveAnnotations) {
+    const mapped = previewAnnotationToBrowserDockNote(annotation, input.tabId);
+    if (mapped.urlKey === input.urlKey) {
+      merged.set(mapped.id, mapped);
+    }
+  }
+  for (const note of input.localNotes) {
+    if (note.urlKey !== input.urlKey) continue;
+    if (!merged.has(note.id)) {
+      merged.set(note.id, note);
+    }
+  }
+  return [...merged.values()].toSorted((left, right) =>
+    left.createdAt.localeCompare(right.createdAt),
+  );
+}
+
+export function formatBrowserNotesPrompt(
   prompt: string,
   notes: readonly BrowserDockNote[],
   url: string | null,
@@ -194,7 +314,27 @@ function formatBrowserNotesPrompt(
       ? `[Browser context: ${title} (${url})]`
       : `[Browser context: ${url}]`
     : "[Browser notes]";
-  const noteLines = notes.map((note, index) => `${index + 1}. ${note.text}`);
+  const noteLines = notes.flatMap((note, index) => {
+    const marker = `${index + 1}. `;
+    const indent = " ".repeat(marker.length);
+    const lines = [`${marker}${collapseNoteLine(note.text)}`];
+    if (note.anchorText) {
+      lines.push(`${indent}- Element: ${collapseNoteLine(note.anchorText)}`);
+    }
+    if (note.pageUrl && note.pageUrl !== url) {
+      lines.push(`${indent}- Page: ${note.pageUrl}`);
+    }
+    if (note.selector) {
+      lines.push(`${indent}- Selector: ${inlineNoteCode(note.selector)}`);
+    }
+    if (note.snippet) {
+      lines.push(`${indent}- Snippet: ${inlineNoteCode(collapseNoteLine(note.snippet))}`);
+    }
+    if (note.source) {
+      lines.push(`${indent}- Source: ${inlineNoteCode(note.source)}`);
+    }
+    return lines;
+  });
   const block = [pageHeader, ...noteLines].join("\n");
   return prompt ? `${block}\n\n${prompt}` : block;
 }
@@ -259,9 +399,33 @@ export interface BrowserDockTeachSession {
   readonly tabId: string;
 }
 
+export interface ActiveBrowserTab {
+  readonly key: string;
+  readonly threadKey: string;
+  readonly threadRef: ScopedThreadRef;
+  readonly tabId: string;
+  readonly serverEpoch: string | null;
+  readonly runtime: PreviewSessionSnapshot["runtime"];
+  readonly profileId: string | null;
+  readonly url: string | null;
+  readonly title: string | null;
+  readonly loading: boolean;
+  readonly controller: "human" | "agent" | "none";
+  readonly updatedAt: string;
+  readonly isThreadActive: boolean;
+  readonly bot: OpenBotBot | null;
+  readonly botThread: BotActivity["thread"] | null;
+  readonly channel: OpenBotChannelSummary | null;
+  readonly takeoverActivity: BotActivity | null;
+  readonly takeover: PreviewTakeover | null;
+  readonly workingActivity: BotActivity | null;
+}
+
 export interface ActiveBrowserContext {
   readonly hasActiveBrowser: boolean;
   readonly dismissKey: string | null;
+  readonly activeTabKey: string | null;
+  readonly tabs: readonly ActiveBrowserTab[];
   readonly threadRef: ScopedThreadRef | null;
   readonly tabId: string | null;
   readonly serverEpoch: string | null;
@@ -276,6 +440,26 @@ export interface ActiveBrowserContext {
   readonly takeoverActivity: BotActivity | null;
   readonly takeover: PreviewTakeover | null;
   readonly workingActivity: BotActivity | null;
+}
+
+export function buildDetachedBrowserTabDescriptors(
+  tabs: readonly ActiveBrowserTab[],
+  activeTabKey: string | null,
+): readonly BrowserDockWindowTabDescriptor[] {
+  return tabs.map((tab) => ({
+    tabId: tab.tabId,
+    threadId: tab.threadRef.threadId,
+    environmentId: tab.threadRef.environmentId,
+    url: tab.url,
+    title: tab.title,
+    botId: tab.bot?.id ?? null,
+    botName: tab.bot?.name ?? null,
+    profileId: tab.profileId,
+    controller: tab.controller,
+    takeoverActive: tab.takeover != null,
+    loading: tab.loading,
+    active: tab.key === activeTabKey,
+  }));
 }
 
 function findThreadBotMatch(
@@ -376,102 +560,128 @@ export function useActiveBrowserContext(
     env.activities.filter((activity) => activity.mode == "takeover" && activity.takeover != null),
   );
 
-  const previewEntries: Array<{
-    readonly threadKey: string;
-    readonly threadRef: ScopedThreadRef;
-    readonly state: ThreadPreviewState;
-    readonly snapshot: PreviewSessionSnapshot;
-    readonly match: ReturnType<typeof findThreadBotMatch>;
-  }> = [];
+  const tabEntries: ActiveBrowserTab[] = [];
+  const seenKeys = new Set<string>();
 
   for (const [threadKey, state] of Object.entries(activePreviews)) {
-    if (!state.snapshot) continue;
     const threadRef = parseScopedThreadKey(threadKey);
     if (!threadRef) continue;
-    previewEntries.push({
+    const match = findThreadBotMatch(environments, threadRef);
+    const sessions = Object.values(state.sessions);
+    for (const snapshot of sessions) {
+      const key = `${threadKey}:${snapshot.tabId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const overlay = state.desktopByTabId[snapshot.tabId] ?? null;
+      const nav = overlay?.navStatus ?? snapshot.navStatus;
+      const takeoverForTab =
+        match.takeoverActivity?.takeover?.tabId === snapshot.tabId ? match.takeoverActivity : null;
+      const url = nav._tag == "Idle" ? (takeoverForTab?.takeover?.origin ?? null) : nav.url;
+      const title = nav._tag == "Idle" ? null : nav.title || null;
+      const controller =
+        overlay?.controller ??
+        (snapshot.automationOwner || match.workingActivity ? "agent" : "human");
+      tabEntries.push({
+        key,
+        threadKey,
+        threadRef,
+        tabId: snapshot.tabId,
+        serverEpoch: state.serverEpoch,
+        runtime: snapshot.runtime ?? "desktop",
+        profileId: snapshot.profileId ?? null,
+        url,
+        title,
+        loading: overlay?.loading ?? nav._tag == "Loading",
+        controller,
+        updatedAt: snapshot.updatedAt,
+        isThreadActive: state.activeTabId === snapshot.tabId,
+        bot: match.bot,
+        botThread: match.botThread,
+        channel: match.channel,
+        takeoverActivity: takeoverForTab,
+        takeover: takeoverForTab?.takeover ?? null,
+        workingActivity: match.workingActivity,
+      });
+    }
+  }
+
+  for (const takeoverActivity of allTakeovers) {
+    const takeover = takeoverActivity.takeover;
+    if (!takeover) continue;
+    const threadRef: ScopedThreadRef = {
+      environmentId: takeoverActivity.thread.environmentId,
+      threadId: takeoverActivity.thread.id,
+    };
+    const threadKey = scopedThreadKey(threadRef);
+    const key = `${threadKey}:${takeover.tabId}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const state = activePreviews[threadKey];
+    const snapshot = state?.sessions[takeover.tabId] ?? state?.snapshot ?? null;
+    const overlay = state?.desktopByTabId[takeover.tabId] ?? state?.desktopOverlay ?? null;
+    const url = snapshotUrl(snapshot) ?? takeover.origin ?? null;
+    const title =
+      snapshot && snapshot.navStatus._tag != "Idle" ? snapshot.navStatus.title || null : null;
+    tabEntries.push({
+      key,
       threadKey,
       threadRef,
-      state,
-      snapshot: state.snapshot,
-      match: findThreadBotMatch(environments, threadRef),
+      tabId: takeover.tabId,
+      serverEpoch: state?.serverEpoch ?? null,
+      runtime: snapshot?.runtime ?? "server",
+      profileId: snapshot?.profileId ?? null,
+      url,
+      title,
+      loading: overlay?.loading ?? snapshot?.navStatus._tag == "Loading",
+      controller: overlay?.controller ?? "agent",
+      updatedAt: snapshot?.updatedAt ?? takeoverActivity.thread.updatedAt,
+      isThreadActive: true,
+      bot: takeoverActivity.bot,
+      botThread: takeoverActivity.thread,
+      channel: takeoverActivity.channel,
+      takeoverActivity,
+      takeover,
+      workingActivity: takeoverActivity,
     });
   }
 
-  const ranked = previewEntries.toSorted((a, b) => {
-    const score = (entry: (typeof previewEntries)[number]) =>
-      (entry.match.takeoverActivity ? 100 : 0) +
+  const rankedTabs = tabEntries.toSorted((a, b) => {
+    const score = (entry: ActiveBrowserTab) =>
+      (entry.takeoverActivity ? 100 : 0) +
       (entry.threadRef.environmentId == activeEnvironmentId &&
       entry.threadRef.threadId == activeThreadId
         ? 40
         : 0) +
-      (entry.match.workingActivity ? 20 : 0) +
-      (entry.snapshot.runtime == "server" ? 10 : 0);
+      (entry.isThreadActive ? 25 : 0) +
+      (entry.workingActivity ? 20 : 0) +
+      (entry.runtime == "server" ? 10 : 0);
     const diff = score(b) - score(a);
-    return diff != 0 ? diff : b.snapshot.updatedAt.localeCompare(a.snapshot.updatedAt);
+    return diff != 0 ? diff : b.updatedAt.localeCompare(a.updatedAt);
   });
 
-  const pendingTakeover = allTakeovers[0] ?? null;
-  const topPreview = ranked[0] ?? null;
-
-  if (pendingTakeover && (!topPreview || !topPreview.match.takeoverActivity)) {
-    const threadRef: ScopedThreadRef = {
-      environmentId: pendingTakeover.thread.environmentId,
-      threadId: pendingTakeover.thread.id,
-    };
-    const key = scopedThreadKey(threadRef);
-    const state = activePreviews[key];
-    const snapshot = state?.sessions[pendingTakeover.takeover!.tabId] ?? state?.snapshot ?? null;
-    const url = snapshotUrl(snapshot) ?? pendingTakeover.takeover?.origin ?? null;
-    const title =
-      snapshot && snapshot.navStatus._tag != "Idle" ? snapshot.navStatus.title || null : null;
+  const primary = rankedTabs[0] ?? null;
+  if (primary) {
     return {
       hasActiveBrowser: true,
-      dismissKey: `takeover:${pendingTakeover.key}`,
-      threadRef,
-      tabId: pendingTakeover.takeover!.tabId,
-      serverEpoch: state?.serverEpoch ?? null,
-      runtime: snapshot?.runtime ?? "server",
-      url,
-      title,
-      loading: snapshot?.navStatus._tag == "Loading",
-      controller: state?.desktopOverlay?.controller ?? "agent",
-      bot: pendingTakeover.bot,
-      botThread: pendingTakeover.thread,
-      channel: pendingTakeover.channel,
-      takeoverActivity: pendingTakeover,
-      takeover: pendingTakeover.takeover,
-      workingActivity: pendingTakeover,
-    };
-  }
-
-  if (topPreview) {
-    const { threadRef, state, snapshot, match } = topPreview;
-    const overlay = state.desktopOverlay;
-    const nav = overlay?.navStatus ?? snapshot.navStatus;
-    const url = nav._tag == "Idle" ? (match.takeoverActivity?.takeover?.origin ?? null) : nav.url;
-    const title = nav._tag == "Idle" ? null : nav.title || null;
-    const controller =
-      overlay?.controller ??
-      (snapshot.automationOwner || match.workingActivity ? "agent" : "human");
-    return {
-      hasActiveBrowser: true,
-      dismissKey: match.takeoverActivity
-        ? `takeover:${match.takeoverActivity.key}`
-        : `tab:${topPreview.threadKey}:${snapshot.tabId}`,
-      threadRef,
-      tabId: snapshot.tabId,
-      serverEpoch: state.serverEpoch,
-      runtime: snapshot.runtime ?? "desktop",
-      url,
-      title,
-      loading: overlay?.loading ?? nav._tag == "Loading",
-      controller,
-      bot: match.bot,
-      botThread: match.botThread,
-      channel: match.channel,
-      takeoverActivity: match.takeoverActivity,
-      takeover: match.takeoverActivity?.takeover ?? null,
-      workingActivity: match.workingActivity,
+      dismissKey: primary.takeoverActivity
+        ? `takeover:${primary.takeoverActivity.key}`
+        : `tab:${primary.key}`,
+      activeTabKey: primary.key,
+      tabs: rankedTabs,
+      threadRef: primary.threadRef,
+      tabId: primary.tabId,
+      serverEpoch: primary.serverEpoch,
+      runtime: primary.runtime,
+      url: primary.url,
+      title: primary.title,
+      loading: primary.loading,
+      controller: primary.controller,
+      bot: primary.bot,
+      botThread: primary.botThread,
+      channel: primary.channel,
+      takeoverActivity: primary.takeoverActivity,
+      takeover: primary.takeover,
+      workingActivity: primary.workingActivity,
     };
   }
 
@@ -479,6 +689,8 @@ export function useActiveBrowserContext(
   return {
     hasActiveBrowser: false,
     dismissKey: null,
+    activeTabKey: null,
+    tabs: [],
     threadRef: fallback.threadRef,
     tabId: null,
     serverEpoch: null,
@@ -831,11 +1043,13 @@ export function BrowserDockTeachDialog({
 function BrowserDockNotes({
   notes,
   onInsert,
+  onJumpToElement,
   onRemove,
 }: {
   readonly notes: readonly BrowserDockNote[];
   readonly onInsert: (note: BrowserDockNote) => void;
-  readonly onRemove: (id: string) => void;
+  readonly onJumpToElement: (note: BrowserDockNote) => void;
+  readonly onRemove: (note: BrowserDockNote) => void;
 }) {
   const gt = useGT();
   if (notes.length === 0) return null;
@@ -844,35 +1058,184 @@ function BrowserDockNotes({
       aria-label={gt`Browser page notes`}
       className="flex flex-wrap items-center gap-1 border-b border-border/60 pb-1.5"
     >
-      {notes.map((note, index) => (
-        <li
-          key={note.id}
-          className="inline-flex max-w-full items-center gap-0.5 rounded-full border border-border/70 bg-muted/50 py-0.5 pr-1 pl-1.5 text-xs"
-        >
-          <button
-            type="button"
-            aria-label={gt`Insert note ${{ number: index + 1 }} into prompt`}
-            onClick={() => onInsert(note)}
-            className="flex min-w-0 cursor-pointer items-center gap-1 text-start hover:text-foreground"
+      {notes.map((note, index) => {
+        const anchorSummary = note.anchorText ?? note.selector ?? null;
+        const canJump = Boolean(note.selector || note.anchorText || note.pageUrl);
+        return (
+          <li
+            key={note.id}
+            className="inline-flex max-w-full items-center gap-0.5 rounded-full border border-border/70 bg-muted/50 py-0.5 pr-1 pl-1.5 text-xs"
           >
-            <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-background text-2xs font-semibold text-muted-foreground tabular-nums">
-              {index + 1}
-            </span>
-            <span className="max-w-44 truncate">{note.text}</span>
-          </button>
+            <button
+              type="button"
+              aria-label={gt`Insert note ${{ number: index + 1 }} into prompt`}
+              onClick={() => onInsert(note)}
+              className="flex min-w-0 cursor-pointer items-center gap-1 text-start hover:text-foreground"
+            >
+              <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-background text-2xs font-semibold text-muted-foreground tabular-nums">
+                {index + 1}
+              </span>
+              {anchorSummary ? (
+                <span className="inline-flex max-w-28 shrink-0 items-center gap-0.5 rounded bg-background/80 px-1 py-px font-mono text-2xs text-primary">
+                  <CrosshairIcon className="size-2.5 shrink-0" aria-hidden />
+                  <span className="truncate">{anchorSummary}</span>
+                </span>
+              ) : null}
+              <span className="max-w-44 truncate">{note.text}</span>
+            </button>
+            {canJump ? (
+              <Button
+                type="button"
+                size="icon-tiny"
+                variant="ghost"
+                aria-label={gt`Jump to anchored element for note ${{ number: index + 1 }}`}
+                title={
+                  note.selector
+                    ? gt`Jump to ${{ target: note.selector }}`
+                    : gt`Jump to anchored element`
+                }
+                onClick={() => onJumpToElement(note)}
+              >
+                <LocateFixedIcon aria-hidden />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="icon-tiny"
+              variant="ghost"
+              aria-label={gt`Remove note ${{ number: index + 1 }}`}
+              title={gt`Remove note`}
+              onClick={() => onRemove(note)}
+            >
+              <XIcon aria-hidden />
+            </Button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function BrowserDockTabStrip({
+  tabs,
+  activeTabKey,
+  pipActive,
+  detachedWindowActive,
+  canOperatePreview,
+  busy,
+  onSelectTab,
+  onCloseTab,
+  onNewTab,
+  onDockDetached,
+}: {
+  readonly tabs: readonly ActiveBrowserTab[];
+  readonly activeTabKey: string | null;
+  readonly pipActive: boolean;
+  readonly detachedWindowActive: boolean;
+  readonly canOperatePreview: boolean;
+  readonly busy: boolean;
+  readonly onSelectTab: (tab: ActiveBrowserTab) => void;
+  readonly onCloseTab: (tab: ActiveBrowserTab) => void;
+  readonly onNewTab: () => void;
+  readonly onDockDetached: () => void;
+}) {
+  const gt = useGT();
+  if (tabs.length === 0 || (tabs.length === 1 && !pipActive && !detachedWindowActive)) {
+    return null;
+  }
+  const distinctBots = new Set(tabs.map((tab) => tab.bot?.id ?? "")).size;
+
+  return (
+    <div
+      data-dock-region
+      className="surface-glass flex w-[min(92vw,34rem)] items-center gap-1.5 rounded-2xl border border-border/70 bg-background/95 px-2 py-1 text-xs shadow-md"
+    >
+      {pipActive || detachedWindowActive ? (
+        <div className="flex shrink-0 items-center gap-1 pr-1">
+          <Badge variant="secondary" size="sm">
+            {detachedWindowActive ? <T>Window</T> : <T>PiP</T>}
+          </Badge>
           <Button
             type="button"
-            size="icon-tiny"
+            size="xs"
             variant="ghost"
-            aria-label={gt`Remove note ${{ number: index + 1 }}`}
-            title={gt`Remove note`}
-            onClick={() => onRemove(note.id)}
+            aria-label={gt`Return browser to dock`}
+            title={gt`Return browser to dock`}
+            onClick={onDockDetached}
           >
-            <XIcon aria-hidden />
+            <T>Dock</T>
           </Button>
-        </li>
-      ))}
-    </ul>
+        </div>
+      ) : null}
+
+      <div
+        role="tablist"
+        aria-label={gt`Open browser tabs`}
+        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+      >
+        {tabs.map((tab) => {
+          const isActive = tab.key === activeTabKey;
+          const label = tab.title ? tab.title : tab.url ? formatDisplayUrl(tab.url) : gt`New tab`;
+          const dotClass = tab.takeover
+            ? "bg-warning"
+            : tab.controller === "agent"
+              ? "bg-info"
+              : "bg-success";
+          return (
+            <div
+              key={tab.key}
+              className={cn(
+                "inline-flex max-w-44 shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 transition-colors",
+                isActive
+                  ? "border-primary/40 bg-accent text-accent-foreground"
+                  : "border-transparent bg-muted/40 text-muted-foreground hover:bg-muted/80 hover:text-foreground",
+              )}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => onSelectTab(tab)}
+                className="flex min-w-0 cursor-pointer items-center gap-1.5 text-start"
+              >
+                <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} aria-hidden />
+                <span className="truncate font-medium">{label}</span>
+                {distinctBots > 1 && tab.bot ? (
+                  <span className="shrink-0 text-2xs opacity-70">{tab.bot.name}</span>
+                ) : null}
+              </button>
+              {canOperatePreview ? (
+                <Button
+                  type="button"
+                  size="icon-tiny"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={gt`Close tab ${{ title: label }}`}
+                  title={gt`Close tab`}
+                  onClick={() => onCloseTab(tab)}
+                >
+                  <XIcon aria-hidden />
+                </Button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      {canOperatePreview ? (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          disabled={busy}
+          aria-label={gt`Open new browser tab`}
+          title={gt`New tab`}
+          onClick={onNewTab}
+        >
+          <PlusIcon aria-hidden />
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -1347,6 +1710,7 @@ function BrowserDockIslandStrip({
   readonly onOpenChat: () => void;
 }) {
   const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const [dismissedReplyId, setDismissedReplyId] = useState<string | null>(null);
   const [replyHeld, setReplyHeld] = useState(false);
   const vaultResult = useAtomValue(
@@ -1385,11 +1749,11 @@ function BrowserDockIslandStrip({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-dismiss Browser Dock reply preview after 6 seconds unless hovered or focused.
   useEffect(() => {
     if (!autoDismissMessageId) return;
-    const timer = window.setTimeout(() => {
+    const timer = ownerWindow.setTimeout(() => {
       setDismissedReplyId(autoDismissMessageId);
     }, REPLY_AUTO_DISMISS_MS);
-    return () => window.clearTimeout(timer);
-  }, [autoDismissMessageId]);
+    return () => ownerWindow.clearTimeout(timer);
+  }, [autoDismissMessageId, ownerWindow]);
 
   const activeExpanded =
     (expandedCard === "vault" && pendingVaultCount > 0 && environmentId) ||
@@ -1596,10 +1960,12 @@ export function BrowserDock({
   readonly onHide: () => void;
 }) {
   const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const navigate = useNavigate();
   const serverConfigs = useServerConfigs();
   const [manualCollapsed, setManualCollapsed] = useState(false);
   const [takeoverOverrideKey, setTakeoverOverrideKey] = useState<string | null>(null);
+  const [selectedTabKey, setSelectedTabKey] = useState<string | null>(null);
   const [urlOpen, setUrlOpen] = useState(false);
   const [urlDraft, setUrlDraft] = useState("");
   const [composerOpen, setComposerOpen] = useState(true);
@@ -1609,12 +1975,17 @@ export function BrowserDock({
   const [completionDismissedStart, setCompletionDismissedStart] = useState<number | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [anchorFieldsOpen, setAnchorFieldsOpen] = useState(false);
+  const [pickingElement, setPickingElement] = useState(false);
   const [clientBrowsersOpen, setClientBrowsersOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
+  const [noteSelectorDraft, setNoteSelectorDraft] = useState("");
+  const [noteAnchorTextDraft, setNoteAnchorTextDraft] = useState("");
+  const [noteSnippetDraft, setNoteSnippetDraft] = useState("");
   const [selectedBotKey, setSelectedBotKey] = useState<string | null>(null);
   const [expandedCard, setExpandedCard] = useState<"vault" | "email" | "request" | null>(null);
   const [busyAction, setBusyAction] = useState<
-    "open" | "teach" | "handback" | "stop" | "send" | null
+    "open" | "teach" | "handback" | "stop" | "send" | "tab" | null
   >(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
@@ -1625,14 +1996,34 @@ export function BrowserDock({
     readonly BrowserDockNote[]
   >("t3code:openbot-browser-dock-notes:v1", [], BrowserDockNotesSchema);
 
+  const selectedTab =
+    (selectedTabKey ? context.tabs.find((tab) => tab.key === selectedTabKey) : null) ??
+    context.tabs[0] ??
+    null;
+
+  const activeTabKey = selectedTab?.key ?? context.activeTabKey;
+  const activeTabThreadRef = selectedTab?.threadRef ?? context.threadRef;
+  const activeTabId = selectedTab?.tabId ?? context.tabId;
+  const activeServerEpoch = selectedTab?.serverEpoch ?? context.serverEpoch;
+  const activeRuntime = selectedTab?.runtime ?? context.runtime;
+  const activeUrl = selectedTab?.url ?? context.url;
+  const activeTitle = selectedTab?.title ?? context.title;
+  const activeController = selectedTab?.controller ?? context.controller;
+  const activeBot = selectedTab?.bot ?? context.bot;
+  const activeBotThread = selectedTab?.botThread ?? context.botThread;
+  const activeChannel = selectedTab?.channel ?? context.channel;
+  const activeTakeoverActivity = selectedTab?.takeoverActivity ?? context.takeoverActivity;
+  const activeTakeover = selectedTab?.takeover ?? context.takeover;
+  const activeWorkingActivity = selectedTab?.workingActivity ?? context.workingActivity;
+
   const activeEnvForBots =
-    environments.find((env) => env.environmentId === context.threadRef?.environmentId) ??
+    environments.find((env) => env.environmentId === activeTabThreadRef?.environmentId) ??
     environments[0];
   const availableBotSeats = (activeEnvForBots?.seats ?? []).filter(
     (seat): seat is Extract<DockSeat, { kind: "bot" }> => seat.kind === "bot",
   );
-  const contextBotSeat = context.bot
-    ? (availableBotSeats.find((seat) => seat.bot.id === context.bot?.id) ?? null)
+  const contextBotSeat = activeBot
+    ? (availableBotSeats.find((seat) => seat.bot.id === activeBot.id) ?? null)
     : null;
   const selectedSeat =
     (selectedBotKey ? availableBotSeats.find((seat) => seat.key === selectedBotKey) : null) ??
@@ -1640,7 +2031,7 @@ export function BrowserDock({
     availableBotSeats[0] ??
     null;
 
-  const targetEnvId = selectedSeat?.environmentId ?? context.threadRef?.environmentId ?? null;
+  const targetEnvId = selectedSeat?.environmentId ?? activeTabThreadRef?.environmentId ?? null;
   const clientBrowserResult = useAtomValue(
     targetEnvId
       ? serverEnvironment.openbotClientBrowser({ environmentId: targetEnvId, input: {} })
@@ -1650,20 +2041,20 @@ export function BrowserDock({
     clientBrowserResult !== null
       ? (AsyncResult.getOrElse(clientBrowserResult, () => null)?.sessions ?? [])
       : [];
-  const targetBot = selectedSeat?.bot ?? context.bot;
+  const targetBot = selectedSeat?.bot ?? activeBot;
   const isOverriddenBot = Boolean(
-    selectedSeat && context.bot && selectedSeat.bot.id !== context.bot.id,
+    selectedSeat && activeBot && selectedSeat.bot.id !== activeBot.id,
   );
   const targetThreadRef: ScopedThreadRef | null = isOverriddenBot
     ? selectedSeat?.threads[0]
       ? { environmentId: selectedSeat.environmentId, threadId: selectedSeat.threads[0].id }
       : null
-    : (context.threadRef ??
+    : (activeTabThreadRef ??
       (selectedSeat?.threads[0]
         ? { environmentId: selectedSeat.environmentId, threadId: selectedSeat.threads[0].id }
         : null));
 
-  const envId = context.threadRef?.environmentId ?? targetEnvId;
+  const envId = activeTabThreadRef?.environmentId ?? targetEnvId;
   const canOperatePreview = useEnvironmentScope(envId, AuthPreviewOperateScope);
   const canOperateOrchestration = useEnvironmentScope(targetEnvId, AuthOrchestrationOperateScope);
   const browserTeachSupported =
@@ -1687,6 +2078,7 @@ export function BrowserDock({
   );
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
+  const closePreview = useAtomCommand(previewEnvironment.close, { reportFailure: false });
   const respondToTakeover = useAtomCommand(previewEnvironment.respondToTakeover, {
     reportFailure: false,
   });
@@ -1698,27 +2090,27 @@ export function BrowserDock({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the quick URL input once the floating window accepts keyboard focus.
   useEffect(() => {
     if (!urlOpen) return;
-    const frame = window.requestAnimationFrame(() => {
+    const frame = ownerWindow.requestAnimationFrame(() => {
       urlInputRef.current?.focus();
       urlInputRef.current?.select();
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [urlOpen]);
+    return () => ownerWindow.cancelAnimationFrame(frame);
+  }, [ownerWindow, urlOpen]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the inline note input when opened.
   useEffect(() => {
     if (!notesOpen) return;
-    const frame = window.requestAnimationFrame(() => {
+    const frame = ownerWindow.requestAnimationFrame(() => {
       noteInputRef.current?.focus();
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [notesOpen]);
+    return () => ownerWindow.cancelAnimationFrame(frame);
+  }, [notesOpen, ownerWindow]);
 
   const vertical = preference.browserDockPosition != "bottom";
-  const takeoverActive = context.takeover != null;
-  const userHoldsPage = takeoverActive || context.controller === "human";
+  const takeoverActive = activeTakeover != null;
+  const userHoldsPage = takeoverActive || activeController === "human";
   const takeoverSessionKey = userHoldsPage
-    ? (context.takeover?.requestId ?? context.tabId ?? "human")
+    ? (activeTakeover?.requestId ?? activeTabId ?? "human")
     : null;
   const autoTucked =
     takeoverSessionKey !== null &&
@@ -1739,17 +2131,35 @@ export function BrowserDock({
   );
   const targetThread =
     resolvedThread ??
-    (isOverriddenBot ? (selectedSeat?.threads[0] ?? null) : (context.botThread ?? null));
-  const teachThread = context.botThread ?? targetThread;
+    (isOverriddenBot ? (selectedSeat?.threads[0] ?? null) : (activeBotThread ?? null));
+  const teachThread = activeBotThread ?? targetThread;
   const canTeach = Boolean(browserTeachSupported && canOperatePreview && teachThread);
   const activeRunId =
     targetThread?.source.activeRunId ??
-    (!isOverriddenBot ? (context.workingActivity?.thread.source.activeRunId ?? null) : null);
-  const isWorking = Boolean(activeRunId || (!isOverriddenBot && context.workingActivity));
+    (!isOverriddenBot ? (activeWorkingActivity?.thread.source.activeRunId ?? null) : null);
+  const isWorking = Boolean(activeRunId || (!isOverriddenBot && activeWorkingActivity));
   const canStopBot = Boolean(canOperateOrchestration && targetThreadRef && activeRunId);
 
-  const noteUrlKey = normalizeBrowserNoteUrlKey(context.url);
-  const currentPageNotes = allNotes.filter((note) => note.urlKey === noteUrlKey);
+  const noteUrlKey = normalizeBrowserNoteUrlKey(activeUrl);
+  const liveAnnotationThreadRef = activeTabThreadRef ?? targetThreadRef;
+  const liveAnnotationThreadKey = liveAnnotationThreadRef
+    ? scopedThreadKey(liveAnnotationThreadRef)
+    : null;
+  const livePreviewAnnotations = useComposerDraftStore((store) =>
+    liveAnnotationThreadKey
+      ? (store.draftsByThreadKey[liveAnnotationThreadKey]?.previewAnnotations ??
+        EMPTY_PREVIEW_ANNOTATIONS)
+      : EMPTY_PREVIEW_ANNOTATIONS,
+  );
+  const currentPageNotes = mergeBrowserDockNotes({
+    localNotes: allNotes,
+    liveAnnotations: livePreviewAnnotations,
+    urlKey: noteUrlKey,
+    tabId: activeTabId,
+  });
+  const canPickElement = Boolean(
+    previewBridge && activeTabId && activeTabThreadRef && activeRuntime !== "server",
+  );
 
   const speech = useEnvironmentSpeechInput({
     environmentId: targetEnvId ?? ("" as EnvironmentId),
@@ -1766,21 +2176,25 @@ export function BrowserDock({
     },
   });
 
-  const revealTargetThread = (tabIdToOpen?: string | null) => {
-    const ref = targetThreadRef ?? context.threadRef;
+  const revealTargetThread = (
+    tabIdToOpen?: string | null,
+    threadRefOverride?: ScopedThreadRef | null,
+  ) => {
+    const ref = threadRefOverride ?? activeTabThreadRef ?? targetThreadRef;
     if (!ref) {
       void window.desktopBridge?.revealWindow();
       return;
     }
     if (tabIdToOpen) {
+      setActivePreviewTab(ref, tabIdToOpen);
       useRightPanelStore.getState().openBrowser(ref, tabIdToOpen);
     }
-    if (!context.channel && revealThreadPopout(ref)) return;
+    if (!activeChannel && revealThreadPopout(ref)) return;
     void window.desktopBridge?.revealWindow();
-    if (context.channel && !isOverriddenBot) {
+    if (activeChannel && !isOverriddenBot && !threadRefOverride) {
       void navigate({
         to: "/channels/$environmentId/$channelId",
-        params: { environmentId: ref.environmentId, channelId: context.channel.id },
+        params: { environmentId: ref.environmentId, channelId: activeChannel.id },
       });
     } else {
       void navigate({
@@ -1791,11 +2205,11 @@ export function BrowserDock({
   };
 
   const handleOpenOrFocusBrowser = async () => {
-    if (context.tabId) {
-      revealTargetThread(context.tabId);
+    if (activeTabId) {
+      revealTargetThread(activeTabId, activeTabThreadRef);
       return;
     }
-    const ref = targetThreadRef ?? context.threadRef;
+    const ref = activeTabThreadRef ?? targetThreadRef;
     if (!ref || !canOperatePreview || busyAction) {
       void window.desktopBridge?.revealWindow();
       return;
@@ -1810,29 +2224,41 @@ export function BrowserDock({
       toastManager.add({ type: "error", title: gt`Unable to open browser` });
       return;
     }
-    revealTargetThread(result.value.tabId);
+    setSelectedTabKey(`${scopedThreadKey(ref)}:${result.value.tabId}`);
+    revealTargetThread(result.value.tabId, ref);
   };
 
-  const browserWindowDescriptor = () => {
-    const ref = targetThreadRef ?? context.threadRef;
-    const snapshot = ref ? readThreadPreviewState(ref).snapshot : null;
-    const rawProfileId = snapshot?.profileId ?? null;
-    const profileId = rawProfileId ?? (targetBot?.id ? `bot-${targetBot.id}` : "shared");
+  const browserWindowDescriptorForTab = (
+    tabOverride?: ActiveBrowserTab | null,
+  ): BrowserDockWindowSessionDescriptor => {
+    const tab = tabOverride ?? selectedTab;
+    const ref = tab?.threadRef ?? targetThreadRef ?? activeTabThreadRef;
+    const state = ref ? readThreadPreviewState(ref) : null;
+    const snapshot = tab
+      ? (state?.sessions[tab.tabId] ?? state?.snapshot ?? null)
+      : (state?.snapshot ?? null);
+    const rawProfileId = tab?.profileId ?? snapshot?.profileId ?? null;
+    const tabBot = tab?.bot ?? targetBot;
+    const profileId = rawProfileId ?? (tabBot?.id ? `bot-${tabBot.id}` : "shared");
     const profileName =
       rawProfileId === INCOGNITO_BROWSER_PROFILE_ID
         ? gt`Private`
-        : (targetBot?.name ?? rawProfileId ?? gt`Shared`);
+        : (tabBot?.name ?? rawProfileId ?? gt`Shared`);
+    const resolvedActiveKey = tab?.key ?? activeTabKey;
+    const resolvedTabId = tab?.tabId ?? activeTabId;
     return {
       environmentId: ref?.environmentId ?? null,
-      tabId: context.tabId,
-      botId: targetBot?.id ?? null,
-      botName: targetBot?.name ?? null,
+      tabId: resolvedTabId,
+      activeTabId: resolvedTabId,
+      tabs: buildDetachedBrowserTabDescriptors(context.tabs, resolvedActiveKey),
+      botId: tabBot?.id ?? null,
+      botName: tabBot?.name ?? null,
       profileId,
       profileName,
-      url: context.url,
-      title: context.title,
-      controller: context.controller,
-      takeoverActive: context.takeover != null,
+      url: tab ? tab.url : activeUrl,
+      title: tab ? tab.title : activeTitle,
+      controller: tab ? tab.controller : activeController,
+      takeoverActive: tab ? tab.takeover != null : activeTakeover != null,
     };
   };
 
@@ -1841,16 +2267,12 @@ export function BrowserDock({
       if (pipActive) {
         await desktopBrowserWindow.dockPip();
       } else {
-        await desktopBrowserWindow.openPip(browserWindowDescriptor());
+        await desktopBrowserWindow.openPip(browserWindowDescriptorForTab());
       }
       return;
     }
-    if (context.tabId && context.threadRef && previewBridge) {
-      const runtimeTabId = previewRuntimeTabId(
-        context.threadRef,
-        context.serverEpoch,
-        context.tabId,
-      );
+    if (activeTabId && activeTabThreadRef && previewBridge) {
+      const runtimeTabId = previewRuntimeTabId(activeTabThreadRef, activeServerEpoch, activeTabId);
       void previewBridge.pictureInPicture.open(runtimeTabId);
     }
   };
@@ -1860,7 +2282,78 @@ export function BrowserDock({
     if (detachedWindowActive) {
       await desktopBrowserWindow.closeWindow();
     } else {
-      await desktopBrowserWindow.openWindow(browserWindowDescriptor());
+      await desktopBrowserWindow.openWindow(browserWindowDescriptorForTab());
+    }
+  };
+
+  const handleSelectTab = (tab: ActiveBrowserTab) => {
+    setSelectedTabKey(tab.key);
+    setActivePreviewTab(tab.threadRef, tab.tabId);
+    if (desktopBrowserWindow.supported && (pipActive || detachedWindowActive)) {
+      void desktopBrowserWindow.updateSession(browserWindowDescriptorForTab(tab));
+    }
+  };
+
+  const handleNewTab = async () => {
+    const ref = activeTabThreadRef ?? targetThreadRef;
+    if (!ref || !canOperatePreview || busyAction) return;
+    setBusyAction("tab");
+    const result = await openPreviewSession({
+      openPreview,
+      threadRef: ref,
+      ...(activeRuntime ? { runtime: activeRuntime } : {}),
+    });
+    setBusyAction(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Unable to open new tab` });
+      return;
+    }
+    const nextKey = `${scopedThreadKey(ref)}:${result.value.tabId}`;
+    setSelectedTabKey(nextKey);
+    if (desktopBrowserWindow.supported && (pipActive || detachedWindowActive)) {
+      const nextDescriptor: BrowserDockWindowSessionDescriptor = {
+        ...browserWindowDescriptorForTab(),
+        tabId: result.value.tabId,
+        activeTabId: result.value.tabId,
+        url: snapshotUrl(result.value),
+        title: result.value.navStatus._tag === "Idle" ? null : result.value.navStatus.title || null,
+      };
+      void desktopBrowserWindow.updateSession(nextDescriptor);
+    }
+  };
+
+  const handleCloseTab = async (tab: ActiveBrowserTab) => {
+    if (!canOperatePreview || busyAction) return;
+    const snapshot = readThreadPreviewState(tab.threadRef).sessions[tab.tabId] ?? null;
+    setBusyAction("tab");
+    const result = await closePreviewSession({
+      closePreview,
+      snapshot,
+      tabId: tab.tabId,
+      threadRef: tab.threadRef,
+    });
+    setBusyAction(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not close browser tab` });
+      return;
+    }
+    if (tab.key === activeTabKey) {
+      const remaining = context.tabs.filter((entry) => entry.key !== tab.key);
+      const next = remaining[0] ?? null;
+      setSelectedTabKey(next?.key ?? null);
+      if (next && desktopBrowserWindow.supported && (pipActive || detachedWindowActive)) {
+        void desktopBrowserWindow.updateSession(browserWindowDescriptorForTab(next));
+      }
+    }
+  };
+
+  const handleDockDetached = async () => {
+    if (!desktopBrowserWindow.supported) return;
+    if (pipActive) {
+      await desktopBrowserWindow.dockPip();
+    } else if (detachedWindowActive) {
+      await desktopBrowserWindow.closeWindow();
+      revealTargetThread(activeTabId, activeTabThreadRef);
     }
   };
 
@@ -1906,23 +2399,23 @@ export function BrowserDock({
   };
 
   const handleTakeoverOrHandback = async () => {
-    if (context.takeover && context.takeoverActivity && context.threadRef) {
+    if (activeTakeover && activeTakeoverActivity && activeTabThreadRef) {
       void window.desktopBridge?.revealWindow();
-      onTakeOver(context.takeoverActivity.key);
+      onTakeOver(activeTakeoverActivity.key);
       return;
     }
     await handleOpenOrFocusBrowser();
   };
 
   const handleHandBackControl = async () => {
-    if (!context.takeover || !context.threadRef || busyAction) return;
+    if (!activeTakeover || !activeTabThreadRef || busyAction) return;
     setBusyAction("handback");
     const result = await respondToTakeover({
-      environmentId: context.threadRef.environmentId,
+      environmentId: activeTabThreadRef.environmentId,
       input: {
-        requestId: context.takeover.requestId,
-        threadId: context.takeover.threadId,
-        tabId: context.takeover.tabId,
+        requestId: activeTakeover.requestId,
+        threadId: activeTakeover.threadId,
+        tabId: activeTakeover.tabId,
         decision: "complete",
       },
     });
@@ -1933,9 +2426,20 @@ export function BrowserDock({
   };
 
   const handleBrowserWindowEvent = useStableCallback((event: OpenBotBrowserWindowEvent) => {
+    const matchedTab =
+      "tabId" in event && event.tabId
+        ? (context.tabs.find((tab) => tab.tabId === event.tabId) ?? null)
+        : null;
+    if (matchedTab && matchedTab.key !== activeTabKey) {
+      setSelectedTabKey(matchedTab.key);
+      setActivePreviewTab(matchedTab.threadRef, matchedTab.tabId);
+    }
     if (event.type === "dock") {
       setCollapsed(false);
-      revealTargetThread(event.tabId ?? context.tabId);
+      revealTargetThread(
+        matchedTab?.tabId ?? event.tabId ?? activeTabId,
+        matchedTab?.threadRef ?? activeTabThreadRef,
+      );
       return;
     }
     if (event.type === "takeover") {
@@ -1946,13 +2450,14 @@ export function BrowserDock({
       void handleHandBackControl();
       return;
     }
-    if (event.type === "navigate" && context.tabId && context.threadRef && previewBridge) {
-      const runtimeTabId = previewRuntimeTabId(
-        context.threadRef,
-        context.serverEpoch,
-        context.tabId,
-      );
-      void previewBridge.navigate(runtimeTabId, event.url);
+    if (event.type === "navigate") {
+      const targetTabId = matchedTab?.tabId ?? activeTabId;
+      const targetRef = matchedTab?.threadRef ?? activeTabThreadRef;
+      const targetEpoch = matchedTab?.serverEpoch ?? activeServerEpoch;
+      if (targetTabId && targetRef && previewBridge) {
+        const runtimeTabId = previewRuntimeTabId(targetRef, targetEpoch, targetTabId);
+        void previewBridge.navigate(runtimeTabId, event.url);
+      }
     }
   });
   const desktopBrowserWindow = useOpenBotBrowserWindowState(handleBrowserWindowEvent);
@@ -1962,48 +2467,57 @@ export function BrowserDock({
   const detachedWindowActive = desktopBrowserWindow.state?.windowOpen === true;
   const targetBotId = targetBot?.id ?? null;
   const targetBotName = targetBot?.name ?? null;
-  const hasTakeover = context.takeover != null;
+  const hasTakeover = activeTakeover != null;
 
-  const activeRef = targetThreadRef ?? context.threadRef;
+  const activeRef = activeTabThreadRef ?? targetThreadRef;
   const activeEnvironmentId = activeRef?.environmentId ?? null;
-  const activeSnapshot = activeRef ? readThreadPreviewState(activeRef).snapshot : null;
-  const activeRawProfileId = activeSnapshot?.profileId ?? null;
+  const activeSnapshot = activeRef
+    ? ((activeTabId
+        ? readThreadPreviewState(activeRef).sessions[activeTabId]
+        : readThreadPreviewState(activeRef).snapshot) ?? null)
+    : null;
+  const activeRawProfileId = selectedTab?.profileId ?? activeSnapshot?.profileId ?? null;
   const activeProfileId = activeRawProfileId ?? (targetBotId ? `bot-${targetBotId}` : "shared");
   const activeProfileName =
     activeRawProfileId === INCOGNITO_BROWSER_PROFILE_ID
       ? gt`Private`
       : (targetBotName ?? activeRawProfileId ?? gt`Shared`);
+  const detachedTabsPayload = buildDetachedBrowserTabDescriptors(context.tabs, activeTabKey);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep Electron OpenBot PiP and detached browser windows synchronized with active browser session state.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep Electron OpenBot PiP and detached browser windows synchronized with active browser session and multi-tab state.
   useEffect(() => {
     if (!browserWindowSupported || (!pipActive && !detachedWindowActive)) return;
-    void updateBrowserWindowSession({
+    const descriptor: BrowserDockWindowSessionDescriptor = {
       environmentId: activeEnvironmentId,
-      tabId: context.tabId,
+      tabId: activeTabId,
+      activeTabId,
+      tabs: detachedTabsPayload,
       botId: targetBotId,
       botName: targetBotName,
       profileId: activeProfileId,
       profileName: activeProfileName,
-      url: context.url,
-      title: context.title,
-      controller: context.controller,
+      url: activeUrl,
+      title: activeTitle,
+      controller: activeController,
       takeoverActive: hasTakeover,
-    });
+    };
+    void updateBrowserWindowSession(descriptor);
   }, [
     browserWindowSupported,
     updateBrowserWindowSession,
     pipActive,
     detachedWindowActive,
     activeEnvironmentId,
-    context.tabId,
-    context.url,
-    context.title,
-    context.controller,
+    activeTabId,
+    activeUrl,
+    activeTitle,
+    activeController,
     hasTakeover,
     targetBotId,
     targetBotName,
     activeProfileId,
     activeProfileName,
+    detachedTabsPayload,
   ]);
 
   const handleUrlJump = async () => {
@@ -2013,15 +2527,15 @@ export function BrowserDock({
       return;
     }
     setUrlOpen(false);
-    const ref = context.threadRef ?? targetThreadRef;
+    const ref = activeTabThreadRef ?? targetThreadRef;
     if (!ref || !canOperatePreview) {
       void window.desktopBridge?.revealWindow();
       return;
     }
-    if (context.tabId && context.runtime != "server" && previewBridge) {
-      const runtimeTabId = previewRuntimeTabId(ref, context.serverEpoch, context.tabId);
+    if (activeTabId && activeRuntime != "server" && previewBridge) {
+      const runtimeTabId = previewRuntimeTabId(ref, activeServerEpoch, activeTabId);
       void previewBridge.navigate(runtimeTabId, resolved);
-      revealTargetThread(context.tabId);
+      revealTargetThread(activeTabId, ref);
       return;
     }
     setBusyAction("open");
@@ -2029,14 +2543,15 @@ export function BrowserDock({
       openPreview,
       threadRef: ref,
       url: resolved,
-      ...(context.runtime ? { runtime: context.runtime } : {}),
+      ...(activeRuntime ? { runtime: activeRuntime } : {}),
     });
     setBusyAction(null);
     if (result._tag == "Failure") {
       toastManager.add({ type: "error", title: gt`Unable to open address` });
       return;
     }
-    revealTargetThread(result.value.tabId);
+    setSelectedTabKey(`${scopedThreadKey(ref)}:${result.value.tabId}`);
+    revealTargetThread(result.value.tabId, ref);
   };
 
   const handleStopBot = async () => {
@@ -2055,28 +2570,130 @@ export function BrowserDock({
   const handleAddNote = () => {
     const trimmed = noteDraft.trim();
     if (!trimmed) return;
+    const selector = noteSelectorDraft.trim().slice(0, 500);
+    const anchorText = noteAnchorTextDraft.trim().slice(0, 120);
+    const snippet = noteSnippetDraft.trim().slice(0, 400);
     const nextNote: BrowserDockNote = {
       id: randomUUID(),
       urlKey: noteUrlKey,
+      ...(activeUrl ? { pageUrl: activeUrl } : {}),
+      ...(activeTabId ? { tabId: activeTabId } : {}),
       text: trimmed.slice(0, 500),
+      ...(selector ? { selector } : {}),
+      ...(anchorText ? { anchorText } : {}),
+      ...(snippet ? { snippet } : {}),
+      origin: "local",
       createdAt: new Date().toISOString(),
     };
     setAllNotes((current) => [...current.slice(-39), nextNote]);
     setNoteDraft("");
+    setNoteSelectorDraft("");
+    setNoteAnchorTextDraft("");
+    setNoteSnippetDraft("");
+    setAnchorFieldsOpen(false);
     setNotesOpen(false);
   };
 
-  const handleRemoveNote = (id: string) => {
-    setAllNotes((current) => current.filter((note) => note.id !== id));
+  const handlePickElementForNote = async () => {
+    if (!previewBridge || !activeTabId || !activeTabThreadRef || activeRuntime === "server") {
+      setAnchorFieldsOpen(true);
+      toastManager.add({
+        type: "info",
+        title: gt`Live element picker unavailable; enter a selector or anchor text instead.`,
+      });
+      return;
+    }
+    const runtimeTabId = previewRuntimeTabId(activeTabThreadRef, activeServerEpoch, activeTabId);
+    if (pickingElement) {
+      setPickingElement(false);
+      await previewBridge.cancelPickElement(runtimeTabId).catch(() => undefined);
+      return;
+    }
+    setPickingElement(true);
+    revealTargetThread(activeTabId, activeTabThreadRef);
+    const picked = await previewBridge.pickElement(runtimeTabId).catch(() => null);
+    setPickingElement(false);
+    if (!picked) return;
+    const mapped = previewAnnotationToBrowserDockNote(picked.annotation, activeTabId);
+    if (picked.annotation.comment.trim().length > 0) {
+      if (liveAnnotationThreadRef) {
+        useComposerDraftStore.getState().addPreviewAnnotation(liveAnnotationThreadRef, {
+          ...picked.annotation,
+          screenshot: null,
+        });
+      } else {
+        setAllNotes((current) => [...current.slice(-39), { ...mapped, origin: "local" }]);
+      }
+      setNotesOpen(false);
+      toastManager.add({ type: "success", title: gt`Pinned element note` });
+      return;
+    }
+    setNoteSelectorDraft(mapped.selector ?? "");
+    setNoteAnchorTextDraft(mapped.anchorText ?? "");
+    setNoteSnippetDraft(mapped.snippet ?? "");
+    setAnchorFieldsOpen(true);
+    setNotesOpen(true);
+    ownerWindow.requestAnimationFrame(() => noteInputRef.current?.focus());
+  };
+
+  const handleJumpToNoteElement = (note: BrowserDockNote) => {
+    const matchedTab = note.tabId
+      ? (context.tabs.find((tab) => tab.tabId === note.tabId) ?? null)
+      : null;
+    if (matchedTab) {
+      handleSelectTab(matchedTab);
+    }
+    const targetRef = matchedTab?.threadRef ?? activeTabThreadRef ?? targetThreadRef;
+    const targetTabId = matchedTab?.tabId ?? activeTabId;
+    const targetEpoch = matchedTab?.serverEpoch ?? activeServerEpoch;
+    const targetRuntime = matchedTab?.runtime ?? activeRuntime;
+    revealTargetThread(targetTabId, targetRef);
+
+    const searchQuery =
+      note.anchorText?.replace(/^<|>$/g, "").trim() ||
+      (note.snippet ? extractAnchorTextFromHtml(note.snippet) : "") ||
+      note.selector?.trim() ||
+      "";
+    if (
+      previewBridge &&
+      targetRef &&
+      targetTabId &&
+      targetRuntime !== "server" &&
+      searchQuery.length > 0
+    ) {
+      const runtimeTabId = previewRuntimeTabId(targetRef, targetEpoch, targetTabId);
+      void previewBridge
+        .findInPage(runtimeTabId, searchQuery, { forward: true, newSession: true })
+        .catch(() => undefined);
+      return;
+    }
+    if (note.selector || note.anchorText) {
+      toastManager.add({
+        type: "info",
+        title: gt`Focused page for ${{ target: note.anchorText ?? note.selector ?? "" }}`,
+      });
+    }
+  };
+
+  const handleRemoveNote = (note: BrowserDockNote) => {
+    setAllNotes((current) => current.filter((entry) => entry.id !== note.id));
+    if (note.origin === "preview-annotation" && liveAnnotationThreadRef) {
+      useComposerDraftStore.getState().removePreviewAnnotation(liveAnnotationThreadRef, note.id);
+    }
   };
 
   const handleInsertNote = (note: BrowserDockNote) => {
     setComposerOpen(true);
+    const insertion = note.selector
+      ? `${note.text} (${note.selector})`
+      : note.anchorText
+        ? `${note.text} [${note.anchorText}]`
+        : note.text;
     setComposerDraft((current) => {
       const trimmed = current.trim();
-      return trimmed.length > 0 ? `${trimmed}\n${note.text}` : note.text;
+      return trimmed.length > 0 ? `${trimmed}\n${insertion}` : insertion;
     });
-    window.requestAnimationFrame(() => composerInputRef.current?.focus());
+    ownerWindow.requestAnimationFrame(() => composerInputRef.current?.focus());
   };
 
   const handleSendInstruction = async (modeOverride?: "steer" | "queue") => {
@@ -2090,12 +2707,7 @@ export function BrowserDock({
     ) {
       return;
     }
-    const finalText = formatBrowserNotesPrompt(
-      rawPrompt,
-      notesToInclude,
-      context.url,
-      context.title,
-    );
+    const finalText = formatBrowserNotesPrompt(rawPrompt, notesToInclude, activeUrl, activeTitle);
     const existingRef = targetThreadRef;
     const existingThread = targetThread;
     const modelSelection =
@@ -2159,12 +2771,20 @@ export function BrowserDock({
     if (notesToInclude.length > 0) {
       const sentIds = new Set(notesToInclude.map((note) => note.id));
       setAllNotes((current) => current.filter((note) => !sentIds.has(note.id)));
+      if (liveAnnotationThreadRef) {
+        const draftStore = useComposerDraftStore.getState();
+        for (const note of notesToInclude) {
+          if (note.origin === "preview-annotation") {
+            draftStore.removePreviewAnnotation(liveAnnotationThreadRef, note.id);
+          }
+        }
+      }
     }
   };
 
   const openUrlPrompt = () => {
     setCollapsed(false);
-    setUrlDraft(context.url ?? "");
+    setUrlDraft(activeUrl ?? "");
     setUrlOpen((open) => !open);
   };
 
@@ -2172,7 +2792,7 @@ export function BrowserDock({
     ? "bg-destructive"
     : takeoverActive
       ? "bg-warning"
-      : isWorking || context.controller == "agent"
+      : isWorking || activeController == "agent"
         ? "bg-info"
         : context.hasActiveBrowser
           ? "bg-success"
@@ -2184,10 +2804,10 @@ export function BrowserDock({
       ? "border-warning/60 ring-1 ring-warning/25"
       : "border-border/70";
 
-  const displayAddress = context.url
-    ? formatDisplayUrl(context.url)
-    : context.title
-      ? context.title
+  const displayAddress = activeUrl
+    ? formatDisplayUrl(activeUrl)
+    : activeTitle
+      ? activeTitle
       : gt`Browser ready`;
 
   const expandIcon =
@@ -2282,7 +2902,7 @@ export function BrowserDock({
     setComposerCaret(nextCaret);
     setCompletionIndex(0);
     setCompletionDismissedStart(null);
-    window.requestAnimationFrame(() => {
+    ownerWindow.requestAnimationFrame(() => {
       const input = composerInputRef.current;
       if (!input) return;
       input.focus();
@@ -2348,37 +2968,103 @@ export function BrowserDock({
   const noteForm = notesOpen ? (
     <form
       data-dock-region
-      className="surface-glass flex w-full items-center gap-1.5 rounded-2xl border border-border/70 bg-background/95 px-2.5 py-1.5 shadow-md"
+      className="surface-glass flex w-full flex-col gap-1.5 rounded-2xl border border-border/70 bg-background/95 px-2.5 py-2 shadow-md"
       onSubmit={(event) => {
         event.preventDefault();
         handleAddNote();
       }}
     >
-      <StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <Input
-          ref={noteInputRef}
-          size="compact"
-          value={noteDraft}
-          aria-label={gt`Add browser note`}
-          placeholder={gt`Jot a page note or paste selected text…`}
-          onChange={(event) => setNoteDraft(event.target.value)}
-        />
+      <div className="flex items-center gap-1.5">
+        <StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <Input
+            ref={noteInputRef}
+            size="compact"
+            value={noteDraft}
+            aria-label={gt`Add browser note`}
+            placeholder={gt`Jot a page note or describe an element change…`}
+            onChange={(event) => setNoteDraft(event.target.value)}
+          />
+        </div>
+        {canPickElement ? (
+          <Button
+            type="button"
+            size="xs"
+            variant={pickingElement ? "secondary" : "outline"}
+            aria-pressed={pickingElement}
+            aria-label={pickingElement ? gt`Cancel picking page element` : gt`Pick page element`}
+            title={gt`Pick a DOM element on this page`}
+            onClick={() => void handlePickElementForNote()}
+          >
+            <CrosshairIcon aria-hidden />
+            {pickingElement ? <T>Picking…</T> : <T>Pick</T>}
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant={
+            anchorFieldsOpen || noteSelectorDraft.trim() || noteAnchorTextDraft.trim()
+              ? "secondary"
+              : "ghost"
+          }
+          aria-label={gt`Toggle DOM anchor details`}
+          title={gt`Anchor to CSS selector or element text`}
+          aria-pressed={anchorFieldsOpen}
+          onClick={() => setAnchorFieldsOpen((value) => !value)}
+        >
+          <LocateFixedIcon aria-hidden />
+        </Button>
+        <Button type="submit" size="xs" disabled={!noteDraft.trim()}>
+          <PlusIcon aria-hidden />
+          <T>Pin</T>
+        </Button>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Close notes`}
+          onClick={() => setNotesOpen(false)}
+        >
+          <XIcon aria-hidden />
+        </Button>
       </div>
-      <Button type="submit" size="xs" disabled={!noteDraft.trim()}>
-        <PlusIcon aria-hidden />
-        <T>Pin</T>
-      </Button>
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-        aria-label={gt`Close notes`}
-        onClick={() => setNotesOpen(false)}
-      >
-        <XIcon aria-hidden />
-      </Button>
+      {anchorFieldsOpen ||
+      noteSelectorDraft.trim().length > 0 ||
+      noteAnchorTextDraft.trim().length > 0 ? (
+        <div className="grid grid-cols-2 gap-1.5">
+          <Input
+            size="compact"
+            value={noteSelectorDraft}
+            aria-label={gt`CSS selector`}
+            placeholder={gt`CSS selector (e.g. #submit-btn)`}
+            onChange={(event) => setNoteSelectorDraft(event.target.value)}
+          />
+          <Input
+            size="compact"
+            value={noteAnchorTextDraft}
+            aria-label={gt`Element text or label`}
+            placeholder={gt`Anchor text or component label`}
+            onChange={(event) => setNoteAnchorTextDraft(event.target.value)}
+          />
+        </div>
+      ) : null}
     </form>
+  ) : null;
+
+  const detachedTabStrip = !collapsed ? (
+    <BrowserDockTabStrip
+      tabs={context.tabs}
+      activeTabKey={activeTabKey}
+      pipActive={pipActive}
+      detachedWindowActive={detachedWindowActive}
+      canOperatePreview={canOperatePreview}
+      busy={busyAction != null}
+      onSelectTab={handleSelectTab}
+      onCloseTab={(tab) => void handleCloseTab(tab)}
+      onNewTab={() => void handleNewTab()}
+      onDockDetached={() => void handleDockDetached()}
+    />
   ) : null;
 
   const composerStack =
@@ -2389,7 +3075,7 @@ export function BrowserDock({
           bot={targetBot}
           threadRef={targetThreadRef}
           thread={targetThread}
-          takeover={context.takeover}
+          takeover={activeTakeover}
           busyHandback={busyAction === "handback"}
           expandedCard={expandedCard}
           onToggleCard={setExpandedCard}
@@ -2458,6 +3144,7 @@ export function BrowserDock({
           <BrowserDockNotes
             notes={currentPageNotes}
             onInsert={handleInsertNote}
+            onJumpToElement={handleJumpToNoteElement}
             onRemove={handleRemoveNote}
           />
           <div className="flex items-center gap-1.5">
@@ -2715,6 +3402,7 @@ export function BrowserDock({
       }}
     >
       {composerStack}
+      {detachedTabStrip}
       {!collapsed && clientBrowsersOpen && targetEnvId ? (
         <div
           data-dock-region
@@ -3094,5 +3782,5 @@ export function BrowserDock({
       </BrowserDockWindow>
     );
   }
-  return createPortal(content, document.body);
+  return createPortal(content, ownerWindow.document.body);
 }

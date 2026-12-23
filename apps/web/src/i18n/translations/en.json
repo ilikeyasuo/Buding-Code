@@ -5231,6 +5231,9 @@
   "2ddc8e12899a5f25": "Use credit",
   "2ddfb76a951c7630": "Could not continue authentication",
   "2de33d6935738c2d": "Could not stop the bot",
+  "b0d1fcf61072bde9": "Live element picker unavailable; enter a selector or anchor text instead.",
+  "d53e27badff6d317": "Pinned element note",
+  "f29f31fc7e6b2403": ["Focused page for ", ["target"]],
   "2de95dc15df69b31": [
     "The ",
     [
@@ -10449,11 +10452,20 @@
   "ebfca999bd7b7081": "You start early and ship before the day heats up.",
   "85a21f13ea5fa679": "Weekends are when your best ideas come to life.",
   "cc4a127270e69445": "Consistent daily sessions keep your workspace moving forward.",
+  "116c62eb6b5d6676": "OpenBot Wrapped",
   "6d2537bcb225589c": "Conversations",
   "9064e4d7d19a2d66": "Active days",
   "48030b6fcc6c490d": "Longest streak",
   "891e8f277ee11d1c": "Peak hour",
+  "c2e3e73f430f87a3": "Est. usage",
   "b4accda257d16fd1": "Top bot",
+  "a6d33cb1253afcc8": "Top model",
+  "8587ab7595f005a8": ["OpenBot Wrapped: ", ["label"]],
+  "20d2559c5d779ea6": [["count"], " archived"],
+  "1de679e75b97f2ff": [["user"], " sent"],
+  "4bdbb8d2beb5ee71": [["assistant"], " received"],
+  "e4a5ec7649da7784": "Est. tokens",
+  "a31e6818fdad9a08": "Est. cost",
   "b55e48ef6a30268c": "Recap summary copied",
   "430317a21ae3d67c": "Recap slides",
   "4fc92c62a4361578": [
@@ -10556,6 +10568,9 @@
   "505d9581ab75b96e": "Resume remote desktop",
   "505f8ec40e0095b4": "Wait and retry up to 3 times",
   "5067196c8c12414c": ["Insert note ", ["number"], " into prompt"],
+  "5cea109468259e81": ["Jump to anchored element for note ", ["number"]],
+  "f4f2fd3e0c4bbb7f": ["Jump to ", ["target"]],
+  "0a09900dc627a0a8": "Jump to anchored element",
   "506a913cf8c3de06": "Code surface",
   "506b8c7398c3eba8": "Command",
   "5073309bae1eed47": "Choose an OpenBot workflow file.",
@@ -19957,6 +19972,9 @@
   "9ec40be10697b223": "Setting up worktree…",
   "9ec433045537acfc": "Check again",
   "9ec5491a7aebd329": "Hand back control",
+  "bc0cfea7e544f6fd": "Window",
+  "81dc96691d5bf8d5": "PiP",
+  "d495131b0b6d3bb1": "Dock",
   "2c741249ed762bea": "Queue is held until resumed",
   "9ecd713745bf4623": "Offline machines will not get this setting",
   "9ed2e7d282523c0e": [
@@ -21620,6 +21638,10 @@
   "a9c9ac8d192e9ac8": "Connecting video…",
   "a9c9b92f663fa340": "Importing from this browser isn't possible on this platform.",
   "a9d053312fc7f04f": "Close notes",
+  "427017c6b767ad77": "CSS selector",
+  "f14dfe28d937977d": "CSS selector (e.g. #submit-btn)",
+  "91f7b4c1f181c0e0": "Element text or label",
+  "a3701804f4e23e1d": "Anchor text or component label",
   "d8f3b79d0c00079d": "Mention an agent",
   "7a80954cad21c86c": "Insert a skill",
   "a9d12fc831bed0a8": "Amount",
@@ -21912,7 +21934,6 @@
   "ac497701853768ee": [["provider"], " is turned off."],
   "ac4bf2d3eafbfd9d": "Public origin saved",
   "ac504acdfb0254fc": "Former",
-  "ac56c1b4f7e61672": "Jot a page note or paste selected text…",
   "ac57aac2e368ef70": "Set default",
   "ac6056a72d92d747": "Command is required.",
   "ac670afc4c280e6f": "Download as markdown",
@@ -22467,6 +22488,19 @@
   "6062f8264b130e55": "Pause recap",
   "9b6e369e15bd4986": "Play recap",
   "3aa3c54ca2dbdbe7": "Close recap",
+  "8b339f5a3c1583a8": "42-day activity calendar heatmap",
+  "f335d234026a740b": [["date"], ": ", ["count"], " messages"],
+  "59265b6d803ac9f1": [["date"], ": ", ["count"], " conversations"],
+  "de35670b946e3b7a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " msg"],
+        "other": [["count"], " msgs"]
+      }
+    ]
+  ],
   "994985765c9d39a5": [
     [
       "count",
@@ -22477,10 +22511,24 @@
       }
     ]
   ],
+  "cafa73502ce09dbd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " turn"],
+        "other": [["count"], " turns"]
+      }
+    ]
+  ],
+  "c84ea6c149d1c962": "24-hour activity distribution",
+  "2606dbf21e54ebdf": [["hour"], ": ", ["count"], " events"],
   "9ff731691cdd0dcd": [["count"], " workspaces"],
   "56a3e6d694022790": "Wrapped Recap",
   "652dd26131a8f36c": "View recap",
   "253c793efb8d9502": "Workspace highlights",
+  "5cbcde5782c228ed": "Syncing full history…",
+  "7ed9b4ec58025b83": "Local snapshot",
   "18cc228cc50b9e7c": "Your OpenBot Wrapped is ready.",
   "a2b7e3caa72edc9a": [
     "A snapshot of how you and your bots worked together across",
@@ -22502,9 +22550,55 @@
     },
     " conversations."
   ],
+  "32e4cd2b6f010f44": [
+    "Conversations (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " archived)"
+  ],
+  "51b2f0f0ef52e27b": "Total conversations",
+  "94894b3ea0f772e6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sent ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "replies"
+  ],
+  "3d40e9b49cf7f32a": "Active bots",
   "39d8d12b8fc6218e": "Momentum & streak",
   "ff31b8b586635648": "Active days",
   "eee0e51fbb8ceff7": "Longest streak",
+  "be28d6d5d1a288d5": "Last 42 days activity",
+  "9b23ea32db40ee68": [
+    "Peak: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "af7686ca383e335e": [
+    "Your busiest day was ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " with",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " messages."
+  ],
   "fc13de92225b3a08": [
     "Your busiest day was ",
     {
@@ -22521,21 +22615,58 @@
   ],
   "d10bc0daa4bbd5f2": "Top bots",
   "a5943cc09045da0d": "Start chatting with a bot to build your roster highlights.",
-  "267a3aadea197af8": "Routines & automation",
-  "bfd4c8c957ad5cbe": "Scheduled routines",
-  "f3c5db7ba9149f4b": "Runs in last 42 days",
-  "800b16717e221ac0": "Your scheduled routines handled recurring work automatically.",
-  "adb9ced463743974": "Schedule a bot routine to automate recurring briefs and checks.",
-  "c0cd7a340f76bcb6": "Daily rhythm",
-  "01c1bdbdb4425461": "Peak hour",
-  "f1a81a35d2b8779f": [
+  "1eecaf12797a8663": "Top models & usage",
+  "1224f447989aa42f": [
+    "Est. tokens (",
     {
       "i": 1,
       "v": "v"
     },
-    "% of activity happened on weekends"
+    " in ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " out)"
+  ],
+  "6fe145c69e2178ba": "Estimated tokens",
+  "8a5c5e5b271858ad": "Estimated API equivalent",
+  "babd11f08d072e3a": "Model breakdown appears once your server records completed turns.",
+  "267a3aadea197af8": "Routines & automation",
+  "bfd4c8c957ad5cbe": "Scheduled routines",
+  "464ec999b94c933b": [
+    "Total runs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " scheduled)"
+  ],
+  "69da5f647385c909": "Total routine runs",
+  "800b16717e221ac0": "Your scheduled routines handled recurring work automatically.",
+  "adb9ced463743974": "Schedule a bot routine to automate recurring briefs and checks.",
+  "c0cd7a340f76bcb6": "Daily rhythm",
+  "01c1bdbdb4425461": "Peak hour",
+  "c8009d75da207653": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% weekend"
   ],
   "ec5896027826a0c4": "Your builder profile",
+  "c8c95697eec9d03d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tokens · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "b438bb1f5bcee614": "Download card (PNG)",
   "8dd9d6a52f3dd876": "Replay",
   "aa39c8d4b0caedfb": "Previous",
@@ -23235,6 +23366,8 @@
   "b5134688112a377f": "Review the current UI flow I share with you and give concrete, high-impact visual and ergonomic improvements.",
   "b515eb25220c6468": "Dismiss reply",
   "cc059f86f0920d11": "Shared",
+  "47d5a163840cae41": "Unable to open new tab",
+  "d199096e6b70d1d8": "Could not close browser tab",
   "b51f8e52b9ae1673": "Any chat",
   "b522a0f7e58274df": [
     "Update this app and ",
@@ -23347,6 +23480,12 @@
   "b628586cd575faab": ["Close ", ["terminal"]],
   "b62fb1454a000d47": "Use your desktop's shortcut settings file. On Omarchy, use your own bindings file, not its defaults.",
   "b631be0c2ffbb850": "Add browser note",
+  "76f9722c02212ce5": "Jot a page note or describe an element change…",
+  "9cad427f45056802": "Cancel picking page element",
+  "d51104aff41e5a62": "Pick page element",
+  "c8ee810d0db8cb89": "Pick a DOM element on this page",
+  "f6b4c3315f066d99": "Toggle DOM anchor details",
+  "75e07f8464c0be8a": "Anchor to CSS selector or element text",
   "b6363a52eb8619d8": "Bots",
   "b643a6ad9466a0f3": "Any role",
   "b6475c221b0fa725": "Change accent color",
@@ -25013,6 +25152,8 @@
   ],
   "c45431083208136c": ["Run ", ["title"], " now"],
   "c45458479459e3f9": "Chat",
+  "6e6ab19dcca1f4e4": "Picking…",
+  "40cb01930918647b": "Pick",
   "5b5057b6c32c2ab2": "Client browser hub",
   "c45575c537bfaa12": ["Downloading update (", ["percent"], "%)"],
   "c459cc9399f5b0c1": "Choose a folder on this machine for this bot.",
@@ -25767,6 +25908,10 @@
   "ca3a38f8ea7c373f": "It’s now your light theme.",
   "ca3ec4185289d526": "Could not respond to the browser request",
   "ca484df60f14fa3b": "Remove note",
+  "57c086e442054d04": "Return browser to dock",
+  "19f76aafac4d9919": "Open browser tabs",
+  "d3525873a1d4f72a": "New tab",
+  "437b7ec16dbdbd42": "Open new browser tab",
   "ca4a81232e0343af": "Could not send the side chat message.",
   "ca4dc1db4f3dd0f0": "Could not save the memory.",
   "ca4e3950ab38133b": "Landscape right",
