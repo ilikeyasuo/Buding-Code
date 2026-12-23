@@ -168,14 +168,21 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
       ? { id: String(row.id), name: String(row.name), message: String(row.message) }
       : undefined;
   };
+  const clearThreadPending = db.prepare(
+    "UPDATE t3_bot_skill_suggestions SET pending=0 WHERE bot_id=? AND thread_id=? AND pending=1",
+  );
   const pendingSuggestionNote = (botId: string, threadId: ThreadId): string | null => {
     const row = latest.get(botId, threadId);
     if (!row) return null;
+    clearThreadPending.run(botId, threadId);
     const target =
       row.skill_id == null
         ? ({ action: "create" } as const)
         : ({ action: "update", skillId: String(row.skill_id) } as const);
     return formatPendingSkillSuggestionNote(target, String(row.message));
+  };
+  const clearPendingSuggestion = (botId: string, threadId: ThreadId): void => {
+    clearThreadPending.run(botId, threadId);
   };
   const find = db.prepare(
     "SELECT * FROM t3_bot_skill_suggestions WHERE bot_id=? AND id=? AND pending=1",
@@ -590,5 +597,6 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
     tool,
     suggestion,
     pendingSuggestionNote,
+    clearPendingSuggestion,
   };
 });

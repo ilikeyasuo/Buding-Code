@@ -710,6 +710,8 @@ describe("BotMarketplaceAccount, BotSkills & BotImport parity", () => {
             const liveNote = skills.pendingSuggestionNote("bot-1", dmThread);
             expect(liveNote).toContain("Save this as a skill?");
             expect(liveNote).toContain("create_skill");
+            // Reading the pending suggestion on user reply clears pending=1 so it is not re-injected.
+            expect(skills.pendingSuggestionNote("bot-1", dmThread)).toBeNull();
           } finally {
             db.close();
           }

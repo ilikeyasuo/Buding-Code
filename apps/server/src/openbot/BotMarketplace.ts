@@ -281,15 +281,20 @@ export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function
               ),
             listPublishable: (agentId) => market.listPublishable(agentId),
             installVersion: (args) =>
-              market.installVersion(args).pipe(
-                Effect.tap(() =>
-                  Effect.sync(() => {
-                    if (modifiedSkillIds.has(args.skillId) && replaceSet.has(args.skillId)) {
-                      replacedSkillCount += 1;
-                    }
-                  }),
+              market
+                .installVersion({
+                  ...args,
+                  ...(input.botId || replaceSet.has(args.skillId) ? { replaceModified: true } : {}),
+                })
+                .pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      if (modifiedSkillIds.has(args.skillId) && replaceSet.has(args.skillId)) {
+                        replacedSkillCount += 1;
+                      }
+                    }),
+                  ),
                 ),
-              ),
             uninstall: (args) => market.uninstall(args),
           };
           const installer = new AgentMarketplaceService(
@@ -323,6 +328,7 @@ export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function
                   agentId: agent.id,
                   skillId: skill.skillId,
                   versionId: skill.versionId,
+                  replaceModified: true,
                 });
                 replacedSkillCount += 1;
               }

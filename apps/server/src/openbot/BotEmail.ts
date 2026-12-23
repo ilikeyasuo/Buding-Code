@@ -529,9 +529,11 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     });
 
   const pendingConfirmations = new Map<string, PendingEmailConfirmationEntry>();
-  let arrivalBinding: BotEmailArrivalBinding | null = normalizeArrivalBinding(
-    options?.onEmailArrival,
-  );
+  const arrivalListeners = new Set<{ readonly binding: BotEmailArrivalBinding }>();
+  const initialArrivalBinding = normalizeArrivalBinding(options?.onEmailArrival);
+  if (initialArrivalBinding) {
+    arrivalListeners.add({ binding: initialArrivalBinding });
+  }
   let active = true;
 
   const service: EmailService = yield* Effect.acquireRelease(
@@ -586,14 +588,19 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
   const dispatchSingleArrival = Effect.fn("OpenBot.emailDispatchArrival")(function* (
     arrival: BotEmailArrival,
   ) {
-    const binding = arrivalBinding;
-    if (!active || !binding) return;
-    if (binding.matches && !binding.matches(arrival)) return;
+    if (!active || arrivalListeners.size === 0) return;
+    const matching = [...arrivalListeners].filter(
+      ({ binding }) => !binding.matches || binding.matches(arrival),
+    );
+    if (matching.length === 0) return;
     const mail = yield* service
       .readArrival(arrival)
       .pipe(Effect.orElseSucceed(() => null as BotEmailArrivalMail | null));
-    if (!active || !arrivalBinding) return;
-    yield* runArrivalCallback(binding.onArrival, arrival, mail);
+    if (!active) return;
+    for (const entry of matching) {
+      if (!active || !arrivalListeners.has(entry)) continue;
+      yield* runArrivalCallback(entry.binding.onArrival, arrival, mail);
+    }
   });
 
   const dispatchArrivals = Effect.fn("OpenBot.emailDispatchArrivals")(function* (
@@ -603,13 +610,16 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
   });
 
   const syncArrivalListener = () => {
-    const binding = arrivalBinding;
-    if (!binding) {
+    if (arrivalListeners.size === 0) {
       service.setArrivalListener(null);
       return;
     }
     service.setArrivalListener({
-      wants: (accountId) => active && (binding.wants ? binding.wants(accountId) : true),
+      wants: (accountId) =>
+        active &&
+        [...arrivalListeners].some(({ binding }) =>
+          binding.wants ? binding.wants(accountId) : true,
+        ),
       arrived: (arrivals) => {
         runFork(dispatchArrivals(arrivals));
       },
@@ -618,9 +628,22 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
 
   syncArrivalListener();
 
-  const bindOnEmailArrival = (callback: BotEmailArrivalCallback | null): void => {
-    arrivalBinding = normalizeArrivalBinding(callback);
+  const bindOnEmailArrival = (callback: BotEmailArrivalCallback | null): (() => void) => {
+    if (callback === null) {
+      arrivalListeners.clear();
+      syncArrivalListener();
+      return () => {};
+    }
+    const binding = normalizeArrivalBinding(callback);
+    if (!binding) return () => {};
+    const entry = { binding };
+    arrivalListeners.add(entry);
     syncArrivalListener();
+    return () => {
+      if (arrivalListeners.delete(entry)) {
+        syncArrivalListener();
+      }
+    };
   };
 
   const requestSendConfirmation = Effect.fn("OpenBot.emailRequestSendConfirmation")(function* (
@@ -1203,7 +1226,9 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
             error: `Workspace for agent "${input.agentId}" is not available.`,
           };
         }
-        const root = path.resolve(workspace);
+        const root = yield* fs
+          .realPath(workspace)
+          .pipe(Effect.orElseSucceed(() => path.resolve(workspace)));
         const rawSubdir = (input.subdir?.trim() || "email-files").replace(/^\/+/u, "");
         if (rawSubdir.includes("\u0000") || path.isAbsolute(rawSubdir)) {
           return {
@@ -1214,9 +1239,32 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
             error: "Invalid destination subdirectory.",
           };
         }
-        const targetDir = path.resolve(root, rawSubdir);
         const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-        if (targetDir !== root && !targetDir.startsWith(rootWithSep)) {
+        const isWithinRoot = (candidate: string) =>
+          candidate === root || candidate.startsWith(rootWithSep);
+        const targetDir = path.resolve(root, rawSubdir);
+        if (!isWithinRoot(targetDir)) {
+          return {
+            _tag: "savedAttachments" as const,
+            ok: false,
+            saved: [],
+            notSaved: [],
+            error: "Destination directory escapes agent workspace.",
+          };
+        }
+        let existingAncestor = targetDir;
+        while (
+          existingAncestor !== root &&
+          !(yield* fs.exists(existingAncestor).pipe(Effect.orElseSucceed(() => false)))
+        ) {
+          const parentDir = path.dirname(existingAncestor);
+          if (parentDir === existingAncestor) break;
+          existingAncestor = parentDir;
+        }
+        const realAncestor = yield* fs
+          .realPath(existingAncestor)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!realAncestor || !isWithinRoot(realAncestor)) {
           return {
             _tag: "savedAttachments" as const,
             ok: false,
@@ -1226,6 +1274,16 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           };
         }
         yield* fs.makeDirectory(targetDir, { recursive: true }).pipe(Effect.mapError(emailFailure));
+        const realTargetDir = yield* fs.realPath(targetDir).pipe(Effect.orElseSucceed(() => null));
+        if (!realTargetDir || !isWithinRoot(realTargetDir)) {
+          return {
+            _tag: "savedAttachments" as const,
+            ok: false,
+            saved: [],
+            notSaved: [],
+            error: "Destination directory escapes agent workspace.",
+          };
+        }
 
         const saveOneFile = Effect.fn("OpenBot.emailSaveOneAttachment")(function* (
           rawName: string,
@@ -1234,14 +1292,14 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           const safe = sanitizeAttachmentFileName(rawName);
           const ext = path.extname(safe);
           const stem = ext ? safe.slice(0, -ext.length) : safe;
-          let candidate = path.join(targetDir, safe);
+          let candidate = path.join(realTargetDir, safe);
           let suffix = 1;
           while (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
-            candidate = path.join(targetDir, `${stem}-${suffix}${ext}`);
+            candidate = path.join(realTargetDir, `${stem}-${suffix}${ext}`);
             suffix += 1;
           }
           const tmpFile = path.join(
-            targetDir,
+            realTargetDir,
             `.openbot-email-att-${(yield* random.uuidV4()).slice(0, 12)}.tmp`,
           );
           yield* fs.writeFile(tmpFile, bytes).pipe(

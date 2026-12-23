@@ -677,8 +677,8 @@ describe("OpenBot Email Center", () => {
               yield* email.dispatchArrivals([sampleArrival]);
               expect(arrivedSubjects).toEqual(["init:Invoice #99"]);
 
-              // Rebind arrival listener with a filter
-              email.bindOnEmailArrival({
+              // Register a second filtered arrival listener (multi-listener fan-out, never overwrites).
+              const unbindFiltered = email.bindOnEmailArrival({
                 wants: (accountId) => accountId === "acc-1",
                 matches: (arrival) => arrival.subject.includes("Urgent"),
                 onArrival: (arrival) =>
@@ -690,7 +690,20 @@ describe("OpenBot Email Center", () => {
                 sampleArrival,
                 { ...sampleArrival, uid: 100, subject: "Urgent alert" },
               ]);
-              expect(arrivedSubjects).toEqual(["init:Invoice #99", "bound:Urgent alert"]);
+              expect(arrivedSubjects).toEqual([
+                "init:Invoice #99",
+                "init:Invoice #99",
+                "init:Urgent alert",
+                "bound:Urgent alert",
+              ]);
+
+              // Unsubscribing removes only the unregistered listener while preserving existing ones.
+              unbindFiltered();
+              arrivedSubjects.length = 0;
+              yield* email.dispatchArrivals([
+                { ...sampleArrival, uid: 101, subject: "Urgent after unbind" },
+              ]);
+              expect(arrivedSubjects).toEqual(["init:Urgent after unbind"]);
 
               // 1. Blocking confirmation: send with edited subject & body
               const waiter1 = yield* Effect.forkChild(
@@ -983,6 +996,23 @@ describe("OpenBot Email Center", () => {
                 expect(savedRes.saved).toEqual([path.join("email-files", "report.txt")]);
               }
               expect(seenRedirects.every((r) => r === "error")).toBe(true);
+
+              // Symlink inside workspace pointing outside workspace must be rejected via realPath.
+              const outsideDir = yield* fs.makeTempDirectoryScoped({
+                prefix: "t3-openbot-email-outside-",
+              });
+              yield* fs.symlink(outsideDir, path.join(workspaceDir, "escape-link"));
+              const symlinkRes = yield* email.action({
+                _tag: "saveAttachmentToWorkspace",
+                agentId: "bot-auto",
+                gmailId: "thread-1",
+                subdir: "escape-link/nested",
+              });
+              expect(symlinkRes._tag).toBe("savedAttachments");
+              if (symlinkRes._tag === "savedAttachments") {
+                expect(symlinkRes.ok).toBe(false);
+                expect(symlinkRes.error).toContain("escapes agent workspace");
+              }
 
               // Gmail HTTP 500 is surfaced as an error rather than "not found".
               gmailMode = "500";
