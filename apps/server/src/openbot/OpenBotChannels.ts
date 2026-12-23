@@ -1,5 +1,6 @@
 import {
   channelAllowsBrowser,
+  channelFailure,
   ChannelRequestReturns,
   ChannelService,
   DASHBOARD_FILE,
@@ -23,6 +24,8 @@ import {
   type EmailErrorCode,
   type MessagingPostFailure,
 } from "@t3tools/openbot-vendor";
+import { registerSecretValue } from "@t3tools/openbot-vendor/mcp-access";
+import { PluginCatalogService } from "@t3tools/openbot-vendor/plugins";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
 import * as DateTime from "effect/DateTime";
@@ -60,6 +63,7 @@ import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as PreviewManager from "../preview/Manager.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as ServerBrowser from "../preview/ServerBrowser.ts";
 import {
@@ -134,13 +138,24 @@ import { makeBotClientComputer } from "./BotClientComputer.ts";
 import { makeBotRoutineResults } from "./BotRoutineResults.ts";
 import { makeBotLibrary } from "./BotLibrary.ts";
 import { makeBotAdminPolicies, type AppendAuditInput } from "./BotAdminPolicies.ts";
-import { makeBotBrowserProfiles } from "./BotBrowserProfiles.ts";
+import {
+  BrowserEgressHost,
+  makeBotBrowserProfiles,
+  type BrowserEgressBridge,
+  type BrowserEgressFrame,
+} from "./BotBrowserProfiles.ts";
 import { makeBotGoogleApps } from "./BotGoogleApps.ts";
 import { makeBotFollowUps } from "./BotFollowUps.ts";
 import { makeBotOutlook } from "./BotOutlook.ts";
 import { makeBotArchivedThreads } from "./BotArchivedThreads.ts";
 import { makeBotSpreadsheet } from "./BotSpreadsheet.ts";
-import { makeBotMeet } from "./BotMeet.ts";
+import {
+  isMeetRetryMessage,
+  makeBotMeet,
+  meetCommand,
+  type BotMeetCommandInput,
+  type BotMeetCommandResult,
+} from "./BotMeet.ts";
 import { routineCipher } from "./routineCipher.ts";
 import {
   FinishCheckResult,
@@ -162,6 +177,7 @@ import { makeBotMobileDeviceBridge } from "./BotMobileDeviceBridge.ts";
 import { makeExternalImBridge, type ExternalImBridge } from "./ExternalImBridge.ts";
 import {
   AGENT_ACCESS_FILE,
+  agentAccessLevel,
   LOCAL_ACCESS_SERVER_ID,
   makeAgentAccessStore,
   type AgentAccessStoreHandle,
@@ -175,6 +191,7 @@ import {
 } from "./DeveloperInstructions.ts";
 import {
   handleExternalMemoryTool,
+  parseMcpHttpResponse,
   type AgentMemoryMode,
   type ExternalMemoryCallResult,
   type ExternalMemoryMcpInvoker,
@@ -267,6 +284,10 @@ export class OpenBotChannels extends Context.Service<
     readonly externalImBridge: ExternalImBridge;
     readonly agentAccess: AgentAccessStoreHandle;
     readonly safeMode: ServerSafeModeHandle;
+    readonly isSafeMode?: () => boolean;
+    readonly handleMeetCommand?: (
+      input: BotMeetCommandInput,
+    ) => Effect.Effect<BotMeetCommandResult, OpenBotChannelError>;
     readonly askSideQuestion: (
       input: OpenBotSideQuestionInput,
     ) => Effect.Effect<OpenBotSideQuestionResult, OpenBotChannelError>;
@@ -696,6 +717,23 @@ const make = Effect.gen(function* () {
     },
     logError,
   });
+  let clearBotDeliveredContexts: ((botId: string) => void) | null = null;
+  let meetHandle: Effect.Success<ReturnType<typeof makeBotMeet>> | null = null;
+  const pluginCatalogOriginOpt = yield* Config.option(Config.String("OPENBOT_CENTRAL_URL")).pipe(
+    Effect.orElseSucceed(() => Option.none()),
+  );
+  const pluginCatalogRelayOpt = yield* Config.option(Config.String("OPENBOT_RELAY_URL")).pipe(
+    Effect.orElseSucceed(() => Option.none()),
+  );
+  const pluginCatalogOrigin = (
+    Option.getOrUndefined(pluginCatalogOriginOpt)?.trim() ||
+    Option.getOrUndefined(pluginCatalogRelayOpt)?.trim() ||
+    "https://api.openbot.run"
+  ).replace(/\/+$/u, "");
+  const pluginCatalogService = new PluginCatalogService({
+    bundled: [],
+    resolveApiUrl: (catalogPath) => `${pluginCatalogOrigin}${catalogPath}`,
+  });
   const skills = yield* makeBotSkills(
     path.join(config.stateDir, "openbot-local-skills"),
     database,
@@ -704,6 +742,14 @@ const make = Effect.gen(function* () {
     hooks,
     (threadId, projectId) => delivery.reviewChat(threadId, projectId),
     (botId) => PubSub.publish(events, { type: "botMessages", botId }).pipe(Effect.asVoid),
+    {
+      refreshAgentRuntime: (botId) =>
+        Effect.sync(() => {
+          clearBotDeliveredContexts?.(botId);
+          runSync(PubSub.publish(events, { type: "bots" }));
+        }),
+      pluginCatalog: () => pluginCatalogService.load(),
+    },
   );
   const images = new ChannelPictures(
     config.attachmentsDir,
@@ -711,7 +757,51 @@ const make = Effect.gen(function* () {
   );
   const service = yield* Effect.acquireRelease(
     Effect.sync(() => {
-      channelService = new ChannelService(database, mailbox, images, hooks);
+      const created = new ChannelService(database, mailbox, images, hooks);
+      const rawCommand = created.command;
+      (created as { command: ChannelService["command"] }).command = (
+        command,
+        actor,
+        beforeApply,
+      ) => {
+        if (
+          command.type === "send" &&
+          meetHandle &&
+          meetCommand({
+            text: command.text,
+            attachmentDraftIds: command.attachmentDraftIds,
+            replyToMessageId: command.replyToMessageId,
+          }) &&
+          created.store.exists(command.channelId)
+        ) {
+          const channel = created.store.get(command.channelId);
+          const targetAgentId =
+            command.recipientAgentId ?? channel.leadAgentId ?? channel.members[0]?.agentId ?? null;
+          if (targetAgentId && bots.get(targetAgentId)) {
+            return meetHandle
+              .handleCommand({
+                agentId: targetAgentId,
+                text: command.text,
+                attachmentDraftIds: command.attachmentDraftIds,
+                replyToMessageId: command.replyToMessageId,
+                senderId: actor.id,
+              })
+              .pipe(
+                Effect.mapError((error) => channelFailure(error)),
+                Effect.flatMap((result) =>
+                  result.handled
+                    ? Effect.sync(() => {
+                        runSync(PubSub.publish(events, { type: "meet" }));
+                        return created.store.get(command.channelId);
+                      })
+                    : rawCommand(command, actor, beforeApply),
+                ),
+              );
+          }
+        }
+        return rawCommand(command, actor, beforeApply);
+      };
+      channelService = created;
       return channelService;
     }),
     (channels) => channels.stop().pipe(Effect.ignore),
@@ -1068,6 +1158,7 @@ const make = Effect.gen(function* () {
       ) => Effect.Effect<{ readonly botId: string }, OpenBotChannelError>)
     | null = null;
   const messagingHistoryStore = createMessagingHistoryStore(database);
+  let messagingHandle: Effect.Success<ReturnType<typeof makeBotMessaging>> | null = null;
   const messaging = yield* makeBotMessaging(config.stateDir, {
     database,
     historyStore: messagingHistoryStore,
@@ -1140,6 +1231,36 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.orElseSucceed(() => "none" as const));
         if (wfOutcome === "started" || wfOutcome === "queued") {
+          return;
+        }
+      }
+      if (
+        meetHandle &&
+        msg.botId &&
+        bots.get(msg.botId) &&
+        meetCommand({ text: msg.text, attachmentDraftIds: msg.attachmentDraftIds })
+      ) {
+        const meetResult = yield* meetHandle
+          .handleCommand({
+            agentId: msg.botId,
+            text: msg.text,
+            attachmentDraftIds: msg.attachmentDraftIds,
+            senderId: authorId,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.succeed({ handled: true as const, message: error.message }),
+            ),
+          );
+        if (meetResult.handled) {
+          runSync(PubSub.publish(events, { type: "meet" }));
+          if (meetResult.message && messagingHandle) {
+            yield* messagingHandle
+              .forwardReplyToExternal(`bot:${msg.botId}`, meetResult.message, {
+                agentId: msg.botId,
+              })
+              .pipe(Effect.ignore);
+          }
           return;
         }
       }
@@ -1294,6 +1415,7 @@ const make = Effect.gen(function* () {
       return { botId };
     }),
   });
+  messagingHandle = messaging;
   const externalImBridge = yield* makeExternalImBridge(messaging, { database });
   externalImBridgeHandle = externalImBridge;
   const unregisterInteractive = messaging.onInteractiveAction((action) =>
@@ -1693,11 +1815,75 @@ const make = Effect.gen(function* () {
     );
   }
   const serverBrowserOptForProfiles = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
+  const previewManagerOptForProfiles = yield* Effect.serviceOption(PreviewManager.PreviewManager);
+  const browserEgressPeerListeners = new Map<string, Set<(peerId: string) => void>>();
+  const browserEgressDataListeners = new Set<(peerId: string, data: BrowserEgressFrame) => void>();
+  const browserEgressBridge: BrowserEgressBridge = {
+    openEgress: () => Effect.void,
+    closeEgress: () => Effect.void,
+    sendEgress: () => Effect.void,
+    on: ((event: string, listener: unknown) => {
+      if (event === "egressData") {
+        browserEgressDataListeners.add(
+          listener as (peerId: string, data: BrowserEgressFrame) => void,
+        );
+        return;
+      }
+      const set = browserEgressPeerListeners.get(event) ?? new Set();
+      set.add(listener as (peerId: string) => void);
+      browserEgressPeerListeners.set(event, set);
+    }) as BrowserEgressBridge["on"],
+    off: ((event: string, listener: unknown) => {
+      if (event === "egressData") {
+        browserEgressDataListeners.delete(
+          listener as (peerId: string, data: BrowserEgressFrame) => void,
+        );
+        return;
+      }
+      browserEgressPeerListeners.get(event)?.delete(listener as (peerId: string) => void);
+    }) as BrowserEgressBridge["off"],
+  };
+  const browserEgressHost = yield* Effect.acquireRelease(
+    Effect.sync(() => new BrowserEgressHost(browserEgressBridge)),
+    (host) => Effect.sync(() => host.dispose()),
+  );
+  const latestBotThreadId = new Map<string, string>();
   const browserProfiles = yield* makeBotBrowserProfiles(
     database,
     () => runSync(PubSub.publish(events, { type: "browserProfiles" })),
     {
+      egressHost: browserEgressHost,
       agentExists: (agentId) => agentId === "code" || bots.get(agentId) !== undefined,
+      onCloseProfileTabs: Effect.fn("OpenBot.browserProfilesCloseTabs")(function* (target) {
+        if (Option.isNone(previewManagerOptForProfiles)) return;
+        const targetProfileId =
+          target.kind === "profile" ? target.profileId : `agent-${target.agentId}`;
+        const targetPartition =
+          target.kind === "profile"
+            ? `persist:openbot-browser-profile-${target.profileId}`
+            : `persist:openbot-agent-${target.agentId}`;
+        const candidateThreads = new Set<string>();
+        for (const threadId of latestBotThreadId.values()) {
+          candidateThreads.add(threadId);
+        }
+        for (const link of links.all()) {
+          candidateThreads.add(link.t3ThreadId);
+          candidateThreads.add(link.openbotThreadId);
+        }
+        for (const threadId of candidateThreads) {
+          const listed = yield* previewManagerOptForProfiles.value
+            .list({ threadId: ThreadId.make(threadId) })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (!listed) continue;
+          for (const session of listed.sessions) {
+            if (session.profileId === targetProfileId || session.profileId === targetPartition) {
+              yield* previewManagerOptForProfiles.value
+                .close({ threadId: ThreadId.make(session.threadId), tabId: session.tabId })
+                .pipe(Effect.ignore);
+            }
+          }
+        }
+      }),
       ...(Option.isSome(serverBrowserOptForProfiles)
         ? {
             onClearProfileData: (target) => {
@@ -1986,6 +2172,59 @@ const make = Effect.gen(function* () {
         .run(copyId, targetPath, encodedSummary);
       return copyId;
     }),
+    generateTitle: Effect.fn("OpenBot.agentTaskGenerateTitle")(function* ({ agentId, brief }) {
+      if (safeMode.isActive()) return null;
+      const trimmed = brief.trim();
+      if (!trimmed) return null;
+      const bot = bots.profile(agentId);
+      const modelSelection =
+        bot?.modelSelection ??
+        settings.textGenerationModelSelection ??
+        bots.workflowSelection({ provider: null, model: null, effort: null });
+      if (!modelSelection) return null;
+      const generated = yield* textGeneration
+        .generateThreadTitle({
+          cwd: bot?.workspacePath ?? config.cwd,
+          message: trimmed,
+          modelSelection: modelSelection as Parameters<
+            typeof textGeneration.generateThreadTitle
+          >[0]["modelSelection"],
+        })
+        .pipe(
+          Effect.timeoutOption("20 seconds"),
+          Effect.orElseSucceed(() => Option.none()),
+        );
+      if (Option.isNone(generated)) return null;
+      const title = generated.value.title.trim();
+      return title.length > 0 ? title : null;
+    }),
+    showTaskPages: Effect.fn("OpenBot.agentTaskShowPages")(function* ({ task, turnId }) {
+      const pages = dashboardPages.store
+        .getSnapshot()
+        .pages.filter((page) => page.agentId === task.agentId && page.updatedAt >= task.createdAt);
+      if (pages.length === 0) return;
+      const lines = pages.map((page) => {
+        const url = page.published?.siteId
+          ? `/api/openbot/pages/${encodeURIComponent(page.published.siteId)}`
+          : null;
+        return url ? `- ${page.title}: ${url}` : `- ${page.title}`;
+      });
+      yield* mailbox
+        .enqueue({
+          sender: { kind: "agent", agentId: task.agentId },
+          senderTaskId: task.id,
+          recipientAgentIds: [task.agentId],
+          text: `Task "${task.title}" updated dashboard page(s):\n${lines.join("\n")}`,
+          replyToMessageId: null,
+          expectsReply: false,
+          idempotencyKey: `task-pages:${task.id}:${turnId}`,
+        })
+        .pipe(
+          Effect.tap(() => Effect.sync(() => delivery.schedule(task.agentId))),
+          Effect.ignore,
+        );
+      runSync(PubSub.publish(events, { type: "dashboardPages" }));
+    }),
     reportTaskToMainChat: Effect.fn("OpenBot.agentTaskReportMain")(function* ({
       task,
       turnId,
@@ -2008,20 +2247,22 @@ const make = Effect.gen(function* () {
         status === "completed" && heldRequestIds.length > 0
           ? `${baseSummary}\n\nHeld teammate request(s) awaiting reply: ${heldRequestIds.join(", ")}.`
           : baseSummary;
-      yield* mailbox
-        .enqueue({
-          sender: { kind: "agent", agentId: task.agentId },
-          senderTaskId: task.id,
-          recipientAgentIds: [task.agentId],
-          text: summaryText,
-          replyToMessageId: null,
-          expectsReply: false,
-          idempotencyKey: `task-report:${turnId}`,
-        })
-        .pipe(
-          Effect.tap(() => Effect.sync(() => delivery.schedule(task.agentId))),
-          Effect.ignore,
-        );
+      const reportEnqueue: Parameters<MailboxStore["enqueue"]>[0] & {
+        readonly heldRequestIds?: ReadonlyArray<string>;
+      } = {
+        sender: { kind: "agent", agentId: task.agentId },
+        senderTaskId: task.id,
+        ...(heldRequestIds.length > 0 ? { heldRequestIds: [...heldRequestIds] } : {}),
+        recipientAgentIds: [task.agentId],
+        text: summaryText,
+        replyToMessageId: null,
+        expectsReply: false,
+        idempotencyKey: `task-report:${turnId}`,
+      };
+      yield* mailbox.enqueue(reportEnqueue).pipe(
+        Effect.tap(() => Effect.sync(() => delivery.schedule(task.agentId))),
+        Effect.ignore,
+      );
     }),
     releaseHeldRequests: Effect.fn("OpenBot.agentTaskReleaseHeld")(function* ({
       task,
@@ -2029,20 +2270,22 @@ const make = Effect.gen(function* () {
     }) {
       if (requestIds.length === 0) return;
       const key = `task-release:${task.id}:${[...requestIds].sort().join(",")}`;
-      yield* mailbox
-        .enqueue({
-          sender: { kind: "agent", agentId: task.agentId },
-          senderTaskId: task.id,
-          recipientAgentIds: [task.agentId],
-          text: `Task "${task.title}" ended without replying to held teammate request(s).`,
-          replyToMessageId: null,
-          expectsReply: false,
-          idempotencyKey: key,
-        })
-        .pipe(
-          Effect.tap(() => Effect.sync(() => delivery.schedule(task.agentId))),
-          Effect.ignore,
-        );
+      const releaseEnqueue: Parameters<MailboxStore["enqueue"]>[0] & {
+        readonly heldRequestIds?: ReadonlyArray<string>;
+      } = {
+        sender: { kind: "agent", agentId: task.agentId },
+        senderTaskId: task.id,
+        heldRequestIds: [...requestIds],
+        recipientAgentIds: [task.agentId],
+        text: `Task "${task.title}" ended without replying to held teammate request(s): ${requestIds.join(", ")}.`,
+        replyToMessageId: null,
+        expectsReply: false,
+        idempotencyKey: key,
+      };
+      yield* mailbox.enqueue(releaseEnqueue).pipe(
+        Effect.tap(() => Effect.sync(() => delivery.schedule(task.agentId))),
+        Effect.ignore,
+      );
     }),
     readSourceThreadMessages: Effect.fn("OpenBot.agentTaskReadSource")(
       function* (sourceThreadId, agentId) {
@@ -2457,6 +2700,38 @@ const make = Effect.gen(function* () {
       ? (mailbox.taskIdForDelivery(input.taskId) ??
         (mailbox.getDelivery(input.taskId) ? undefined : input.taskId))
       : undefined;
+    if (
+      !resolvedTaskId &&
+      meetHandle &&
+      (meetCommand({
+        text: input.text,
+        attachmentDraftIds: input.attachmentDraftIds,
+        replyToMessageId: input.replyToMessageId,
+      }) ||
+        isMeetRetryMessage({
+          text: input.text,
+          attachmentDraftIds: input.attachmentDraftIds,
+          replyToMessageId: input.replyToMessageId,
+        }))
+    ) {
+      const meetResult = yield* meetHandle
+        .handleCommand({
+          agentId: input.agentId,
+          text: input.text,
+          attachmentDraftIds: input.attachmentDraftIds,
+          replyToMessageId: input.replyToMessageId,
+          ...(sender?.id ? { senderId: sender.id } : {}),
+        })
+        .pipe(Effect.mapError((error) => ({ cause: new Error(error.message) })));
+      if (meetResult.handled) {
+        runSync(PubSub.publish(events, { type: "meet" }));
+        runSync(PubSub.publish(events, { type: "botMessages", botId: input.agentId }));
+        return {
+          messageId: meetResult.call?.id ?? (yield* random.uuidV4()),
+          deliveries: [],
+        };
+      }
+    }
     const existingAgentTask = resolvedTaskId ? agentTasks.get(resolvedTaskId) : null;
     if (existingAgentTask && existingAgentTask.agentId === input.agentId) {
       yield* agentTasks
@@ -3077,7 +3352,17 @@ const make = Effect.gen(function* () {
             .action({ _tag: "renameFolder", folderId: change.folderId, name: change.name })
             .pipe(Effect.mapError((error) => ({ cause: error })));
         } else if (change.type === "create") {
-          assert?.({ agentIds: new Set([change.agentId]) });
+          const touchedAgents = new Set<string>([change.agentId]);
+          for (const fileId of change.fileIds ?? []) {
+            const existingFolderId = snap.placement[fileId];
+            const existingFolder = existingFolderId
+              ? snap.folders.find((f) => f.id === existingFolderId)
+              : undefined;
+            if (existingFolder) touchedAgents.add(existingFolder.ownerId);
+            const entry = snap.entries.find((item) => item.id === fileId);
+            if (entry) touchedAgents.add(entry.ownerId);
+          }
+          assert?.({ agentIds: touchedAgents });
           yield* libraryHandle
             .action({
               _tag: "createFolder",
@@ -3118,6 +3403,8 @@ const make = Effect.gen(function* () {
               ? snap.folders.find((f) => f.id === existingFolderId)
               : undefined;
             if (existingFolder) touchedAgents.add(existingFolder.ownerId);
+            const entry = snap.entries.find((item) => item.id === fileId);
+            if (entry) touchedAgents.add(entry.ownerId);
           }
           if (touchedAgents.size > 0) assert?.({ agentIds: touchedAgents });
           yield* libraryHandle
@@ -3135,6 +3422,10 @@ const make = Effect.gen(function* () {
             ...(entry.folder.parentId !== undefined ? { parentId: entry.folder.parentId } : {}),
           }));
           const touchedAgents = new Set(restoreFolders.map((folder) => folder.ownerId));
+          for (const fileId of Object.keys(change.placement)) {
+            const entry = snap.entries.find((item) => item.id === fileId);
+            if (entry) touchedAgents.add(entry.ownerId);
+          }
           if (touchedAgents.size > 0) assert?.({ agentIds: touchedAgents });
           const rootId = restoreFolders[0]?.id;
           if (!rootId) return yield* Effect.fail({ cause: new Error("No folders to restore.") });
@@ -3713,6 +4004,21 @@ const make = Effect.gen(function* () {
         if (input.operationId) {
           automationTeammateOps.set(input.operationId, created.id);
         }
+        const parentComputerUseDisabled =
+          !bots.computerUseAvailable(parent.id) ||
+          adminPolicies.agentOverrides(parent.id).allowComputerUse === false;
+        if (parentComputerUseDisabled) {
+          yield* adminPolicies
+            .setAgentOverrides(
+              created.id,
+              {
+                ...adminPolicies.agentOverrides(created.id),
+                allowComputerUse: false,
+              },
+              `agent:${parent.id}`,
+            )
+            .pipe(Effect.ignore);
+        }
         const parentAutoApprove = approvalAutomation.autoApproves(parent.id);
         yield* approvalAutomation
           .action({ _tag: "setAgent", agentId: created.id, autoApprove: parentAutoApprove })
@@ -3733,7 +4039,7 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError((cause) => ({ cause })));
           delivery.schedule(created.id);
         }
-        return created;
+        return parentComputerUseDisabled ? { ...created, computerUse: false } : created;
       }),
     },
   );
@@ -4137,17 +4443,19 @@ const make = Effect.gen(function* () {
     if (response.success.status < 200 || response.success.status >= 300) {
       return { error: `External memory MCP server returned HTTP ${response.success.status}.` };
     }
-    const parsed = yield* Effect.result(response.success.json);
-    if (Result.isFailure(parsed)) {
-      const cause = parsed.failure;
+    const rawBody = yield* Effect.result(response.success.text);
+    if (Result.isFailure(rawBody)) {
+      const cause = rawBody.failure;
       return {
-        error: `Invalid JSON response from external memory server: ${cause instanceof Error ? cause.message : String(cause)}`,
+        error: `Failed to read response from external memory server: ${cause instanceof Error ? cause.message : String(cause)}`,
       };
     }
-    const value =
-      typeof parsed.success === "object" && parsed.success !== null
-        ? (parsed.success as Record<string, unknown>)
-        : {};
+    const contentType = response.success.headers["content-type"] ?? null;
+    const parsed = parseMcpHttpResponse(rawBody.success, contentType, 1);
+    if (!parsed.ok) {
+      return { error: parsed.error };
+    }
+    const value = parsed.value;
     if ("error" in value && value.error) {
       const errObj = value.error as { message?: unknown };
       return {
@@ -4239,6 +4547,17 @@ const make = Effect.gen(function* () {
   const threadDeliveredContexts = new Map<string, OpenBotThreadDeliveredContext>();
   const clearThreadDeliveredContext = (threadKey: string): void => {
     threadDeliveredContexts.delete(threadKey);
+  };
+  clearBotDeliveredContexts = (botId: string) => {
+    clearThreadDeliveredContext(botId);
+    const latest = latestBotThreadId.get(botId);
+    if (latest) clearThreadDeliveredContext(latest);
+    for (const link of links.all()) {
+      if (link.agentId === botId) {
+        clearThreadDeliveredContext(link.openbotThreadId);
+        clearThreadDeliveredContext(link.t3ThreadId);
+      }
+    }
   };
 
   const resolveSectionTeammates = (agentId: string): OpenBotSectionTeammates | null => {
@@ -4332,7 +4651,34 @@ const make = Effect.gen(function* () {
     },
   );
   googleAppsHandle = googleApps;
-  const latestBotThreadId = new Map<string, string>();
+  const resolveBotDmThreadId = Effect.fn("OpenBot.resolveBotDmThreadId")(function* (
+    agentId: string,
+  ): Effect.fn.Return<string | null> {
+    const cached = latestBotThreadId.get(agentId) ?? null;
+    if (cached) return cached;
+    const bot = bots.get(agentId);
+    if (bot && Option.isSome(sqlClientOpt)) {
+      const sql = sqlClientOpt.value;
+      const rows = yield* sql<{ readonly threadId: string }>`
+        SELECT thread_id AS threadId
+        FROM orchestration_v2_projection_threads
+        WHERE project_id = ${bot.projectId}
+          AND deleted_at IS NULL
+          AND thread_id NOT LIKE 'openbot:%'
+          AND thread_id NOT LIKE 'inbox-%'
+          AND thread_id NOT LIKE 'routine-%'
+          AND COALESCE(json_extract(payload_json, '$.lineage.workflowStep'), 0) != 1
+        ORDER BY updated_at DESC, thread_id DESC
+        LIMIT 1
+      `.pipe(Effect.orElseSucceed(() => []));
+      const found = rows[0]?.threadId ?? null;
+      if (found) {
+        latestBotThreadId.set(agentId, found);
+        return found;
+      }
+    }
+    return agentId === "code" || bot ? `openbot:dm:${agentId}` : null;
+  });
   const followUps = yield* makeBotFollowUps(database, {
     changed: () => runSync(PubSub.publish(events, { type: "followUps" })),
     isPaused: () => safeMode.isActive(),
@@ -4340,6 +4686,108 @@ const make = Effect.gen(function* () {
     redact: redactSecrets,
     isAgentBusy: (agentId) =>
       mailbox.unfinished().some((ctx) => ctx.delivery.recipientAgentId === agentId),
+    isSoleViewer: (memberId, agentId) => {
+      const activeMembers = extensions
+        .snapshot()
+        .orgs.flatMap((org) => org.members)
+        .filter((member) => !member.disabled);
+      if (activeMembers.length <= 1) return true;
+      const accessState = agentAccess.levels(LOCAL_ACCESS_SERVER_ID);
+      const viewers = activeMembers.filter(
+        (member) =>
+          agentAccessLevel(
+            accessState,
+            {
+              id: member.id,
+              role: member.role === "owner" || member.role === "admin" ? member.role : "member",
+            },
+            agentId,
+          ) !== "none",
+      );
+      return viewers.length === 1 && viewers[0]?.id === memberId;
+    },
+    isUserChatting: (_memberId, agentId) => {
+      for (const meta of activeTurnMetaByThread.values()) {
+        if (meta.agentId === agentId && meta.source === "person") return true;
+      }
+      return mailbox
+        .unfinished()
+        .some(
+          (ctx) =>
+            ctx.delivery.recipientAgentId === agentId &&
+            ctx.delivery.sender.kind === "user" &&
+            ctx.delivery.status === "running",
+        );
+    },
+    postToDm: Effect.fn("OpenBot.followUpsPostToDm")(function* ({
+      agentId,
+      message,
+    }): Effect.fn.Return<string | null> {
+      if (safeMode.isActive()) return null;
+      const bot = bots.get(agentId);
+      if (agentId !== "code" && !bot) return null;
+      const targetThreadId = yield* resolveBotDmThreadId(agentId);
+      if (!targetThreadId) return null;
+      if (bot) {
+        yield* mailbox
+          .enqueue({
+            sender: { kind: "agent", agentId },
+            recipientAgentIds: [agentId],
+            text: message.text,
+            replyToMessageId: null,
+            expectsReply: false,
+            idempotencyKey: `follow-up-dm:${message.id}`,
+          })
+          .pipe(
+            Effect.tap(() => Effect.sync(() => delivery.schedule(agentId))),
+            Effect.ignore,
+          );
+      }
+      runSync(PubSub.publish(events, { type: "botMessages", botId: agentId }));
+      runSync(PubSub.publish(events, { type: "followUps" }));
+      return targetThreadId;
+    }),
+    composeMessage: Effect.fn("OpenBot.followUpsComposeMessage")(function* ({
+      agentId,
+      agentName,
+      items,
+    }): Effect.fn.Return<string, OpenBotChannelError> {
+      const fallback = items
+        .map((item) => [item.title, item.reason].filter(Boolean).join(" · "))
+        .join("\n");
+      if (safeMode.isActive()) return redactSecrets(fallback);
+      const bot = bots.profile(agentId);
+      const modelSelection =
+        bot?.modelSelection ??
+        settings.textGenerationModelSelection ??
+        bots.workflowSelection({ provider: null, model: null, effort: null });
+      if (!modelSelection) return redactSecrets(fallback);
+      const summaryLines = items
+        .map((item, idx) => `${idx + 1}. ${item.title}${item.reason ? `: ${item.reason}` : ""}`)
+        .join("\n");
+      const locale = adminPolicies.policies().defaultLocale || "en";
+      const prompt = [
+        ANSWER_FRAME,
+        `Write one brief, helpful proactive follow-up message as ${agentName} in ${locale}.`,
+        "Mention only the open items below without inventing facts:",
+        summaryLines,
+      ].join("\n");
+      const generated = yield* textGeneration
+        .generateTranscriptionPostProcessing({
+          cwd: bot?.workspacePath ?? config.cwd,
+          prompt,
+          modelSelection: modelSelection as Parameters<
+            typeof textGeneration.generateTranscriptionPostProcessing
+          >[0]["modelSelection"],
+        })
+        .pipe(
+          Effect.timeoutOption("20 seconds"),
+          Effect.orElseSucceed(() => Option.none()),
+        );
+      if (Option.isNone(generated)) return redactSecrets(fallback);
+      const text = redactSecrets(generated.value.transcription.trim());
+      return text.length > 0 ? text : redactSecrets(fallback);
+    }),
     onAlert: () => {
       runSync(PubSub.publish(events, { type: "followUps" }));
     },
@@ -4387,7 +4835,8 @@ const make = Effect.gen(function* () {
       })),
     ],
     listMailboxes: () => email.service.followUpMailboxes() ?? [],
-    listRoutines: () => {
+    listRoutines: (agentId?: string) => {
+      const targetBots = agentId ? bots.all().filter((bot) => bot.id === agentId) : bots.all();
       const collected: Array<{
         readonly id: string;
         readonly name: string;
@@ -4395,7 +4844,7 @@ const make = Effect.gen(function* () {
         readonly nextRunAt: string;
         readonly timezone: string;
       }> = [];
-      for (const bot of bots.all()) {
+      for (const bot of targetBots) {
         for (const routine of agentRoutines.list(bot.id)) {
           if (!routine.active) continue;
           collected.push({
@@ -4639,7 +5088,6 @@ const make = Effect.gen(function* () {
       ]),
   });
 
-  let meetHandle: Effect.Success<ReturnType<typeof makeBotMeet>> | null = null;
   const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
     readonly threadKey: string;
     readonly agentId: string;
@@ -4767,6 +5215,7 @@ const make = Effect.gen(function* () {
       hue: bot.avatarHue ?? null,
     };
   });
+  const meetWorkThreadAgents = new Map<string, string>();
   meet.bindAssistant({
     generateReply: Effect.fn("OpenBotChannels.meetGenerateReply")(function* (input) {
       const bot = bots.get(input.agentId);
@@ -4798,6 +5247,168 @@ const make = Effect.gen(function* () {
           ),
         );
       return generated.transcription;
+    }),
+    searchWeb: Effect.fn("OpenBotChannels.meetSearchWeb")(function* (query) {
+      if (safeMode.isActive()) {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: "Web search is unavailable while Safe Mode is active.",
+        });
+      }
+      const modelSelection =
+        settings.textGenerationModelSelection ??
+        bots.workflowSelection({ provider: null, model: null, effort: null });
+      if (!modelSelection) {
+        return yield* new OpenBotChannelError({
+          reason: "failed",
+          message: "No model configured for Google Meet web search.",
+        });
+      }
+      const generated = yield* textGeneration
+        .generateTranscriptionPostProcessing({
+          cwd: config.cwd,
+          prompt: `${ANSWER_FRAME}Answer this public research query concisely with factual findings:\n${query}`,
+          modelSelection: modelSelection as Parameters<
+            typeof textGeneration.generateTranscriptionPostProcessing
+          >[0]["modelSelection"],
+        })
+        .pipe(
+          Effect.timeoutOption("30 seconds"),
+          Effect.mapError(
+            (cause) =>
+              new OpenBotChannelError({
+                reason: "failed",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
+          ),
+        );
+      if (Option.isNone(generated)) {
+        return yield* new OpenBotChannelError({
+          reason: "failed",
+          message: "Google Meet web search timed out.",
+        });
+      }
+      return redactSecrets(generated.value.transcription.trim());
+    }),
+    saveAttachment: Effect.fn("OpenBotChannels.meetSaveAttachment")(function* ({
+      agentId,
+      threadId,
+      file,
+    }) {
+      const id = createAttachmentId(threadId) ?? `meet-att-${yield* random.uuidV4()}`;
+      const image = file.mimeType.startsWith("image/");
+      const attachment = {
+        type: image ? ("image" as const) : ("file" as const),
+        id: ChatAttachmentId.make(id),
+        name: file.name,
+        mimeType: file.mimeType,
+        sizeBytes: file.bytes.byteLength,
+      };
+      const targetPath = resolveAttachmentPath({
+        attachmentsDir: config.attachmentsDir,
+        attachment,
+      });
+      if (!targetPath) {
+        return yield* new OpenBotChannelError({
+          reason: "failed",
+          message: "Invalid Meet attachment file name.",
+        });
+      }
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true }).pipe(
+        Effect.andThen(fs.writeFile(targetPath, file.bytes)),
+        Effect.mapError(
+          (cause) =>
+            new OpenBotChannelError({
+              reason: "failed",
+              message: `Could not save Meet attachment: ${String(cause)}`,
+            }),
+        ),
+      );
+      const summary = {
+        id,
+        name: file.name,
+        size: file.bytes.byteLength,
+        mimeType: file.mimeType,
+        kind: attachment.type,
+        previewKind: image
+          ? ("image" as const)
+          : file.mimeType === "application/pdf"
+            ? ("pdf" as const)
+            : file.mimeType.startsWith("text/")
+              ? ("text" as const)
+              : ("none" as const),
+        previewUrl: null,
+      };
+      const encodedSummary = yield* encodeUnknownJson(summary).pipe(
+        Effect.orElseSucceed(() => "{}"),
+      );
+      database.connection
+        .prepare(
+          "INSERT OR REPLACE INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)",
+        )
+        .run(id, targetPath, encodedSummary);
+      if (libraryHandle) {
+        yield* libraryHandle
+          .registerEntry({
+            id,
+            ownerId: agentId,
+            name: file.name,
+            absolutePath: targetPath,
+            source: "attachment",
+            mimeType: file.mimeType,
+          })
+          .pipe(Effect.ignore);
+      }
+      return id;
+    }),
+    ensureThread: Effect.fn("OpenBotChannels.meetEnsureThread")(function* (input) {
+      const threadId = `openbot:meet:${input.agentId}:${yield* random.uuidV4()}`;
+      meetWorkThreadAgents.set(threadId, input.agentId);
+      runSync(PubSub.publish(events, { type: "meet" }));
+      return threadId;
+    }),
+    onThreadMessage: (threadId, message) => {
+      const task = agentTasks.getByThreadId(threadId);
+      if (task && message.text.trim().length > 0) {
+        agentTasks.recordAssistantMessage(task.id, message.text, message.id);
+      }
+      const agentId = meetWorkThreadAgents.get(threadId) ?? task?.agentId;
+      if (agentId) {
+        runSync(PubSub.publish(events, { type: "botMessages", botId: agentId }));
+      }
+      runSync(PubSub.publish(events, { type: "meet" }));
+    },
+    onStatusEvent: (event) => {
+      runSync(PubSub.publish(events, { type: "meet" }));
+      runSync(PubSub.publish(events, { type: "botMessages", botId: event.agentId }));
+    },
+    onSummary: Effect.fn("OpenBotChannels.meetOnSummary")(function* (event) {
+      const summaryText = event.summary.trim();
+      if (!summaryText) return;
+      if (event.threadId) {
+        const task = agentTasks.getByThreadId(event.threadId);
+        if (task) {
+          agentTasks.recordAssistantMessage(task.id, summaryText, `meet-summary:${event.callId}`);
+        }
+      }
+      if (!safeMode.isActive() && bots.get(event.agentId)) {
+        yield* mailbox
+          .enqueue({
+            sender: { kind: "agent", agentId: event.agentId },
+            ...(event.threadId ? { senderTaskId: event.threadId } : {}),
+            recipientAgentIds: [event.agentId],
+            text: summaryText,
+            replyToMessageId: null,
+            expectsReply: false,
+            idempotencyKey: `meet-summary:${event.callId}`,
+          })
+          .pipe(
+            Effect.tap(() => Effect.sync(() => delivery.schedule(event.agentId))),
+            Effect.ignore,
+          );
+      }
+      runSync(PubSub.publish(events, { type: "meet" }));
+      runSync(PubSub.publish(events, { type: "botMessages", botId: event.agentId }));
     }),
   });
   const approvalAutomation = yield* makeBotApprovalAutomation(
@@ -4856,6 +5467,7 @@ const make = Effect.gen(function* () {
   const mobileBridge = yield* Effect.acquireRelease(
     makeBotMobileDeviceBridge(() => runSync(PubSub.publish(events, { type: "mobileBridge" })), {
       resolveInstallBaseUrl: () => resolveLiveOrigin(false),
+      registerSecret: (value) => registerSecretValue(value),
     }),
     (created) => created.close(),
   );
@@ -5651,6 +6263,8 @@ const make = Effect.gen(function* () {
     externalImBridge,
     agentAccess,
     safeMode,
+    isSafeMode: () => safeMode.isActive(),
+    handleMeetCommand: meet.handleCommand,
     askSideQuestion,
     contextAction,
     runFinishCheck,

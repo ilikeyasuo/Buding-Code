@@ -1006,18 +1006,6 @@ export const makeBotMobileDeviceBridge = Effect.fn("OpenBot.mobileDeviceBridge")
         return { _tag: "snapshot" as const, snapshot: snapshot(viewer) };
       }
 
-      if (input.healthData !== undefined) {
-        pending.delete(input.requestId);
-        yield* Deferred.succeed(entry.deferred, {
-          status: "shared",
-          healthData: input.healthData,
-          ...(input.noData !== undefined ? { noData: input.noData } : {}),
-          next: HEALTH_READ_USE,
-        });
-        changed();
-        return { _tag: "snapshot" as const, snapshot: snapshot(viewer) };
-      }
-
       return yield* refused("Health read response requires valid healthData or text.");
     }
 

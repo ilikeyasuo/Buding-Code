@@ -1,5 +1,6 @@
 import { redactSecrets } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 export type ExternalMemoryApp = "hindsight" | "mem0";
@@ -157,6 +158,81 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonOption = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+const SSE_EVENT_SPLIT = /\r\n\r\n|\n\n|\r\r/u;
+
+function extractSsePayloads(bodyText: string): string[] {
+  const payloads: string[] = [];
+  for (const rawEvent of bodyText.split(SSE_EVENT_SPLIT)) {
+    const dataLines = rawEvent
+      .split(/\r\n|\n|\r/u)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice("data:".length).replace(/^ /u, ""));
+    if (dataLines.length > 0) {
+      const joined = dataLines.join("\n").trim();
+      if (joined.length > 0 && joined !== "[DONE]") {
+        payloads.push(joined);
+      }
+    }
+  }
+  return payloads;
+}
+
+/**
+ * Parses either a plain JSON or `text/event-stream` StreamableHTTP MCP response into a JSON-RPC
+ * response record, selecting the response matching `expectedId` (or carrying `result`/`error`).
+ */
+export function parseMcpHttpResponse(
+  bodyText: string,
+  contentType: string | null | undefined,
+  expectedId?: string | number,
+):
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly error: string } {
+  const trimmed = bodyText.trim();
+  const isEventStream =
+    contentType?.toLowerCase().includes("text/event-stream") === true ||
+    (!trimmed.startsWith("{") && !trimmed.startsWith("[") && /(?:^|\r|\n)data:/u.test(trimmed));
+
+  if (isEventStream) {
+    const payloads = extractSsePayloads(bodyText);
+    let fallbackRecord: Record<string, unknown> | null = null;
+    for (const payload of payloads) {
+      const parsedOpt = decodeJsonOption(payload);
+      if (Option.isNone(parsedOpt) || !isRecord(parsedOpt.value)) continue;
+      const candidate = parsedOpt.value;
+      const isNotification =
+        "method" in candidate && !("result" in candidate) && !("error" in candidate);
+      if (isNotification) continue;
+      if (
+        expectedId !== undefined &&
+        candidate.id === expectedId &&
+        ("result" in candidate || "error" in candidate)
+      ) {
+        return { ok: true, value: candidate };
+      }
+      if ("result" in candidate || "error" in candidate) {
+        fallbackRecord = candidate;
+      } else if (fallbackRecord === null) {
+        fallbackRecord = candidate;
+      }
+    }
+    if (fallbackRecord !== null) {
+      return { ok: true, value: fallbackRecord };
+    }
+    return {
+      ok: false,
+      error: "Invalid SSE response from external memory server: no JSON-RPC payload found.",
+    };
+  }
+
+  const parsedOpt = decodeJsonOption(trimmed);
+  if (Option.isNone(parsedOpt) || !isRecord(parsedOpt.value)) {
+    return { ok: false, error: "Invalid JSON response from external memory server." };
+  }
+  return { ok: true, value: parsedOpt.value };
+}
 
 function extractMcpAnswerText(answer: unknown): string {
   const content = isRecord(answer) && Array.isArray(answer.content) ? answer.content : [];
