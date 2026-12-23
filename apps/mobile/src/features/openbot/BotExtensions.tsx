@@ -1,7 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
+  DEFAULT_OPENBOT_MCP_SERVER_ACCESS,
   OPENBOT_MCP_ACCESS_ACTIONS,
+  OPENBOT_MCP_SERVER_ACCESS_LEVELS,
   type EnvironmentId,
   type OpenBotAgentExtrasAction,
   type OpenBotCatalogPlugin,
@@ -17,6 +19,9 @@ import {
   type OpenBotMcpAccessAction,
   type OpenBotMcpAccessConnection,
   type OpenBotMcpAccessPermissionAction,
+  type OpenBotMcpServerAccess,
+  type OpenBotMcpServerAccessLevel,
+  type OpenBotMcpServerAccessSnapshot,
   type OpenBotNearNetwork,
   type OpenBotNearSignRequestKind,
   type OpenBotOrgEdition,
@@ -1923,6 +1928,10 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
   const stateResult = useAtomValue(
     serverEnvironment.openbotMcpAccess({ environmentId, input: {} }),
   );
+  const configuredMcpServers = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (settings) => Object.keys(settings?.mcpServers ?? {}),
+  );
   const canManage = useAtomValue(
     serverEnvironment.openbotMcpAccessAction.permissionAtom(environmentId),
   );
@@ -2423,6 +2432,310 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
         busy={busy}
         dispatch={dispatch}
       />
+
+      <McpServerRbacSection
+        configuredServerIds={configuredMcpServers}
+        agents={state.agents}
+        serverAccess={state.serverAccess ?? null}
+        canManage={canManage}
+        busy={busy}
+        dispatch={dispatch}
+      />
+    </View>
+  );
+}
+
+function mcpServerAccessLevelLabel(
+  level: OpenBotMcpServerAccessLevel,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (level) {
+    case "none":
+      return gt`None`;
+    case "use":
+      return gt`Use`;
+    case "manage":
+      return gt`Manage`;
+  }
+}
+
+function McpServerRbacSection({
+  configuredServerIds,
+  agents,
+  serverAccess,
+  canManage,
+  busy,
+  dispatch,
+}: {
+  readonly configuredServerIds: ReadonlyArray<string>;
+  readonly agents: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly serverAccess: OpenBotMcpServerAccessSnapshot | null;
+  readonly canManage: boolean;
+  readonly busy: boolean;
+  readonly dispatch: (
+    action: OpenBotMcpAccessAction,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+}) {
+  const gt = useGT();
+  const [newServerId, setNewServerId] = useState("");
+  const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
+
+  const serverRules = serverAccess?.servers;
+  const mineLevels = serverAccess?.mine ?? {};
+  const canEditRules = canManage && serverRules !== undefined;
+  const serverIds = Array.from(
+    new Set([
+      ...configuredServerIds,
+      ...Object.keys(serverRules ?? {}),
+      ...Object.keys(mineLevels),
+    ]),
+  ).sort();
+
+  const saveRule = async (mcpServerId: string, nextAccess: OpenBotMcpServerAccess) => {
+    if (!canEditRules || serverAccess === null) return;
+    await dispatch({
+      _tag: "setServerAccess",
+      mcpServerId,
+      revision: serverAccess.revision,
+      access: nextAccess,
+    });
+  };
+
+  const handleAddServerRule = async () => {
+    const trimmed = newServerId.trim();
+    if (!trimmed || !canEditRules || serverAccess === null) return;
+    const res = await dispatch({
+      _tag: "setServerAccess",
+      mcpServerId: trimmed,
+      revision: serverAccess.revision,
+      access: { ...DEFAULT_OPENBOT_MCP_SERVER_ACCESS, roles: {} },
+    });
+    if (res._tag === "Success") {
+      setNewServerId("");
+      setExpandedServerId(trimmed);
+    }
+  };
+
+  const handleToggleAgent = async (
+    mcpServerId: string,
+    current: OpenBotMcpServerAccess,
+    agentId: string,
+  ) => {
+    const currentAllowed = current.agents ?? agents.map((agent) => agent.id);
+    const hasAgent = currentAllowed.includes(agentId);
+    const nextList = hasAgent
+      ? currentAllowed.filter((id) => id !== agentId)
+      : [...currentAllowed, agentId];
+    const allSelected = agents.length > 0 && agents.every((agent) => nextList.includes(agent.id));
+    await saveRule(mcpServerId, {
+      ...current,
+      agents: allSelected ? null : nextList,
+    });
+  };
+
+  const handleSetRoleLevel = async (
+    mcpServerId: string,
+    current: OpenBotMcpServerAccess,
+    role: OpenBotOrgRole,
+    level: OpenBotMcpServerAccessLevel | null,
+  ) => {
+    const nextRoles = { ...current.roles };
+    if (level === null) {
+      delete nextRoles[role];
+    } else {
+      nextRoles[role] = level;
+    }
+    await saveRule(mcpServerId, {
+      ...current,
+      roles: nextRoles,
+    });
+  };
+
+  return (
+    <View className="gap-3 border-t border-border/60 pt-3">
+      <View className="gap-1">
+        <Text className="text-xs font-semibold text-foreground">
+          <T>MCP Server Permissions</T>
+        </Text>
+        <Text className="text-xs text-foreground-muted">
+          <T>Set per-server access levels (none, use, manage), bot scopes, and role overrides.</T>
+        </Text>
+      </View>
+
+      {canEditRules ? (
+        <View className="flex-row items-center gap-2">
+          <TextInput
+            className="min-w-0 flex-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground"
+            value={newServerId}
+            onChangeText={setNewServerId}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={gt`MCP server ID (e.g. linear)`}
+          />
+          <Button
+            size="compact"
+            tone="secondary"
+            disabled={busy || !newServerId.trim()}
+            label={gt`Add rule`}
+            onPress={() => void handleAddServerRule()}
+          />
+        </View>
+      ) : null}
+
+      {serverIds.length === 0 ? (
+        <Text className="text-xs text-foreground-muted">
+          <T>No third-party MCP servers configured yet.</T>
+        </Text>
+      ) : (
+        <View className="gap-2">
+          {serverIds.map((serverId) => {
+            const rule = serverRules?.[serverId] ?? DEFAULT_OPENBOT_MCP_SERVER_ACCESS;
+            const hasCustomRule = serverRules !== undefined && Object.hasOwn(serverRules, serverId);
+            const myLevel = mineLevels[serverId];
+            const expanded = expandedServerId === serverId;
+
+            return (
+              <View key={serverId} className="gap-2 rounded-lg border border-border/60 p-2.5">
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text
+                    className="min-w-0 flex-1 font-t3-medium text-xs text-foreground"
+                    numberOfLines={1}
+                  >
+                    {serverId}
+                  </Text>
+                  {!canEditRules && myLevel ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text className="text-[11px] text-foreground-muted">
+                        {mcpServerAccessLevelLabel(myLevel, gt)}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {canEditRules && hasCustomRule ? (
+                    <Button
+                      size="compact"
+                      tone="text"
+                      disabled={busy}
+                      label={gt`Reset`}
+                      onPress={() =>
+                        void dispatch({ _tag: "removeServerAccess", mcpServerId: serverId })
+                      }
+                    />
+                  ) : null}
+                </View>
+
+                {canEditRules ? (
+                  <>
+                    <View className="gap-1">
+                      <Text className="text-[11px] text-foreground-muted">
+                        <T>Default access</T>
+                      </Text>
+                      <View className="flex-row flex-wrap gap-1.5">
+                        {OPENBOT_MCP_SERVER_ACCESS_LEVELS.map((level) => (
+                          <Button
+                            key={level}
+                            size="compact"
+                            tone={rule.everyone === level ? "primary" : "secondary"}
+                            disabled={busy}
+                            label={mcpServerAccessLevelLabel(level, gt)}
+                            onPress={() => void saveRule(serverId, { ...rule, everyone: level })}
+                          />
+                        ))}
+                      </View>
+                    </View>
+
+                    <Button
+                      size="compact"
+                      tone="text"
+                      label={expanded ? gt`Hide bot & role rules` : gt`Bot & role rules`}
+                      onPress={() => setExpandedServerId(expanded ? null : serverId)}
+                    />
+
+                    {expanded ? (
+                      <View className="gap-2 border-t border-border-subtle pt-2">
+                        {agents.length > 0 ? (
+                          <View className="gap-1.5">
+                            <View className="flex-row items-center justify-between gap-2">
+                              <Text className="text-[11px] text-foreground-muted">
+                                <T>All bots allowed</T>
+                              </Text>
+                              <Switch
+                                value={rule.agents === null}
+                                disabled={busy}
+                                onValueChange={(allBots) =>
+                                  void saveRule(serverId, {
+                                    ...rule,
+                                    agents: allBots ? null : agents.map((a) => a.id),
+                                  })
+                                }
+                              />
+                            </View>
+                            <View className="flex-row flex-wrap gap-1.5">
+                              {agents.map((agent) => {
+                                const allowed =
+                                  rule.agents === null || rule.agents.includes(agent.id);
+                                return (
+                                  <Button
+                                    key={agent.id}
+                                    size="compact"
+                                    tone={allowed ? "primary" : "secondary"}
+                                    disabled={busy}
+                                    label={agent.name}
+                                    onPress={() => void handleToggleAgent(serverId, rule, agent.id)}
+                                  />
+                                );
+                              })}
+                            </View>
+                          </View>
+                        ) : null}
+
+                        <View className="gap-1.5">
+                          <Text className="text-[11px] text-foreground-muted">
+                            <T>Role overrides</T>
+                          </Text>
+                          {ORG_ROLES.map((role) => {
+                            const override = rule.roles[role] ?? null;
+                            return (
+                              <View
+                                key={role}
+                                className="flex-row flex-wrap items-center justify-between gap-1.5"
+                              >
+                                <Text className="text-xs text-foreground">{role}</Text>
+                                <View className="flex-row flex-wrap gap-1">
+                                  <Button
+                                    size="compact"
+                                    tone={override === null ? "primary" : "secondary"}
+                                    disabled={busy}
+                                    label={gt`Default`}
+                                    onPress={() =>
+                                      void handleSetRoleLevel(serverId, rule, role, null)
+                                    }
+                                  />
+                                  {OPENBOT_MCP_SERVER_ACCESS_LEVELS.map((level) => (
+                                    <Button
+                                      key={level}
+                                      size="compact"
+                                      tone={override === level ? "primary" : "secondary"}
+                                      disabled={busy}
+                                      label={mcpServerAccessLevelLabel(level, gt)}
+                                      onPress={() =>
+                                        void handleSetRoleLevel(serverId, rule, role, level)
+                                      }
+                                    />
+                                  ))}
+                                </View>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    ) : null}
+                  </>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      )}
     </View>
   );
 }

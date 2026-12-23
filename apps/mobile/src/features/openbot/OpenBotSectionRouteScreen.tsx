@@ -42,6 +42,7 @@ import { BotIntegrations } from "./BotIntegrations";
 import { BotLibrary } from "./BotLibrary";
 import { BotMarketplace } from "./BotMarketplace";
 import { BotRemoteDesktop } from "./BotRemoteDesktop";
+import { BotRoutineFlows } from "./BotRoutineFlows";
 import { BotSchedule } from "./BotSchedule";
 import { BotTransfer } from "./BotTransfer";
 import { BotVault } from "./BotVault";
@@ -53,6 +54,7 @@ export type OpenBotHubSection =
   | "tasks"
   | "dashboard"
   | "workflows"
+  | "routineFlows"
   | "schedule"
   | "library"
   | "crm"
@@ -91,6 +93,7 @@ export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
     icon: "point.3.connected.trianglepath.dotted",
     label: msg("Workflows"),
   },
+  { id: "routineFlows", icon: "arrow.triangle.branch", label: msg("Routine flows") },
   { id: "schedule", icon: "calendar.badge.clock", label: msg("Schedule & routines") },
   { id: "library", icon: "folder", label: msg("Library") },
   { id: "crm", icon: "person.2", label: msg("CRM") },
@@ -306,6 +309,8 @@ function OpenBotContextSectionContent({
           menu={sectionMenu}
         />
       );
+    case "routineFlows":
+      return <BotRoutineFlows environmentId={environmentId} bots={bots} />;
     case "schedule":
       return (
         <BotSchedule

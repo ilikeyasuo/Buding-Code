@@ -19,6 +19,7 @@ import {
 export interface OpenBotLiveActivityInput {
   readonly environmentId: EnvironmentId;
   readonly kind: "channel" | "bot" | "voice";
+  readonly targetKind?: "channel" | "bot" | undefined;
   readonly targetId: string;
   readonly targetName: string;
   readonly botName?: string;
@@ -42,8 +43,9 @@ export function openbotLiveActivityDeepLink(
   environmentId: string,
   kind: "channel" | "bot" | "voice",
   targetId: string,
+  targetKind?: "channel" | "bot",
 ): string {
-  const segment = kind === "bot" ? "bot" : "channel";
+  const segment = kind === "bot" || (kind === "voice" && targetKind === "bot") ? "bot" : "channel";
   return `/settings/bots/${segment}/${encodeURIComponent(environmentId)}/${encodeURIComponent(targetId)}`;
 }
 
@@ -51,6 +53,8 @@ export function buildOpenBotLiveActivityRow(
   input: OpenBotLiveActivityInput,
   nowIso: string,
 ): AgentActivityRowProps {
+  const resolvedTargetKind =
+    input.targetKind ?? (input.kind === "voice" && Boolean(input.botName) ? "bot" : undefined);
   return {
     environmentId: input.environmentId,
     threadId: `openbot:${input.kind}:${input.targetId}`,
@@ -61,7 +65,12 @@ export function buildOpenBotLiveActivityRow(
     phase: input.phase,
     status: input.statusText,
     updatedAt: nowIso,
-    deepLink: openbotLiveActivityDeepLink(input.environmentId, input.kind, input.targetId),
+    deepLink: openbotLiveActivityDeepLink(
+      input.environmentId,
+      input.kind,
+      input.targetId,
+      resolvedTargetKind,
+    ),
   };
 }
 

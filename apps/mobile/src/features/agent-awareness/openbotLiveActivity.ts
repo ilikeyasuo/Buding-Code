@@ -19,6 +19,7 @@ import {
 export interface OpenBotLiveActivityInput {
   readonly environmentId: EnvironmentId;
   readonly kind: "channel" | "bot" | "voice";
+  readonly targetKind?: "channel" | "bot" | undefined;
   readonly targetId: string;
   readonly targetName: string;
   readonly botName?: string;
@@ -44,10 +45,13 @@ export function buildOpenBotLiveActivityItem(
   input: OpenBotLiveActivityInput,
   nowIso: string,
 ): ActivityItem {
-  const deepLink =
-    input.kind === "bot"
-      ? openbotBotDeepLink(input.environmentId, input.targetId)
-      : openbotChannelDeepLink(input.environmentId, input.targetId);
+  const isBotTarget =
+    input.kind === "bot" ||
+    (input.kind === "voice" &&
+      (input.targetKind === "bot" || (input.targetKind === undefined && Boolean(input.botName))));
+  const deepLink = isBotTarget
+    ? openbotBotDeepLink(input.environmentId, input.targetId)
+    : openbotChannelDeepLink(input.environmentId, input.targetId);
   return {
     environmentId: input.environmentId,
     threadId: ThreadId.make(`openbot:${input.kind}:${input.targetId}`),

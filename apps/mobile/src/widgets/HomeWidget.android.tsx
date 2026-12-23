@@ -27,9 +27,13 @@ import type {
   HomeWidgetSnapshotProps,
 } from "./homeWidgets";
 
+export type HomeWidgetConfiguration = {
+  widgetId?: string;
+};
+
 export function HomeWidget(
   publishedProps: Partial<HomeWidgetSnapshotProps> | undefined,
-  environment: WidgetEnvironment,
+  environment: WidgetEnvironment<HomeWidgetConfiguration>,
 ) {
   "widget";
   // Evaluated in the Glance widget runtime without app module scope.
@@ -83,7 +87,17 @@ export function HomeWidget(
   const compact = widgetHeight < 150;
   const listLimit = compact ? 2 : 5;
   const widgets = props.widgets ?? [];
-  const item: HomeWidgetEntry | undefined = widgets[0];
+  const rawConfiguredId = environment.configuration?.widgetId ?? props.selectedWidgetId ?? "";
+  const configuredId = rawConfiguredId && rawConfiguredId !== "auto" ? rawConfiguredId : "";
+  const item: HomeWidgetEntry | undefined =
+    (configuredId
+      ? widgets.find(
+          (entry) =>
+            entry.key === configuredId ||
+            entry.widgetId === configuredId ||
+            entry.title === configuredId,
+        )
+      : undefined) ?? widgets[0];
   const emptyText = props.text?.empty ?? "Ask an agent in Bud Code to make a widget";
 
   const designBg = item?.design?.background;
@@ -485,4 +499,7 @@ export function HomeWidget(
   );
 }
 
-export default createWidget<Partial<HomeWidgetSnapshotProps>>("HomeWidget", HomeWidget);
+export default createWidget<Partial<HomeWidgetSnapshotProps>, HomeWidgetConfiguration>(
+  "HomeWidget",
+  HomeWidget,
+);

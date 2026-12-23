@@ -117,6 +117,7 @@ export interface EnvironmentHomeWidgets {
 
 export interface HomeWidgetSnapshotProps {
   readonly theme?: WidgetTheme;
+  readonly selectedWidgetId?: string;
   readonly text: {
     readonly empty: string;
     readonly deleted: string;

@@ -3,6 +3,8 @@ import type {
   EnvironmentId,
   OpenBotAskUiAutoAnswer,
   OpenBotAskUiButton,
+  OpenBotAskUiChoiceOption,
+  OpenBotAskUiConfirmField,
   OpenBotAskUiField,
   OpenBotAskUiRequest,
   OpenBotAskUiResponder,
@@ -78,11 +80,55 @@ function resolveFieldKind(field: OpenBotAskUiField): string {
   return raw;
 }
 
+function resolveChoiceOptions(field: OpenBotAskUiField): ReadonlyArray<OpenBotAskUiChoiceOption> {
+  if (field.choiceOptions && field.choiceOptions.length > 0) {
+    return field.choiceOptions;
+  }
+  return (field.options ?? []).map((option) => ({ id: option, label: option }));
+}
+
 function fieldInitialValue(field: OpenBotAskUiField): string | undefined {
+  if (typeof field.value === "string" && field.value.length > 0) {
+    return field.value;
+  }
   const ext = field as ExtendedAskUiField;
-  return typeof ext.defaultValue === "string" && ext.defaultValue.length > 0
-    ? ext.defaultValue
-    : undefined;
+  if (typeof ext.defaultValue === "string" && ext.defaultValue.length > 0) {
+    return ext.defaultValue;
+  }
+  if (field.choiceOptions && field.choiceOptions.length > 0) {
+    const selectedIds = field.choiceOptions
+      .filter((option) => option.selected === true)
+      .map((option) => option.id);
+    if (selectedIds.length > 0) {
+      return isMultiChoiceField(field) ? serializeMultiValue(selectedIds) : selectedIds[0];
+    }
+  }
+  return undefined;
+}
+
+function formatChoiceDisplayValue(field: OpenBotAskUiField, rawVal: OpenBotAskUiValue): string {
+  const choices = resolveChoiceOptions(field);
+  const labelFor = (id: string) => choices.find((item) => item.id === id)?.label ?? id;
+  if (typeof rawVal === "string") {
+    return isMultiChoiceField(field)
+      ? parseMultiValue(rawVal).map(labelFor).join(", ")
+      : labelFor(rawVal);
+  }
+  return rawVal.map(labelFor).join(", ");
+}
+
+export function resolveRequestActions(req: OpenBotAskUiRequest): ReadonlyArray<OpenBotAskUiButton> {
+  const customSubmit = req.submitLabel?.trim();
+  if (req.actions.length === 0) {
+    return customSubmit ? [{ id: "submit", label: customSubmit, style: "primary" }] : [];
+  }
+  if (!customSubmit) return req.actions;
+  const targetId =
+    req.actions.find((action) => action.id === "submit")?.id ?? primaryConfirmAction(req)?.id;
+  if (!targetId) return req.actions;
+  return req.actions.map((action) =>
+    action.id === targetId ? { ...action, label: customSubmit } : action,
+  );
 }
 
 function effectiveFieldValue(draft: AskUiDraft, field: OpenBotAskUiField): string {
@@ -134,6 +180,7 @@ function serializeMultiValue(values: readonly string[]): string {
 export function buildAskUiSubmitValues(
   fields: ReadonlyArray<OpenBotAskUiField>,
   rawValues: Readonly<Record<string, string>>,
+  confirmFields?: ReadonlyArray<OpenBotAskUiConfirmField>,
 ): Record<string, OpenBotAskUiValue> {
   const values: Record<string, OpenBotAskUiValue> = {};
   for (const field of fields) {
@@ -144,6 +191,13 @@ export function buildAskUiSubmitValues(
       if (selected.length > 0) values[field.id] = selected;
     } else {
       values[field.id] = raw;
+    }
+  }
+  for (const confirmField of confirmFields ?? []) {
+    if (!("select" in confirmField)) continue;
+    const picked = rawValues[confirmField.select] ?? confirmField.options[0] ?? "";
+    if (picked.length > 0) {
+      values[confirmField.select] = picked;
     }
   }
   return values;
@@ -587,6 +641,11 @@ export function BotAskUiCard({
       const initial = fieldInitialValue(field);
       if (initial !== undefined) defaultValues[field.id] = initial;
     }
+    for (const confirmField of req.confirmFields ?? []) {
+      if ("select" in confirmField && confirmField.options[0]) {
+        defaultValues[confirmField.select] = confirmField.options[0];
+      }
+    }
     const mergedValues: Record<string, string> = {
       ...defaultValues,
       ...draft.values,
@@ -620,7 +679,7 @@ export function BotAskUiCard({
         return;
       }
     }
-    const values = buildAskUiSubmitValues(req.fields, mergedValues);
+    const values = buildAskUiSubmitValues(req.fields, mergedValues, req.confirmFields);
     const trimmedText = draft.text.trim();
     setSubmittingId(req.requestId);
     const result = await runAction({
@@ -716,12 +775,13 @@ export function BotAskUiCard({
         const draft = draftFor(req.requestId);
         const busy = submittingId !== null;
         const validationError = validationErrors[req.requestId] ?? null;
-        const hasHeldAction = req.actions.some((action) => requiresHoldConfirm(req, action));
+        const effectiveActions = resolveRequestActions(req);
+        const hasHeldAction = effectiveActions.some((action) => requiresHoldConfirm(req, action));
         const activeConfirm =
           confirmingAction?.requestId === req.requestId ? confirmingAction.action : null;
         const autoRemaining = autoAnswerRemainingSeconds(req.autoAnswer, nowMs);
         const autoActionLabel = req.autoAnswer
-          ? (req.actions.find((action) => action.id === req.autoAnswer?.actionId)?.label ??
+          ? (effectiveActions.find((action) => action.id === req.autoAnswer?.actionId)?.label ??
             req.autoAnswer.actionId)
           : null;
         const responderLabel = formatResponderLabel(req.respondedBy);
@@ -778,10 +838,55 @@ export function BotAskUiCard({
               </View>
             ) : null}
 
+            {req.confirmFields && req.confirmFields.length > 0 ? (
+              <View className="gap-2 rounded-lg border border-border-subtle bg-subtle/40 p-2.5">
+                {req.confirmFields.map((confirmField, cfIndex) => {
+                  if ("select" in confirmField) {
+                    const selectedVal =
+                      draft.values[confirmField.select] ?? confirmField.options[0] ?? "";
+                    return (
+                      <View key={`cf:${confirmField.select}`} className="gap-1">
+                        <Text className="text-xs font-t3-medium text-foreground">
+                          {confirmField.label}
+                        </Text>
+                        <View className="flex-row flex-wrap gap-1.5">
+                          {confirmField.options.map((opt) => (
+                            <Button
+                              key={opt}
+                              size="compact"
+                              tone={selectedVal === opt ? "primary" : "secondary"}
+                              disabled={!canRespond || busy}
+                              label={opt}
+                              onPress={() =>
+                                updateFieldValue(req.requestId, confirmField.select, opt)
+                              }
+                            />
+                          ))}
+                        </View>
+                      </View>
+                    );
+                  }
+                  return (
+                    <View
+                      // oxlint-disable-next-line react/no-array-index-key -- static summary confirm fields have no separate id
+                      key={`cf:${confirmField.label}:${cfIndex}`}
+                      className="flex-row flex-wrap items-baseline justify-between gap-2"
+                    >
+                      <Text className="text-xs text-foreground-muted">{confirmField.label}</Text>
+                      <Text className="font-t3-medium text-xs text-foreground">
+                        {confirmField.value}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+
             {req.fields.map((field) => {
               const value = effectiveFieldValue(draft, field);
               const kind = resolveFieldKind(field);
-              const options = field.options ?? [];
+              const choiceOptions = resolveChoiceOptions(field);
+              const hasChoiceMeta = choiceOptions.some((option) => Boolean(option.meta));
               const secretKey = `${req.requestId}:${field.id}`;
               const secretVisible = revealedSecrets[secretKey] === true;
               const ext = field as ExtendedAskUiField;
@@ -792,8 +897,8 @@ export function BotAskUiCard({
                     {field.required ? `${field.label} *` : field.label}
                   </Text>
 
-                  {kind === "segmented" && options.length > 0 ? (
-                    options.length <= 4 ? (
+                  {kind === "segmented" && choiceOptions.length > 0 ? (
+                    choiceOptions.length <= 4 && !hasChoiceMeta ? (
                       <SegmentedControl
                         selected={value.length > 0 ? value : null}
                         onSelect={(next) => {
@@ -801,35 +906,39 @@ export function BotAskUiCard({
                             updateFieldValue(req.requestId, field.id, next);
                           }
                         }}
-                        options={options.map((option) => ({ value: option, label: option }))}
+                        options={choiceOptions.map((option) => ({
+                          value: option.id,
+                          label: option.label,
+                        }))}
                       />
                     ) : (
                       <View className="flex-row flex-wrap gap-1.5">
-                        {options.map((option) => (
+                        {choiceOptions.map((option) => (
                           <Button
-                            key={option}
+                            key={option.id}
                             size="compact"
-                            tone={value === option ? "primary" : "secondary"}
-                            label={option}
+                            tone={value === option.id ? "primary" : "secondary"}
+                            label={option.label}
                             disabled={!canRespond || busy}
-                            onPress={() => updateFieldValue(req.requestId, field.id, option)}
+                            onPress={() => updateFieldValue(req.requestId, field.id, option.id)}
                           />
                         ))}
                       </View>
                     )
-                  ) : kind === "quick_replies" && options.length > 0 ? (
+                  ) : kind === "quick_replies" && choiceOptions.length > 0 ? (
                     <View className="flex-row flex-wrap gap-1.5">
-                      {options.map((option) => (
+                      {choiceOptions.map((option) => (
                         <Button
-                          key={option}
+                          key={option.id}
                           size="compact"
-                          tone={value === option ? "primary" : "secondary"}
-                          label={option}
+                          tone={value === option.id ? "primary" : "secondary"}
+                          label={option.label}
                           disabled={!canRespond || busy}
                           onPress={() => {
                             void Haptics.selectionAsync().catch(() => undefined);
-                            updateFieldValue(req.requestId, field.id, option);
-                            const quickSubmit = primaryConfirmAction(req);
+                            updateFieldValue(req.requestId, field.id, option.id);
+                            const quickSubmit =
+                              effectiveActions.find((action) => !isCancelAction(action)) ?? null;
                             const otherMissing = req.fields.some(
                               (other) =>
                                 other.id !== field.id &&
@@ -838,39 +947,80 @@ export function BotAskUiCard({
                             );
                             if (quickSubmit && !req.danger && !otherMissing) {
                               void respond(req, quickSubmit, {
-                                valueOverrides: { [field.id]: option },
+                                valueOverrides: { [field.id]: option.id },
                               });
                             }
                           }}
                         />
                       ))}
                     </View>
-                  ) : (kind === "choice" || kind === "select") && options.length > 0 ? (
-                    <View className="flex-row flex-wrap gap-1.5">
-                      {options.map((option) => {
-                        const multi = isMultiChoiceField(field);
-                        const selected = multi
-                          ? parseMultiValue(value).includes(option)
-                          : value === option;
-                        return (
-                          <Button
-                            key={option}
-                            size="compact"
-                            tone={selected ? "primary" : "secondary"}
-                            label={multi && selected ? `✓ ${option}` : option}
-                            disabled={!canRespond || busy}
-                            onPress={() => {
-                              void Haptics.selectionAsync().catch(() => undefined);
-                              if (multi) {
-                                toggleMultiChoiceOption(req.requestId, field, option);
-                              } else {
-                                updateFieldValue(req.requestId, field.id, option);
-                              }
-                            }}
-                          />
-                        );
-                      })}
-                    </View>
+                  ) : (kind === "choice" || kind === "select") && choiceOptions.length > 0 ? (
+                    hasChoiceMeta ? (
+                      <View className="gap-1.5">
+                        {choiceOptions.map((option) => {
+                          const multi = isMultiChoiceField(field);
+                          const selected = multi
+                            ? parseMultiValue(value).includes(option.id)
+                            : value === option.id;
+                          return (
+                            <Pressable
+                              key={option.id}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected }}
+                              disabled={!canRespond || busy}
+                              onPress={() => {
+                                void Haptics.selectionAsync().catch(() => undefined);
+                                if (multi) {
+                                  toggleMultiChoiceOption(req.requestId, field, option.id);
+                                } else {
+                                  updateFieldValue(req.requestId, field.id, option.id);
+                                }
+                              }}
+                              className={`gap-0.5 rounded-xl border px-3 py-2 ${
+                                selected
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border bg-screen"
+                              } ${!canRespond || busy ? "opacity-50" : ""}`}
+                            >
+                              <Text className="font-t3-medium text-xs text-foreground">
+                                {selected ? `✓ ${option.label}` : option.label}
+                              </Text>
+                              {option.meta ? (
+                                <Text className="text-[11px] text-foreground-muted">
+                                  {option.meta}
+                                </Text>
+                              ) : null}
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : (
+                      <View className="flex-row flex-wrap gap-1.5">
+                        {choiceOptions.map((option) => {
+                          const multi = isMultiChoiceField(field);
+                          const selected = multi
+                            ? parseMultiValue(value).includes(option.id)
+                            : value === option.id;
+                          return (
+                            <Button
+                              key={option.id}
+                              size="compact"
+                              tone={selected ? "primary" : "secondary"}
+                              label={multi && selected ? `✓ ${option.label}` : option.label}
+                              disabled={!canRespond || busy}
+                              onPress={() => {
+                                void Haptics.selectionAsync().catch(() => undefined);
+                                if (multi) {
+                                  toggleMultiChoiceOption(req.requestId, field, option.id);
+                                } else {
+                                  updateFieldValue(req.requestId, field.id, option.id);
+                                }
+                              }}
+                            />
+                          );
+                        })}
+                      </View>
+                    )
                   ) : kind === "password" ? (
                     <View className="flex-row items-center gap-1.5">
                       <TextInput
@@ -1022,7 +1172,7 @@ export function BotAskUiCard({
                       />
                     );
                   })()}
-                  {req.actions.map((action, index) =>
+                  {effectiveActions.map((action, index) =>
                     requiresHoldConfirm(req, action) ? (
                       <HoldConfirmButton
                         key={action.id}
@@ -1108,14 +1258,33 @@ export function BotAskUiCard({
                   ? SECRET_MASK
                   : rawVal === undefined
                     ? ""
-                    : typeof rawVal === "string"
-                      ? isMultiChoiceField(field)
-                        ? parseMultiValue(rawVal).join(", ")
-                        : rawVal
-                      : rawVal.join(", ");
+                    : formatChoiceDisplayValue(field, rawVal);
                 return (
                   <Text key={field.id} className="text-xs text-foreground-muted" numberOfLines={2}>
                     {`${field.label}: ${displayVal}`}
+                  </Text>
+                );
+              })}
+            {(request.confirmFields ?? [])
+              .filter(
+                (cf): cf is Extract<OpenBotAskUiConfirmField, { select: string }> =>
+                  "select" in cf && Boolean(values[cf.select]),
+              )
+              .map((cf) => {
+                const rawVal = values[cf.select];
+                const displayVal =
+                  typeof rawVal === "string"
+                    ? rawVal
+                    : Array.isArray(rawVal)
+                      ? rawVal.join(", ")
+                      : "";
+                return (
+                  <Text
+                    key={`cf:${cf.select}`}
+                    className="text-xs text-foreground-muted"
+                    numberOfLines={2}
+                  >
+                    {`${cf.label}: ${displayVal}`}
                   </Text>
                 );
               })}
