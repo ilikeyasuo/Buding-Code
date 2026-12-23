@@ -300,7 +300,15 @@ export function clientRpcRequiredScopes(
     typeof input == "object" &&
     "_tag" in input
   ) {
-    if (input._tag === "readSheet" || input._tag === "readCell") {
+    if (
+      input._tag === "readSheet" ||
+      input._tag === "readCell" ||
+      input._tag === "previewOpen" ||
+      input._tag === "previewRead" ||
+      input._tag === "previewSelect" ||
+      input._tag === "previewFormula" ||
+      input._tag === "previewClose"
+    ) {
       return [AuthOrchestrationReadScope];
     }
     if (

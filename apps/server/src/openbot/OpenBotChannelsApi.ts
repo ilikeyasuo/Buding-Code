@@ -3659,12 +3659,19 @@ const make = Effect.gen(function* () {
       return yield* channels.archivedThreads.action(input);
     }),
     spreadsheetAction: Effect.fn("OpenBotChannelsApi.spreadsheetAction")(function* (input) {
-      const isRead = input._tag === "readSheet" || input._tag === "readCell";
+      const isRead =
+        input._tag === "readSheet" ||
+        input._tag === "readCell" ||
+        input._tag === "previewOpen" ||
+        input._tag === "previewRead" ||
+        input._tag === "previewSelect" ||
+        input._tag === "previewFormula" ||
+        input._tag === "previewClose";
       if (!isRead) {
         yield* guardSafeMode("manage");
       }
       const viewer = yield* ChannelViewer;
-      if (!viewer.admin) {
+      if (!viewer.admin && "file" in input) {
         if (input.file.kind === "shared") {
           if (!isRead) {
             return yield* failure("refused", "Only administrators can edit shared spreadsheets.");

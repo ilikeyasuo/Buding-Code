@@ -4718,7 +4718,13 @@ const layerWsRpc = (
               ? withChannels((api) => api.archivedThreadsAction(input))
               : withChannelsMutation((api) => api.archivedThreadsAction(input), "manage"),
           [WS_METHODS.openbotSpreadsheetAction]: (input) =>
-            input._tag === "readSheet" || input._tag === "readCell"
+            input._tag === "readSheet" ||
+            input._tag === "readCell" ||
+            input._tag === "previewOpen" ||
+            input._tag === "previewRead" ||
+            input._tag === "previewSelect" ||
+            input._tag === "previewFormula" ||
+            input._tag === "previewClose"
               ? withChannels((api) => api.spreadsheetAction(input))
               : withChannelsMutation((api) => api.spreadsheetAction(input), "manage"),
           [WS_METHODS.openbotMeet]: () =>
