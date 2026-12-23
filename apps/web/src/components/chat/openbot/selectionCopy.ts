@@ -177,7 +177,7 @@ function copyChildren(
   }
 }
 
-export function serializeSelectionRangeToHtml(range: Range, win: Window = window): string {
+function serializeSelectionRangeToHtml(range: Range, win: Window = window): string {
   const doc = range.commonAncestorContainer.ownerDocument ?? win.document;
   const common = range.commonAncestorContainer;
   const root = common.nodeType === 1 ? (common as Element) : common.parentElement;
@@ -206,7 +206,7 @@ const installedCounts = new WeakMap<
   { count: number; handler: (event: ClipboardEvent) => void }
 >();
 
-export function installSelectionCopy(targetWindow: Window = window): () => void {
+function installSelectionCopy(targetWindow: Window = window): () => void {
   const existing = installedCounts.get(targetWindow);
   if (existing) {
     existing.count += 1;

@@ -89,7 +89,7 @@ export type MarketplaceView =
   | { readonly kind: "server"; readonly id: string | null }
   | { readonly kind: "localSkill"; readonly botId: string | null };
 
-export const MARKETPLACE_TABS: readonly MarketplaceTab[] = ["apps", "agents", "skills"];
+const MARKETPLACE_TABS: readonly MarketplaceTab[] = ["apps", "agents", "skills"];
 
 export const MARKETPLACE_TAB_LABELS: Readonly<Record<MarketplaceTab, string>> = {
   apps: msg("Apps"),
@@ -121,7 +121,7 @@ export function customServerOff(app: MarketplaceApp): boolean {
   return app.kind === "custom" && !app.server.enabled;
 }
 
-export function ownedApps(apps: readonly MarketplaceApp[]): readonly MarketplaceApp[] {
+function ownedApps(apps: readonly MarketplaceApp[]): readonly MarketplaceApp[] {
   return apps.filter((app) => app.status === "connected" || app.status === "attention");
 }
 

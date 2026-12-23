@@ -742,7 +742,7 @@ export function terminalNavigationShortcutData(
   return null;
 }
 
-export const OPENBOT_NAVIGATION_SHORTCUT_COMMANDS = [
+const OPENBOT_NAVIGATION_SHORTCUT_COMMANDS = [
   "openbot.newBot",
   "openbot.showShortcuts",
   "openbot.stopAllAgents",
@@ -754,7 +754,7 @@ export const OPENBOT_NAVIGATION_SHORTCUT_COMMANDS = [
 export type OpenBotNavigationShortcutCommand =
   (typeof OPENBOT_NAVIGATION_SHORTCUT_COMMANDS)[number];
 
-export const OPENBOT_DEFAULT_SHORTCUTS: Readonly<
+const OPENBOT_DEFAULT_SHORTCUTS: Readonly<
   Record<OpenBotNavigationShortcutCommand, KeybindingShortcut>
 > = {
   "openbot.newBot": {

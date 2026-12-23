@@ -43,6 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -207,6 +208,8 @@ import { makeBootRecovery, type BootRecovery } from "./BootRecovery.ts";
 import {
   makeAttentionRegistry,
   askUiRequestToAttentionEntry,
+  emailConfirmationToAttentionEntry,
+  nearSignRequestToAttentionEntry,
   vaultRequestToAttentionEntry,
   mobileBridgeRequestToAttentionEntry,
   type AttentionRegistry,
@@ -221,7 +224,18 @@ import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
 import { makeBotWebhooks } from "./BotWebhooks.ts";
-import type { WatchRelayService } from "./watchRelay.ts";
+import {
+  WATCH_PROTOCOL_VERSION,
+  WATCH_TICKET_AUDIENCE,
+  WatchRelayError,
+  WatchRelayService,
+  createStoredWatchRelayKeyPair,
+  importWatchRelayPrivateKey,
+  type WatchRelayKey,
+  type WatchRelayWanted,
+  type WatchSnapshot,
+  type WatchTicketClaims,
+} from "./watchRelay.ts";
 import { BotRoutines } from "./BotRoutines.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
@@ -329,7 +343,7 @@ export class OpenBotChannels extends Context.Service<
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
     readonly routineFeed: Effect.Success<ReturnType<typeof makeBotRoutineFeed>>;
-    readonly watchRelay?: WatchRelayService;
+    readonly watchRelay: WatchRelayService;
     readonly tables: Effect.Success<ReturnType<typeof makeBotTables>>;
     readonly dashboard: Effect.Success<ReturnType<typeof makeBotDashboard>>;
     readonly sidebar: SidebarLayoutStore;
@@ -1240,7 +1254,10 @@ const make = Effect.gen(function* () {
   let emailHandle: Effect.Success<ReturnType<typeof makeBotEmail>> | null = null;
   const email = yield* makeBotEmail(
     config.stateDir,
-    () => runSync(PubSub.publish(events, { type: "email" })),
+    () => {
+      runSync(PubSub.publish(events, { type: "email" }));
+      runSync(PubSub.publish(attentionEvents, undefined));
+    },
     {
       serverId: emailServerId,
       webOrigin: () =>
@@ -2555,6 +2572,7 @@ const make = Effect.gen(function* () {
     () => {
       syncNearSignApprovalsToIm();
       runSync(PubSub.publish(events, { type: "extensions" }));
+      runSync(PubSub.publish(attentionEvents, undefined));
     },
     {
       listAgents: () => bots.all().map((bot) => ({ id: bot.id, workspacePath: bot.workspacePath })),
@@ -7383,6 +7401,52 @@ const make = Effect.gen(function* () {
     },
   });
   attentionRegistry.attachSource({
+    source: "email",
+    listPending: () => [
+      ...email.listPendingConfirmations().map((conf) => emailConfirmationToAttentionEntry(conf)),
+      ...outlook
+        .snapshot()
+        .pendingSendConfirmations.map((conf) => emailConfirmationToAttentionEntry(conf)),
+    ],
+    resolve: (requestId, answer) => {
+      const approved =
+        typeof answer === "boolean"
+          ? answer
+          : typeof answer === "object" && answer !== null
+            ? (answer as Record<string, unknown>).approved === true ||
+              (answer as Record<string, unknown>).decision === "send"
+            : false;
+      const decision = approved ? ("send" as const) : ("cancel" as const);
+      if (outlook.snapshot().pendingSendConfirmations.some((conf) => conf.id === requestId)) {
+        return outlook
+          .action({ _tag: "respondSendConfirmation", confirmationId: requestId, decision })
+          .pipe(Effect.asVoid);
+      }
+      return email
+        .action({ _tag: "respondSendConfirmation", confirmationId: requestId, decision })
+        .pipe(Effect.asVoid);
+    },
+  });
+  attentionRegistry.attachSource({
+    source: "near",
+    listPending: () =>
+      extensions
+        .snapshot()
+        .nearWallet.pendingRequests.filter((req) => req.status === "pending")
+        .map((req) => nearSignRequestToAttentionEntry(req)),
+    resolve: (requestId, answer) => {
+      const approved =
+        typeof answer === "boolean"
+          ? answer
+          : typeof answer === "object" && answer !== null
+            ? (answer as Record<string, unknown>).approved === true
+            : false;
+      return extensions
+        .action({ _tag: "respondNearSignRequest", requestId, approved })
+        .pipe(Effect.asVoid);
+    },
+  });
+  attentionRegistry.attachSource({
     source: "mobile-bridge",
     listPending: () =>
       mobileBridge
@@ -7467,7 +7531,320 @@ const make = Effect.gen(function* () {
   const sendMessage = yield* makeBotMessages(bots, mailbox, config.attachmentsDir, (id) =>
     delivery.schedule(id),
   );
+
+  const watchRelayKeyPath = path.join(config.stateDir, "openbot-watch-relay-key-v1.json");
+  const watchRelayWantedPath = path.join(config.stateDir, "openbot-watch-relay-wanted-v1.json");
+  const watchTicketSecret = yield* Config.option(
+    Config.Redacted("OPENBOT_WATCH_TICKET_SECRET"),
+  ).pipe(
+    Effect.map((secretOpt) =>
+      Option.isSome(secretOpt) ? Redacted.value(secretOpt.value).trim() : "",
+    ),
+    Effect.orElseSucceed(() => ""),
+  );
+  let watchWantedState: WatchRelayWanted = { wantedUntil: 0 };
+
+  const loadWatchRelayKey = Effect.gen(function* (): Effect.fn.Return<WatchRelayKey | null> {
+    const existingRaw = yield* fs
+      .readFileString(watchRelayKeyPath)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (existingRaw) {
+      const decoded = Option.getOrNull(decodeUnknownJsonOption(existingRaw));
+      const parsed =
+        typeof decoded === "object" && decoded !== null
+          ? (decoded as { publicKey?: unknown; privateKey?: unknown })
+          : null;
+      if (parsed && typeof parsed.publicKey === "string" && typeof parsed.privateKey === "string") {
+        const privateKey = yield* Effect.tryPromise({
+          try: () => importWatchRelayPrivateKey(parsed.privateKey as string),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (privateKey) {
+          return { publicKey: parsed.publicKey, privateKey };
+        }
+      }
+    }
+    const generated = yield* Effect.tryPromise({
+      try: () => createStoredWatchRelayKeyPair(),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (!generated) return null;
+    const encoded = yield* encodeUnknownJson({
+      publicKey: generated.publicKey,
+      privateKey: generated.privateKey,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (encoded !== null) {
+      yield* fs.writeFileString(watchRelayKeyPath, encoded).pipe(Effect.ignore);
+      yield* fs.chmod(watchRelayKeyPath, 0o600).pipe(Effect.ignore);
+    }
+    const privateKey = yield* Effect.tryPromise({
+      try: () => importWatchRelayPrivateKey(generated.privateKey),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    return privateKey ? { publicKey: generated.publicKey, privateKey } : null;
+  });
+
+  const buildWatchSnapshot = (
+    context: {
+      readonly hostId: string;
+      readonly watchKey: string;
+      readonly language?: string | undefined;
+    },
+    generatedAt: number,
+  ): WatchSnapshot => {
+    const hostName = "T3 Code";
+    const agents = bots.all().map((bot) => {
+      const pending = attentionRegistry.pendingForAgent(bot.id);
+      const first = pending[0];
+      return {
+        serverId: context.hostId,
+        id: bot.id,
+        name: bot.name,
+        server: hostName,
+        color: "#4f46e5",
+        pinned: false,
+        unread: 0,
+        state: pending.length > 0 ? ("waiting" as const) : ("idle" as const),
+        detail: first?.summary || null,
+        updated: first?.createdAt ?? null,
+        turnId: first?.turnId ?? null,
+        reply: null,
+        wait: first
+          ? {
+              kind: "approval" as const,
+              requestId: first.requestId,
+              title: first.title,
+              body: first.summary,
+              where: null,
+              why: null,
+              whole: true,
+            }
+          : null,
+      };
+    });
+    const channelsList = service.store
+      .ids()
+      .filter((id) => service.store.exists(id))
+      .map((id) => {
+        const ch = service.store.get(id);
+        return {
+          serverId: context.hostId,
+          id: ch.id,
+          name: ch.name,
+          server: hostName,
+          color: "#4f46e5",
+          members: ch.members.map((m) => m.agentId),
+          unread: 0,
+          working: false,
+          updated: null,
+          author: null,
+          reply: null,
+        };
+      });
+    return {
+      version: WATCH_PROTOCOL_VERSION,
+      state: "ready",
+      generatedAt,
+      live: true,
+      paused: safeMode.isActive(),
+      accent: "#4f46e5",
+      language: context.language ?? "en",
+      text: {},
+      servers: [
+        {
+          id: context.hostId,
+          name: hostName,
+          online: true,
+          watchKey: context.watchKey,
+        },
+      ],
+      agents,
+      channels: channelsList,
+    };
+  };
+
+  const runWatchCommand = Effect.fn("WatchRelay.runCommand")(function* (
+    member: { readonly id: string; readonly role: "owner" | "admin" | "member" },
+    command: Parameters<
+      NonNullable<ReturnType<ConstructorParameters<typeof WatchRelayService>[0]["commands"]>>["run"]
+    >[1],
+    context: Parameters<
+      NonNullable<ReturnType<ConstructorParameters<typeof WatchRelayService>[0]["commands"]>>["run"]
+    >[2],
+  ) {
+    const responder = {
+      memberId: member.id,
+      owner: member.role === "owner",
+      canAdminister: member.role === "owner" || member.role === "admin",
+      privileged: member.role === "owner" || member.role === "admin",
+    };
+    switch (command.type) {
+      case "approve":
+      case "deny": {
+        yield* attentionRegistry
+          .resolve(command.requestId, { approved: command.type === "approve" }, responder)
+          .pipe(Effect.ignore);
+        break;
+      }
+      case "answer": {
+        yield* attentionRegistry
+          .resolve(command.requestId, { values: command.answers }, responder)
+          .pipe(Effect.ignore);
+        break;
+      }
+      case "send": {
+        if (bots.has(command.agentId)) {
+          yield* mailbox
+            .enqueue({
+              recipientAgentIds: [command.agentId],
+              sender: { kind: "user" },
+              text: command.text,
+            })
+            .pipe(Effect.ignore);
+          delivery.schedule(command.agentId);
+        }
+        break;
+      }
+      case "sendChannel": {
+        if (service.store.exists(command.channelId)) {
+          const operationId = command.messageId ?? (yield* random.uuidV4());
+          yield* service
+            .command(
+              {
+                type: "send",
+                operationId,
+                channelId: command.channelId,
+                text: command.text,
+                recipientAgentId: null,
+                replyToMessageId: null,
+                attachmentDraftIds: [],
+              },
+              { id: member.id, name: member.id },
+            )
+            .pipe(Effect.ignore);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    const nowMs = yield* Clock.currentTimeMillis;
+    return { result: { ok: true as const }, snapshot: buildWatchSnapshot(context, nowMs) };
+  });
+
+  const verifyWatchTicket = Effect.fn("WatchRelay.verifyTicket")(function* (ticket: string) {
+    const parts = ticket.split(".");
+    if (parts.length !== 3) {
+      return yield* new WatchRelayError({ message: "Invalid watch ticket format." });
+    }
+    const payloadRaw = Buffer.from(parts[1]!, "base64url").toString("utf8");
+    const decoded = Option.getOrNull(decodeUnknownJsonOption(payloadRaw));
+    const payload =
+      typeof decoded === "object" && decoded !== null
+        ? (decoded as Partial<WatchTicketClaims>)
+        : null;
+    if (
+      !payload ||
+      payload.aud !== WATCH_TICKET_AUDIENCE ||
+      typeof payload.jti !== "string" ||
+      typeof payload.watchSessionId !== "string" ||
+      typeof payload.hostId !== "string" ||
+      typeof payload.userId !== "string" ||
+      typeof payload.membershipId !== "string" ||
+      (payload.role !== "owner" && payload.role !== "admin" && payload.role !== "member") ||
+      typeof payload.authEpoch !== "number" ||
+      typeof payload.clientPublicKey !== "string" ||
+      typeof payload.iat !== "number" ||
+      typeof payload.exp !== "number"
+    ) {
+      return yield* new WatchRelayError({ message: "Invalid watch ticket claims." });
+    }
+    if (!watchTicketSecret) {
+      return yield* new WatchRelayError({
+        message: "Watch ticket verification secret is not configured.",
+      });
+    }
+    const signatureValid = yield* Effect.tryPromise({
+      try: async () => {
+        const key = await crypto.subtle.importKey(
+          "raw",
+          new TextEncoder().encode(watchTicketSecret),
+          { name: "HMAC", hash: "SHA-256" },
+          false,
+          ["verify"],
+        );
+        return crypto.subtle.verify(
+          "HMAC",
+          key,
+          Buffer.from(parts[2]!, "base64url"),
+          new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+        );
+      },
+      catch: (cause) =>
+        new WatchRelayError({ message: "Watch ticket signature verification failed.", cause }),
+    });
+    if (!signatureValid) {
+      return yield* new WatchRelayError({ message: "Watch ticket signature mismatch." });
+    }
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (payload.exp * 1000 <= nowMs) {
+      return yield* new WatchRelayError({ message: "Watch ticket expired." });
+    }
+    return payload as WatchTicketClaims;
+  });
+
+  const watchRelay = new WatchRelayService({
+    hostId: () => emailServerId,
+    key: loadWatchRelayKey,
+    wanted: {
+      load: () =>
+        fs.readFileString(watchRelayWantedPath).pipe(
+          Effect.map((raw) => {
+            const decoded = Option.getOrNull(decodeUnknownJsonOption(raw));
+            if (
+              typeof decoded === "object" &&
+              decoded !== null &&
+              typeof (decoded as { wantedUntil?: unknown }).wantedUntil === "number" &&
+              Number.isFinite((decoded as { wantedUntil: number }).wantedUntil)
+            ) {
+              watchWantedState = { wantedUntil: (decoded as { wantedUntil: number }).wantedUntil };
+            }
+            return watchWantedState;
+          }),
+          Effect.orElseSucceed(() => watchWantedState),
+        ),
+      get: () => watchWantedState,
+      set: (next) => {
+        watchWantedState = next;
+        return encodeUnknownJson(next).pipe(
+          Effect.flatMap((serialized) => fs.writeFileString(watchRelayWantedPath, serialized)),
+          Effect.mapError(
+            (cause) =>
+              new WatchRelayError({ message: "Failed to persist watch wanted state.", cause }),
+          ),
+        );
+      },
+    },
+    ingress: {
+      acquireWatchRelay: () => () => {},
+      authEpoch: () => 1,
+    },
+    verifyTicket: verifyWatchTicket,
+    member: (membershipId, role) => ({
+      id: membershipId,
+      userId: membershipId,
+      role,
+      disabled: false,
+    }),
+    commands: () => ({
+      run: runWatchCommand,
+    }),
+  });
+  yield* watchRelay.start();
+  yield* Effect.addFinalizer(() => watchRelay.dispose());
+
   return OpenBotChannels.of({
+    watchRelay,
     webhooks,
     workflows,
     routineAutomation,

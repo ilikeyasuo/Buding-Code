@@ -26,7 +26,7 @@ export interface OpenBotNearPaymentRecordCardData {
   readonly detail?: string | null | undefined;
 }
 
-export function nearTransactionUrl(hash: string): string {
+function nearTransactionUrl(hash: string): string {
   return `https://nearblocks.io/txns/${encodeURIComponent(hash)}`;
 }
 

@@ -128,7 +128,7 @@ function resolveLocalTimeZone(): string {
   return candidate && candidate.trim().length > 0 ? candidate : "UTC";
 }
 
-export function computeLongestStreak(dayKeys: ReadonlySet<string>): number {
+function computeLongestStreak(dayKeys: ReadonlySet<string>): number {
   if (dayKeys.size === 0) return 0;
   const sorted = [...dayKeys].toSorted();
   let best = 1;
@@ -146,7 +146,7 @@ export function computeLongestStreak(dayKeys: ReadonlySet<string>): number {
   return best;
 }
 
-export function resolveWrappedProfile(input: {
+function resolveWrappedProfile(input: {
   readonly routineRuns: number;
   readonly totalBots: number;
   readonly leadShare: number;

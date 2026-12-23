@@ -290,7 +290,7 @@ function inlineNoteCode(value: string): string {
   return `${fence}${padding}${value}${padding}${fence}`;
 }
 
-export function extractAnchorTextFromHtml(html: string): string {
+function extractAnchorTextFromHtml(html: string): string {
   const stripped = html
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")

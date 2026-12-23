@@ -69,7 +69,7 @@ const SETTING_LINK_WEB_ROUTES: Readonly<Partial<Record<OpenBotSettingLinkId, str
   "appearance.chat-background": "/settings/appearance#openbot-chat-background",
   "appearance.chat-backdrop": "/settings/appearance#openbot-chat-backdrop",
   "appearance.logo-color": "/settings/appearance#openbot-logo-color",
-  "notifications.desktop": "/settings/general#notifications",
+  "notifications.desktop": "/settings/general#thread-notifications",
   "notifications.preview": "/settings/general#in-app-notifications",
   "notifications.task-sound": "/settings/general#bot-notifications",
   "notifications.action-sounds": "/settings/general#bot-notifications",

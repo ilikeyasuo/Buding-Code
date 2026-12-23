@@ -62,7 +62,7 @@ export const LOCATION_USE =
 export const HEALTH_READ_USE =
   "A missing type has no data or no read access: Apple Health does not say which. Use the data for this request only. Do not save it to memory, files or messages unless the user asks.";
 
-export const HEALTH_WRITE_NEXT =
+const HEALTH_WRITE_NEXT =
   "denied: the user did not allow OpenBot to save this type in Apple Health. Tell the user which entries were not saved.";
 
 export const SERVER_INSTALL_NEXT =
@@ -795,7 +795,7 @@ function healthWorkouts(answer: HealthReadAnswer): HealthWorkoutRow[] {
   }));
 }
 
-export function formatHealthReadData(request: HealthReadRequest, answer: HealthReadAnswer) {
+function formatHealthReadData(request: HealthReadRequest, answer: HealthReadAnswer) {
   const data: HealthReadData = {};
   const noData: HealthType[] = [];
   for (const type of request.types) {

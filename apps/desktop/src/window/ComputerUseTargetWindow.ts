@@ -1,13 +1,13 @@
 import type * as Electron from "electron";
 
-export const MINIMUM_TARGET_SIZE = 120;
-export const DRIVER_OVERLAY_APP = "cua-driver";
+const MINIMUM_TARGET_SIZE = 120;
+const DRIVER_OVERLAY_APP = "cua-driver";
 const LIVE_SESSION_IDLE_SECONDS = 60;
 const HIGHLIGHT_OWNER_SHORT_ID = "highlight";
 
-export const COMPUTER_USE_ACTION_MAX_AGE_MS = 60_000;
-export const COMPUTER_USE_CURSOR_MAX_AGE_MS = 15_000;
-export const COMPUTER_USE_HIGHLIGHT_LIMIT = 8;
+const COMPUTER_USE_ACTION_MAX_AGE_MS = 60_000;
+const COMPUTER_USE_CURSOR_MAX_AGE_MS = 15_000;
+const COMPUTER_USE_HIGHLIGHT_LIMIT = 8;
 
 export interface ObservedAction {
   readonly tool: string;
@@ -143,13 +143,6 @@ function windowViewFromList(
 }
 
 const MOVE_ONLY_TOOLS = new Set(["move_cursor", "scroll"]);
-
-export function pointerOnDesktop(
-  pointer: ObservedPointer,
-  windows: unknown,
-): ComputerUseCursorPoint | null {
-  return pointerIn(pointer, readWindows(windows));
-}
 
 function pointerIn(
   pointer: ObservedPointer,
@@ -351,7 +344,7 @@ function asTarget(
   };
 }
 
-export function coveredAreas(
+function coveredAreas(
   window: Pick<DriverWindow, "windowId" | "bounds" | "zIndex">,
   visible: readonly DriverWindow[],
 ): Electron.Rectangle[] {
@@ -375,7 +368,7 @@ function intersection(
   return width > 0 && height > 0 ? { x, y, width, height } : null;
 }
 
-export function withoutOverlap(rectangles: readonly Electron.Rectangle[]): Electron.Rectangle[] {
+function withoutOverlap(rectangles: readonly Electron.Rectangle[]): Electron.Rectangle[] {
   if (rectangles.length < 2) return [...rectangles];
   const edges = [
     ...new Set(rectangles.flatMap((rectangle) => [rectangle.x, rectangle.x + rectangle.width])),
@@ -438,7 +431,7 @@ function workableWindows(visible: readonly DriverWindow[], ownPid: number): Driv
   );
 }
 
-export function readWindows(payload: unknown): DriverWindow[] {
+function readWindows(payload: unknown): DriverWindow[] {
   if (!isRecord(payload) || !Array.isArray(payload.windows)) return [];
   const windows: DriverWindow[] = [];
   for (const entry of payload.windows) {

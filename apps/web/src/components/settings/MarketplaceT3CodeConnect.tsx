@@ -44,7 +44,7 @@ export type T3CodeAddress =
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export const T3_CODE_MCP_SERVER_ID = "t3-code";
 
-export function t3CodeAddress(value: string): T3CodeAddress {
+function t3CodeAddress(value: string): T3CodeAddress {
   const parsed = URL.parse(value.trim());
   if (!parsed) return { problem: "invalid" };
   if (
@@ -104,7 +104,7 @@ function T3CodeStepHeader({ current }: { readonly current: 0 | 1 | 2 }) {
   );
 }
 
-export function T3CodeWhereDialog({
+function T3CodeWhereDialog({
   open,
   found,
   finding = false,
@@ -282,7 +282,7 @@ export function T3CodeWhereDialog({
   );
 }
 
-export function T3CodeAgentsDialog({
+function T3CodeAgentsDialog({
   open,
   environmentId,
   bots,

@@ -26,7 +26,7 @@ import {
 import { Input } from "../../ui/input";
 
 /** Append text to a channel's composer draft, preserving any existing draft content. */
-export function appendTextToChannelDraft(
+function appendTextToChannelDraft(
   environmentId: EnvironmentId,
   channelId: string,
   text: string,

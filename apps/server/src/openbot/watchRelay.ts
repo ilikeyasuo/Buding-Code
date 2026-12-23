@@ -11,37 +11,28 @@ export type WatchCryptoKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>
 
 export const WATCH_PROTOCOL_VERSION = 1;
 export const WATCH_TICKET_AUDIENCE = "openbot-watch";
-export const WATCH_TICKET_TTL_SECONDS = 10 * 60;
-export const WATCH_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
+const WATCH_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
 export const WATCH_RELAY_PATH = "/v1/watch/request";
 export const WATCH_RELAY_VERSION = 1;
 export const WATCH_RELAY_BODY_BYTES_LIMIT = 16 * 1024;
-export const WATCH_RELAY_SEALED_LIMIT = 12 * 1024;
-export const WATCH_RELAY_REPLY_SEALED_LIMIT = 60 * 1024;
-export const WATCH_RELAY_HOST_TIMEOUT_MS = 20_000;
-export const WATCH_RELAY_CLOCK_SKEW_MS = 5 * 60_000;
-export const WATCH_RELAY_PENDING_PER_HOST = 8;
-export const WATCH_RELAY_CAPABILITY = "watch-relay";
+const WATCH_RELAY_SEALED_LIMIT = 12 * 1024;
+const WATCH_RELAY_REPLY_SEALED_LIMIT = 60 * 1024;
+const WATCH_RELAY_CLOCK_SKEW_MS = 5 * 60_000;
 
-export const WATCH_TEXT_LIMIT = 600;
-export const WATCH_APPROVAL_LIMIT = 1_500;
-export const WATCH_REPLY_LIMIT = 1_200;
-export const WATCH_AGENT_LIMIT = 40;
-export const WATCH_CHANNEL_LIMIT = 20;
-export const WATCH_CHANNEL_MEMBERS = 4;
-export const WATCH_WIDGET_PUSH_TOKEN_PATTERN = /^(?:[0-9a-f]{2}){8,256}$/u;
+const WATCH_TEXT_LIMIT = 600;
+const WATCH_AGENT_LIMIT = 40;
+const WATCH_CHANNEL_LIMIT = 20;
+const WATCH_WIDGET_PUSH_TOKEN_PATTERN = /^(?:[0-9a-f]{2}){8,256}$/u;
 const ANDROID_PUSH_TOKEN_PATTERN = /^[A-Za-z0-9:_-]{20,512}$/u;
 
 const WATCH_REQUEST_GRANT_VERSION = 1;
 const WATCH_REQUEST_GRANT_INFO = "openbot-watch-request-v1";
 const PROOF_LABEL = "openbot-watch-request-v1";
-const TICKET_PROOF_LABEL = "openbot-watch-ticket-v1";
 const RESPONSE_KEY_BYTES = 32;
 const REPLY_IV_BYTES = 12;
 const RAW_P256_PUBLIC_KEY_BYTES = 65;
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u;
-const HOST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/u;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
 const PROOF_PATTERN = /^[A-Za-z0-9_-]{80,100}$/u;
 const RAW_P256_KEY_PATTERN = /^B[A-Za-z0-9_-]{86}$/u;
@@ -63,13 +54,6 @@ const WAIT_INTERVAL_MS = 10_000;
 const CHANGE_INTERVAL_MS = 60_000;
 const TOKEN_LIFETIME_MS = 12 * 60 * 60_000;
 const TOKENS_PER_MEMBER = 5;
-
-const SHELL_WRAPPER = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh -l?c (?:'([^']*)'|"([^"\\$`]*)")$/su;
-const HOME_FOLDER = /^(?:\/Users|\/home)\/[^/]+(?=\/|$)/u;
-const AVATAR_EXTENSIONS: Readonly<Record<string, string>> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-};
 
 export type WatchMemberRole = "owner" | "admin" | "member";
 export type WatchPushEnvironment = "production" | "development";
@@ -408,7 +392,7 @@ export function importWatchRelayPrivateKey(privateKey: string): Promise<WatchCry
   );
 }
 
-export function watchRequestNonce(hostId: string, ticketId: string): string {
+function watchRequestNonce(hostId: string, ticketId: string): string {
   return `${hostId}\n${ticketId}`;
 }
 
@@ -419,14 +403,6 @@ export function watchProofMessage(
   ts: number,
 ): string {
   return JSON.stringify([PROOF_LABEL, hostId, ticketId, sealedDigest, ts]);
-}
-
-export function watchTicketProofMessage(
-  watchSessionId: string,
-  hostId: string,
-  ts: number,
-): string {
-  return JSON.stringify([TICKET_PROOF_LABEL, watchSessionId, hostId, ts]);
 }
 
 export async function watchSealedDigest(sealed: string): Promise<string> {
@@ -447,7 +423,7 @@ export async function signWatchProof(privateKey: WatchCryptoKey, message: string
   return toBase64Url(signature);
 }
 
-export async function verifyWatchProof(
+async function verifyWatchProof(
   publicKey: string,
   message: string,
   proof: string,
@@ -545,7 +521,7 @@ export async function sealWatchRequest(
   );
 }
 
-export async function openWatchRequest(
+async function openWatchRequest(
   privateKey: WatchCryptoKey,
   hostId: string,
   ticketId: string,
@@ -583,7 +559,7 @@ export async function openWatchRequest(
   return decodeWatchRelayRequest(decoded);
 }
 
-export function decodeWatchRelayRequest(value: unknown): WatchRelayRequest {
+function decodeWatchRelayRequest(value: unknown): WatchRelayRequest {
   if (
     !isRecord(value) ||
     !isString(value.id) ||
@@ -611,7 +587,7 @@ async function importReplyKey(responseKey: string): Promise<WatchCryptoKey> {
   return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
 
-export async function sealWatchReply(
+async function sealWatchReply(
   responseKey: string,
   requestId: string,
   reply: string,
@@ -669,22 +645,7 @@ export function decodeWatchRelayHttpRequest(value: unknown): WatchRelayHttpReque
   return { v: WATCH_RELAY_VERSION, ts: value.ts, sealed: value.sealed, proof: value.proof };
 }
 
-export function decodeWatchTicketRequest(value: unknown): WatchTicketRequest | null {
-  if (
-    !isRecord(value) ||
-    !isString(value.hostId) ||
-    !HOST_ID_PATTERN.test(value.hostId) ||
-    !isNumber(value.ts) ||
-    !Number.isSafeInteger(value.ts) ||
-    !isString(value.proof) ||
-    !PROOF_PATTERN.test(value.proof)
-  ) {
-    return null;
-  }
-  return { hostId: value.hostId, ts: value.ts, proof: value.proof };
-}
-
-export function watchClockAccepts(ts: number, now: number): boolean {
+function watchClockAccepts(ts: number, now: number): boolean {
   return Math.abs(now - ts) <= WATCH_RELAY_CLOCK_SKEW_MS;
 }
 
@@ -784,33 +745,10 @@ export function decodeWatchCommand(text: string): WatchCommand | null {
   }
 }
 
-export function watchText(
-  value: string | null | undefined,
-  limit = WATCH_TEXT_LIMIT,
-): string | null {
+function watchText(value: string | null | undefined, limit = WATCH_TEXT_LIMIT): string | null {
   const text = value?.trim();
   if (!text) return null;
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
-}
-
-export function watchTimestamp(value: string | null | undefined): Pick<WatchAgent, "updatedAt"> {
-  const updatedAt = value ? Date.parse(value) : Number.NaN;
-  return Number.isFinite(updatedAt) ? { updatedAt } : {};
-}
-
-export async function watchAvatarName(
-  agentId: string,
-  avatar: { readonly mimeType: string; readonly version: string },
-): Promise<string | null> {
-  const extension = AVATAR_EXTENSIONS[avatar.mimeType];
-  if (!extension) return null;
-  const digest = new Uint8Array(
-    await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(`${agentId}\n${avatar.version}`),
-    ),
-  );
-  return `${toBase64Url(digest).slice(0, 32)}.${extension}`;
 }
 
 export function watchAgentsWithinLimit<T extends Pick<WatchAgent, "serverId" | "state">>(
@@ -850,15 +788,6 @@ export function watchChannelsWithinLimit<T extends Pick<WatchChannel, "unread" |
       return others <= room;
     })
     .slice(0, WATCH_CHANNEL_LIMIT);
-}
-
-export function formatWatchApprovalCommand(command: string): string {
-  const match = SHELL_WRAPPER.exec(command);
-  return match?.[1] ?? match?.[2] ?? command;
-}
-
-export function shortWatchPath(path: string): string {
-  return path.replace(HOME_FOLDER, "~");
 }
 
 export function shrunkWatchSnapshots(snapshot: WatchSnapshot): WatchSnapshot[] {
@@ -1104,7 +1033,7 @@ export class WatchRelay extends Context.Service<WatchRelay, WatchRelayService>()
   "t3/openbot/watchRelay",
 ) {}
 
-export function fittedWatchReply({ result, snapshot }: WatchCommandReply): string {
+function fittedWatchReply({ result, snapshot }: WatchCommandReply): string {
   const fits = (text: string) => Buffer.byteLength(text) <= REPLY_PLAINTEXT_LIMIT;
   if (snapshot) {
     for (const candidate of shrunkWatchSnapshots(snapshot)) {
@@ -1483,11 +1412,4 @@ export function diffWatchView(
     }
   }
   return change;
-}
-
-export function createWatchRequestId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  let hex = "";
-  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
-  return hex;
 }

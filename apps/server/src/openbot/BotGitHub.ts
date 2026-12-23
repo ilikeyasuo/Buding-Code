@@ -54,10 +54,10 @@ export const OPENBOT_GITHUB_TRIGGER_EVENTS = [
 ] as const;
 
 export const DEFAULT_GITHUB_DEVICE_CLIENT_ID = "Iv23lik5pzHz70cb0RUL";
-export const DEFAULT_GITHUB_APP_SLUG = "openbotgit";
+const DEFAULT_GITHUB_APP_SLUG = "openbotgit";
 export const MAX_GITHUB_ENVELOPE_BYTES = 256 * 1024;
-export const REFRESH_MARGIN_MS = 10 * 60_000;
-export const REFRESH_CHECK_MS = 60_000;
+const REFRESH_MARGIN_MS = 10 * 60_000;
+const REFRESH_CHECK_MS = 60_000;
 
 const GITHUB_DEVICE_CLIENT_ID_PATTERN = /^[A-Za-z0-9.]+$/u;
 const GITHUB_APP_SLUG_PATTERN = /^[a-z0-9-]+$/u;
@@ -88,7 +88,6 @@ const SAFE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
 
 const registeredGitHubSecrets = new Set<string>();
 let registeredGitHubSecretPattern: RegExp | null = null;
-let globalRegisterSecretHook: ((value: string) => void) | null = null;
 
 const rebuildGitHubSecretPattern = (): void => {
   const values = [...registeredGitHubSecrets]
@@ -100,17 +99,6 @@ const rebuildGitHubSecretPattern = (): void => {
   }
   const escaped = values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
   registeredGitHubSecretPattern = new RegExp(escaped.join("|"), "gu");
-};
-
-export const setGlobalGitHubSecretRegistrar = (
-  registrar: ((value: string) => void) | null,
-): void => {
-  globalRegisterSecretHook = registrar;
-  if (registrar) {
-    for (const value of registeredGitHubSecrets) {
-      registrar(value);
-    }
-  }
 };
 
 export const registerGitHubSecretValue = (
@@ -132,7 +120,6 @@ export const registerGitHubSecretValue = (
     rebuildGitHubSecretPattern();
   }
   extraRegistrar?.(value);
-  globalRegisterSecretHook?.(value);
 };
 
 export const redactGitHubSecrets = (text: string): string => {

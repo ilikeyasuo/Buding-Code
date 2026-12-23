@@ -69,14 +69,6 @@ export function channelMarksKey(environmentId: EnvironmentId, channelId: string)
   return `${environmentId}:${channelId}`;
 }
 
-export function selectChannelMarks(
-  byChannelKey: Readonly<Record<string, ChannelMarksEntry>>,
-  environmentId: EnvironmentId,
-  channelId: string,
-): ChannelMarksEntry {
-  return byChannelKey[channelMarksKey(environmentId, channelId)] ?? EMPTY_CHANNEL_MARKS;
-}
-
 function pinsArrayToRecord(
   pins: readonly OpenBotChannelPinnedMessage[] | undefined,
 ): Readonly<Record<string, ChannelPinnedMessage>> {

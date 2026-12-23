@@ -27,7 +27,7 @@ export interface SidebarPromoCard {
   readonly content: ReactNode;
 }
 
-export function SidebarPromoDeck({ cards }: { readonly cards: ReadonlyArray<SidebarPromoCard> }) {
+function SidebarPromoDeck({ cards }: { readonly cards: ReadonlyArray<SidebarPromoCard> }) {
   const [chosenId, setChosenId] = useState<string | null>(null);
   const active = cards.find((card) => card.id === chosenId) ?? cards[0];
   if (!active) return null;
@@ -85,7 +85,7 @@ function openExternalLink(url: string): void {
   }
 }
 
-export function SidebarWrappedPromoItem({
+function SidebarWrappedPromoItem({
   year,
   onOpen,
   onDismiss,
@@ -131,7 +131,7 @@ export function SidebarWrappedPromoItem({
   );
 }
 
-export function SidebarChromeExtensionPromoItem({
+function SidebarChromeExtensionPromoItem({
   onAdd,
   onDismiss,
 }: {
@@ -174,7 +174,7 @@ export function SidebarChromeExtensionPromoItem({
   );
 }
 
-export function SidebarMobileAppPromoItem({
+function SidebarMobileAppPromoItem({
   onInstall,
   onDismiss,
 }: {
@@ -222,7 +222,7 @@ export function SidebarMobileAppPromoItem({
   );
 }
 
-export function SidebarCommunityCard({
+function SidebarCommunityCard({
   onJoinDiscord,
   onFollowX,
   onDismiss,

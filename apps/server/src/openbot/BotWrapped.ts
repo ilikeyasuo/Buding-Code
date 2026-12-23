@@ -1616,7 +1616,7 @@ export const computeHostAnalytics = Effect.fn("BotWrapped.hostAnalytics")(functi
     }
   }
 
-  // Skills loaded (OpenBot agent_usage_skill_loads table).
+  // Skills loaded (T3 t3_openbot_skill_loads table + legacy OpenBot agent_usage_skill_loads table).
   const skills = new Map<
     string,
     {
@@ -1628,14 +1628,31 @@ export const computeHostAnalytics = Effect.fn("BotWrapped.hostAnalytics")(functi
     }
   >();
   let totalSkillTokens = 0;
-  for (const row of readOpenBotUsageTable("agent_usage_skill_loads")) {
-    const agentId = asNonEmptyString(row.agent_id);
-    const skillName = asNonEmptyString(row.skill);
-    const occurredAt = asNonEmptyString(row.occurred_at);
-    if (!agentId || !skillName || !occurredAt) continue;
-    if (deps.hiddenAgents.has(agentId)) continue;
+  const seenSkillLoads = new Set<string>();
+  const recordSkillLoadRow = (row: {
+    readonly agentId: string | null;
+    readonly skillName: string | null;
+    readonly occurredAt: string | null;
+    readonly turnId: string | null;
+    readonly loadId: string | null;
+    readonly tokens: number | null;
+    readonly estimatedCostUsd: number | null;
+    readonly modelName: string;
+  }) => {
+    const { agentId, skillName, occurredAt } = row;
+    if (!agentId || !skillName || !occurredAt) return;
+    if (deps.hiddenAgents.has(agentId)) return;
     const date = dateOf(occurredAt);
-    if (!date || !days.has(date)) continue;
+    if (!date || !days.has(date)) return;
+    const dedupKey = row.turnId
+      ? tupleKey([agentId, row.turnId, skillName])
+      : row.loadId
+        ? tupleKey([agentId, row.loadId])
+        : null;
+    if (dedupKey !== null) {
+      if (seenSkillLoads.has(dedupKey)) return;
+      seenSkillLoads.add(dedupKey);
+    }
 
     let entry = skills.get(skillName);
     if (!entry) {
@@ -1649,18 +1666,16 @@ export const computeHostAnalytics = Effect.fn("BotWrapped.hostAnalytics")(functi
       skills.set(skillName, entry);
     }
     entry.loads += 1;
-    const loadTokens = asNonNegativeInt(row.tokens);
-    const tokenCount = loadTokens ?? 0;
+    const tokenCount = row.tokens ?? 0;
     entry.tokens += tokenCount;
     totalSkillTokens += tokenCount;
 
-    const modelName = asNonEmptyString(row.model) ?? "";
     const cost =
-      asNonNegativeNumber(row.estimated_cost_usd) ??
-      (loadTokens === null
+      row.estimatedCostUsd ??
+      (row.tokens === null
         ? null
-        : estimateUsageTokensCostUsd(modelName, {
-            uncachedInput: loadTokens,
+        : estimateUsageTokensCostUsd(row.modelName, {
+            uncachedInput: row.tokens,
             cachedInput: 0,
             cacheCreation: 0,
             output: 0,
@@ -1669,6 +1684,48 @@ export const computeHostAnalytics = Effect.fn("BotWrapped.hostAnalytics")(functi
       entry.estimatedCostUsd = (entry.estimatedCostUsd ?? 0) + cost;
     }
     entry.agents.add(agentId);
+  };
+
+  for (const row of readOpenBotUsageTable("agent_usage_skill_loads")) {
+    recordSkillLoadRow({
+      agentId: asNonEmptyString(row.agent_id),
+      skillName: asNonEmptyString(row.skill),
+      occurredAt: asNonEmptyString(row.occurred_at),
+      turnId: asNonEmptyString(row.turn_id),
+      loadId: asNonEmptyString(row.load_id),
+      tokens: asNonNegativeInt(row.tokens),
+      estimatedCostUsd: asNonNegativeNumber(row.estimated_cost_usd),
+      modelName: asNonEmptyString(row.model) ?? "",
+    });
+  }
+
+  const t3SkillLoadRows =
+    input.agentId !== undefined
+      ? queryOpenBotRows(
+          deps.openbotDb,
+          `SELECT agent_id, turn_id, skill_name, skill_path, tokens, loaded_at
+           FROM t3_openbot_skill_loads
+           WHERE agent_id = ? AND loaded_at >= ? AND loaded_at < ?`,
+          [input.agentId, rangeStart, rangeEnd],
+        )
+      : queryOpenBotRows(
+          deps.openbotDb,
+          `SELECT agent_id, turn_id, skill_name, skill_path, tokens, loaded_at
+           FROM t3_openbot_skill_loads
+           WHERE loaded_at >= ? AND loaded_at < ?`,
+          [rangeStart, rangeEnd],
+        );
+  for (const row of t3SkillLoadRows) {
+    recordSkillLoadRow({
+      agentId: asNonEmptyString(row.agent_id),
+      skillName: asNonEmptyString(row.skill_name),
+      occurredAt: asNonEmptyString(row.loaded_at),
+      turnId: asNonEmptyString(row.turn_id),
+      loadId: asNonEmptyString(row.skill_path),
+      tokens: asNonNegativeInt(row.tokens),
+      estimatedCostUsd: null,
+      modelName: "",
+    });
   }
 
   const migrationRow = queryOpenBotRow(

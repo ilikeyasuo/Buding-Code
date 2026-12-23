@@ -25,6 +25,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  clearPromptSubmitted,
+  isPromptSuppressed,
+  markPromptPresented,
+  markPromptSubmitted,
+  useServerPromptMarkers,
+} from "./openbot/answeredPrompts";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -613,6 +620,7 @@ export function BotAskUiCard({
 } & BotAskUiScopeFilter) {
   const gt = useGT();
   const holdHintId = useId();
+  const promptMarkers = useServerPromptMarkers(environmentId);
   const snapshotResult = useAtomValue(serverEnvironment.openbotAskUi({ environmentId, input: {} }));
   const canRespond = useAtomValue(
     serverEnvironment.openbotAskUiAction.permissionAtom(environmentId),
@@ -649,7 +657,17 @@ export function BotAskUiCard({
     ? (snapshotResult.value.settledRequests ?? [])
     : [];
 
-  const pending = filterAskUiRequests(snapshotRequests, scopeFilter);
+  const pending = filterAskUiRequests(snapshotRequests, scopeFilter).filter(
+    (request) =>
+      !isPromptSuppressed(
+        {
+          agentId: request.agentId,
+          threadId: request.threadId ?? null,
+          requestId: request.requestId,
+        },
+        promptMarkers,
+      ),
+  );
 
   const serverSettledFromRecords: ReadonlyArray<SettledAskUiEntry> = snapshotSettled
     .filter((entry) => matchesScope(entry.request, scopeFilter))
@@ -853,6 +871,12 @@ export function BotAskUiCard({
     }
     const trimmedText = draft.text.trim();
 
+    const promptTarget = {
+      agentId: req.agentId,
+      threadId: req.threadId ?? null,
+      requestId: req.requestId,
+    };
+    markPromptSubmitted(promptMarkers.setSubmittedPromptRequests, promptTarget);
     setSubmittingId(req.requestId);
     const result = await runAction({
       environmentId,
@@ -866,12 +890,15 @@ export function BotAskUiCard({
     });
     setSubmittingId(null);
     if (result._tag === "Failure") {
+      clearPromptSubmitted(promptMarkers.setSubmittedPromptRequests, promptTarget);
       toastManager.add({
         type: "error",
         title: gt`Could not respond to the confirmation request`,
       });
       return;
     }
+    markPromptPresented(promptMarkers.setPresentedPromptResolutions, promptTarget);
+    clearPromptSubmitted(promptMarkers.setSubmittedPromptRequests, promptTarget);
     if (options?.allowForRequest) {
       const key = askUiAllowanceKey(environmentId, req);
       if (key) {
@@ -892,6 +919,12 @@ export function BotAskUiCard({
   };
 
   const skip = async (req: OpenBotAskUiRequest) => {
+    const promptTarget = {
+      agentId: req.agentId,
+      threadId: req.threadId ?? null,
+      requestId: req.requestId,
+    };
+    markPromptSubmitted(promptMarkers.setSubmittedPromptRequests, promptTarget);
     setSubmittingId(req.requestId);
     const result = await runAction({
       environmentId,
@@ -902,12 +935,15 @@ export function BotAskUiCard({
     });
     setSubmittingId(null);
     if (result._tag === "Failure") {
+      clearPromptSubmitted(promptMarkers.setSubmittedPromptRequests, promptTarget);
       toastManager.add({
         type: "error",
         title: gt`Could not dismiss the confirmation request`,
       });
       return;
     }
+    markPromptPresented(promptMarkers.setPresentedPromptResolutions, promptTarget);
+    clearPromptSubmitted(promptMarkers.setSubmittedPromptRequests, promptTarget);
     recordSettled({
       request: req,
       status: "skipped",

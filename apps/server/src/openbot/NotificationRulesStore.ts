@@ -18,49 +18,36 @@ export const NOTIFICATION_KINDS = [
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
-export const NEEDS_ME_NOTIFICATION_KINDS: readonly NotificationKind[] = [
+const NEEDS_ME_NOTIFICATION_KINDS: readonly NotificationKind[] = [
   "input",
   "approval",
   "sign-in",
   "browser",
 ];
-export const MUTE_EXEMPT_NOTIFICATION_KINDS: readonly NotificationKind[] = ["input", "approval"];
-const UPDATE_NOTIFICATION_KINDS: readonly NotificationKind[] = [
-  "reply",
-  "failed",
-  "workflow",
-  "channel",
-  "thread",
-];
+const MUTE_EXEMPT_NOTIFICATION_KINDS: readonly NotificationKind[] = ["input", "approval"];
 
-export const NOTIFICATION_DEVICES = ["computer", "phone"] as const;
+const NOTIFICATION_DEVICES = ["computer", "phone"] as const;
 export type NotificationDevice = (typeof NOTIFICATION_DEVICES)[number];
 export type NotificationDevices = Record<NotificationDevice, boolean>;
 
-export const NOTIFICATION_RULE_LEVELS = [
-  "default",
-  "all",
-  "needs-me",
-  "nothing",
-  "custom",
-] as const;
+const NOTIFICATION_RULE_LEVELS = ["default", "all", "needs-me", "nothing", "custom"] as const;
 export type NotificationRuleLevel = (typeof NOTIFICATION_RULE_LEVELS)[number];
 export type ServerNotificationLevel = "all" | "needs-me" | "nothing";
 
-export const NOTIFICATION_SCOPES = ["server", "agent", "channel"] as const;
+const NOTIFICATION_SCOPES = ["server", "agent", "channel"] as const;
 export type NotificationScope = (typeof NOTIFICATION_SCOPES)[number];
 
-export const NOTIFICATION_SERVER_SCOPE_ID = "server";
-export const DEFAULT_NOTIFICATION_MEMBER_KEY = "default";
+const NOTIFICATION_SERVER_SCOPE_ID = "server";
+const DEFAULT_NOTIFICATION_MEMBER_KEY = "default";
 
-export const NOTIFICATION_AWAY_SECONDS = [30, 60, 120, 300, 600] as const;
+const NOTIFICATION_AWAY_SECONDS = [30, 60, 120, 300, 600] as const;
 export const DEFAULT_NOTIFICATION_AWAY_SECONDS = 30;
-export const DESKTOP_USE_MS = DEFAULT_NOTIFICATION_AWAY_SECONDS * 1_000;
-export const LONGEST_AWAY_MS = Math.max(...NOTIFICATION_AWAY_SECONDS) * 1_000;
-export const NOTIFICATION_EXCEPTION_LIMIT = 1000;
-export const NOTIFICATION_RULES_FILENAME = "openbot-notification-rules.json";
+const DESKTOP_USE_MS = DEFAULT_NOTIFICATION_AWAY_SECONDS * 1_000;
+const LONGEST_AWAY_MS = Math.max(...NOTIFICATION_AWAY_SECONDS) * 1_000;
+const NOTIFICATION_EXCEPTION_LIMIT = 1000;
+const NOTIFICATION_RULES_FILENAME = "openbot-notification-rules.json";
 
-export const ALL_NOTIFICATION_DEVICES: NotificationDevices = { computer: true, phone: true };
+const ALL_NOTIFICATION_DEVICES: NotificationDevices = { computer: true, phone: true };
 
 export interface NotificationMute {
   readonly until: number | null;
@@ -161,11 +148,7 @@ function isIdentifier(value: unknown): value is string {
   return typeof value === "string" && IDENTIFIER_PATTERN.test(value);
 }
 
-export function isNotificationKind(value: unknown): value is NotificationKind {
-  return typeof value === "string" && NOTIFICATION_KINDS.some((kind) => kind === value);
-}
-
-export function knownNotificationKinds(value: unknown): NotificationKind[] | null {
+function knownNotificationKinds(value: unknown): NotificationKind[] | null {
   if (!Array.isArray(value) || value.length > 64) return null;
   return NOTIFICATION_KINDS.filter((kind) => value.includes(kind));
 }
@@ -184,23 +167,17 @@ function isAwaySeconds(value: unknown): value is number {
   );
 }
 
-export function notificationScopeKey(scope: Pick<NotificationException, "scope" | "id">): string {
+function notificationScopeKey(scope: Pick<NotificationException, "scope" | "id">): string {
   return `${scope.scope}:${scope.id}`;
 }
 
-export function kindsForLevel(level: ServerNotificationLevel): NotificationKind[] {
+function kindsForLevel(level: ServerNotificationLevel): NotificationKind[] {
   if (level === "all") return [...NOTIFICATION_KINDS];
   if (level === "needs-me") return [...NEEDS_ME_NOTIFICATION_KINDS];
   return [];
 }
 
-export function levelForKinds(kinds: readonly NotificationKind[]): ServerNotificationLevel {
-  if (kinds.some((kind) => UPDATE_NOTIFICATION_KINDS.includes(kind))) return "all";
-  if (kinds.some((kind) => NEEDS_ME_NOTIFICATION_KINDS.includes(kind))) return "needs-me";
-  return "nothing";
-}
-
-export function defaultNotificationDefaults(): NotificationDefaults {
+function defaultNotificationDefaults(): NotificationDefaults {
   return {
     kinds: [...NOTIFICATION_KINDS],
     phoneOnlyWhenAway: true,
@@ -209,7 +186,7 @@ export function defaultNotificationDefaults(): NotificationDefaults {
   };
 }
 
-export function defaultNotificationRules(): NotificationRules {
+function defaultNotificationRules(): NotificationRules {
   return {
     saved: false,
     defaults: defaultNotificationDefaults(),
@@ -233,7 +210,7 @@ export function notificationException(
   };
 }
 
-export function decodeNotificationDefaults(value: unknown): NotificationDefaults | null {
+function decodeNotificationDefaults(value: unknown): NotificationDefaults | null {
   if (!isRecord(value)) return null;
   const kinds = knownNotificationKinds(value.kinds);
   const { phoneOnlyWhenAway, awayAfterSeconds, updatedAt, onlyMyAgents } = value;
@@ -257,7 +234,7 @@ export function decodeNotificationDefaults(value: unknown): NotificationDefaults
   };
 }
 
-export function decodeNotificationException(value: unknown): NotificationException | null {
+function decodeNotificationException(value: unknown): NotificationException | null {
   if (!isRecord(value)) return null;
   const { scope, id, level, devices, mute } = value;
   if (!isScope(scope) || !isRuleLevel(level)) return null;
@@ -291,7 +268,7 @@ export function decodeNotificationException(value: unknown): NotificationExcepti
   };
 }
 
-export function findNotificationException(
+function findNotificationException(
   rules: Pick<NotificationRules, "exceptions">,
   scope: NotificationScope,
   id: string,
@@ -328,14 +305,14 @@ function exceptionKinds(exception: NotificationException): readonly Notification
   }
 }
 
-export function notificationMuteActive(
+function notificationMuteActive(
   exception: Pick<NotificationException, "mute">,
   nowMs: number,
 ): boolean {
   return exception.mute !== null && (exception.mute.until === null || exception.mute.until > nowMs);
 }
 
-export function effectiveNotificationKinds(
+function effectiveNotificationKinds(
   rules: NotificationRules,
   target: Omit<NotificationTarget, "kind">,
 ): readonly NotificationKind[] {
@@ -346,7 +323,7 @@ export function effectiveNotificationKinds(
   return rules.defaults.kinds;
 }
 
-export function otherMembersAgentMuted(rules: NotificationRules, agentId: string | null): boolean {
+function otherMembersAgentMuted(rules: NotificationRules, agentId: string | null): boolean {
   return (
     rules.defaults.onlyMyAgents === true &&
     agentId !== null &&
@@ -354,7 +331,7 @@ export function otherMembersAgentMuted(rules: NotificationRules, agentId: string
   );
 }
 
-export function notificationAllowed(
+function notificationAllowed(
   rules: NotificationRules,
   target: NotificationTarget,
   device: NotificationDevice,
@@ -372,7 +349,7 @@ export function notificationAllowed(
   return effectiveNotificationKinds(rules, target).includes(target.kind);
 }
 
-export function notificationRulesAllow(
+function notificationRulesAllow(
   rules: NotificationRules,
   target: NotificationTarget,
   device: NotificationDevice,
@@ -388,29 +365,11 @@ export function notificationRulesAllow(
   );
 }
 
-export function notificationRulesQuietAgents(
-  rules: NotificationRules,
-  agentIds: Iterable<string>,
-  device: NotificationDevice,
-  nowMs: number,
-): Set<string> {
-  const quiet = new Set<string>();
-  for (const agentId of agentIds) {
-    const allowsAnything = NOTIFICATION_KINDS.some((kind) =>
-      notificationAllowed(rules, { kind, agentId, channelId: null }, device, nowMs),
-    );
-    if (otherMembersAgentMuted(rules, agentId) || !allowsAnything) {
-      quiet.add(agentId);
-    }
-  }
-  return quiet;
-}
-
-export function notificationRulesAwayAfterMs(rules: NotificationRules): number | null {
+function notificationRulesAwayAfterMs(rules: NotificationRules): number | null {
   return rules.defaults.phoneOnlyWhenAway ? rules.defaults.awayAfterSeconds * 1_000 : null;
 }
 
-export function putNotificationException(
+function putNotificationException(
   rules: NotificationRules,
   exception: NotificationException,
 ): NotificationRules {
@@ -420,7 +379,7 @@ export function putNotificationException(
   return { ...rules, saved: true, exceptions: [...others, exception] };
 }
 
-export function removeNotificationException(
+function removeNotificationException(
   rules: NotificationRules,
   scope: NotificationScope,
   id: string,
@@ -432,7 +391,7 @@ export function removeNotificationException(
   };
 }
 
-export function evaluatePushDecision(input: ShouldPushInput): PushDecision {
+function evaluatePushDecision(input: ShouldPushInput): PushDecision {
   const awayAfterMs = input.device === "phone" ? notificationRulesAwayAfterMs(input.rules) : null;
 
   if (input.inVoiceCall) {
@@ -476,10 +435,6 @@ export function evaluatePushDecision(input: ShouldPushInput): PushDecision {
   }
 
   return { allowed: true, reason: "allowed", awayAfterMs };
-}
-
-export function shouldPush(input: ShouldPushInput): boolean {
-  return evaluatePushDecision(input).allowed;
 }
 
 function limitExceptions(exceptions: readonly NotificationException[]): NotificationException[] {

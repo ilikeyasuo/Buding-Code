@@ -100,7 +100,7 @@ function buildHeatmapCells(
   );
 }
 
-export function ProfileHeatmap({
+function ProfileHeatmap({
   days,
   label,
 }: {

@@ -20,7 +20,7 @@ const fallbackUuid = (): string => {
 };
 
 export const XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-export const MEET_AVATAR_FPS = 30;
+const MEET_AVATAR_FPS = 30;
 export const MEET_RETRY_WINDOW_MS = 30 * 60 * 1000;
 const MEET_CONTEXT_LIMIT = 64_000;
 const MEET_MAX_SEARCHES = 2;
@@ -1113,7 +1113,7 @@ export const MeetNotes = Schema.Struct({
 export type MeetNotes = typeof MeetNotes.Type;
 const decodeMeetNotes = Schema.decodeUnknownEffect(MeetNotes);
 
-export function notesPrompt(history: readonly MeetEntry[]): {
+function notesPrompt(history: readonly MeetEntry[]): {
   readonly prompt: string;
   readonly partial: boolean;
 } {
@@ -1140,7 +1140,7 @@ function plainText(text: string): string {
     .trim();
 }
 
-export function formatNotes(notes: MeetNotes): string {
+function formatNotes(notes: MeetNotes): string {
   const lines = [MEET_STATUS.summaryHeading, plainText(notes.summary)];
   const section = (heading: string, items: readonly string[]) => {
     if (items.length) lines.push("", heading, ...items.map((item) => `- ${plainText(item)}`));

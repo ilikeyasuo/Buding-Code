@@ -76,7 +76,7 @@ const EMPTY_ROUTINES_ATOM = Atom.make<null>(null).pipe(
   Atom.withLabel("openbot-routine-run-card-empty"),
 );
 
-export function isRoutineRunActive(run: Pick<OpenBotRoutineRunEntry, "status">): boolean {
+function isRoutineRunActive(run: Pick<OpenBotRoutineRunEntry, "status">): boolean {
   return run.status === "running" || run.status === "needs-attention" || run.status === "queued";
 }
 

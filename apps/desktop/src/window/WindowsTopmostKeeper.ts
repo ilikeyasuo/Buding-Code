@@ -8,7 +8,7 @@ import { makeComponentLogger } from "../app/DesktopObservability.ts";
 const { logWarning } = makeComponentLogger("windows-topmost-keeper");
 const requireModule = NodeModule.createRequire(import.meta.url);
 
-export const TOPMOST_CHECK_MS = 2_000;
+const TOPMOST_CHECK_MS = 2_000;
 const GW_HWNDPREV = 3;
 const GWL_EXSTYLE = -20;
 const WS_EX_TOPMOST = 0x8;

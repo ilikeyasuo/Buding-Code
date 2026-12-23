@@ -143,9 +143,9 @@ export const ATTACHMENT_LIMITS = {
   fileBytes: 100 * 1024 * 1024,
   totalBytes: 250 * 1024 * 1024,
 } as const;
-export const LINK_TIMEOUT_MS = 3 * 60_000;
-export const REGISTERED_NUMBER_TIMEOUT_MS = 5_000;
-export const WHATSAPP_GROUP_FAILURE_PREFIX = "OpenBot · ";
+const LINK_TIMEOUT_MS = 3 * 60_000;
+const REGISTERED_NUMBER_TIMEOUT_MS = 5_000;
+const WHATSAPP_GROUP_FAILURE_PREFIX = "OpenBot · ";
 
 const MENTION_MARKERS = /[\uE000-\uE001]/gu;
 const PROMPT_CONTEXT_MESSAGES = 30;
@@ -442,53 +442,6 @@ export interface RelayedMessagingInstallsRemote {
   ): Effect.Effect<boolean, Error>;
 }
 
-export class RelayedMessagingInstalls {
-  readonly #remote: RelayedMessagingInstallsRemote;
-  readonly #nowMs: () => number;
-  readonly #pending = new Map<
-    string,
-    {
-      readonly serverId: string;
-      readonly platform: RelayedMessagingPlatform;
-      readonly expiresAt: number;
-    }
-  >();
-
-  constructor(remote: RelayedMessagingInstallsRemote, nowMs: () => number) {
-    this.#remote = remote;
-    this.#nowMs = nowMs;
-  }
-
-  remember(platform: RelayedMessagingPlatform, nonce: string, serverId: string): void {
-    this.#prune();
-    this.#pending.set(nonce, {
-      serverId,
-      platform,
-      expiresAt: this.#nowMs() + OAUTH_PENDING_TTL_MS,
-    });
-  }
-
-  readonly forward = Effect.fn("RelayedMessagingInstalls.forward")(function* (
-    this: RelayedMessagingInstalls,
-    platform: RelayedMessagingPlatform,
-    nonce: string,
-    grant: string,
-  ) {
-    this.#prune();
-    const pending = this.#pending.get(nonce);
-    if (pending?.platform !== platform) return false;
-    this.#pending.delete(nonce);
-    return yield* this.#remote.forwardGrant(pending.serverId, { platform, nonce, grant });
-  });
-
-  #prune(): void {
-    const now = this.#nowMs();
-    for (const [nonce, pending] of this.#pending) {
-      if (pending.expiresAt < now) this.#pending.delete(nonce);
-    }
-  }
-}
-
 export function telegramLinkUrl(
   botUsername: string,
   code: string,
@@ -512,7 +465,7 @@ export function isQuietAnswer(answer: string): boolean {
   return isQuietLine(answer) || isQuietLine(answer.trim().split("\n").at(-1) ?? "");
 }
 
-export function cleanStatusTexts(
+function cleanStatusTexts(
   texts?: Partial<OpenBotMessagingStatusTexts>,
 ): OpenBotMessagingStatusTexts {
   const clean = (key: OpenBotMessagingStatusKey) =>

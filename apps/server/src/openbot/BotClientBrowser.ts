@@ -60,11 +60,8 @@ export const OPENBOT_CLIENT_BROWSER_RESULT_PATH = `${OPENBOT_CLIENT_BROWSER_PATH
 export const OPENBOT_CLIENT_BROWSER_DISCONNECT_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/disconnect`;
 export const OPENBOT_CLIENT_BROWSER_TOKEN_PATH = `${OPENBOT_CLIENT_BROWSER_PATH_PREFIX}/token`;
 
-export const CLIENT_BROWSER_SUPPORTED_TOOLS =
+const CLIENT_BROWSER_SUPPORTED_TOOLS =
   "snapshot, screenshot, navigate, click, type, press, scroll, wait_for, run_script and close_tab";
-
-export const CLIENT_BROWSER_CHROME_NOTE =
-  'chromeTabs are the open tabs of the person\'s own Chrome; the first is the tab that the person looks at now. They take snapshot, screenshot, navigate, click, type, press, scroll, wait_for, run_script and close_tab; open with browser: "chrome" opens one there. open, navigate and wait_for return a snapshot; use run_script for a known sequence of steps. The person approves each new site; a denied action is final.';
 
 export const CLIENT_BROWSER_FAILURE_GUIDANCE: Readonly<
   Record<OpenBotClientBrowserFailureCode, string>
@@ -79,7 +76,7 @@ export const CLIENT_BROWSER_FAILURE_GUIDANCE: Readonly<
   failed: "Chrome could not do the action.",
 };
 
-export function formatClientBrowserFailure(
+function formatClientBrowserFailure(
   code: OpenBotClientBrowserFailureCode,
   message?: string,
 ): string {
@@ -99,7 +96,7 @@ export function clientBrowserMemberHash(memberId: string): string {
   return NodeCrypto.createHash("sha256").update(memberId).digest("hex").slice(0, 8);
 }
 
-export function clientBrowserChromeKey(sessionId: string): string {
+function clientBrowserChromeKey(sessionId: string): string {
   return NodeCrypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 6);
 }
 

@@ -21,10 +21,10 @@ export interface GraphLayoutSnapshot {
   readonly edgeIds: ReadonlySet<string>;
 }
 
-export const GROW: Spring = { response: 0.3, dampingFraction: 0.9 };
-export const SHRINK: Spring = { response: 0.26, dampingFraction: 1 };
-export const CONTENT_SPRING: Spring = { response: 0.34, dampingFraction: 0.88 };
-export const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
+const GROW: Spring = { response: 0.3, dampingFraction: 0.9 };
+const SHRINK: Spring = { response: 0.26, dampingFraction: 1 };
+const CONTENT_SPRING: Spring = { response: 0.34, dampingFraction: 0.88 };
+const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 
 const FADE_SHARE = 0.35;
 const FADE_IN_DELAY = 0.2;
@@ -35,14 +35,14 @@ const ms = (spring: Spring) => spring.response * 1000;
 const mix = (from: number, to: number, progress: number) => from + (to - from) * progress;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-export function isWorkflowMotionEnabled(ownerWindow?: Window | null): boolean {
+function isWorkflowMotionEnabled(ownerWindow?: Window | null): boolean {
   if (!getOpenBotPreference("iconAnimations")) return false;
   const target = ownerWindow ?? (typeof window !== "undefined" ? window : null);
   if (!target || typeof target.matchMedia !== "function") return true;
   return !target.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function springProgress(time: number, spring: Spring): number {
+function springProgress(time: number, spring: Spring): number {
   const angularFrequency = (2 * Math.PI) / spring.response;
   const damping = spring.dampingFraction;
   if (damping === 1) {
@@ -58,7 +58,7 @@ export function springProgress(time: number, spring: Spring): number {
   );
 }
 
-export function springKeyframes(
+function springKeyframes(
   spring: Spring,
   frame: (progress: number) => Keyframe,
   sampleCount = 24,
@@ -81,7 +81,7 @@ function safeAnimate(
   return element.animate(keyframes, options);
 }
 
-export function contentIn(
+function contentIn(
   element: HTMLElement,
   delay = 0,
   motion: (rest: number) => string = (rest) => `scale(${1 - 0.04 * rest})`,

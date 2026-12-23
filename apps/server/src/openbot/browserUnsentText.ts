@@ -1,7 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- Playwright CDP probes run outside the Effect runtime with bounded timeouts.
 import type { CDPSession, Frame, Page } from "playwright-core";
-
-export const USER_EDITS_WORLD = 1_020;
 export const USER_EDITS_WORLD_NAME = "t3-openbot-user-edits";
 export const UNSENT_TEXT_CHECK_MS = 2_000;
 

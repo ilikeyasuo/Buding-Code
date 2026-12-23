@@ -10,9 +10,9 @@ import * as Schema from "effect/Schema";
 
 type OpenBotSqlConnection = OpenBotDatabase["connection"];
 
-export const HOME_SKILL_FOLDER = ".agents/skills";
-export const SKILL_LOAD_BYTES_PER_TOKEN = 4;
-export const COMMAND_SEPARATOR = /&&|\|\||[;|\n]/u;
+const HOME_SKILL_FOLDER = ".agents/skills";
+const SKILL_LOAD_BYTES_PER_TOKEN = 4;
+const COMMAND_SEPARATOR = /&&|\|\||[;|\n]/u;
 
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const PLUGIN_SKILL_NAME = /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/u;
@@ -25,7 +25,7 @@ const READ_COMMAND =
 const SED_IN_PLACE = /(?:^|[\s;&|('"])sed\s(?:.*\s)?-(?:[A-Za-z]*i|-in-place)/u;
 
 /** Matches OpenBot migration 0058 (`agent_usage_skill_loads`). */
-export const AGENT_SKILL_LOADS_SCHEMA_SQL = `
+const AGENT_SKILL_LOADS_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS agent_usage_skill_loads (
     agent_id TEXT NOT NULL,
     load_id TEXT NOT NULL,
@@ -151,11 +151,11 @@ function getRecord(record: Record<string, unknown>, key: string): Record<string,
   return isRecord(value) ? value : null;
 }
 
-export function homeSkillRoot(home = NodeOS.homedir()): string {
+function homeSkillRoot(home = NodeOS.homedir()): string {
   return NodePath.join(home, HOME_SKILL_FOLDER);
 }
 
-export function shellCommand(item: Record<string, unknown>): string | null {
+function shellCommand(item: Record<string, unknown>): string | null {
   const command = getString(item, "command");
   if (command) return command;
   const toolKind = getString(item, "toolKind");
@@ -169,7 +169,7 @@ export function shellCommand(item: Record<string, unknown>): string | null {
     : null;
 }
 
-export function shownFileCommands(line: string): string[] {
+function shownFileCommands(line: string): string[] {
   return line
     .split(COMMAND_SEPARATOR)
     .filter((command) => READ_COMMAND.test(command) && !SED_IN_PLACE.test(command))
@@ -228,7 +228,7 @@ function providerSkillFolders(provider: string): readonly string[] {
     .skillFolders;
 }
 
-export function skillFileCandidates(load: SkillLoad, place: SkillLoadPlace): string[] {
+function skillFileCandidates(load: SkillLoad, place: SkillLoadPlace): string[] {
   const home = place.homeDir ?? NodeOS.homedir();
   if (load.path !== null) {
     const resolved = load.path.startsWith("~/")

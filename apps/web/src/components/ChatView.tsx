@@ -9,6 +9,7 @@ import { BrowserTakeoverCard } from "./preview/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "./chat/BotEmailConfirmCard";
 import { BotFolderDropOverlay } from "./chat/BotFolderDropOverlay";
 import { BotAskUiCard } from "./chat/BotAskUiCard";
+import { noteAgentRequest } from "./chat/openbot/agentRequests";
 import { BotMobileBridgeCard } from "./chat/BotMobileBridgeCard";
 import { BotNearSignCard } from "./chat/BotNearSignCard";
 import { ChatVisualBackdropLayer } from "./chat/openbot/ChatVisualBackdropLayer";
@@ -3758,7 +3759,13 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const sendBotStarterPromptStable = useStableCallback(sendBotStarterPrompt);
-  const onComposerSendStable = useStableCallback(onSend);
+  const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) => {
+    const targetBot = activeBot ?? draftProjectBot?.bot ?? null;
+    if (targetBot) {
+      noteAgentRequest(environmentId, targetBot.id);
+    }
+    return onSend(...args);
+  });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,

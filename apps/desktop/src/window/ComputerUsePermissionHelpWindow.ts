@@ -59,7 +59,7 @@ const helpCall = <A>(tryFn: () => Promise<A>) =>
     catch: (cause) => new PermissionHelpFailed({ cause }),
   });
 
-export function applicationBundleName(bundlePath: string): string {
+function applicationBundleName(bundlePath: string): string {
   return NodePath.basename(bundlePath).replace(/\.app$/iu, "") || "T3 Code";
 }
 
@@ -227,7 +227,7 @@ export function permissionPanelBounds(settings: SystemSettingsWindowGeometry): R
   };
 }
 
-export function permissionGuideBounds(
+function permissionGuideBounds(
   settings: SystemSettingsWindowGeometry,
   permission: MacComputerUsePermissionId,
 ): { readonly panelBounds: Rectangle; readonly guideBounds: Rectangle } | null {

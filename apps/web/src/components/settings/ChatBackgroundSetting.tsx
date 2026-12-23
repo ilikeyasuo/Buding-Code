@@ -9,7 +9,7 @@ import {
 
 export type ChatBackgroundScheme = "light" | "dark";
 
-export const CHAT_BACKGROUND_PRESETS: Readonly<
+const CHAT_BACKGROUND_PRESETS: Readonly<
   Record<
     ChatBackgroundScheme,
     readonly { readonly id: ChatColorPresetId; readonly value: string }[]
@@ -64,7 +64,7 @@ function hexByte(channel: number): string {
 }
 
 /** Clamps chat background lightness and chroma in OKLab so message text stays legible. */
-export function readableChatBackground(color: string, scheme: ChatBackgroundScheme): string {
+function readableChatBackground(color: string, scheme: ChatBackgroundScheme): string {
   const channel = (start: number) =>
     linear(Number.parseInt(color.slice(start, start + 2), 16) / 255);
   const r = channel(1);

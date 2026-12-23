@@ -271,7 +271,7 @@ const PreviewRecordingStopTool = safeBrowserTool(
 const PREVIEW_FILL_FIELDS_MAX_FIELDS = 16;
 export const PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES = 16 * 1024;
 const PREVIEW_RUN_SCRIPT_MAX_STEPS = 20;
-export const PREVIEW_RUN_SCRIPT_MAX_CHARS = 20_000;
+const PREVIEW_RUN_SCRIPT_MAX_CHARS = 20_000;
 export const PREVIEW_RUN_SCRIPT_MAX_TIMEOUT_MS = 120_000;
 
 const PreviewFillFieldItem = Schema.Struct({

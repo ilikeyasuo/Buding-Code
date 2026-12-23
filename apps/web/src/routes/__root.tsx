@@ -42,6 +42,14 @@ import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAp
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
 import { OpenBotActionSoundsCoordinator } from "../components/OpenBotActionSoundsCoordinator";
 import { OpenBotDesktopMenuBridge } from "../components/desktop/OpenBotDesktopMenuBridge";
+import { ComputerUsePermissionGuide } from "../components/desktop/bots/ComputerUsePermissionGuide";
+import {
+  ComputerUsePermissionHelp,
+  permissionFromQuery,
+  type ComputerUsePermissionHelpBridge,
+} from "../components/desktop/bots/ComputerUsePermissionHelp";
+import { AnsweredPromptsProvider } from "../components/chat/openbot/answeredPrompts";
+import { readOpenBotDesktopBridge } from "../openbotDesktopBridge";
 import { OpenBotNavigationShortcuts } from "../components/sidebar/OpenBotNavigationShortcuts";
 import { OpenBotShareCardHost } from "../components/sidebar/OpenBotShareCard";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
@@ -167,6 +175,50 @@ function RootRouteNotFoundView() {
 
 function RootRouteView() {
   useBroadcastMode(window);
+  const surfaceSearch = typeof window !== "undefined" ? window.location.search : "";
+  const surfaceParams = new URLSearchParams(surfaceSearch);
+  const helperSurface = surfaceParams.get("surface");
+  if (helperSurface === "computer-use-permission-guide") {
+    const openbotBridge = readOpenBotDesktopBridge();
+    return (
+      <ComputerUsePermissionGuide
+        loadPermissionApp={openbotBridge?.computerUsePermissionHelp?.getApp}
+      />
+    );
+  }
+  if (helperSurface === "computer-use-permission-help") {
+    const openbotBridge = readOpenBotDesktopBridge();
+    const snapShotBridge = getDesktopSnapShotBridge();
+    const application = surfaceParams.get("application");
+    const permissionBridge: ComputerUsePermissionHelpBridge = {
+      checkPermission: async (permission) => {
+        const pane = permission === "accessibility" ? "accessibility" : "screen-recording";
+        return (await window.desktopBridge?.checkSystemPermission?.(pane)) ?? false;
+      },
+      getPermissionApp: () =>
+        openbotBridge?.computerUsePermissionHelp?.getApp() ?? Promise.resolve(null),
+      revealPermissionApp: () =>
+        openbotBridge?.computerUsePermissionHelp?.revealApp() ?? Promise.resolve(),
+      startPermissionAppDrag: () =>
+        openbotBridge?.computerUsePermissionHelp?.startDrag() ?? Promise.resolve(),
+      reopenPermissionPane: async (permission) => {
+        const action =
+          permission === "accessibility" ? "allow-accessibility" : "allow-screen-recording";
+        await snapShotBridge?.setupSnapShot(action);
+      },
+      setPermissionGuideVisible: (visible) =>
+        openbotBridge?.computerUsePermissionHelp?.setGuideVisible(visible) ?? Promise.resolve(),
+    };
+    return (
+      <ComputerUsePermissionHelp
+        permission={permissionFromQuery(surfaceSearch)}
+        sunshine={application === "sunshine"}
+        screenAsk={application === "screen-ask"}
+        bridge={permissionBridge}
+      />
+    );
+  }
+
   // Above every branch: app services raise toasts for the whole page, so the surface they write to
   // must not unmount when the root switches branches (for example /welcome to the app shell).
   return (
@@ -175,7 +227,9 @@ function RootRouteView() {
         {/* One tooltip for every trigger in the app: mounting a tooltip per trigger made opening a
             thread, panel or message pay for tooltips nobody hovers. */}
         <SharedTooltipProvider>
-          <RootRouteBranch />
+          <AnsweredPromptsProvider>
+            <RootRouteBranch />
+          </AnsweredPromptsProvider>
         </SharedTooltipProvider>
       </AnchoredToastProvider>
     </ToastProvider>

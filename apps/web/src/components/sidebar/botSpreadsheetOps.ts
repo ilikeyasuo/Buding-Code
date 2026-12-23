@@ -110,7 +110,7 @@ export function columnLetters(index: number): string {
   return result;
 }
 
-export function lettersToColumnIndex(letters: string): number {
+function lettersToColumnIndex(letters: string): number {
   let result = 0;
   const upper = letters.toUpperCase();
   for (let i = 0; i < upper.length; i += 1) {
@@ -123,7 +123,7 @@ export function cellAddressKey(row: number, col: number): string {
   return `${columnLetters(col)}${row + 1}`;
 }
 
-export function parseCellAddressKey(key: string): CellCoord | null {
+function parseCellAddressKey(key: string): CellCoord | null {
   const match = CELL_REF_PATTERN.exec(key);
   if (!match) return null;
   const col = lettersToColumnIndex(match[1]!);
@@ -136,7 +136,7 @@ export function editMapKey(row: number, col: number): string {
   return `${row}:${col}`;
 }
 
-export function parseEditMapKey(key: string): CellCoord | null {
+function parseEditMapKey(key: string): CellCoord | null {
   const sep = key.indexOf(":");
   if (sep <= 0) return null;
   const row = Number.parseInt(key.slice(0, sep), 10);
@@ -145,7 +145,7 @@ export function parseEditMapKey(key: string): CellCoord | null {
   return { row, col };
 }
 
-export function normalizeCellRange(a: CellCoord, b: CellCoord): CellRange {
+function normalizeCellRange(a: CellCoord, b: CellCoord): CellRange {
   return {
     top: Math.min(a.row, b.row),
     bottom: Math.max(a.row, b.row),
@@ -164,7 +164,7 @@ export function rangeAddressLabel(range: CellRange): string {
   return `${start}:${cellAddressKey(range.bottom, range.right)}`;
 }
 
-export function rangesOverlap(a: CellRange, b: CellRange): boolean {
+function rangesOverlap(a: CellRange, b: CellRange): boolean {
   return !(a.bottom < b.top || a.top > b.bottom || a.right < b.left || a.left > b.right);
 }
 
@@ -660,7 +660,7 @@ export function updateActiveSheet(
 
 // ── Worksheet Add / Delete / Rename ────────────────────────────────────────
 
-export function sanitizeSheetName(raw: string): string {
+function sanitizeSheetName(raw: string): string {
   return raw
     .trim()
     .replace(/[[\]:*?/\\]/gu, "")
@@ -685,7 +685,7 @@ export function validateSheetName(
   return { ok: true, name: trimmed };
 }
 
-export function nextDefaultSheetName(workbook: WorkbookModel): string {
+function nextDefaultSheetName(workbook: WorkbookModel): string {
   const existing = new Set(workbook.sheets.map((s) => s.name.toLowerCase()));
   let index = workbook.sheets.length + 1;
   while (existing.has(`sheet${index}`)) {
@@ -942,7 +942,7 @@ export function unmergeCells(sheet: WorksheetModel, range: CellRange): Worksheet
   };
 }
 
-export function shiftMergesForRowInsert(
+function shiftMergesForRowInsert(
   merges: readonly CellRange[],
   atRow: number,
 ): readonly CellRange[] {
@@ -955,7 +955,7 @@ export function shiftMergesForRowInsert(
   });
 }
 
-export function shiftMergesForRowDelete(
+function shiftMergesForRowDelete(
   merges: readonly CellRange[],
   rowIndex: number,
 ): readonly CellRange[] {
@@ -975,7 +975,7 @@ export function shiftMergesForRowDelete(
   return next;
 }
 
-export function shiftMergesForColInsert(
+function shiftMergesForColInsert(
   merges: readonly CellRange[],
   atCol: number,
 ): readonly CellRange[] {
@@ -988,7 +988,7 @@ export function shiftMergesForColInsert(
   });
 }
 
-export function shiftMergesForColDelete(
+function shiftMergesForColDelete(
   merges: readonly CellRange[],
   colIndex: number,
 ): readonly CellRange[] {
@@ -1293,7 +1293,7 @@ export function sortSheetByColumn(
   };
 }
 
-export function matchesColumnFilter(cellValue: string, rawQuery: string): boolean {
+function matchesColumnFilter(cellValue: string, rawQuery: string): boolean {
   const query = rawQuery.trim();
   if (query.length === 0) return true;
   const trimmedCell = cellValue.trim();

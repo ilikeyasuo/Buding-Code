@@ -5,7 +5,7 @@ export type PromptMarkers = Readonly<Record<string, string | undefined>>;
 
 const NO_MARKERS: PromptMarkers = {};
 
-export function promptRequestKey(
+function promptRequestKey(
   turnId: string | null | undefined,
   requestId: string | number | null | undefined,
 ): string | null {
@@ -14,7 +14,7 @@ export function promptRequestKey(
   return String(requestId);
 }
 
-export function attentionScopeKey(agentId: string, threadId: string | null | undefined): string {
+function attentionScopeKey(agentId: string, threadId: string | null | undefined): string {
   return `${agentId}\u0000${threadId ?? ""}`;
 }
 
@@ -97,7 +97,7 @@ export function AnsweredPromptsProvider({ children }: { readonly children: React
   );
 }
 
-export function useAnsweredPrompts(): AnsweredPromptsValue {
+function useAnsweredPrompts(): AnsweredPromptsValue {
   const context = useContext(AnsweredPromptsContext);
   const presentedByServer = useAnsweredPromptsStore((state) => state.presentedByServer);
   const submittedByServer = useAnsweredPromptsStore((state) => state.submittedByServer);
@@ -126,7 +126,7 @@ export interface PromptDedupTarget {
   readonly requestId: string | number;
 }
 
-export function isPromptAnswerInFlight(
+function isPromptAnswerInFlight(
   prompt: PromptDedupTarget,
   submittedRequests: PromptMarkers,
 ): boolean {
@@ -138,7 +138,7 @@ export function isPromptAnswerInFlight(
   );
 }
 
-export function isPromptResolutionPresented(
+function isPromptResolutionPresented(
   prompt: PromptDedupTarget,
   presentedResolutions: PromptMarkers,
 ): boolean {

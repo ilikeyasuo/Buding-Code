@@ -294,8 +294,8 @@ const NEAR_OWNER_ACTION_WAIT_MS = 60_000;
 const NEAR_STATUS_REFRESH_MS = 30_000;
 const REMOTE_DESKTOP_DEFAULT_SERVER_ID = "local";
 export const REMOTE_DESKTOP_MAX_SESSIONS = 4;
-export const REMOTE_DESKTOP_GRANT_TTL_MS = 60_000;
-export const REMOTE_DESKTOP_VIEWER_RECONNECT_GRACE_MS = 60_000;
+const REMOTE_DESKTOP_GRANT_TTL_MS = 60_000;
+const REMOTE_DESKTOP_VIEWER_RECONNECT_GRACE_MS = 60_000;
 export const MAX_CLIPBOARD_BYTES = 1_048_576;
 export const OPENBOT_REMOTE_DESKTOP_SESSIONS_PREFIX = "/api/openbot/remote-screen/sessions";
 export const OPENBOT_REMOTE_DESKTOP_V1_SESSIONS_PREFIX = "/v1/remote-screen/sessions";
@@ -345,7 +345,7 @@ export const HOSTED_SITE_UPLOAD_LIMITS = {
   uploadLifetimeMs: 15 * 60_000,
 } as const;
 
-export const HOSTED_SITE_MIME_TYPES: Readonly<Record<string, readonly [string, ...string[]]>> = {
+const HOSTED_SITE_MIME_TYPES: Readonly<Record<string, readonly [string, ...string[]]>> = {
   html: ["text/html"],
   css: ["text/css"],
   js: ["text/javascript", "application/javascript"],
@@ -412,7 +412,7 @@ export function isSensitivePluginEnvVar(name: string): boolean {
   return SENSITIVE_PLUGIN_ENV_PATTERN.test(name.trim());
 }
 
-export const OPENBOT_AGENT_PROCESS_ENV = "OPENBOT_AGENT_PROCESS";
+const OPENBOT_AGENT_PROCESS_ENV = "OPENBOT_AGENT_PROCESS";
 const BG_COMMAND_TIMEOUT_MS = 5_000;
 const BG_COMMAND_MAX_BUFFER = 32 * 1024 * 1024;
 const BG_MAX_COMMAND_LENGTH = 500;
@@ -682,32 +682,33 @@ const signalPid = (pid: number, sig: NodeJS.Signals | 0): boolean => {
   }
 };
 
-export const stopOrphanedBackgroundProcess = Effect.fn("OpenBot.stopOrphanedBackgroundProcess")(
-  function* (platform: NodeJS.Platform, id: string) {
-    if (platform === "win32") return;
-    const found = (yield* findOrphanedAgentTrees(platform).pipe(
-      Effect.orElseSucceed(() => []),
-    )).find(({ root }) => `${root.pid}:${root.startedAt}` === id);
-    if (!found) return;
-    const pids = found.tree.map((row) => row.pid);
-    for (const pid of pids) signalPid(pid, "SIGTERM");
-    for (let waited = 0; waited < BG_STOP_GRACE_MS; waited += BG_STOP_CHECK_INTERVAL_MS) {
-      if (!pids.some((pid) => signalPid(pid, 0))) return;
-      yield* Effect.sleep(BG_STOP_CHECK_INTERVAL_MS);
-    }
-    const current = new Map(
-      (yield* readOsProcessTable().pipe(Effect.orElseSucceed(() => []))).map((row) => [
-        row.pid,
-        row.startedAt,
-      ]),
-    );
-    for (const row of found.tree) {
-      if (current.get(row.pid) === row.startedAt) signalPid(row.pid, "SIGKILL");
-    }
-  },
-);
+const stopOrphanedBackgroundProcess = Effect.fn("OpenBot.stopOrphanedBackgroundProcess")(function* (
+  platform: NodeJS.Platform,
+  id: string,
+) {
+  if (platform === "win32") return;
+  const found = (yield* findOrphanedAgentTrees(platform).pipe(Effect.orElseSucceed(() => []))).find(
+    ({ root }) => `${root.pid}:${root.startedAt}` === id,
+  );
+  if (!found) return;
+  const pids = found.tree.map((row) => row.pid);
+  for (const pid of pids) signalPid(pid, "SIGTERM");
+  for (let waited = 0; waited < BG_STOP_GRACE_MS; waited += BG_STOP_CHECK_INTERVAL_MS) {
+    if (!pids.some((pid) => signalPid(pid, 0))) return;
+    yield* Effect.sleep(BG_STOP_CHECK_INTERVAL_MS);
+  }
+  const current = new Map(
+    (yield* readOsProcessTable().pipe(Effect.orElseSucceed(() => []))).map((row) => [
+      row.pid,
+      row.startedAt,
+    ]),
+  );
+  for (const row of found.tree) {
+    if (current.get(row.pid) === row.startedAt) signalPid(row.pid, "SIGKILL");
+  }
+});
 
-export function isLinuxX11Session(env: Readonly<Record<string, string | undefined>>): boolean {
+function isLinuxX11Session(env: Readonly<Record<string, string | undefined>>): boolean {
   return Boolean(env.DISPLAY) && !env.WAYLAND_DISPLAY && env.XDG_SESSION_TYPE !== "wayland";
 }
 
@@ -1402,11 +1403,11 @@ const ORG_MAX_ACTIVE_INVITES = 50;
 const ORG_MAX_PERMANENT_INVITES = 10;
 const ORG_MAX_SESSIONS_PER_MEMBER = 20;
 
-export function orgHostKeyFingerprint(publicKeyPem: string): string {
+function orgHostKeyFingerprint(publicKeyPem: string): string {
   return NodeCrypto.createHash("sha256").update(publicKeyPem, "utf8").digest("hex");
 }
 
-export function orgHostKeyHandoverStatement(
+function orgHostKeyHandoverStatement(
   handover: Pick<
     OpenBotOrgHostKeyHandover,
     "hostId" | "issuedAt" | "previousPublicKey" | "publicKey"
@@ -1483,7 +1484,7 @@ const writeSecretJsonFile0600 = Effect.fn("OpenBot.writeSecretJsonFile0600")(fun
   );
 });
 
-export function redactComputerActivityText(text: string): string {
+function redactComputerActivityText(text: string): string {
   return redactSecrets(redactBackgroundCommand(text));
 }
 

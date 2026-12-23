@@ -1,7 +1,7 @@
 import type { UsageProviderKind } from "@t3tools/contracts";
 import type { DailyTotals, MergedUsage } from "@t3tools/shared/usageMerge";
 
-export const API_KEY_PLAN_ID = "api-key";
+const API_KEY_PLAN_ID = "api-key";
 
 export interface UsageSubscriptionPlan {
   readonly id: string;
@@ -9,7 +9,7 @@ export interface UsageSubscriptionPlan {
   readonly monthlyUsd: number;
 }
 
-export const usageSubscriptionPlans = {
+const usageSubscriptionPlans = {
   codex: [
     { id: "chatgpt-free", name: "ChatGPT Free", monthlyUsd: 0 },
     { id: "chatgpt-go", name: "ChatGPT Go", monthlyUsd: 8 },
@@ -46,7 +46,7 @@ const DEFAULT_PLAN_IDS: Record<UsageSavingsProvider, string> = {
   grok: "supergrok",
 };
 
-export function isUsageSavingsProvider(value: string): value is UsageSavingsProvider {
+function isUsageSavingsProvider(value: string): value is UsageSavingsProvider {
   return Object.hasOwn(usageSubscriptionPlans, value);
 }
 

@@ -1,7 +1,7 @@
 import { Option } from "effect";
 import * as Schema from "effect/Schema";
 
-export const AGENT_REQUESTS_STORAGE_KEY = "openbot:agent-requests";
+const AGENT_REQUESTS_STORAGE_KEY = "openbot:agent-requests";
 export const AGENT_REQUEST_WINDOW_MS = 30 * 60_000;
 
 const requestKey = (serverId: string, agentId: string) => `${serverId}\n${agentId}`;

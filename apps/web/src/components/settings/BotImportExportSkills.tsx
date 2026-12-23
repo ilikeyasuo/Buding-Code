@@ -19,21 +19,21 @@ import { toastManager } from "../ui/toast";
 export type BotImportSource = "hermes-agent" | "grok-bot";
 export type BotImportSetup = "folder" | "agent" | "command" | "skill";
 
-export const GROK_BOT_EXPORT_URL = "https://x.ai/bot/pOUBH2kQK8CKvM7nW8stG";
-export const HERMES_EXPORT_SKILL_ID = "openbot-hub/openbot/resources/agent-import/hermes-agent";
-export const HERMES_SKILL_COMMAND = `/skills install ${HERMES_EXPORT_SKILL_ID}`;
-export const AGENT_IMPORT_PROMPT = "Export my agents for OpenBot";
-export const HERMES_EXPORT_PROMPT = "/openbot-export";
-export const AGENT_IMPORT_EXPORT_AGENT_NAME = "OpenBot export";
-export const EXPORT_SKILL_FILE = "SKILL.md";
-export const EXPORT_SKILL_ID = "openbot-export";
+const GROK_BOT_EXPORT_URL = "https://x.ai/bot/pOUBH2kQK8CKvM7nW8stG";
+const HERMES_EXPORT_SKILL_ID = "openbot-hub/openbot/resources/agent-import/hermes-agent";
+const HERMES_SKILL_COMMAND = `/skills install ${HERMES_EXPORT_SKILL_ID}`;
+const AGENT_IMPORT_PROMPT = "Export my agents for OpenBot";
+const HERMES_EXPORT_PROMPT = "/openbot-export";
+const AGENT_IMPORT_EXPORT_AGENT_NAME = "OpenBot export";
+const EXPORT_SKILL_FILE = "SKILL.md";
+const EXPORT_SKILL_ID = "openbot-export";
 
 const SETUP_STORAGE_KEYS: Record<BotImportSource, string> = {
   "grok-bot": "openbot.agent-import.setup",
   "hermes-agent": "openbot.agent-import.hermes-setup",
 };
 
-export function setupsForSource(
+function setupsForSource(
   source: BotImportSource,
   canReadFolder: boolean,
 ): readonly BotImportSetup[] {
@@ -61,7 +61,7 @@ export function writeStoredImportSetup(source: BotImportSource, setup: BotImport
   } catch {}
 }
 
-export function openExternalLink(url: string): void {
+function openExternalLink(url: string): void {
   if (window.desktopBridge?.openExternal) {
     void window.desktopBridge.openExternal(url);
     return;
@@ -69,7 +69,7 @@ export function openExternalLink(url: string): void {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-export function downloadSkillFile(content: string): void {
+function downloadSkillFile(content: string): void {
   const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -106,7 +106,7 @@ export function GrokLogo({ className }: { readonly className?: string }) {
   );
 }
 
-export const GROK_BOT_EXPORT_SKILL_MARKDOWN = `---
+const GROK_BOT_EXPORT_SKILL_MARKDOWN = `---
 name: openbot-export
 description: Export the user's Grok Bot agents into one .zip file that OpenBot imports, with instructions, avatars, skills, routines, memories, group chats, and optional workspace files. Use when the user asks to export, move, or migrate their agents to OpenBot.
 example-prompt: Export my agents for OpenBot
@@ -336,7 +336,7 @@ about each such task in step 7.
       \`EVENT-TASKS.md\` are not workspace files.
 `;
 
-export const HERMES_AGENT_EXPORT_SKILL_MARKDOWN = `---
+const HERMES_AGENT_EXPORT_SKILL_MARKDOWN = `---
 name: openbot-export
 description: Export the user's Hermes Agent profiles into one .zip file that OpenBot imports, with each profile's persona, memories, skills, and cron jobs. Use when the user asks to export, move, or migrate their Hermes agents to OpenBot.
 example-prompt: Export my agents for OpenBot
@@ -496,7 +496,7 @@ schedule and tells the user; the rest of the agent still imports.
 - [ ] No \`.git\`, \`node_modules\`, \`.venv\`, \`venv\` or \`__pycache__\` folders.
 `;
 
-export function exportSkillTextFor(source: BotImportSource): string {
+function exportSkillTextFor(source: BotImportSource): string {
   return source === "hermes-agent"
     ? HERMES_AGENT_EXPORT_SKILL_MARKDOWN
     : GROK_BOT_EXPORT_SKILL_MARKDOWN;

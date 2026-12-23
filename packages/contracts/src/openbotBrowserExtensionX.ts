@@ -1,12 +1,9 @@
-export const CHROME_EXTENSION_URL =
+export const X_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/openbot/eggdpikcggoicfcfdpdihfkinajchpfj";
 
 export const X_AGENT_LISTING_ID = "openbot-curated-agent-x-desk";
 
-export const X_EXTENSION_URL = CHROME_EXTENSION_URL;
-
-export const X_PAGE_RULES_ROUTE = "/api/openbot/browser-extension/x-rules";
-export const OPENBOT_BROWSER_EXTENSION_X_RULES_PATH = X_PAGE_RULES_ROUTE;
+export const OPENBOT_BROWSER_EXTENSION_X_RULES_PATH = "/api/openbot/browser-extension/x-rules";
 
 export const X_PAGE_PARTS = [
   "composer",

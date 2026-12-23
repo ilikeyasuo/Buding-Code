@@ -10,8 +10,8 @@ const SERVER_SAFE_MODE_MARKER = "server-safe-mode";
 const MAX_CAUSE_DEPTH = 8;
 
 export const HOSTED_RUNTIME_DIRECTORY = "/run/openbot";
-export const HOSTED_UPDATE_TRIGGER = "/etc/systemd/system/openbot-update-request.path";
-export const SERVER_SAFE_MODE_REASONS = ["newer_database", "start_failed"] as const;
+const HOSTED_UPDATE_TRIGGER = "/etc/systemd/system/openbot-update-request.path";
+const SERVER_SAFE_MODE_REASONS = ["newer_database", "start_failed"] as const;
 export type AutomaticSafeModeReason = (typeof SERVER_SAFE_MODE_REASONS)[number];
 
 export class ServerSafeModeUnavailable extends Schema.TaggedError<ServerSafeModeUnavailable>()(

@@ -46,28 +46,28 @@ export interface HostMemorySamplerOptions {
   readonly onError?: (message: string, error: unknown) => void;
 }
 
-export const MEMORY_HOLD_SLOT_RETRY_INTERVAL = Duration.seconds(5);
-export const MEMORY_SAMPLE_INTERVAL = Duration.seconds(5);
+const MEMORY_HOLD_SLOT_RETRY_INTERVAL = Duration.seconds(5);
+const MEMORY_SAMPLE_INTERVAL = Duration.seconds(5);
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
-export const MEMORY_TURN_RESERVE_BYTES = 300 * MIB;
+const MEMORY_TURN_RESERVE_BYTES = 300 * MIB;
 export const MEMORY_TURN_RESERVE_MS = 60_000;
-export const MEMORY_RECOVER_MARGIN_BYTES = 256 * MIB;
-export const MEMORY_SHORTAGE_WINDOW_MS = 60_000;
-export const SMALL_HOSTED_SERVER_BYTES = 7 * GIB;
-export const SMALL_HOSTED_SERVER_BROWSER_TABS = 5;
+const MEMORY_RECOVER_MARGIN_BYTES = 256 * MIB;
+const MEMORY_SHORTAGE_WINDOW_MS = 60_000;
+const SMALL_HOSTED_SERVER_BYTES = 7 * GIB;
+const SMALL_HOSTED_SERVER_BROWSER_TABS = 5;
 
 const LOW_MEMORY_HOSTED_MESSAGE =
   "This server is low on memory. Your message waits in the queue and starts when memory is free. A larger plan gives the server more memory.";
 const LOW_MEMORY_SERVER_MESSAGE =
   "This server is low on memory. Your message waits in the queue and starts when memory is free.";
 
-export function criticalMemoryBytes(sample: MemorySample): number {
+function criticalMemoryBytes(sample: MemorySample): number {
   return Math.max(256 * MIB, sample.total * 0.06);
 }
 
-export function lowMemoryBytes(sample: MemorySample): number {
+function lowMemoryBytes(sample: MemorySample): number {
   return Math.max(
     criticalMemoryBytes(sample) + 64 * MIB,
     sample.total * 0.12,
@@ -75,7 +75,7 @@ export function lowMemoryBytes(sample: MemorySample): number {
   );
 }
 
-export function isMemoryLow(sample: MemorySample): boolean {
+function isMemoryLow(sample: MemorySample): boolean {
   return sample.available < lowMemoryBytes(sample);
 }
 
@@ -104,7 +104,7 @@ export function turnLimitForTotalMemory(totalBytes: number): 2 | 8 | 16 {
   return 16;
 }
 
-export function memorySampleFromHostResources(snapshot: HostResourcesSnapshot): MemorySample {
+function memorySampleFromHostResources(snapshot: HostResourcesSnapshot): MemorySample {
   return {
     total: snapshot.totalMemoryBytes,
     available: snapshot.availableMemoryBytes,

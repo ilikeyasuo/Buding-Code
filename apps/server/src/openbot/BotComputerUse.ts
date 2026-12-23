@@ -300,7 +300,7 @@ const hasNoVisiblePixel = (bitmap: Buffer): boolean => {
   return true;
 };
 
-export const readImageDimensions = (
+const readImageDimensions = (
   data: Uint8Array,
 ): { readonly width: number; readonly height: number } => {
   const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
@@ -344,7 +344,7 @@ const execFilePromise = (file: string, args: readonly string[], timeoutMs: numbe
     });
   });
 
-export const sipsConvertToJpeg = async (
+const sipsConvertToJpeg = async (
   input: Buffer,
   quality: number,
   maxSide?: number,
@@ -382,7 +382,7 @@ export const sipsConvertToJpeg = async (
   }
 };
 
-export const createCompactScreenshot =
+const createCompactScreenshot =
   (_platform: NodeJS.Platform): CompactScreenshot =>
   (png: Buffer): Buffer | null => {
     if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
@@ -395,27 +395,6 @@ export const createCompactScreenshot =
       if (image.isEmpty() || hasNoVisiblePixel(image.toBitmap())) return null;
       const jpeg = image.toJPEG(SCREENSHOT_JPEG_QUALITY);
       return jpeg.length > 0 && jpeg.length < png.length ? jpeg : null;
-    }
-    return null;
-  };
-
-export const createCompactScreenshotAsync =
-  (platform: NodeJS.Platform) =>
-  async (png: Buffer): Promise<Buffer | null> => {
-    if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
-    const width = png.readUInt32BE(16);
-    const height = png.readUInt32BE(20);
-    if (width === 0 || height === 0 || width * height > MAX_IMAGE_PIXELS) return null;
-    const electronImage = loadElectronNativeImage();
-    if (electronImage) {
-      const image = electronImage.createFromBuffer(png);
-      if (image.isEmpty() || hasNoVisiblePixel(image.toBitmap())) return null;
-      const jpeg = image.toJPEG(SCREENSHOT_JPEG_QUALITY);
-      return jpeg.length > 0 && jpeg.length < png.length ? jpeg : null;
-    }
-    if (platform === "darwin") {
-      const jpeg = await sipsConvertToJpeg(png, SCREENSHOT_JPEG_QUALITY);
-      return jpeg && jpeg.length > 0 && jpeg.length < png.length ? jpeg : null;
     }
     return null;
   };
@@ -469,47 +448,6 @@ export const createRemoteComputerUseImageEncoder =
       sourceWidth: source.width,
       sourceHeight: source.height,
     };
-  };
-
-export const createRemoteComputerUseImageEncoderAsync =
-  (platform: NodeJS.Platform) =>
-  async (data: Buffer): Promise<ComputerUseImage | null> => {
-    const syncEncoded = createRemoteComputerUseImageEncoder(platform)(data);
-    if (syncEncoded) return syncEncoded;
-    const source = readImageDimensions(data);
-    if (platform === "darwin" && data.length >= 24 && data.subarray(0, 8).equals(PNG_SIGNATURE)) {
-      for (const quality of REMOTE_IMAGE_QUALITIES) {
-        const jpeg = await sipsConvertToJpeg(data, quality);
-        if (!jpeg) break;
-        const base64 = jpeg.toString("base64");
-        if (base64.length <= REMOTE_IMAGE_LIMIT_BASE64) {
-          const dims = readImageDimensions(jpeg);
-          return {
-            base64,
-            width: dims.width || source.width,
-            height: dims.height || source.height,
-            sourceWidth: source.width,
-            sourceHeight: source.height,
-          };
-        }
-      }
-      for (const step of REMOTE_IMAGE_RESIZE_STEPS) {
-        const jpeg = await sipsConvertToJpeg(data, step.quality, step.side);
-        if (!jpeg) break;
-        const base64 = jpeg.toString("base64");
-        if (base64.length <= REMOTE_IMAGE_LIMIT_BASE64) {
-          const dims = readImageDimensions(jpeg);
-          return {
-            base64,
-            width: dims.width || source.width,
-            height: dims.height || source.height,
-            sourceWidth: source.width,
-            sourceHeight: source.height,
-          };
-        }
-      }
-    }
-    return null;
   };
 
 const compressCaptureImage = async (

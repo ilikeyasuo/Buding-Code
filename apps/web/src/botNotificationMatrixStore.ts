@@ -235,11 +235,6 @@ export function getNotificationSoundPreset(): NotificationSoundPreset {
   return useBotNotificationMatrixStore.getState().soundPreset ?? "default";
 }
 
-export function getActionSoundChoice(): ActionSoundChoice {
-  const state = useBotNotificationMatrixStore.getState();
-  return state.soundFeedback ? (state.soundTheme ?? "default") : "off";
-}
-
 export function matchCustomNotificationRule(text: string): CustomNotificationRule | null {
   const rules = useBotNotificationMatrixStore.getState().customRules ?? [];
   if (rules.length === 0) return null;

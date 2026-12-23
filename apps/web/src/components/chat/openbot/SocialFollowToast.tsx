@@ -8,7 +8,7 @@ import { readOpenBotDesktopBridge } from "../../../openbotDesktopBridge";
 import { Button } from "../../ui/button";
 import { toastManager } from "../../ui/toast";
 
-export const SOCIAL_NETWORK_IDS = [
+const SOCIAL_NETWORK_IDS = [
   "x",
   "threads",
   "linkedin",
@@ -28,7 +28,7 @@ export interface SocialNetwork {
   readonly compose: "text" | "link" | "copy";
 }
 
-export const SOCIAL_NETWORKS: Record<SocialNetworkId, SocialNetwork> = {
+const SOCIAL_NETWORKS: Record<SocialNetworkId, SocialNetwork> = {
   x: { id: "x", name: "X", handle: "@OpenBot_", kind: "profile", compose: "text" },
   threads: {
     id: "threads",
@@ -132,7 +132,7 @@ export interface SocialFollowToastProps {
   readonly onClose: () => void;
 }
 
-export function SocialFollowToast({ step, onPost, onFollow, onClose }: SocialFollowToastProps) {
+function SocialFollowToast({ step, onPost, onFollow, onClose }: SocialFollowToastProps) {
   const gt = useGT();
   const titleId = useId();
 
@@ -463,10 +463,14 @@ export function noteSocialFollowMessageSent(now = Date.now()): void {
     localFirstSentAt: saved.localFirstSentAt ?? now,
     localSent: saved.localSent + 1,
   }));
-  if (state) sentThisSession = true;
+  if (!state) return;
+  sentThisSession = true;
+  if (sentThisSession && retryDue(state, now) && usedEnough(state, null, now)) {
+    showSocialFollowToast(now);
+  }
 }
 
-export function showSocialFollowToast(now = Date.now()): void {
+function showSocialFollowToast(now = Date.now()): void {
   if (activeToastId !== null) return;
   const saved = updateState((state) => ({
     ...state,
@@ -497,27 +501,4 @@ export function showSocialFollowToast(now = Date.now()): void {
       },
     },
   });
-}
-
-export function noteSocialFollowReplyCompleted(
-  stats: SentMessageStats | null = null,
-  now = Date.now(),
-): boolean {
-  if (!sentThisSession) return false;
-  const state = readState();
-  if (!retryDue(state, now)) return false;
-  if (state.shows > 0 || usedEnough(state, stats, now)) {
-    showSocialFollowToast(now);
-    return true;
-  }
-  return false;
-}
-
-export function shouldShowSocialFollowPrompt(
-  stats: SentMessageStats | null = null,
-  now = Date.now(),
-): boolean {
-  const state = readState();
-  if (!retryDue(state, now)) return false;
-  return state.shows > 0 || usedEnough(state, stats, now);
 }

@@ -625,9 +625,9 @@ export interface SelectionSpeechPopupAction {
   readonly action: "play" | "stop" | "settings" | "dismiss";
 }
 
-export const SELECTION_POPUP_BUTTON_SIZE = 32;
-export const SELECTION_POPUP_WIDTH = 104;
-export const SELECTION_POPUP_GROWTH = { width: 56, height: 12 } as const;
+const SELECTION_POPUP_BUTTON_SIZE = 32;
+const SELECTION_POPUP_WIDTH = 104;
+const SELECTION_POPUP_GROWTH = { width: 56, height: 12 } as const;
 const SELECTION_POPUP_PLAYER_HEIGHT = SELECTION_POPUP_BUTTON_SIZE + SELECTION_POPUP_GROWTH.height;
 const SELECTION_POPUP_GAP = 8;
 
@@ -692,7 +692,7 @@ export interface SelectionSpeechPopupOptions {
   readonly watch: (changed: (anchor: SelectionSpeechAnchor | null) => void) => () => void;
 }
 
-export class SelectionSpeechPopup {
+class SelectionSpeechPopup {
   readonly #options: SelectionSpeechPopupOptions;
   #window: Electron.BrowserWindow | null = null;
   #width = SELECTION_POPUP_WIDTH;

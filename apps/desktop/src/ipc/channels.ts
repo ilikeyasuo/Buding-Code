@@ -256,3 +256,13 @@ export const OPENBOT_BROWSER_WINDOW_GET_STATE_CHANNEL = "desktop:openbot-browser
 export const OPENBOT_BROWSER_WINDOW_EVENT_CHANNEL = "desktop:openbot-browser-window-event";
 export const OPENBOT_BROWSER_CHROME_ACTION_CHANNEL = "desktop:openbot-browser-chrome-action";
 export const OPENBOT_BROWSER_CHROME_STATE_CHANNEL = "desktop:openbot-browser-chrome-state";
+export const OPENBOT_COMPUTER_USE_PERMISSION_HELP_SHOW_CHANNEL =
+  "desktop:openbot-computer-use-permission-help-show";
+export const OPENBOT_COMPUTER_USE_PERMISSION_APP_GET_CHANNEL =
+  "desktop:openbot-computer-use-permission-app-get";
+export const OPENBOT_COMPUTER_USE_PERMISSION_APP_REVEAL_CHANNEL =
+  "desktop:openbot-computer-use-permission-app-reveal";
+export const OPENBOT_COMPUTER_USE_PERMISSION_APP_DRAG_CHANNEL =
+  "desktop:openbot-computer-use-permission-app-drag";
+export const OPENBOT_COMPUTER_USE_PERMISSION_GUIDE_VISIBLE_CHANNEL =
+  "desktop:openbot-computer-use-permission-guide-visible";

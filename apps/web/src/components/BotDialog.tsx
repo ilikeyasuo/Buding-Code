@@ -82,8 +82,6 @@ import { Textarea } from "./ui/textarea";
 import { toastManager } from "./ui/toast";
 import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } from "./ui/wizard";
 
-export { botSettingAnchorId };
-
 const isOpenBotBotError = Schema.is(OpenBotBotError);
 
 export function reportBotFailure(title: string, result: AtomCommandResult<unknown, unknown>) {

@@ -168,6 +168,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   const sessions = new Map<string, ThreadSession>();
   const onBackup = new Set<string>();
   const wakes = new Set<number>();
+  const inFlightDeliveries = new Set<string>();
 
   const remember = (
     agentId: string,
@@ -2401,9 +2402,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (context.delivery.status === "queued") mailbox.setStatus(context.delivery.id, "starting");
     const done = Deferred.makeUnsafe<void>();
     starts.set(context.delivery.id, { agentId: context.delivery.recipientAgentId, done });
+    inFlightDeliveries.add(context.delivery.id);
     const releaseMemoryReservation = channels.memoryHold.reserveTurn();
     return Effect.forkIn(
-      run(context, done, runIn).pipe(Effect.ensuring(Effect.sync(releaseMemoryReservation))),
+      run(context, done, runIn).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            inFlightDeliveries.delete(context.delivery.id);
+            releaseMemoryReservation();
+          }),
+        ),
+      ),
       scope,
     ).pipe(Effect.asVoid);
   });
@@ -2414,9 +2423,41 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     ),
   );
 
+  channels.bootRecovery.setTurnInspector(
+    (context) =>
+      Effect.sync(() => {
+        if (starts.has(context.delivery.id) || inFlightDeliveries.has(context.delivery.id)) {
+          return {
+            status: "running" as const,
+            ...(context.delivery.turnId ? { turnId: context.delivery.turnId } : {}),
+          };
+        }
+        for (const running of active.values()) {
+          if (
+            running.agentId === context.delivery.recipientAgentId &&
+            context.delivery.turnId &&
+            running.turnId === context.delivery.turnId
+          ) {
+            return { status: "running" as const, turnId: running.turnId };
+          }
+        }
+        return null;
+      }),
+    (agentId, threadId, turnId) => {
+      for (const running of active.values()) {
+        if (
+          running.agentId === agentId &&
+          (running.threadId === threadId || running.turnId === turnId)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
+  );
+
   const recover = Effect.fn("DeliveryRunner.recover")(function* () {
     if (isSafeModeActive()) return;
-    yield* channels.bootRecovery.runBootRecovery().pipe(Effect.ignore);
     yield* taking.withPermits(1)(
       Effect.gen(function* () {
         for (const link of links.all()) {
@@ -2430,6 +2471,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         yield* Effect.forEach(mailbox.unfinished(), take, { discard: true });
       }),
     );
+    yield* channels.bootRecovery.runBootRecovery().pipe(Effect.ignore);
     for (const bot of bots.all()) channels.agentRoutines.reconcile(bot.id);
     yield* channels.flows.sweep();
     yield* channels.bootRecovery.startPeriodicMaintenance().pipe(Effect.ignore);

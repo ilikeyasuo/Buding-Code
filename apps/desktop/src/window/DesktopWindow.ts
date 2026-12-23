@@ -56,6 +56,11 @@ import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts"
 import { makeAltMenuTap } from "./AltMenuTap.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { clearWindowsNotifications } from "./WindowsNotificationHistory.ts";
+import {
+  applyWindowsTaskbarIcon,
+  setWindowTaskbarIdentity,
+  type WindowsTaskbarIdentity,
+} from "./WindowsTaskbarIcon.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
@@ -563,6 +568,38 @@ export const make = Effect.gen(function* () {
         disableHtmlFullscreenWindowResize: true,
       },
     });
+    if (environment.platform === "win32") {
+      const pngIconPath = Option.getOrUndefined(iconPaths.png);
+      const nativeIcon = pngIconPath ? Electron.nativeImage.createFromPath(pngIconPath) : null;
+      const taskbarIcon = nativeIcon && !nativeIcon.isEmpty() ? nativeIcon : null;
+      runFork(
+        applyWindowsTaskbarIcon({
+          icon: taskbarIcon,
+          appId: environment.appUserModelId,
+          executablePath: process.execPath,
+          userDataPath: Electron.app.getPath("userData"),
+          appDataPath: Electron.app.getPath("appData"),
+          desktopPath: Electron.app.getPath("desktop"),
+        }).pipe(
+          Effect.tap((resolvedIconPath) =>
+            Effect.sync(() => {
+              if (!resolvedIconPath) return;
+              const identity: WindowsTaskbarIdentity = {
+                appId: environment.appUserModelId,
+                executablePath: process.execPath,
+                iconPath: resolvedIconPath,
+                relaunchDisplayName: environment.displayName,
+              };
+              setWindowTaskbarIdentity(window, identity);
+              for (const openWindow of Electron.BrowserWindow.getAllWindows()) {
+                setWindowTaskbarIdentity(openWindow, identity);
+              }
+            }),
+          ),
+          Effect.ignore,
+        ),
+      );
+    }
     if (yield* Ref.get(desktopState.quitting)) {
       yield* electronWindow.destroyAll;
       return Option.none();

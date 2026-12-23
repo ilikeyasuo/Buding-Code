@@ -192,7 +192,7 @@ export interface VoiceServerDialogProps {
   readonly onClose: () => void;
 }
 
-export function VoiceServerDialog({
+function VoiceServerDialog({
   open,
   saved,
   probe = probeVoiceServer,

@@ -172,7 +172,7 @@ function applyToDocument(preferences: OpenBotPreferences): void {
   root.style.zoom = preferences.interfaceSize === 100 ? "" : `${preferences.interfaceSize}%`;
 }
 
-export const OPENBOT_PREFERENCES_CHANGED_EVENT = "t3code:openbot-preferences-changed";
+const OPENBOT_PREFERENCES_CHANGED_EVENT = "t3code:openbot-preferences-changed";
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -199,7 +199,7 @@ export function getOpenBotUseGpuAtStart(): boolean {
   return USE_GPU_AT_START;
 }
 
-export function getOpenBotPreferences(): OpenBotPreferences {
+function getOpenBotPreferences(): OpenBotPreferences {
   return current;
 }
 
@@ -224,7 +224,7 @@ export function setOpenBotPreference<Key extends OpenBotPreferenceKey>(
   emit();
 }
 
-export function subscribeOpenBotPreferences(listener: () => void): () => void {
+function subscribeOpenBotPreferences(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

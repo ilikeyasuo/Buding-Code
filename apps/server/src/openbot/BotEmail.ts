@@ -60,9 +60,7 @@ export function createEmailTools(
   return new AgentEmailTools(email, links);
 }
 
-export const EMAIL_AUTO_SEND_AFTER_MS = 10_000;
-export const EMAIL_EXTERNAL_CHAT_ERROR =
-  "Email tools are not available in an external chat. Ask the user in OpenBot.";
+const EMAIL_AUTO_SEND_AFTER_MS = 10_000;
 
 const READ_ONLY_EMAIL_ACTIONS: ReadonlySet<OpenBotEmailAction["_tag"]> = new Set([
   "list",
@@ -1573,6 +1571,8 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     service,
     emailTools,
     snapshot,
+    listPendingConfirmations: () =>
+      Array.from(pendingConfirmations.values(), (entry) => entry.confirmation),
     action,
     agentSendMode,
     setAgentSendMode,

@@ -30,15 +30,6 @@ function readRecoveryRecord(): RecoveryRecord | null {
   }
 }
 
-export function markDefaultServerDeleted(label: string): void {
-  try {
-    window.localStorage.setItem(
-      RECOVERY_STORAGE_KEY,
-      JSON.stringify({ deletedAt: new Date().toISOString(), label }),
-    );
-  } catch {}
-}
-
 export function DefaultServerRecovery({
   compact = false,
   onRestoreDefault,

@@ -345,7 +345,7 @@ function createMacMenuSymbol(
   return undefined;
 }
 
-export function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
+function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
   let keepRunningInBackground = options.initialKeepRunningInBackground ?? false;
   let showInDock = options.initialShowInDock ?? true;
   let hiddenWhileWorking = false;

@@ -42,7 +42,7 @@ export function customBackdropId(choice: string | null): string | null {
     : null;
 }
 
-export const CHAT_BACKDROP_BASE: Readonly<
+const CHAT_BACKDROP_BASE: Readonly<
   Record<ChatBackdropScene, { readonly light: string; readonly dark: string }>
 > = {
   pond: { light: "#e8f6f3", dark: "#0f2426" },
@@ -215,7 +215,7 @@ export function useCustomBackdrops(): readonly CustomBackdropSummary[] {
   );
 }
 
-export async function readCustomBackdrop(id: string): Promise<CustomBackdrop | null> {
+async function readCustomBackdrop(id: string): Promise<CustomBackdrop | null> {
   const record = await idbRequest<unknown>((await openStore("readonly")).get(id));
   return isCustomBackdrop(record) ? record : null;
 }

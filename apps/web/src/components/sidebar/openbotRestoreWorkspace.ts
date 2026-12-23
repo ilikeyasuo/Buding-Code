@@ -5,8 +5,8 @@ import type { OpenBotChatHistoryEntry } from "./openbotChatHistory";
 import type { OpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
 
 export const OPENBOT_PREFERENCES_STORAGE_KEY = "t3code:openbot-preferences:v1";
-export const OPENBOT_PREFERENCES_CHANGED_EVENT = "t3code:openbot-preferences-changed";
-export const OPENBOT_LAST_WORKSPACE_STORAGE_KEY = "t3code:openbot-last-workspace:v1";
+const OPENBOT_PREFERENCES_CHANGED_EVENT = "t3code:openbot-preferences-changed";
+const OPENBOT_LAST_WORKSPACE_STORAGE_KEY = "t3code:openbot-last-workspace:v1";
 
 const DEFAULT_RESTORE_LAST_WORKSPACE = true;
 

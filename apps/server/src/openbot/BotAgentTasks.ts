@@ -23,9 +23,9 @@ const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
 
-export const AGENT_STARTED_UNFINISHED_TASKS = 8;
-export const AGENT_TASK_OPEN_LIMIT = INPUT_LIMITS.agentTasks;
-export const TASK_REPORT_ANSWER_LIMIT = 6_000;
+const AGENT_STARTED_UNFINISHED_TASKS = 8;
+const AGENT_TASK_OPEN_LIMIT = INPUT_LIMITS.agentTasks;
+const TASK_REPORT_ANSWER_LIMIT = 6_000;
 const BRIEF_TURNS_KEPT = 200;
 
 export type BotAgentTaskEventType =

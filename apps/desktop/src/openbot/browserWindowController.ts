@@ -296,7 +296,7 @@ export function installOpenBotBrowserSessionPermissions(targetSession: Electron.
   }
 }
 
-export async function syncBrowserPartitionCookies(
+async function syncBrowserPartitionCookies(
   sourcePartition: string,
   targetPartition: string,
 ): Promise<number> {

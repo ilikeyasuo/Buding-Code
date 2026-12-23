@@ -30,7 +30,7 @@ interface PendingLocation {
   readonly deadline: ReturnType<typeof setTimeout>;
 }
 
-export const LOCATION_ANSWER_TIMEOUT_MS = 10 * 60_000;
+const LOCATION_ANSWER_TIMEOUT_MS = 10 * 60_000;
 export const BROWSER_LOCATION_DEFAULT_ACCURACY = 50;
 
 interface TabLocation {

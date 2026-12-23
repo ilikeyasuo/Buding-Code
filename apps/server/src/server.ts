@@ -153,6 +153,7 @@ import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import { layerBotWebhookRoute } from "./openbot/webhookRoute.ts";
 import { OpenBotChannels } from "./openbot/OpenBotChannels.ts";
+import { WatchRelay } from "./openbot/watchRelay.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
@@ -1279,7 +1280,14 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
     ),
-    layerBotWebhookRoute,
+    layerBotWebhookRoute.pipe(
+      Layer.provide(
+        Layer.effect(
+          WatchRelay,
+          Effect.map(OpenBotChannels, (channels) => channels.watchRelay),
+        ),
+      ),
+    ),
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,

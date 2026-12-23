@@ -44,6 +44,7 @@ import {
   useBotNotificationMatrixStore,
 } from "../botNotificationMatrixStore";
 import { readOpenBotDesktopNotificationsBridge } from "../openbotDesktopBridge";
+import { agentAskedHere } from "./chat/openbot/agentRequests";
 import { useBotsSidebarStore, botItemKey } from "./sidebar/botsSidebarStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
@@ -163,8 +164,12 @@ function isBotSilencedForNotification(
     return true;
   }
   const hidden = bot.hiddenAt === undefined ? hiddenBotKeys.includes(key) : bot.hiddenAt != null;
-  // When "Only my agents" is enabled, silence all direct notifications (including questions and approvals) from other members' or hidden bots (unless explicitly marked "My agent").
-  if (isOnlyMyAgentsEnabled() && isBotOtherMember(environmentId, bot.id, hidden)) {
+  // When "Only my agents" is enabled, silence all direct notifications (including questions and approvals) from other members' or hidden bots (unless explicitly marked "My agent" or asked from this window).
+  if (
+    isOnlyMyAgentsEnabled() &&
+    isBotOtherMember(environmentId, bot.id, hidden) &&
+    !agentAskedHere(environmentId, bot.id)
+  ) {
     return true;
   }
   if (

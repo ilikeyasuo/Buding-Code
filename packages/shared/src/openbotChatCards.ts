@@ -34,7 +34,7 @@ export type SunburstNode = Readonly<{
   children?: readonly SunburstNode[] | undefined;
 }>;
 
-export const CHAT_CHART_TYPES = [
+const CHAT_CHART_TYPES = [
   "line",
   "area",
   "bar",
@@ -51,7 +51,7 @@ export const CHAT_CHART_TYPES = [
 
 export type ChatChartType = (typeof CHAT_CHART_TYPES)[number];
 
-export const EXTENDED_CHART_TYPES = [
+const EXTENDED_CHART_TYPES = [
   ...CHAT_CHART_TYPES,
   "composed",
   "sparkline",
@@ -515,7 +515,7 @@ const EXTENDED_TYPE_ALIASES: ReadonlyMap<string, ExtendedChartType> = new Map([
   ["radial_bar", "radial-bar"],
 ]);
 
-export function isChatChartType(value: string): value is ChatChartType {
+function isChatChartType(value: string): value is ChatChartType {
   return CHAT_CHART_TYPES.some((type) => type === value);
 }
 
@@ -523,7 +523,7 @@ function isExtendedChartType(value: string): value is ExtendedChartType {
   return EXTENDED_CHART_TYPES.some((type) => type === value);
 }
 
-export function resolveExtendedChartType(name: string): ExtendedChartType | undefined {
+function resolveExtendedChartType(name: string): ExtendedChartType | undefined {
   const word = name.trim().toLowerCase();
   if (isExtendedChartType(word)) return word;
   return EXTENDED_TYPE_ALIASES.get(word);
@@ -669,7 +669,7 @@ function splitHeader(
   return { header: first, body: table.slice(1) };
 }
 
-export function parseChatChart(source: string, language?: string): ChatChartSpec | null {
+function parseChatChart(source: string, language?: string): ChatChartSpec | null {
   if (source.length > CHAT_CHART_MAX_SOURCE) return null;
   const lines = source
     .split(/\r?\n/u)
@@ -875,7 +875,7 @@ function parseSunburstNode(raw: unknown): SunburstNode | null {
   };
 }
 
-export function parseOpenBotChartPayload(raw: unknown): OpenBotChartCardData | null {
+function parseOpenBotChartPayload(raw: unknown): OpenBotChartCardData | null {
   const rec = asRecord(raw);
   if (!rec) return null;
 
@@ -2128,10 +2128,4 @@ export function parseOpenBotToolResultCards(
   toolResult: unknown,
 ): ReadonlyArray<OpenBotChatCardPayload> {
   return parseOpenBotToolResultCardsInner(toolResult, 0);
-}
-
-export function extractOpenBotCardsFromToolResults(
-  results: ReadonlyArray<unknown>,
-): ReadonlyArray<OpenBotChatCardPayload> {
-  return results.flatMap((result) => parseOpenBotToolResultCards(result));
 }

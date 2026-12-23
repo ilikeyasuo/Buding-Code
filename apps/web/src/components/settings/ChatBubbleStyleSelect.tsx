@@ -6,7 +6,7 @@ import {
 } from "../../lib/openbotPreferencesStore";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
-export const CHAT_BUBBLE_STYLE_LABELS: Readonly<Record<OpenBotChatBubbleStyle, string | Msg>> = {
+const CHAT_BUBBLE_STYLE_LABELS: Readonly<Record<OpenBotChatBubbleStyle, string | Msg>> = {
   solid: msg({ context: "chat bubble style" })`Solid`,
   tint: msg({ context: "chat bubble style" })`Tint`,
   classic: msg({ context: "chat bubble style" })`Classic`,

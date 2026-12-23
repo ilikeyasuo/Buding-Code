@@ -35,16 +35,16 @@ export type MergeNotesMode = "append" | "primary" | "replace";
 const COMPANY_SUFFIX_RE =
   /\b(inc|incorporated|llc|l\.l\.c|ltd|limited|corp|corporation|co|company|gmbh|ag|sa|sas|sarl|bv|nv|pty|plc|lp|llp)\b/gu;
 
-export function normalizeEmail(value: string): string {
+function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();
 }
 
-export function normalizePhone(value: string): string {
+function normalizePhone(value: string): string {
   const digits = value.replace(/\D+/gu, "");
   return digits.length >= 7 ? digits : "";
 }
 
-export function normalizeDomain(value: string): string {
+function normalizeDomain(value: string): string {
   const trimmed = value.trim().toLowerCase();
   if (!trimmed) return "";
   return trimmed
@@ -54,7 +54,7 @@ export function normalizeDomain(value: string): string {
     .trim();
 }
 
-export function normalizeName(value: string): string {
+function normalizeName(value: string): string {
   const cleaned = value
     .trim()
     .toLowerCase()

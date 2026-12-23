@@ -15,6 +15,7 @@ import {
   computeMemberMessageStats,
   computeWrappedSummary,
 } from "./BotWrapped.ts";
+import { recordSkillLoad } from "./SkillLoads.ts";
 
 const makeT3Schema = Effect.fn("BotWrappedTest.makeT3Schema")(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -438,5 +439,125 @@ describe("BotWrapped", () => {
         sentCount: 0,
       });
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "surfaces skill loads recorded by SkillLoads.ts and t3_openbot_skill_loads without double counting",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* makeT3Schema();
+        const openbotDb = makeOpenBotMemoryDb();
+        openbotDb.exec(`
+          CREATE TABLE IF NOT EXISTS t3_openbot_skill_loads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id TEXT NOT NULL,
+            thread_id TEXT,
+            turn_id TEXT NOT NULL,
+            skill_name TEXT NOT NULL,
+            skill_path TEXT NOT NULL,
+            tokens INTEGER NOT NULL,
+            loaded_at TEXT NOT NULL
+          );
+        `);
+
+        recordSkillLoad(openbotDb, {
+          agentId: "bot-a",
+          sessionId: "th-a",
+          turnId: "turn-skill-1",
+          itemId: "item-1",
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          skill: "code-review",
+          tokens: 400,
+          estimatedCostUsd: 0.0012,
+          occurredAt: "2026-04-02T09:00:00.000Z",
+        });
+
+        openbotDb
+          .prepare(
+            `INSERT INTO t3_openbot_skill_loads (agent_id, thread_id, turn_id, skill_name, skill_path, tokens, loaded_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            "bot-a",
+            "th-a",
+            "turn-skill-1",
+            "code-review",
+            "/skills/code-review/SKILL.md",
+            400,
+            "2026-04-02T09:00:00.000Z",
+            "bot-a",
+            "th-a",
+            "turn-skill-2",
+            "t3-release",
+            "/skills/t3-release/SKILL.md",
+            600,
+            "2026-04-02T10:00:00.000Z",
+          );
+
+        const deps: BotWrappedDeps = {
+          sqlClientOpt: Option.some(sql),
+          openbotDb,
+          viewer: { id: "viewer-1", admin: true },
+          hiddenAgents: new Set(),
+          bots: [
+            {
+              id: "bot-a",
+              projectId: "proj-a",
+              name: "Bot A",
+              title: "Engineer",
+              avatarUrl: null,
+              avatarHue: null,
+            },
+          ],
+          channels: [],
+          listAgentRoutines: () => [],
+          listAgentRoutineRuns: () => [],
+          listChannelRoutines: () => [],
+          listChannelRoutineRuns: () => [],
+          nowMs: Date.parse("2026-04-03T12:00:00.000Z"),
+        };
+
+        const host = yield* computeHostAnalytics(deps, {
+          startDate: "2026-04-01",
+          endDate: "2026-04-03",
+          timeZone: "UTC",
+        });
+        expect(host.skills).toEqual([
+          {
+            skill: "t3-release",
+            loads: 1,
+            tokens: 600,
+            estimatedCostUsd: null,
+            agents: 1,
+            share: 0.6,
+          },
+          {
+            skill: "code-review",
+            loads: 1,
+            tokens: 400,
+            estimatedCostUsd: 0.0012,
+            agents: 1,
+            share: 0.4,
+          },
+        ]);
+
+        const agentHost = yield* computeHostAnalytics(deps, {
+          agentId: "bot-a",
+          startDate: "2026-04-01",
+          endDate: "2026-04-03",
+          timeZone: "UTC",
+        });
+        expect(agentHost.skills).toHaveLength(2);
+        expect(agentHost.skills.map((s) => s.skill)).toEqual(["t3-release", "code-review"]);
+
+        const agent = yield* computeAgentAnalytics(deps, {
+          agentId: "bot-a",
+          startDate: "2026-04-01",
+          endDate: "2026-04-03",
+          timeZone: "UTC",
+        });
+        expect(agent.agentId).toBe("bot-a");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

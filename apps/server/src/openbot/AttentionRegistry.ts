@@ -2,6 +2,7 @@ import type {
   OpenBotAskUiRequest,
   OpenBotEmailPendingConfirmation,
   OpenBotMobileBridgeRequest,
+  OpenBotNearSignRequest,
   OpenBotVaultSecretRequest,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -10,18 +11,18 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 export const AGENT_RUNTIME_ATTENTION_LIMIT = 4;
-export const USER_ANSWER_LIMIT_MS = 10 * 60_000;
-export const DETACHED_QUESTION_RESTART_HOLD_MS = 24 * 60 * 60_000;
+const DETACHED_QUESTION_RESTART_HOLD_MS = 24 * 60 * 60_000;
 
-export const ATTENTION_QUEUE_ITEM_LIMIT = 100;
-export const ATTENTION_QUEUE_PICTURE_LIMIT = 4;
-export const ATTENTION_QUEUE_TITLE_LIMIT = 200;
-export const ATTENTION_QUEUE_SUMMARY_LIMIT = 500;
+const ATTENTION_QUEUE_ITEM_LIMIT = 100;
+const ATTENTION_QUEUE_PICTURE_LIMIT = 4;
+const ATTENTION_QUEUE_TITLE_LIMIT = 200;
+const ATTENTION_QUEUE_SUMMARY_LIMIT = 500;
 
 export type AttentionSource =
   | "ask-ui"
   | "vault"
   | "email"
+  | "near"
   | "mobile-bridge"
   | "orchestration"
   | "browser-takeover"
@@ -302,7 +303,10 @@ export function vaultRequestToAttentionEntry(request: OpenBotVaultSecretRequest)
 }
 
 export function emailConfirmationToAttentionEntry(
-  confirmation: OpenBotEmailPendingConfirmation,
+  confirmation: Pick<
+    OpenBotEmailPendingConfirmation,
+    "id" | "agentId" | "subject" | "to" | "createdAt"
+  >,
 ): AttentionEntry {
   return {
     requestId: confirmation.id,
@@ -315,6 +319,29 @@ export function emailConfirmationToAttentionEntry(
     summary: confirmation.to.join(", "),
     createdAt: confirmation.createdAt,
     permission: "privileged",
+  };
+}
+
+export function nearSignRequestToAttentionEntry(request: OpenBotNearSignRequest): AttentionEntry {
+  const parts = [
+    request.kind === "transfer" && request.amountNear
+      ? `Transfer ${request.amountNear} NEAR`
+      : request.kind,
+    request.receiverId ? `to ${request.receiverId}` : "",
+    request.methodName ? `(${request.methodName})` : "",
+  ].filter(Boolean);
+  return {
+    requestId: request.id,
+    source: "near",
+    kind: "approval",
+    agentId: request.botId ?? "code",
+    threadId: null,
+    turnId: null,
+    title: parts.join(" ") || "NEAR signature",
+    summary: request.reason || "",
+    createdAt: request.createdAt,
+    permission: "owner",
+    requiresOpenBot: true,
   };
 }
 

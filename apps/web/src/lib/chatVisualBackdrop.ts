@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export const CHAT_VISUAL_BACKDROP_STORAGE_KEY = "t3code:openbot-chat-backdrop:v1";
+const CHAT_VISUAL_BACKDROP_STORAGE_KEY = "t3code:openbot-chat-backdrop:v1";
 const CHAT_VISUAL_BACKDROP_EVENT = "t3code:openbot-chat-backdrop-change";
 
 export interface ChatVisualBackdrop {

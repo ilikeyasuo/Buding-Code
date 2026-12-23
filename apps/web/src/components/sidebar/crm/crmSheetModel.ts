@@ -43,7 +43,7 @@ export interface SheetColumn<R> {
 export const COLUMN_MIN_WIDTH = 72;
 export const COLUMN_MAX_WIDTH = 560;
 
-export const DEFAULT_HIDDEN_SHEET_COLUMNS: readonly string[] = [
+const DEFAULT_HIDDEN_SHEET_COLUMNS: readonly string[] = [
   "phone",
   "billingEmail",
   "taxId",
@@ -54,7 +54,7 @@ export const DEFAULT_HIDDEN_SHEET_COLUMNS: readonly string[] = [
 
 const SHEET_STATE_STORAGE_KEY = "t3code:crm-customers-sheet:v1";
 
-export function defaultCustomerSheetState(): SheetState {
+function defaultCustomerSheetState(): SheetState {
   return {
     sort: { column: "name", descending: false },
     hidden: [...DEFAULT_HIDDEN_SHEET_COLUMNS],

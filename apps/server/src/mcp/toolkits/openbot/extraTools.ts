@@ -1495,9 +1495,7 @@ const CANONICAL_SETTING_LINKS: Readonly<Record<OpenBotSettingLinkId, CanonicalSe
   },
 };
 
-export function resolveSettingLinkCard(
-  settingId: OpenBotSettingLinkId,
-): OpenBotSettingLinkChatCard {
+function resolveSettingLinkCard(settingId: OpenBotSettingLinkId): OpenBotSettingLinkChatCard {
   const entry = CANONICAL_SETTING_LINKS[settingId];
   return {
     itemType: openbotSettingLinkItemType(settingId),

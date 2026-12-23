@@ -705,7 +705,7 @@ const zonedDateTimeCandidates = (parts: ZonedParts, timezone: string): number[] 
   return candidates.toSorted((a, b) => a - b);
 };
 
-export const followUpLocalDate = (instant: string, timezone: string): string => {
+const followUpLocalDate = (instant: string, timezone: string): string => {
   if (instant.length === 10) return instant;
   const ms = Date.parse(instant);
   if (!Number.isFinite(ms)) return instant.slice(0, 16);
@@ -787,7 +787,7 @@ const withoutClockTime = (quote: string): string =>
     .replace(CLOCK_PATTERN, (value) => (/^\d+$/u.test(value) ? value : ""))
     .trim();
 
-export const clockTime = (quote: string): string | null => {
+const clockTime = (quote: string): string | null => {
   const time = normalizeDigits(quote);
   if (
     /\b(?:UTC|GMT|[PMCE][DS]T|CEST|CET|BST|IST|JST|PT|ET)\b|\dZ\b|[A-Za-z]+\/[A-Za-z_]+/u.test(time)

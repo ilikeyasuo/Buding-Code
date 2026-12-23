@@ -1,7 +1,7 @@
 import { msg, type Msg } from "gt-react";
 import { useSyncExternalStore } from "react";
 
-export const VOICE_SERVER_LIMITS = {
+const VOICE_SERVER_LIMITS = {
   address: 2_048,
   apiKey: 4_096,
   name: 256,
@@ -9,7 +9,7 @@ export const VOICE_SERVER_LIMITS = {
   message: 2_000,
 } as const;
 
-export const OPENAI_VOICES = [
+const OPENAI_VOICES = [
   "alloy",
   "ash",
   "coral",
@@ -21,7 +21,7 @@ export const OPENAI_VOICES = [
   "shimmer",
 ] as const;
 
-export const VOICE_SERVER_VOICE_PATHS = ["audio/voices", "audio/speech/voices"] as const;
+const VOICE_SERVER_VOICE_PATHS = ["audio/voices", "audio/speech/voices"] as const;
 
 export interface VoiceServerRoutes {
   readonly dictation: boolean;
@@ -92,7 +92,7 @@ export function validateVoiceServerApiKey(apiKey: string): "tooLong" | "invalidC
   return null;
 }
 
-export function voiceServerModelLists(
+function voiceServerModelLists(
   body: unknown,
 ): { readonly transcription: string[]; readonly speech: string[] } | null {
   if (!isRecord(body) || !Array.isArray(body.data)) return null;
@@ -120,7 +120,7 @@ export function voiceServerModelLists(
   return { transcription, speech };
 }
 
-export function voiceServerVoiceNames(body: unknown): string[] {
+function voiceServerVoiceNames(body: unknown): string[] {
   const list = Array.isArray(body)
     ? body
     : isRecord(body) && Array.isArray(body.voices)
@@ -264,7 +264,7 @@ if (typeof window !== "undefined") {
   });
 }
 
-export function getOpenBotVoiceServer(): VoiceServerSettings | null {
+function getOpenBotVoiceServer(): VoiceServerSettings | null {
   return current;
 }
 

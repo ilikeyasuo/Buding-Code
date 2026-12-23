@@ -81,17 +81,17 @@ const JSON_REWRITE_LIMIT = 1024 * 1024;
 const MAX_APPROVAL_BODY_BYTES = 2 * 1024 * 1024;
 
 export const STATELESS_PROTOCOL_VERSION = "2026-07-28";
-export const MAX_APPROVAL_ROUNDS = 3;
+const MAX_APPROVAL_ROUNDS = 3;
 
 export const MCP_APPROVAL_UNAVAILABLE_MESSAGE =
   "This MCP tool requires interactive user approval, which is not available in this session.";
-export const MCP_APPROVAL_NOBODY_ANSWERS_MESSAGE =
+const MCP_APPROVAL_NOBODY_ANSWERS_MESSAGE =
   "Nobody answered the MCP approval prompt, so the tool call was not run.";
 export const MCP_APPROVAL_DECLINED_MESSAGE =
   "The user declined the MCP approval prompt for this tool call.";
-export const MCP_APPROVAL_CLOSED_MESSAGE =
+const MCP_APPROVAL_CLOSED_MESSAGE =
   "The MCP approval prompt was closed before an answer was given.";
-export const MCP_SERVER_UNREACHABLE_MESSAGE = "The MCP server couldn't be reached.";
+const MCP_SERVER_UNREACHABLE_MESSAGE = "The MCP server couldn't be reached.";
 
 type JsonRpcId = string | number | null;
 
@@ -152,7 +152,7 @@ export class McpApprovalRelay extends Context.Service<
 
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-export function googleServer(url: string): boolean {
+function googleServer(url: string): boolean {
   return URL.canParse(url) && new URL(url).hostname.endsWith(".googleapis.com");
 }
 
@@ -269,7 +269,7 @@ export function approvalRefusalRewriter(
   return { push: (chunk) => chunk, end: () => "" };
 }
 
-export const rewriteApprovalRefusalStream = <E, R>(
+const rewriteApprovalRefusalStream = <E, R>(
   source: Stream.Stream<Uint8Array, E, R>,
   contentType: string | null,
   serverUrl: string,
@@ -299,7 +299,7 @@ export const rewriteApprovalRefusalStream = <E, R>(
     return Stream.concat(chunks, tail);
   });
 
-export function singleToolCall(
+function singleToolCall(
   body: Uint8Array | null,
   contentType: string | undefined,
 ): McpToolCall | null {
@@ -327,7 +327,7 @@ export function singleToolCall(
   };
 }
 
-export function callOrigin(call: McpToolCall): McpCallOrigin {
+function callOrigin(call: McpToolCall): McpCallOrigin {
   const itemId = call.meta[CALL_ITEM_ID_META];
   const threadId = call.meta[CALL_THREAD_ID_META];
   return {
@@ -336,7 +336,7 @@ export function callOrigin(call: McpToolCall): McpCallOrigin {
   };
 }
 
-export function inputRequired(result: unknown): McpInputRequired | null {
+function inputRequired(result: unknown): McpInputRequired | null {
   if (
     !isRecord(result) ||
     result.resultType !== "input_required" ||
@@ -374,7 +374,7 @@ const asksForForms = (error: Record<string, unknown>): boolean => {
   return error.code === MISSING_CAPABILITY_CODE;
 };
 
-export function approvalNeed(
+function approvalNeed(
   message: Record<string, unknown>,
   readsText: boolean,
 ): McpApprovalNeed | null {
@@ -389,7 +389,7 @@ export function approvalNeed(
   return null;
 }
 
-export function statelessToolCall(
+function statelessToolCall(
   call: McpToolCall,
   clientInfo: Record<string, unknown>,
   answers: {
@@ -428,7 +428,7 @@ export function statelessToolCall(
   });
 }
 
-export function eventPayload(event: string): string | null {
+function eventPayload(event: string): string | null {
   const data = event
     .split(/\r\n|\n|\r/u)
     .filter((line) => line.startsWith("data:"))
@@ -436,7 +436,7 @@ export function eventPayload(event: string): string | null {
   return data.length > 0 ? data.join("\n") : null;
 }
 
-export function parsedResponse(payload: string, id: JsonRpcId): Record<string, unknown> | null {
+function parsedResponse(payload: string, id: JsonRpcId): Record<string, unknown> | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payload);
@@ -447,7 +447,7 @@ export function parsedResponse(payload: string, id: JsonRpcId): Record<string, u
   return isRecord(parsed.result) || isRecord(parsed.error) ? parsed : null;
 }
 
-export function answerFor(
+function answerFor(
   text: string,
   contentType: string | null,
   id: JsonRpcId,
@@ -465,7 +465,7 @@ export function answerFor(
   return null;
 }
 
-export function providerAnswer(
+function providerAnswer(
   call: McpToolCall,
   message: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -484,7 +484,7 @@ export function providerAnswer(
   };
 }
 
-export function messageAnswer(call: McpToolCall, text: string): Record<string, unknown> {
+function messageAnswer(call: McpToolCall, text: string): Record<string, unknown> {
   return providerAnswer(call, {
     result: { isError: true, content: [{ type: "text", text }] },
   });

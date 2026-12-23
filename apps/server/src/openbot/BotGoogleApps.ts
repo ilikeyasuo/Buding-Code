@@ -33,9 +33,8 @@ import { routineCipher } from "./routineCipher.ts";
 export const OPENBOT_GOOGLE_APPS_OAUTH_CALLBACK_PATH = "/api/openbot/google-apps/oauth/callback";
 export const DEFAULT_GOOGLE_CLIENT_ID =
   "377728991172-kkk4955ok8li6dbav7al3pdu3cs55nft.apps.googleusercontent.com";
-export const GOOGLE_CLIENT_ID_PATTERN =
-  /^[0-9]{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com$/u;
-export const GOOGLE_OAUTH_TOKEN_PATH = "/v1/google/oauth/token";
+const GOOGLE_CLIENT_ID_PATTERN = /^[0-9]{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com$/u;
+const GOOGLE_OAUTH_TOKEN_PATH = "/v1/google/oauth/token";
 export const GOOGLE_APPS_FREE_CALLS = 5_000;
 const GOOGLE_APPS_CALLS_PER_CREDIT = 50;
 export const GOOGLE_APPS_SEARCH_CALLS = 10;
@@ -62,43 +61,6 @@ const GOOGLE_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo"
 const OAUTH_STATE_TTL_MS = 10 * 60_000;
 
 const GOOGLE_SCOPE_PREFIX = "https://www.googleapis.com/auth/";
-
-function joinGoogleScopes(...names: readonly string[]): string {
-  return names.map((name) => `${GOOGLE_SCOPE_PREFIX}${name}`).join(" ");
-}
-
-export const GOOGLE_MCP_SCOPES: Readonly<Record<string, string>> = {
-  "https://gmailmcp.googleapis.com/mcp/v1": joinGoogleScopes(
-    "gmail.readonly",
-    "gmail.compose",
-    "gmail.modify",
-  ),
-  "https://drivemcp.googleapis.com/mcp/v1": joinGoogleScopes("drive.readonly", "drive.file"),
-  "https://docsmcp.googleapis.com/mcp/v1": joinGoogleScopes(
-    "drive.readonly",
-    "drive.file",
-    "documents.readonly",
-    "documents",
-  ),
-  "https://sheetsmcp.googleapis.com/mcp/v1": joinGoogleScopes(
-    "drive.readonly",
-    "drive.file",
-    "spreadsheets.readonly",
-    "spreadsheets",
-  ),
-  "https://slidesmcp.googleapis.com/mcp/v1": joinGoogleScopes(
-    "drive.readonly",
-    "drive.file",
-    "presentations.readonly",
-    "presentations",
-  ),
-  "https://calendarmcp.googleapis.com/mcp/v1": joinGoogleScopes(
-    "calendar.calendarlist.readonly",
-    "calendar.events.freebusy",
-    "calendar.events.readonly",
-    "calendar.events",
-  ),
-};
 
 export type GoogleOAuthTokenRequest =
   | {
@@ -138,14 +100,7 @@ export interface GoogleSignIn {
   readonly prepare: () => Effect.Effect<void, Error>;
 }
 
-export function isGoogleSignInApp(
-  resource: string,
-  app: { readonly clientSecret?: string | undefined },
-): boolean {
-  return Object.hasOwn(GOOGLE_MCP_SCOPES, resource) && app.clientSecret === undefined;
-}
-
-export function googleTokenUrl(signalUrl: string): string {
+function googleTokenUrl(signalUrl: string): string {
   const url = new URL(signalUrl);
   url.protocol = url.protocol === "ws:" ? "http:" : "https:";
   url.pathname = GOOGLE_OAUTH_TOKEN_PATH;
@@ -154,7 +109,7 @@ export function googleTokenUrl(signalUrl: string): string {
   return url.toString();
 }
 
-export function createGoogleTokenBroker(
+function createGoogleTokenBroker(
   host: GoogleHost,
   httpFetch: typeof fetch = globalThis.fetch,
 ): GoogleTokenBroker {
@@ -216,37 +171,6 @@ function googleBrokerTokenRequest(
     return { grant, clientId, refreshToken, ...optional };
   }
   return null;
-}
-
-export function withGoogleTokenBroker(
-  httpFetch: typeof fetch,
-  google: Pick<GoogleSignIn, "clientId" | "broker">,
-  signal: AbortSignal,
-): typeof fetch {
-  return (async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-    const url = input instanceof URL ? input.href : typeof input === "string" ? input : input.url;
-    if (
-      init?.method !== "POST" ||
-      url !== GOOGLE_TOKEN_ENDPOINT ||
-      !(init.body instanceof URLSearchParams)
-    ) {
-      return httpFetch(input, init);
-    }
-    const form = init.body;
-    if (form.get("client_id") !== google.clientId) return httpFetch(input, init);
-    const request = googleBrokerTokenRequest(form, google.clientId);
-    if (!request) return httpFetch(input, init);
-    const activeSignal = init.signal ?? signal;
-    const response = await google.broker(request, activeSignal);
-    const refusal = await readGoogleBrokerRefusal(response);
-    if (refusal === "monthly_limit") {
-      throw new Error("Google Apps monthly usage limit reached.");
-    }
-    if (refusal !== null) {
-      throw new Error(`Google Apps sign-in broker is unavailable (${refusal}).`);
-    }
-    return response;
-  }) as typeof fetch;
 }
 
 const isAllowedGoogleApiUrl = (rawUrl: string): boolean => {

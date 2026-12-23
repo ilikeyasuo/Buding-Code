@@ -1357,7 +1357,12 @@ function ScheduleGrid({
             className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             aria-label={description}
             onClick={() =>
-              openRoutineDrawer(itemSelection.target, itemSelection.name, routine.id, "details")
+              openRoutineDrawer(
+                itemSelection.target,
+                itemSelection.name,
+                routine.id,
+                allowed ? "edit" : "details",
+              )
             }
           >
             <StatusGlyph status={status} />

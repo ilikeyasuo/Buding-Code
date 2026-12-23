@@ -199,6 +199,19 @@ export interface OpenBotDesktopBridge {
     readonly getState: () => Promise<OpenBotBrowserWindowState>;
     readonly onEvent: (listener: (event: OpenBotBrowserWindowEvent) => void) => () => void;
   };
+  readonly computerUsePermissionHelp?: {
+    readonly show: (
+      permission: "screen-recording" | "accessibility",
+      source?: "screen-ask" | { readonly sunshineAppPath: string },
+    ) => Promise<void>;
+    readonly getApp: () => Promise<{
+      readonly name: string;
+      readonly iconDataUrl: string | null;
+    } | null>;
+    readonly revealApp: () => Promise<void>;
+    readonly startDrag: () => Promise<void>;
+    readonly setGuideVisible: (visible: boolean) => Promise<void>;
+  };
 }
 
 declare global {

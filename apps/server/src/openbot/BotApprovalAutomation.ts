@@ -308,7 +308,7 @@ export function waitsForUser(answer: string | undefined): boolean {
   return (/[?？]/u.test(line) && !ASKS_TO_CONTINUE.test(line)) || WAITS_FOR_USER.test(line);
 }
 
-export function nextStepTiming(answer: string | undefined): "now" | "unclear" | null {
+function nextStepTiming(answer: string | undefined): "now" | "unclear" | null {
   if (ASKS_TO_CONTINUE.test(lastLine(answer))) return "now";
   const text = answer?.trim() ?? "";
   if (text.length === 0 || text.length > NEXT_STEP_ANSWER_MAX) return null;

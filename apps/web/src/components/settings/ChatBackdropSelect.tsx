@@ -16,7 +16,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 
 type BackdropOption = ChatBackdropChoice | "none";
 
-export const CHAT_BACKDROP_SCENE_LABELS: Readonly<Record<ChatBackdropScene, string | Msg>> = {
+const CHAT_BACKDROP_SCENE_LABELS: Readonly<Record<ChatBackdropScene, string | Msg>> = {
   pond: msg("Koi pond"),
   jellyfish: msg("Jellyfish"),
   sunset: msg("Retro sunset"),

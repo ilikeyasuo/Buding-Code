@@ -49,18 +49,14 @@ import {
 
 export {
   addressedTo,
-  buildSavedMeetingContext,
   cancelMeetRequest,
   changeMeetRequest,
   findRetryInvite,
-  formatNotes,
   isMeetRetryMessage,
   makeMeetFile,
-  MEET_AVATAR_FPS,
   MEET_RETRY_WINDOW_MS,
   MEET_STATUS,
   meetAction,
-  MeetChatReplies,
   meetCode,
   meetCommand,
   MeetDiscussion,
@@ -70,10 +66,8 @@ export {
   MeetWork,
   mentionedInMeetChat,
   noteExcerpts,
-  notesPrompt,
   publicQuery,
   removedMeetCommand,
-  resolveMeetAvatar,
   reviseInOneBreath,
   sanitizeMeetGuestName,
   XLSX_MIME_TYPE,
@@ -1155,7 +1149,7 @@ function pendingInputExpr(speaker: string): string {
   return `(!!window.openbotListener && (window.openbotListener.pendingSpeech(${name}) || window.openbotListener.pendingChat(${name})))`;
 }
 
-export function createPlaywrightMeetDriver(options?: {
+function createPlaywrightMeetDriver(options?: {
   readonly headless?: boolean;
   readonly resolveExecutablePath?: () => Effect.Effect<string | undefined>;
   readonly formTimeoutMs?: number;

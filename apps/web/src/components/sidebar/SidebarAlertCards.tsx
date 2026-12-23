@@ -266,7 +266,7 @@ export interface SidebarMachineCardProps {
   readonly onDismiss: () => void;
 }
 
-export function SidebarMachineCard({
+function SidebarMachineCard({
   serverName,
   metric,
   percent,
@@ -354,7 +354,7 @@ export interface SidebarStorageCardProps {
   readonly onDismiss: () => void;
 }
 
-export function SidebarStorageCard({
+function SidebarStorageCard({
   level,
   serverName,
   freeBytes,

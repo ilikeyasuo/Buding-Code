@@ -68,12 +68,6 @@ export function presentQueueDeliveries(
   return deliveries.filter((item) => item.status === "queued" || item.status === "starting");
 }
 
-export function queuedDeliveriesInOrder(
-  snapshot: OpenBotQueueSnapshot | undefined,
-): OpenBotQueueItem[] {
-  return (snapshot?.deliveries ?? []).filter((item) => item.status === "queued");
-}
-
 export function reorderableDmDeliveryIds(
   deliveries: readonly OpenBotQueueItem[],
   localEditingDeliveryId: string | null = null,

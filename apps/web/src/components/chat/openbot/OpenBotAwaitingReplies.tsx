@@ -31,7 +31,7 @@ const PREVIEW_LIMIT = 160;
 
 export type AwaitingReplyState = "asked" | "working" | "replied" | "failed" | "stopped";
 
-export function awaitingReplyEnded(state: AwaitingReplyState): boolean {
+function awaitingReplyEnded(state: AwaitingReplyState): boolean {
   return state === "replied" || state === "failed" || state === "stopped";
 }
 
@@ -83,7 +83,7 @@ function taskToAwaitingState(task: OpenBotAgentTask): AwaitingReplyState | null 
   return null;
 }
 
-export function deriveAgentAwaitingReplies(input: {
+function deriveAgentAwaitingReplies(input: {
   readonly selfBot: Pick<OpenBotBot, "id" | "name">;
   readonly threadId: string | null;
   readonly bots: ReadonlyArray<

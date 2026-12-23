@@ -25,7 +25,7 @@ const CARBON_MODIFIERS = {
   ctrl: 1 << 12,
 } as const;
 
-export const LAYOUT_INDEPENDENT_KEY_CODES: ReadonlyMap<string, number> = new Map([
+const LAYOUT_INDEPENDENT_KEY_CODES: ReadonlyMap<string, number> = new Map([
   ["Space", 49],
   ["Escape", 53],
   ["Tab", 48],

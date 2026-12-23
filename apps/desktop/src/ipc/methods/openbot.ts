@@ -1109,6 +1109,85 @@ export const browserWindowGetState = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const ComputerUsePermissionIdSchema = Schema.Literals(["screen-recording", "accessibility"]);
+
+const ComputerUsePermissionAppSchema = Schema.NullOr(
+  Schema.Struct({
+    name: Schema.String,
+    iconDataUrl: Schema.NullOr(Schema.String),
+  }),
+);
+
+export const computerUsePermissionHelpShow = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_HELP_SHOW_CHANNEL,
+  payload: Schema.Struct({
+    permission: ComputerUsePermissionIdSchema,
+    source: Schema.optional(
+      Schema.Union([
+        Schema.Literal("screen-ask"),
+        Schema.Struct({ sunshineAppPath: Schema.String }),
+      ]),
+    ),
+  }),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.computerUsePermissionHelpShow")(function* (input) {
+    const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
+    if (Option.isSome(macPermissions)) {
+      yield* macPermissions.value.showComputerUseHelp(input.permission, input.source);
+    }
+  }),
+});
+
+export const computerUsePermissionAppGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_APP_GET_CHANNEL,
+  payload: Schema.Void,
+  result: ComputerUsePermissionAppSchema,
+  handler: Effect.fn("desktop.ipc.openbot.computerUsePermissionAppGet")(function* (_input, event) {
+    const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
+    if (Option.isNone(macPermissions)) return null;
+    return yield* macPermissions.value.getComputerUsePermissionApp(event?.sender.id);
+  }),
+});
+
+export const computerUsePermissionAppReveal = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_APP_REVEAL_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.computerUsePermissionAppReveal")(
+    function* (_input, event) {
+      const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
+      if (Option.isSome(macPermissions)) {
+        yield* macPermissions.value.revealComputerUsePermissionApp(event?.sender.id);
+      }
+    },
+  ),
+});
+
+export const computerUsePermissionAppDrag = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_APP_DRAG_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.computerUsePermissionAppDrag")(function* (_input, event) {
+    const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
+    if (Option.isNone(macPermissions) || !event) return;
+    const contents = Electron.webContents.fromId(event.sender.id);
+    if (!contents || contents.isDestroyed()) return;
+    yield* macPermissions.value.startComputerUsePermissionAppDrag(contents);
+  }),
+});
+
+export const computerUsePermissionGuideVisible = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_GUIDE_VISIBLE_CHANNEL,
+  payload: Schema.Struct({ visible: Schema.Boolean }),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.openbot.computerUsePermissionGuideVisible")(function* (input) {
+    const macPermissions = yield* Effect.serviceOption(MacPermissions.MacPermissions);
+    if (Option.isSome(macPermissions)) {
+      yield* macPermissions.value.setComputerUsePermissionGuideVisible(input.visible);
+    }
+  }),
+});
+
 export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.installCleanup")(
   function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;

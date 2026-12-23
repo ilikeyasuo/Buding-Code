@@ -94,7 +94,7 @@ const RELAY_DELEGATION =
   /<realtime_delegation>\s*(?:<source>[^<]*<\/source>\s*)?<input>([^<]*)<\/input>/g;
 const RELAY_CONTEXT = /^(?:# AGENTS\.md instructions|<[A-Za-z_]+(?: [A-Za-z_]+)?>)/;
 
-export function relayRequest(text: string): string {
+function relayRequest(text: string): string {
   const inputs = [...text.matchAll(RELAY_DELEGATION)]
     .map((match) =>
       (match[1] ?? "")

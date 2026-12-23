@@ -14,16 +14,16 @@ export type DeliveryTerminalStatus = "completed" | "failed" | "interrupted";
 
 export const BOOT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const MAX_ACTIVITIES_PER_THREAD = 500;
-export const ACTIVITY_SCAN_ROWS = 4_096;
+const ACTIVITY_SCAN_ROWS = 4_096;
 export const MAX_SYNC_TOMBSTONES_PER_OWNER = 1_001;
-export const RETENTION_OWNERS_PER_BATCH = 25;
-export const RETENTION_ROWS_PER_DELETE = 2_000;
-export const RETENTION_BATCH_MILLISECONDS = 15;
+const RETENTION_OWNERS_PER_BATCH = 25;
+const RETENTION_ROWS_PER_DELETE = 2_000;
+const RETENTION_BATCH_MILLISECONDS = 15;
 
-export const THREAD_EVENT_COMPACTION_INTERVAL = Duration.hours(6);
-export const THREAD_EVENT_COMPACTION_START_DELAY = Duration.minutes(1);
-export const RETENTION_PRUNE_PAUSE = Duration.millis(5);
-export const RETENTION_PRUNE_REST = 9;
+const THREAD_EVENT_COMPACTION_INTERVAL = Duration.hours(6);
+const THREAD_EVENT_COMPACTION_START_DELAY = Duration.minutes(1);
+const RETENTION_PRUNE_PAUSE = Duration.millis(5);
+const RETENTION_PRUNE_REST = 9;
 
 const RESTART_INTERRUPTED_REASON =
   "OpenBot restarted before this delivery reached a confirmed terminal state.";
@@ -438,6 +438,10 @@ export interface BootRecovery {
     readonly pause?: boolean;
   }) => Effect.Effect<RetentionPruneResult>;
   readonly runBootRecovery: () => Effect.Effect<BootRecoveryReport, BootRecoveryError>;
+  readonly setTurnInspector: (
+    inspectTurn: BootRecoveryDeps["inspectTurn"],
+    isTurnStillRunning?: BootRecoveryDeps["isTurnStillRunning"],
+  ) => void;
   readonly startPeriodicMaintenance: () => Effect.Effect<void>;
   readonly stopPeriodicMaintenance: () => Effect.Effect<void>;
 }
@@ -449,6 +453,8 @@ export const makeBootRecovery = Effect.fn("BootRecovery.make")(function* (
   const orphanedDeliveryIds = new Set<string>();
   const lostToProviderExit = new Map<string, string | null>();
   let maintenanceFiber: Fiber.Fiber<void, never> | null = null;
+  let dynamicInspectTurn: BootRecoveryDeps["inspectTurn"] = deps.inspectTurn;
+  let dynamicIsTurnStillRunning: BootRecoveryDeps["isTurnStillRunning"] = deps.isTurnStillRunning;
 
   const orphanForProviderExit = (deliveryId: string, lowMemoryStop: string | null): void => {
     if (orphanedDeliveryIds.has(deliveryId)) return;
@@ -528,8 +534,8 @@ export const makeBootRecovery = Effect.fn("BootRecovery.make")(function* (
     const threadId =
       deps.deliveryThreadId?.(delivery.id) ?? deps.mainThreadIdForAgent?.(agentId) ?? null;
 
-    const inspected = deps.inspectTurn
-      ? yield* deps.inspectTurn(context, batchIds).pipe(Effect.orElseSucceed(() => null))
+    const inspected = dynamicInspectTurn
+      ? yield* dynamicInspectTurn(context, batchIds).pipe(Effect.orElseSucceed(() => null))
       : null;
 
     if (inspected?.status === "running") {
@@ -796,7 +802,7 @@ export const makeBootRecovery = Effect.fn("BootRecovery.make")(function* (
     const db = deps.database.connection;
 
     const agentTasksRepaired = yield* Effect.try({
-      try: () => repairDanglingAgentTasks(db, deps.mailbox, nowIso, deps.isTurnStillRunning),
+      try: () => repairDanglingAgentTasks(db, deps.mailbox, nowIso, dynamicIsTurnStillRunning),
       catch: (cause) => new BootRecoveryError({ stage: "repair-agent-tasks", cause }),
     });
 
@@ -885,6 +891,12 @@ export const makeBootRecovery = Effect.fn("BootRecovery.make")(function* (
     reconcileUnresolvedDeliveries,
     pruneRetention,
     runBootRecovery,
+    setTurnInspector: (inspectTurn, isTurnStillRunning) => {
+      dynamicInspectTurn = inspectTurn;
+      if (isTurnStillRunning !== undefined) {
+        dynamicIsTurnStillRunning = isTurnStillRunning;
+      }
+    },
     startPeriodicMaintenance,
     stopPeriodicMaintenance,
   };

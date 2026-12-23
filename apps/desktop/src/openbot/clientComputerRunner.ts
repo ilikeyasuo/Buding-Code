@@ -243,7 +243,7 @@ export async function requestClientComputerApproval(
   }
 }
 
-export function resolveCuaDriverBinary(
+function resolveCuaDriverBinary(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>> = process.env,
   resourcesPath?: string,
@@ -1720,7 +1720,7 @@ const CUA_DRIVER_SOCKET_TIMEOUT_MS = 30_000;
 const CUA_DRIVER_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const CUA_DRIVER_CLIENT_SESSION_ID = "bud-client-computer";
 
-export function resolveCuaDriverDaemonSocketPath(
+function resolveCuaDriverDaemonSocketPath(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>> = process.env,
   userDataPath?: string | null,

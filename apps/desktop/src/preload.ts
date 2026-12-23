@@ -935,4 +935,23 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
         ipcRenderer.removeListener(IpcChannels.OPENBOT_BROWSER_WINDOW_EVENT_CHANNEL, wrapped);
     },
   },
+  computerUsePermissionHelp: {
+    show: (
+      permission: "screen-recording" | "accessibility",
+      source?: "screen-ask" | { readonly sunshineAppPath: string },
+    ) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_HELP_SHOW_CHANNEL, {
+        permission,
+        ...(source !== undefined ? { source } : {}),
+      }),
+    getApp: () => ipcRenderer.invoke(IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_APP_GET_CHANNEL),
+    revealApp: () =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_APP_REVEAL_CHANNEL),
+    startDrag: () =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_APP_DRAG_CHANNEL),
+    setGuideVisible: (visible: boolean) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_COMPUTER_USE_PERMISSION_GUIDE_VISIBLE_CHANNEL, {
+        visible,
+      }),
+  },
 });

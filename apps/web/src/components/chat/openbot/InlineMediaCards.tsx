@@ -42,7 +42,7 @@ const PLAYBACK_SPEEDS = [1, 1.5, 2, 0.5] as const;
 const IN_PAGE_URL = /^(?:blob|data):/u;
 const MAX_MEDIA_SIZE_MEMORY = 128;
 
-export const FAILED_MEDIA_RATIO = "3 / 1";
+const FAILED_MEDIA_RATIO = "3 / 1";
 
 const mediaSizeMemory = new Map<string, { readonly width: number; readonly height: number }>();
 
@@ -65,7 +65,7 @@ function rememberedMediaSize(
   return mediaSizeMemory.get(key) ?? null;
 }
 
-export function normalizeAspectRatio(raw: string | undefined): MediaGenerationAspectRatio {
+function normalizeAspectRatio(raw: string | undefined): MediaGenerationAspectRatio {
   const lowered = raw?.trim().toLowerCase();
   if (lowered === "portrait" || lowered === "9:16" || lowered === "4:5" || lowered === "3:4") {
     return "portrait";
@@ -195,7 +195,7 @@ function MediaGenerationStageFailure({
   );
 }
 
-export function ImageGenerationCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
+function ImageGenerationCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
   const gt = useGT();
   const memoryKey = data.attachmentId ?? data.src;
   const [lightbox, setLightbox] = useState(false);
@@ -378,7 +378,7 @@ export function ImageGenerationCard({ data }: { readonly data: OpenBotInlineMedi
   );
 }
 
-export function VideoGenerationCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
+function VideoGenerationCard({ data }: { readonly data: OpenBotInlineMediaCardData }) {
   const gt = useGT();
   const memoryKey = data.attachmentId ?? data.src;
   const videoRef = useRef<HTMLVideoElement | null>(null);

@@ -144,6 +144,9 @@ function MacSystemPermissionsSection() {
     setCheckError(null);
     const action = kind === "screen-recording" ? "allow-screen-recording" : "allow-accessibility";
     const result = await settlePromise(() => bridge.setupSnapShot(action));
+    void readOpenBotDesktopBridge()
+      ?.computerUsePermissionHelp?.show(kind)
+      .catch(() => undefined);
     setOpeningKind(null);
     if (result._tag !== "Success") {
       toastManager.add({

@@ -32,7 +32,7 @@ export interface OpenBotHistoryThreadRef {
   readonly archivedAt: unknown;
 }
 
-export function sameOpenBotHistoryChat(
+function sameOpenBotHistoryChat(
   left: OpenBotChatHistoryEntry | undefined,
   right: OpenBotChatHistoryEntry | undefined,
 ): boolean {
@@ -46,7 +46,7 @@ export function sameOpenBotHistoryChat(
       : false;
 }
 
-export function sameOpenBotHistoryEntry(
+function sameOpenBotHistoryEntry(
   left: OpenBotChatHistoryEntry | undefined,
   right: OpenBotChatHistoryEntry | undefined,
 ): boolean {
@@ -57,7 +57,7 @@ export function sameOpenBotHistoryEntry(
   return true;
 }
 
-export function completesOpenBotHistoryEntry(
+function completesOpenBotHistoryEntry(
   held: OpenBotChatHistoryEntry | undefined,
   entry: OpenBotChatHistoryEntry | undefined,
 ): boolean {
@@ -139,7 +139,7 @@ export function findOpenBotHistoryBot(
   return bots.find((bot) => bot.id === botId) ?? null;
 }
 
-export function findOpenBotHistoryChannel(
+function findOpenBotHistoryChannel(
   environments: readonly OpenBotEnvironment[],
   environmentId: EnvironmentId,
   channelId: string,
@@ -274,14 +274,3 @@ export const useOpenBotChatHistoryStore = create<OpenBotChatHistoryStoreState>((
     };
   },
 }));
-
-export function resetOpenBotChatHistoryForTests(): void {
-  useOpenBotChatHistoryStore.setState({
-    entries: [],
-    index: -1,
-    pendingTarget: null,
-    activeEnvironmentId: null,
-    goBackHandler: null,
-    goForwardHandler: null,
-  });
-}

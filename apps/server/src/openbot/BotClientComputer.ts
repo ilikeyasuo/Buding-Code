@@ -46,10 +46,10 @@ export interface ClientComputerViewer {
   readonly admin: boolean;
 }
 
-export const DEFAULT_CLIENT_COMPUTER_RUN_TIMEOUT_MS = CLIENT_COMPUTER_LIMITS.runDefaultMs;
-export const MIN_CLIENT_COMPUTER_RUN_TIMEOUT_MS = CLIENT_COMPUTER_LIMITS.runMinMs;
-export const MAX_CLIENT_COMPUTER_RUN_TIMEOUT_MS = CLIENT_COMPUTER_LIMITS.runMaxMs;
-export const APPROVAL_TEXT_LIMIT = 1_500;
+const DEFAULT_CLIENT_COMPUTER_RUN_TIMEOUT_MS = CLIENT_COMPUTER_LIMITS.runDefaultMs;
+const MIN_CLIENT_COMPUTER_RUN_TIMEOUT_MS = CLIENT_COMPUTER_LIMITS.runMinMs;
+const MAX_CLIENT_COMPUTER_RUN_TIMEOUT_MS = CLIENT_COMPUTER_LIMITS.runMaxMs;
+const APPROVAL_TEXT_LIMIT = 1_500;
 const DEFAULT_PRESENCE_TTL_MS = 75_000;
 const DEFAULT_RECONNECT_WAIT_MS = 10_000;
 const DEFAULT_REMOTE_SESSION_IDLE_MS = 300_000;
@@ -57,7 +57,7 @@ const REMOTE_SCREENSHOT_SIDE = 1568;
 const SCREENSHOT_TOOLS = new Set(["get_window_state"]);
 const SCREENSHOT_SIZE_ARGUMENTS = ["max_image_dimension", "max_dimension"];
 
-export const REMOTE_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
+const REMOTE_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "move_cursor",
   "set_agent_cursor_enabled",
   "set_agent_cursor_motion",
@@ -78,8 +78,8 @@ export const REMOTE_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "agent_display",
 ]);
 
-export const HIDDEN_FROM_APPROVAL = `The person must approve each action, and the approval request shows at most ${APPROVAL_TEXT_LIMIT} characters of a command, target, folder, path or written text, with no invisible control or format characters and no line breaks in a folder or path. Write a long text in parts with write_file and append: true, put a long command in a script file that way, then run the script.`;
-export const COMPUTER_USE_HIDDEN_FROM_APPROVAL = `The person must approve each Computer Use action, and the approval request shows at most ${APPROVAL_TEXT_LIMIT} characters of its arguments, with no invisible control or format characters. Type a long text in parts with several type_text calls.`;
+const HIDDEN_FROM_APPROVAL = `The person must approve each action, and the approval request shows at most ${APPROVAL_TEXT_LIMIT} characters of a command, target, folder, path or written text, with no invisible control or format characters and no line breaks in a folder or path. Write a long text in parts with write_file and append: true, put a long command in a script file that way, then run the script.`;
+const COMPUTER_USE_HIDDEN_FROM_APPROVAL = `The person must approve each Computer Use action, and the approval request shows at most ${APPROVAL_TEXT_LIMIT} characters of its arguments, with no invisible control or format characters. Type a long text in parts with several type_text calls.`;
 
 const NOT_SHARED =
   "The person who sent this message does not share a computer with this server now. Tell the person to open OpenBot on their computer and turn on Server Settings > General > Share this computer with agents. Do not try another way to reach their computer.";
@@ -98,7 +98,7 @@ export function clampRunTimeoutMs(value: unknown): number {
   );
 }
 
-export function formatRunTimeoutText(timeoutMs: number, partialOutput?: string | null): string {
+function formatRunTimeoutText(timeoutMs: number, partialOutput?: string | null): string {
   const status = `The command did not finish in ${Math.round(timeoutMs / 1000)} seconds and was stopped.`;
   const body = partialOutput?.trim() ? partialOutput : "(no output)";
   return `${status}\n${body}`;
@@ -123,11 +123,11 @@ export function hiddenFromApproval(command: OpenBotClientComputerCommand): boole
   return place.length > APPROVAL_TEXT_LIMIT || /[\p{Cc}\p{Cf}]/u.test(place);
 }
 
-export function computerRequester(requesters: readonly string[]): string | null {
+function computerRequester(requesters: readonly string[]): string | null {
   return requesters.length === 1 ? (requesters[0] ?? null) : null;
 }
 
-export function sameComputerName(left: string, right: string): boolean {
+function sameComputerName(left: string, right: string): boolean {
   const normal = (value: string) => value.replace(/\s+/gu, " ").trim().toLowerCase();
   return normal(left) === normal(right);
 }
@@ -172,7 +172,7 @@ export function resolveClientComputerDevice<
   };
 }
 
-export function checkClientComputerRename(
+function checkClientComputerRename(
   computers: readonly { readonly id: string; readonly name: string }[],
   target: { readonly id: string; readonly name: string },
   name: string,

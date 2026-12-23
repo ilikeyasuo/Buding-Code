@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import type * as Electron from "electron";
 
-export const MAX_SELECTED_TEXT_WATCH_CHARS = 12_000;
+const MAX_SELECTED_TEXT_WATCH_CHARS = 12_000;
 
 const UTF8_ENCODING = 0x08000100;
 const AX_RECT = 3;
@@ -380,7 +380,7 @@ function Get-Anchor($selection) {
 }
 `;
 
-export const WINDOWS_WATCH_SELECTION_SCRIPT = `${WINDOWS_UI_AUTOMATION_PRELUDE}
+const WINDOWS_WATCH_SELECTION_SCRIPT = `${WINDOWS_UI_AUTOMATION_PRELUDE}
 while ($null -ne [Console]::ReadLine()) {
   $key = ''
   try { $key = Get-Anchor (Get-Selection) } catch { $key = '' }
@@ -388,7 +388,7 @@ while ($null -ne [Console]::ReadLine()) {
 }
 `;
 
-export const WINDOWS_READ_SELECTION_SCRIPT = `${WINDOWS_UI_AUTOMATION_PRELUDE}
+const WINDOWS_READ_SELECTION_SCRIPT = `${WINDOWS_UI_AUTOMATION_PRELUDE}
 $selection = Get-Selection
 if (!$selection) { exit 0 }
 if ($env:OPENBOT_SELECTION_ANCHOR -and (Get-Anchor $selection) -ne $env:OPENBOT_SELECTION_ANCHOR) { exit 0 }

@@ -29,7 +29,7 @@ export function botSettingAnchorId(settingId: OpenBotSettingLinkId): string {
   return `bot-setting-${settingId.replaceAll(".", "-")}`;
 }
 
-export const FIRST_BOT_AVATAR_SEEDS: readonly string[] = [
+const FIRST_BOT_AVATAR_SEEDS: readonly string[] = [
   "first-bot:cercle-attentif",
   "first-bot:squircle-curieux",
   "first-bot:triangle-neutre",

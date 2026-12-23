@@ -448,7 +448,7 @@ export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effe
 
 type BrowserTakeovers = Effect.Success<ReturnType<typeof makeBrowserTakeovers>>;
 
-export const BROWSER_CARD_FIELDS = [
+const BROWSER_CARD_FIELDS = [
   "number",
   "securityCode",
   "expiry",
@@ -518,7 +518,7 @@ export interface BrowserCardFieldDescription {
   readonly network: boolean;
 }
 
-export function parseCardFieldDescription(value: unknown): BrowserCardFieldDescription | null {
+function parseCardFieldDescription(value: unknown): BrowserCardFieldDescription | null {
   const rec = asRecord(value);
   if (!rec) return null;
   const {
@@ -564,8 +564,7 @@ export function parseCardFieldDescription(value: unknown): BrowserCardFieldDescr
   };
 }
 
-export const LOADED_FROM_NETWORK =
-  "performance.getEntriesByType('navigation')[0]?.workerStart === 0";
+const LOADED_FROM_NETWORK = "performance.getEntriesByType('navigation')[0]?.workerStart === 0";
 
 export const CARD_FIELD_DESCRIPTION_FUNCTION = `function() {
   const form = this.form;
@@ -773,7 +772,7 @@ export const SECRET_SUBMIT_CLICK_FUNCTION = `function(expected) {
 export const CONSENT_WORLD_NAME = "t3-openbot-consent";
 const CONSENT_WATCH_MS = 15_000;
 
-export const CONSENT_REJECT_SELECTORS = [
+const CONSENT_REJECT_SELECTORS = [
   "#onetrust-reject-all-handler",
   "#CybotCookiebotDialogBodyButtonDecline",
   "#didomi-notice-disagree-button",
@@ -784,7 +783,7 @@ export const CONSENT_REJECT_SELECTORS = [
   "[data-testid='uc-deny-all-button']",
 ] as const;
 
-export const CONSENT_REJECT_LABEL = new RegExp(
+const CONSENT_REJECT_LABEL = new RegExp(
   `^(?:${[
     "(?:reject|decline|deny|refuse|disagree)(?: all)?(?: (?:optional |non essential |additional )?cookies)?",
     "(?:i )?do not (?:accept|agree)",
@@ -934,7 +933,7 @@ export const CONSENT_SCRIPT = String.raw`(() => {
 })();`;
 
 export const SESSION_COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
-export const SIGN_IN_COOKIE_MAX_COUNT = 150;
+const SIGN_IN_COOKIE_MAX_COUNT = 150;
 export const SIGN_IN_STORAGE_WORLD = "t3-openbot-sign-in-storage";
 const SIGN_IN_STORAGE_WRITE_TIMEOUT_MS = 5_000;
 const COOKIE_DOMAIN_PATTERN = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/u;
@@ -997,7 +996,7 @@ const toCdpSameSite = (sameSite: BrowserSignInSameSite): "Strict" | "Lax" | "Non
   }
 };
 
-export function keptSessionCookieExpiration(nowMs: number): number {
+function keptSessionCookieExpiration(nowMs: number): number {
   return Math.floor(nowMs / 1000) + SESSION_COOKIE_LIFETIME_SECONDS;
 }
 
@@ -1013,7 +1012,7 @@ function setCookieClearsValue(pair: string): boolean {
   return separator >= 0 && pair.slice(separator + 1).trim() === "";
 }
 
-export function withSessionCookieMaxAge(setCookie: string): string {
+function withSessionCookieMaxAge(setCookie: string): string {
   const [pair = "", ...attributes] = setCookie.split(";");
   if (setCookieHasExpiry(attributes) || setCookieClearsValue(pair)) return setCookie;
   return `${setCookie}; Max-Age=${SESSION_COOKIE_LIFETIME_SECONDS}`;
@@ -1035,7 +1034,7 @@ export function headersKeepingSessionCookies(
   return changed ? kept : null;
 }
 
-export const BROWSER_ELEMENT_NOTE_LIMITS = {
+const BROWSER_ELEMENT_NOTE_LIMITS = {
   notes: 20,
   text: 2_000,
   label: 120,
@@ -1105,21 +1104,19 @@ export const PICKER_WORLD_NAME = "t3-openbot-element-picker";
 const PICKER_GLOBAL = "__openbotPicker";
 const PICKER_CONCEAL_TIMEOUT_MS = 1_500;
 const PICKER_REVEAL_TIMEOUT_MS = 5_000;
-
-export const PICKER_NEXT_SCRIPT = `globalThis.${PICKER_GLOBAL}?.next()`;
-export const PICKER_STOP_SCRIPT = `globalThis.${PICKER_GLOBAL}?.stop()`;
+const PICKER_STOP_SCRIPT = `globalThis.${PICKER_GLOBAL}?.stop()`;
 export const PICKER_CONCEAL_SCRIPT = `globalThis.${PICKER_GLOBAL}?.conceal(true)`;
 export const PICKER_REVEAL_SCRIPT = `globalThis.${PICKER_GLOBAL}?.conceal(false)`;
 
-export function pickerPinsScript(pins: readonly ServerBrowserElementPin[]): string {
+function pickerPinsScript(pins: readonly ServerBrowserElementPin[]): string {
   return `globalThis.${PICKER_GLOBAL}?.setPins(${JSON.stringify(pins)})`;
 }
 
-export function pickerOpenScript(id: string): string {
+function pickerOpenScript(id: string): string {
   return `globalThis.${PICKER_GLOBAL}?.open(${JSON.stringify(id)})`;
 }
 
-export function pickerScript(
+function pickerScript(
   labels: ServerBrowserElementPickerLabels,
   pins: readonly ServerBrowserElementPin[],
   startPicking: boolean,

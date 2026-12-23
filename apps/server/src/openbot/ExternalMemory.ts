@@ -60,7 +60,7 @@ export function isValidLocalHindsightUrl(raw: string): boolean {
 }
 
 /** Matches upstream `hindsightSingleBankUrl` (`/(?:^|\/)mcp\/[^/]+\/?$/iu`). */
-export function hindsightSingleBankUrl(url: string): boolean {
+function hindsightSingleBankUrl(url: string): boolean {
   const parsed = URL.parse(withoutAccountFragment(url).trim());
   return parsed !== null && /(?:^|\/)mcp\/[^/]+\/?$/iu.test(parsed.pathname);
 }
@@ -73,7 +73,7 @@ function hasAuthorizationHeader(headers: ExternalMemoryServerState["headers"]): 
 }
 
 /** Matches upstream `agentMemoryAppRequiresSignIn` for Hindsight/Mem0 MCP servers. */
-export function externalMemoryRequiresSignIn(
+function externalMemoryRequiresSignIn(
   app: ExternalMemoryApp,
   server: Pick<ExternalMemoryServerState, "url" | "headers">,
 ): boolean {

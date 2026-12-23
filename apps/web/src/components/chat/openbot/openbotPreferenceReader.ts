@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
-export const OPENBOT_PREFERENCES_STORAGE_KEY = "t3code:openbot-preferences:v1";
-export const OPENBOT_PREFERENCES_CHANGED_EVENT = "t3code:openbot-preferences-changed";
+const OPENBOT_PREFERENCES_STORAGE_KEY = "t3code:openbot-preferences:v1";
+const OPENBOT_PREFERENCES_CHANGED_EVENT = "t3code:openbot-preferences-changed";
 
 interface OpenBotBooleanPreferences {
   readonly compactMessageActions: boolean;
@@ -74,24 +74,10 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function readOpenBotBooleanPreference<Key extends keyof OpenBotBooleanPreferences>(
-  key: Key,
-): OpenBotBooleanPreferences[Key] {
-  return refreshSnapshot()[key];
-}
-
 export function useOpenBotCompactMessageActions(): boolean {
   return useSyncExternalStore(
     subscribe,
     () => cached.compactMessageActions,
     () => DEFAULTS.compactMessageActions,
-  );
-}
-
-export function useOpenBotRestoreLastWorkspace(): boolean {
-  return useSyncExternalStore(
-    subscribe,
-    () => cached.restoreLastWorkspace,
-    () => DEFAULTS.restoreLastWorkspace,
   );
 }

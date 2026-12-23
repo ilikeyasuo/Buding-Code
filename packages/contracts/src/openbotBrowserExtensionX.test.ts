@@ -5,7 +5,6 @@ import {
   X_AGENT_LISTING_ID,
   X_PAGE_PARTS,
   X_PAGE_RULES_DEFAULT,
-  X_PAGE_RULES_ROUTE,
   X_PAYLOAD_LIMITS,
   decodeXPageRules,
   decodeXReplyPayload,
@@ -15,8 +14,7 @@ import {
 describe("openbotBrowserExtensionX", () => {
   it("exports canonical route and listing identifiers", () => {
     expect(X_AGENT_LISTING_ID).toBe("openbot-curated-agent-x-desk");
-    expect(X_PAGE_RULES_ROUTE).toBe("/api/openbot/browser-extension/x-rules");
-    expect(OPENBOT_BROWSER_EXTENSION_X_RULES_PATH).toBe(X_PAGE_RULES_ROUTE);
+    expect(OPENBOT_BROWSER_EXTENSION_X_RULES_PATH).toBe("/api/openbot/browser-extension/x-rules");
     expect(X_PAGE_PARTS).toHaveLength(11);
   });
 

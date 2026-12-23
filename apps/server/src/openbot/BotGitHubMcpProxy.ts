@@ -23,14 +23,14 @@ const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.U
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
 
-export const GITHUB_CONNECTOR_MCP_SERVER_ID = "openbot-github";
-export const GITHUB_CONNECTOR_MCP_SERVER_NAME = "github";
-export const GITHUB_COPILOT_MCP_URL = "https://api.githubcopilot.com/mcp/";
+const GITHUB_CONNECTOR_MCP_SERVER_ID = "openbot-github";
+const GITHUB_CONNECTOR_MCP_SERVER_NAME = "github";
+const GITHUB_COPILOT_MCP_URL = "https://api.githubcopilot.com/mcp/";
 export const GITHUB_TEXT_PAGES_HEADER = "x-openbot-github-text-pages";
 
-export const GITHUB_RESULT_BYTES = 40_000;
-export const MAX_PENDING_BYTES = 8 * 1024 * 1024;
-export const PAGE_LIFETIME_MS = 5 * 60_000;
+const GITHUB_RESULT_BYTES = 40_000;
+const MAX_PENDING_BYTES = 8 * 1024 * 1024;
+const PAGE_LIFETIME_MS = 5 * 60_000;
 
 const UPSTREAM_TIMEOUT_MS = 5 * 60_000;
 const UPSTREAM_CONNECT_TIMEOUT_MS = 20_000;
@@ -319,7 +319,7 @@ const safeContentBlock = (input: GitHubMcpContentBlock): GitHubMcpContentBlock =
   return block;
 };
 
-export const safeGitHubResult = (result: GitHubMcpCallResult): GitHubMcpCallResult => {
+const safeGitHubResult = (result: GitHubMcpCallResult): GitHubMcpCallResult => {
   const { content, ...details } = result;
   const masked = toSecretSafeValue(details);
   if (!isRecord(masked) || (result.structuredContent && !isRecord(masked.structuredContent))) {

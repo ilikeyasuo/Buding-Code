@@ -1,5 +1,4 @@
-// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/node-builtin-import -- Raw TCP/TLS proxy handshakes, DNS lookup, and WebRTC egress mux run inside Node stream/Promise callbacks outside the Effect runtime.
-import * as NodeDnsPromises from "node:dns/promises";
+// oxlint-disable effecttsgo/global-timers, effecttsgo/node-builtin-import -- Raw TCP/TLS proxy handshakes, DNS lookup, and WebRTC egress mux run inside Node stream/Promise callbacks outside the Effect runtime.
 import * as NodeEvents from "node:events";
 import * as NodeNet from "node:net";
 import * as NodeStream from "node:stream";
@@ -46,16 +45,9 @@ import { routineCipher } from "./routineCipher.ts";
 const PROXY_CONNECT_TIMEOUT_MS = 20_000;
 const PROXY_HEAD_MAX_BYTES = 64 * 1024;
 const SITE_REFUSALS_MAX = 64;
-
-export const BROWSER_EGRESS_CAPABILITY = "browser-egress-v1";
-export const BROWSER_EGRESS_CHANNEL = "openbot.browser-egress.v1";
-export const BROWSER_EGRESS_MAX_STREAMS = 256;
-export const BROWSER_EGRESS_WINDOW_BYTES = 256 * 1024;
-export const BROWSER_EGRESS_MAX_DATA_BYTES = 64 * 1024;
-
-const REOPEN_FIRST_DELAY_MS = 1_000;
-const REOPEN_MAX_DELAY_MS = 60_000;
-const STABLE_CHANNEL_MS = 30_000;
+const BROWSER_EGRESS_MAX_STREAMS = 256;
+const BROWSER_EGRESS_WINDOW_BYTES = 256 * 1024;
+const BROWSER_EGRESS_MAX_DATA_BYTES = 64 * 1024;
 
 export type BrowserEgressRefusal = "address" | "lookup" | "connect" | "streams";
 
@@ -86,7 +78,7 @@ const MAX_STREAM_ID = 0xffff_ffff;
 const isValidStreamId = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_STREAM_ID;
 
-export function isBrowserEgressTargetHost(value: unknown): value is string {
+function isBrowserEgressTargetHost(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length >= 1 &&
@@ -95,11 +87,11 @@ export function isBrowserEgressTargetHost(value: unknown): value is string {
   );
 }
 
-export function encodeBrowserEgressControl(message: BrowserEgressControl): string {
+function encodeBrowserEgressControl(message: BrowserEgressControl): string {
   return JSON.stringify(message);
 }
 
-export function decodeBrowserEgressControl(value: string): BrowserEgressControl {
+function decodeBrowserEgressControl(value: string): BrowserEgressControl {
   const parsed: unknown = JSON.parse(value);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("Invalid browser egress frame.");
@@ -137,7 +129,7 @@ export function decodeBrowserEgressControl(value: string): BrowserEgressControl 
   throw new Error("Invalid browser egress frame.");
 }
 
-export function encodeBrowserEgressData(id: number, data: Uint8Array): ArrayBuffer {
+function encodeBrowserEgressData(id: number, data: Uint8Array): ArrayBuffer {
   if (
     !isValidStreamId(id) ||
     data.byteLength === 0 ||
@@ -151,7 +143,7 @@ export function encodeBrowserEgressData(id: number, data: Uint8Array): ArrayBuff
   return frame.buffer;
 }
 
-export function decodeBrowserEgressData(frame: ArrayBuffer): {
+function decodeBrowserEgressData(frame: ArrayBuffer): {
   readonly streamId: number;
   readonly bytes: Uint8Array;
 } {
@@ -224,11 +216,6 @@ export function isPublicAddress(address: string): boolean {
 }
 
 export type AddressLookup = (hostname: string) => Promise<readonly string[]>;
-
-export const systemAddressLookup: AddressLookup = async (hostname: string) => {
-  const answers = await NodeDnsPromises.lookup(hostname, { all: true, verbatim: true });
-  return answers.map(({ address }) => address);
-};
 
 export class ProxySignInRefused extends Schema.TaggedError<ProxySignInRefused>()(
   "ProxySignInRefused",
@@ -728,204 +715,9 @@ export class BrowserEgressHost extends NodeEvents.EventEmitter<BrowserEgressHost
   }
 }
 
-interface ReopenState {
-  delayMs: number;
-  timer: ReturnType<typeof setTimeout> | null;
-}
-
 export interface BrowserEgressServers {
   serverIds(): readonly string[];
   browserEgressWanted(serverId: string): boolean;
-}
-
-class SiteRefused extends Schema.TaggedError<SiteRefused>()("SiteRefused", {
-  reason: Schema.Literals(["address", "lookup", "connect", "streams"]),
-}) {
-  override get message(): string {
-    return "The site connection did not open.";
-  }
-}
-
-const isSiteRefused = Schema.is(SiteRefused);
-
-export async function connectPublicSite(
-  host: string,
-  port: number,
-  signal: AbortSignal,
-  lookup: AddressLookup = systemAddressLookup,
-): Promise<NodeNet.Socket> {
-  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  let addresses: readonly string[];
-  if (NodeNet.isIP(bare)) addresses = [bare];
-  else {
-    try {
-      addresses = await lookup(bare);
-    } catch {
-      throw new SiteRefused({ reason: "lookup" });
-    }
-  }
-  const address = addresses.find(isPublicAddress);
-  if (address === undefined) throw new SiteRefused({ reason: "address" });
-  if (signal.aborted) throw new SiteRefused({ reason: "connect" });
-  return new Promise<NodeNet.Socket>((resolve, reject) => {
-    const socket = NodeNet.connect({ host: address, port });
-    const fail = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", fail);
-      socket.destroy();
-      reject(new SiteRefused({ reason: "connect" }));
-    };
-    const timer = setTimeout(fail, PROXY_CONNECT_TIMEOUT_MS);
-    signal.addEventListener("abort", fail, { once: true });
-    socket.once("error", fail);
-    socket.once("connect", () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", fail);
-      socket.off("error", fail);
-      resolve(socket);
-    });
-  });
-}
-
-export class BrowserEgressClient {
-  readonly #bridge: BrowserEgressBridge;
-  readonly #servers: BrowserEgressServers;
-  readonly #lookup: AddressLookup;
-  readonly #requested = new Set<string>();
-  readonly #muxes = new Map<string, BrowserEgressMux>();
-  readonly #openedAt = new Map<string, number>();
-  readonly #reopens = new Map<string, ReopenState>();
-  #disposed = false;
-
-  constructor(
-    bridge: BrowserEgressBridge,
-    servers: BrowserEgressServers,
-    lookup: AddressLookup = systemAddressLookup,
-  ) {
-    this.#bridge = bridge;
-    this.#servers = servers;
-    this.#lookup = lookup;
-    bridge.on("egressOpen", this.#onOpen);
-    bridge.on("egressClosed", this.#onClosed);
-    bridge.on("egressData", this.#onData);
-    bridge.on("disconnected", this.#onClosed);
-  }
-
-  readonly reconcile = (): void => {
-    const wanted = new Set(
-      this.#servers.serverIds().filter((serverId) => this.#servers.browserEgressWanted(serverId)),
-    );
-    for (const serverId of wanted) {
-      if (this.#requested.has(serverId)) continue;
-      this.#requested.add(serverId);
-      void Effect.runPromise(this.#bridge.openEgress(serverId)).catch(() => {
-        this.#requested.delete(serverId);
-        this.#scheduleReopen(serverId);
-      });
-    }
-    for (const serverId of Array.from(this.#requested)) {
-      if (wanted.has(serverId)) continue;
-      this.#stop(serverId);
-      void Effect.runPromise(this.#bridge.closeEgress(serverId)).catch(() => undefined);
-    }
-    for (const serverId of Array.from(this.#reopens.keys())) {
-      if (!wanted.has(serverId)) this.#cancelReopen(serverId);
-    }
-  };
-
-  dispose(): void {
-    this.#bridge.off("egressOpen", this.#onOpen);
-    this.#bridge.off("egressClosed", this.#onClosed);
-    this.#bridge.off("egressData", this.#onData);
-    this.#bridge.off("disconnected", this.#onClosed);
-    this.#disposed = true;
-    for (const serverId of Array.from(this.#requested)) this.#stop(serverId);
-    for (const serverId of Array.from(this.#reopens.keys())) this.#cancelReopen(serverId);
-  }
-
-  readonly #onOpen = (peerId: string): void => {
-    if (!this.#requested.has(peerId)) return;
-    this.#muxes.get(peerId)?.close();
-    this.#openedAt.set(peerId, Date.now());
-    const mux: BrowserEgressMux = new BrowserEgressMux({
-      send: (frame) => Effect.runPromise(this.#bridge.sendEgress(peerId, frame)),
-      onRequest: (request) => this.#openSite(request),
-      onFailure: () => {
-        if (this.#muxes.get(peerId) !== mux) return;
-        this.#stop(peerId);
-        void Effect.runPromise(this.#bridge.closeEgress(peerId)).catch(() => undefined);
-        this.#scheduleReopen(peerId);
-      },
-    });
-    this.#muxes.set(peerId, mux);
-  };
-
-  readonly #onClosed = (peerId: string): void => {
-    if (!this.#requested.has(peerId)) return;
-    this.#stop(peerId);
-    this.#scheduleReopen(peerId);
-  };
-
-  readonly #onData = (peerId: string, data: BrowserEgressFrame): void => {
-    this.#muxes.get(peerId)?.receive(data);
-  };
-
-  #openSite({ stream, host, port }: BrowserEgressRequest): void {
-    const attempt = new AbortController();
-    const stop = () => attempt.abort();
-    stream.once("close", stop);
-    connectPublicSite(host, port, attempt.signal, this.#lookup).then(
-      (site) => {
-        stream.off("close", stop);
-        if (stream.destroyed) return site.destroy();
-        site.once("close", () => stream.destroy());
-        stream.once("close", () => site.destroy());
-        site.on("error", () => site.destroy());
-        stream.on("error", () => site.destroy());
-        stream.opened().then(
-          () => {
-            site.pipe(stream);
-            stream.pipe(site);
-          },
-          () => site.destroy(),
-        );
-      },
-      (error: unknown) => stream.refuse(isSiteRefused(error) ? error.reason : "connect"),
-    );
-  }
-
-  #stop(serverId: string): void {
-    this.#requested.delete(serverId);
-    this.#muxes.get(serverId)?.close();
-    this.#muxes.delete(serverId);
-  }
-
-  #scheduleReopen(serverId: string): void {
-    if (this.#disposed) return;
-    const openedAt = this.#openedAt.get(serverId);
-    this.#openedAt.delete(serverId);
-    const previous = this.#reopens.get(serverId);
-    if (previous?.timer) return;
-    const stable = openedAt !== undefined && Date.now() - openedAt >= STABLE_CHANNEL_MS;
-    const delayMs =
-      previous === undefined || stable
-        ? REOPEN_FIRST_DELAY_MS
-        : Math.min(previous.delayMs * 2, REOPEN_MAX_DELAY_MS);
-    const reopen: ReopenState = { delayMs, timer: null };
-    reopen.timer = setTimeout(() => {
-      reopen.timer = null;
-      this.reconcile();
-    }, delayMs);
-    reopen.timer.unref?.();
-    this.#reopens.set(serverId, reopen);
-  }
-
-  #cancelReopen(serverId: string): void {
-    const reopen = this.#reopens.get(serverId);
-    if (reopen?.timer) clearTimeout(reopen.timer);
-    this.#reopens.delete(serverId);
-    this.#openedAt.delete(serverId);
-  }
 }
 
 const formatProxyHost = (host: string): string => {

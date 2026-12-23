@@ -21,7 +21,7 @@ export function needsShortcutWelcome(): boolean {
   }
 }
 
-export function markShortcutWelcomeSeen(): void {
+function markShortcutWelcomeSeen(): void {
   try {
     if (typeof window !== "undefined") {
       window.localStorage.setItem(SEEN_STORAGE_KEY, "seen");

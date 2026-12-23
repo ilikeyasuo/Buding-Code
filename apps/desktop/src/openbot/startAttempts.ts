@@ -6,8 +6,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 
-export const START_ATTEMPTS_FILE = "openbot-start-attempts-v1.json";
-export const START_FAILURE_LIMIT = 3;
+const START_ATTEMPTS_FILE = "openbot-start-attempts-v1.json";
+const START_FAILURE_LIMIT = 3;
 const CRASH_DUMP_DEPTH = 3;
 
 export function countCrashDumps(directory: string, from: number, to: number, depth = 0): number {

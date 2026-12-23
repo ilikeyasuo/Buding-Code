@@ -10,7 +10,7 @@ import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-export const CHAT_COLOR_PRESETS = [
+const CHAT_COLOR_PRESETS = [
   { id: "red", value: "#f75d59" },
   { id: "orange", value: "#eb7007" },
   { id: "yellow", value: "#e5a50a" },
@@ -49,7 +49,7 @@ function normalizeHex(raw: string): string | null {
   return HEX_COLOR.test(prefixed) ? prefixed : null;
 }
 
-export function ChatColorDot({ color }: { readonly color: string | null }) {
+function ChatColorDot({ color }: { readonly color: string | null }) {
   return (
     <span
       aria-hidden="true"
