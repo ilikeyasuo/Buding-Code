@@ -106,6 +106,27 @@ describe("openbotChatCards", () => {
         src: "https://example.com/a.png",
         status: "completed",
       },
+      {
+        kind: "near-payment-record",
+        state: "paid",
+        amount: "1.5",
+        symbol: "NEAR",
+        domain: "merchant.near",
+        reason: "API call",
+        transactionHash: "tx-abc",
+      },
+      {
+        kind: "mcp-sign-in",
+        mcpServerId: "srv-linear",
+        name: "Linear",
+        url: "https://mcp.linear.app",
+      },
+      {
+        kind: "credits-hold",
+        reason: "balance",
+        cost: 25,
+        balance: 10,
+      },
     ];
 
     for (const raw of kinds) {
@@ -120,6 +141,147 @@ describe("openbotChatCards", () => {
     });
     expect(fromTool).toHaveLength(1);
     expect(fromTool[0]?.kind).toBe("routine");
+  });
+
+  it("parses near-payment-record, mcp-sign-in, and credits-hold cards with aliases and edge cases", () => {
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "near_payment",
+        status: "FAILED",
+        amount: 2.25,
+        receiverId: "shop.near",
+        automatic: false,
+        txHash: "hash-99",
+        error: "Insufficient funds",
+      }),
+    ).toEqual({
+      kind: "near-payment-record",
+      state: "failed",
+      amount: "2.25",
+      symbol: "NEAR",
+      domain: "shop.near",
+      reason: "",
+      automatic: false,
+      transactionHash: "hash-99",
+      detail: "Insufficient funds",
+    });
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "near-payment-record",
+        state: "sending",
+        amount: "0.5",
+        transactionHash: null,
+        detail: null,
+      }),
+    ).toEqual({
+      kind: "near-payment-record",
+      state: "sending",
+      amount: "0.5",
+      symbol: "NEAR",
+      domain: "",
+      reason: "",
+      transactionHash: null,
+      detail: null,
+    });
+
+    expect(
+      normalizeOpenBotCardPayload({ kind: "near-payment-record", state: "unknown", amount: "1" }),
+    ).toBeNull();
+    expect(normalizeOpenBotCardPayload({ kind: "near-payment-record", state: "paid" })).toBeNull();
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "mcp_sign_in",
+        serverId: "mcp-1",
+        serverUrl: "https://mcp.example.com/sse",
+        signedIn: true,
+        authUrl: "https://auth.example.com/start",
+        message: "Sign in to continue",
+      }),
+    ).toEqual({
+      kind: "mcp-sign-in",
+      mcpServerId: "mcp-1",
+      name: "mcp-1",
+      url: "https://mcp.example.com/sse",
+      signedIn: true,
+      signInUrl: "https://auth.example.com/start",
+      note: "Sign in to continue",
+    });
+    expect(normalizeOpenBotCardPayload({ kind: "mcp-sign-in", name: "NoId" })).toBeNull();
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "credits_hold",
+        reason: "agents-off",
+        costCredits: 40,
+        balance: null,
+        own: 50,
+        images: 2,
+        videos: 1,
+        canEnable: true,
+        message: "Enable bot credits",
+      }),
+    ).toEqual({
+      kind: "credits-hold",
+      reason: "agentsOff",
+      cost: 40,
+      balance: null,
+      own: 50,
+      images: 2,
+      videos: 1,
+      canEnable: true,
+      message: "Enable bot credits",
+    });
+
+    expect(
+      normalizeOpenBotCardPayload({
+        kind: "credits-hold",
+        reason: "insufficient_balance",
+        cost: 15,
+        own: null,
+      }),
+    ).toEqual({
+      kind: "credits-hold",
+      reason: "balance",
+      cost: 15,
+      own: null,
+    });
+
+    expect(
+      normalizeOpenBotCardPayload({ kind: "credits-hold", reason: "other", cost: 5 }),
+    ).toBeNull();
+    expect(normalizeOpenBotCardPayload({ kind: "credits-hold", reason: "balance" })).toBeNull();
+
+    const parsed = parseOpenBotMessageCards(
+      [
+        "Please sign in:",
+        "```openbot-card",
+        JSON.stringify({
+          kind: "mcp-sign-in",
+          mcpServerId: "github",
+          name: "GitHub",
+          signInUrl: "https://github.com/login/oauth/authorize",
+        }),
+        "```",
+        '<!-- openbot-card: {"kind":"credits-hold","reason":"balance","cost":12,"balance":3} -->',
+      ].join("\n"),
+    );
+    expect(parsed.text).toBe("Please sign in:");
+    expect(parsed.cards).toEqual([
+      {
+        kind: "mcp-sign-in",
+        mcpServerId: "github",
+        name: "GitHub",
+        signInUrl: "https://github.com/login/oauth/authorize",
+      },
+      {
+        kind: "credits-hold",
+        reason: "balance",
+        cost: 12,
+        balance: 3,
+      },
+    ]);
   });
 
   it("preserves standard fenced code blocks and malformed openbot-card fences untouched", () => {

@@ -518,6 +518,8 @@ import {
   OpenBotConversationSearchResult,
   OpenBotMessageChange,
   OpenBotMessageState,
+  OpenBotBotPurgeInput,
+  OpenBotBotPurgeResult,
   OpenBotBotRef,
   OpenBotBotUpdateInput,
   OpenBotNotificationLevel,
@@ -546,6 +548,8 @@ import {
   OpenBotSidebarLayout,
   OpenBotSidebarPins,
   OpenBotSidebarPinChange,
+  OpenBotChannelMessageMarkInput,
+  OpenBotChannelMessageMarks,
   OpenBotChannelMessageRef,
   OpenBotChannelOlderInput,
   OpenBotChannelPage,
@@ -602,6 +606,14 @@ import {
   OpenBotExtensionsSnapshot,
 } from "./openbotExtensions.ts";
 import { OpenBotWrappedSummary, OpenBotWrappedSummaryInput } from "./openbotWrapped.ts";
+import {
+  OpenBotAgentAnalytics,
+  OpenBotAgentAnalyticsInput,
+  OpenBotHostAnalytics,
+  OpenBotHostAnalyticsInput,
+  OpenBotMemberMessageStats,
+  OpenBotMemberMessageStatsInput,
+} from "./openbotAnalytics.ts";
 import {
   OpenBotDashboardPageAction,
   OpenBotDashboardPageList,
@@ -695,6 +707,12 @@ import {
   OpenBotAccessAction,
   OpenBotAccessResult,
   OpenBotAccessSnapshot,
+  OpenBotAttentionAction,
+  OpenBotAttentionResult,
+  OpenBotAttentionSnapshot,
+  OpenBotNotificationRulesAction,
+  OpenBotNotificationRulesResult,
+  OpenBotNotificationRulesSnapshot,
   OpenBotApprovalAutomationAction,
   OpenBotApprovalAutomationResult,
   OpenBotApprovalAutomationSnapshot,
@@ -958,6 +976,7 @@ export const WS_METHODS = {
   openbotBotsCreate: "openbot.bots.create",
   openbotBotsUpdate: "openbot.bots.update",
   openbotBotsRemove: "openbot.bots.remove",
+  openbotBotsPurge: "openbot.bots.purge",
   openbotBotsRestore: "openbot.bots.restore",
   openbotBotsSetMuted: "openbot.bots.setMuted",
   openbotBotsSetHidden: "openbot.bots.setHidden",
@@ -995,6 +1014,9 @@ export const WS_METHODS = {
   openbotComputerUseAction: "openbot.computerUse.action",
   openbotComputerActivity: "openbot.computerActivity",
   openbotWrappedSummary: "openbot.wrapped.summary",
+  openbotAgentAnalytics: "openbot.analytics.agent",
+  openbotHostAnalytics: "openbot.analytics.host",
+  openbotMemberMessageStats: "openbot.analytics.memberMessageStats",
   openbotExtensions: "openbot.extensions",
   openbotExtensionsAction: "openbot.extensions.action",
   openbotDashboardPages: "openbot.dashboardPages",
@@ -1031,6 +1053,10 @@ export const WS_METHODS = {
   openbotContextAction: "openbot.context.action",
   openbotAccess: "openbot.access",
   openbotAccessAction: "openbot.access.action",
+  openbotNotificationRules: "openbot.notificationRules",
+  openbotNotificationRulesAction: "openbot.notificationRules.action",
+  openbotAttention: "openbot.attention",
+  openbotAttentionAction: "openbot.attention.action",
   openbotClientBrowser: "openbot.clientBrowser",
   openbotClientBrowserAction: "openbot.clientBrowser.action",
   openbotMobileBridge: "openbot.mobileBridge",
@@ -1082,6 +1108,8 @@ export const WS_METHODS = {
   openbotChannelRoutine: "openbot.channel.routine",
   openbotChannelRoutineRuns: "openbot.channel.routineRuns",
   openbotChannelRead: "openbot.channel.read",
+  openbotChannelMessageMarks: "openbot.channel.messageMarks",
+  openbotChannelMessageMark: "openbot.channel.messageMark",
   openbotChannelDeleteMessage: "openbot.channel.deleteMessage",
   secretsAnswerRequest: "secrets.answerRequest",
   secretsStorePasted: "secrets.storePasted",
@@ -3169,6 +3197,12 @@ const WsOpenBotBotsRemoveRpc = Rpc.make(WS_METHODS.openbotBotsRemove, {
   error: OpenBotBotRpcError,
 });
 
+const WsOpenBotBotsPurgeRpc = Rpc.make(WS_METHODS.openbotBotsPurge, {
+  payload: OpenBotBotPurgeInput,
+  success: OpenBotBotPurgeResult,
+  error: OpenBotBotRpcError,
+});
+
 const WsOpenBotBotsSetMutedRpc = Rpc.make(WS_METHODS.openbotBotsSetMuted, {
   payload: Schema.Struct({
     ...OpenBotBotRef.fields,
@@ -3389,6 +3423,24 @@ const WsOpenBotWrappedSummaryRpc = Rpc.make(WS_METHODS.openbotWrappedSummary, {
   success: OpenBotWrappedSummary,
   error: OpenBotChannelRpcError,
 });
+
+const WsOpenBotAgentAnalyticsRpc = Rpc.make(WS_METHODS.openbotAgentAnalytics, {
+  payload: OpenBotAgentAnalyticsInput,
+  success: OpenBotAgentAnalytics,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotHostAnalyticsRpc = Rpc.make(WS_METHODS.openbotHostAnalytics, {
+  payload: OpenBotHostAnalyticsInput,
+  success: OpenBotHostAnalytics,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotMemberMessageStatsRpc = Rpc.make(WS_METHODS.openbotMemberMessageStats, {
+  payload: OpenBotMemberMessageStatsInput,
+  success: OpenBotMemberMessageStats,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotDashboardPagesRpc = Rpc.make(WS_METHODS.openbotDashboardPages, {
   payload: Schema.Struct({}),
   success: OpenBotDashboardPageList,
@@ -3572,6 +3624,30 @@ const WsOpenBotAccessRpc = Rpc.make(WS_METHODS.openbotAccess, {
 const WsOpenBotAccessActionRpc = Rpc.make(WS_METHODS.openbotAccessAction, {
   payload: OpenBotAccessAction,
   success: OpenBotAccessResult,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotNotificationRulesRpc = Rpc.make(WS_METHODS.openbotNotificationRules, {
+  success: OpenBotNotificationRulesSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+
+const WsOpenBotNotificationRulesActionRpc = Rpc.make(WS_METHODS.openbotNotificationRulesAction, {
+  payload: OpenBotNotificationRulesAction,
+  success: OpenBotNotificationRulesResult,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotAttentionRpc = Rpc.make(WS_METHODS.openbotAttention, {
+  success: OpenBotAttentionSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+
+const WsOpenBotAttentionActionRpc = Rpc.make(WS_METHODS.openbotAttentionAction, {
+  payload: OpenBotAttentionAction,
+  success: OpenBotAttentionResult,
   error: OpenBotChannelRpcError,
 });
 const WsOpenBotClientBrowserRpc = Rpc.make(WS_METHODS.openbotClientBrowser, {
@@ -3884,6 +3960,18 @@ const WsOpenBotChannelReadRpc = Rpc.make(WS_METHODS.openbotChannelRead, {
   error: OpenBotChannelRpcError,
 });
 
+const WsOpenBotChannelMessageMarksRpc = Rpc.make(WS_METHODS.openbotChannelMessageMarks, {
+  payload: OpenBotChannelRef,
+  success: OpenBotChannelMessageMarks,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelMessageMarkRpc = Rpc.make(WS_METHODS.openbotChannelMessageMark, {
+  payload: OpenBotChannelMessageMarkInput,
+  success: OpenBotChannelMessageMarks,
+  error: OpenBotChannelRpcError,
+});
+
 const WsOpenBotChannelDeleteMessageRpc = Rpc.make(WS_METHODS.openbotChannelDeleteMessage, {
   payload: OpenBotChannelMessageRef,
   success: OpenBotChannelRef,
@@ -4045,6 +4133,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotBotsCreateRpc,
   WsOpenBotBotsUpdateRpc,
   WsOpenBotBotsRemoveRpc,
+  WsOpenBotBotsPurgeRpc,
   WsOpenBotBotsRestoreRpc,
   WsOpenBotBotsSetMutedRpc,
   WsOpenBotBotsSetHiddenRpc,
@@ -4082,6 +4171,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotComputerUseActionRpc,
   WsOpenBotComputerActivityRpc,
   WsOpenBotWrappedSummaryRpc,
+  WsOpenBotAgentAnalyticsRpc,
+  WsOpenBotHostAnalyticsRpc,
+  WsOpenBotMemberMessageStatsRpc,
   WsOpenBotExtensionsRpc,
   WsOpenBotExtensionsActionRpc,
   WsOpenBotDashboardPagesRpc,
@@ -4118,6 +4210,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotContextActionRpc,
   WsOpenBotAccessRpc,
   WsOpenBotAccessActionRpc,
+  WsOpenBotNotificationRulesRpc,
+  WsOpenBotNotificationRulesActionRpc,
+  WsOpenBotAttentionRpc,
+  WsOpenBotAttentionActionRpc,
   WsOpenBotClientBrowserRpc,
   WsOpenBotClientBrowserActionRpc,
   WsOpenBotMobileBridgeRpc,
@@ -4169,6 +4265,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotChannelRoutineRpc,
   WsOpenBotChannelRoutineRunsRpc,
   WsOpenBotChannelReadRpc,
+  WsOpenBotChannelMessageMarksRpc,
+  WsOpenBotChannelMessageMarkRpc,
   WsOpenBotChannelDeleteMessageRpc,
   WsSecretsAnswerRequestRpc,
   WsSecretsStorePastedRpc,

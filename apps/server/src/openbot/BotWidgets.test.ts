@@ -326,16 +326,47 @@ describe("BotWidgets", () => {
             expect(remaining.widgets).toHaveLength(1);
             expect(remaining.widgets[0]?.agentId).toBe("bot-beta");
 
-            // canRefresh enforces sandboxed workspaceForAgent & fullAccessAllowed rules
+            // canRefresh enforces sandboxed workspaceForAgent, fullAccessAllowed, and safeModeActive rules
+            let safeMode = false;
+            let refreshCommandCount = 0;
             const sandboxedWidgets = yield* makeBotWidgets({
               stateDir,
               fullAccessAllowed: () => true,
+              safeModeActive: () => safeMode,
               workspaceForAgent: (agentId) =>
                 agentId === "bot-full" ? "/tmp/workspace" : undefined,
+              runCommand: async () => {
+                refreshCommandCount += 1;
+                return "42";
+              },
             });
             try {
               expect(sandboxedWidgets.canRefresh("bot-full")).toBe(true);
               expect(sandboxedWidgets.canRefresh("bot-sandboxed")).toBe(false);
+
+              const createdRefreshable = yield* sandboxedWidgets.action({
+                _tag: "create",
+                agentId: "bot-full",
+                name: "Safe Mode Metric",
+                accent: "blue",
+                body: { layout: "number", value: "0" },
+                refresh: { source: "command", command: "echo 42", everyMinutes: 60, on: true },
+              });
+              expect(createdRefreshable._tag).toBe("widget");
+              if (createdRefreshable._tag === "widget") {
+                safeMode = true;
+                sandboxedWidgets.permissionsChanged();
+                expect(sandboxedWidgets.canRefresh("bot-full")).toBe(false);
+                const blockedRefresh = yield* sandboxedWidgets.action({
+                  _tag: "refresh",
+                  widgetId: createdRefreshable.widget.id,
+                });
+                expect(blockedRefresh._tag).toBe("refreshed");
+                if (blockedRefresh._tag === "refreshed") {
+                  expect(blockedRefresh.result._tag).toBe("failed");
+                }
+                expect(refreshCommandCount).toBe(0);
+              }
             } finally {
               yield* sandboxedWidgets.close();
             }

@@ -133,6 +133,7 @@ export interface BotWidgetsOptions {
   readonly knownAgentIds?: () => ReadonlySet<string>;
   readonly workspaceForAgent?: (agentId: string) => string | undefined;
   readonly fullAccessAllowed?: () => boolean;
+  readonly safeModeActive?: () => boolean;
   readonly runCommand?: CustomWidgetRefresherSources["runCommand"];
   readonly capture?: CustomWidgetToolContext["capture"];
   readonly changed?: () => void;
@@ -247,7 +248,9 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
   const unsubscribe = options.changed ? store.onChanged(options.changed) : null;
   let boundCapture: CustomWidgetToolContext["capture"] = options.capture ?? null;
 
+  const isSafeModeActive = options.safeModeActive ?? (() => false);
   const canRefreshAgent = (agentId: string): boolean => {
+    if (isSafeModeActive()) return false;
     if (options.fullAccessAllowed && !options.fullAccessAllowed()) return false;
     if (options.workspaceForAgent) return options.workspaceForAgent(agentId) !== undefined;
     return true;
@@ -268,6 +271,9 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
     },
     context: (agentId) =>
       Effect.sync(() => {
+        if (isSafeModeActive()) {
+          throw new Error("Custom widget refresh is disabled while server safe mode is active.");
+        }
         if (!canRefreshAgent(agentId)) {
           throw new Error("Custom widget refresh permission was revoked.");
         }

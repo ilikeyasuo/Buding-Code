@@ -1,11 +1,18 @@
 import {
   OpenBotChannelError,
   type OpenBotQueueAction,
+  type OpenBotQueueAttachment,
   type OpenBotQueueItem,
   type OpenBotQueueResult,
   type OpenBotQueueSnapshot,
+  type OpenBotQueueSteerRefusalReason,
 } from "@t3tools/contracts";
-import type { DeliveryContext, MailboxStore, OpenBotDatabase } from "@t3tools/openbot-vendor";
+import type {
+  AttachmentSummary,
+  DeliveryContext,
+  MailboxStore,
+  OpenBotDatabase,
+} from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -21,6 +28,7 @@ interface EditHold {
   readonly agentId: string;
   readonly deliveryId: string;
   readonly editId: string;
+  readonly sessionId: string | null;
   readonly expiresAt: number;
 }
 
@@ -33,6 +41,12 @@ export interface BotQueueControlsDeps {
   readonly enforceAgentCapacity?: (
     agentId: string,
   ) => Effect.Effect<readonly string[], OpenBotChannelError>;
+  readonly resolveActiveTurnId?: (agentId: string) => string | null;
+  readonly isRoutineRunningTurn?: (agentId: string, turnId: string) => boolean;
+  readonly interruptRunningTurn?: (input: {
+    readonly agentId: string;
+    readonly turnId: string;
+  }) => Effect.Effect<boolean, OpenBotChannelError>;
   readonly steerRunningTurn: (input: {
     readonly agentId: string;
     readonly deliveryId: string;
@@ -109,10 +123,60 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
     }
   };
 
+  const clearHoldsForSession = Effect.fn("BotQueueControls.clearHoldsForSession")(function* (
+    sessionId: string,
+  ) {
+    const matching = [...editHolds.values()].filter((hold) => hold.sessionId === sessionId);
+    if (matching.length === 0) return;
+    const agents = new Set<string>();
+    for (const hold of matching) {
+      yield* clearHold(hold.deliveryId);
+      agents.add(hold.agentId);
+    }
+    deps.changed();
+    for (const agentId of agents) {
+      deps.scheduleDrain(agentId);
+    }
+  });
+
+  const clearHoldsForAgent = Effect.fn("BotQueueControls.clearHoldsForAgent")(function* (
+    agentId: string,
+  ) {
+    const matching = [...editHolds.values()].filter((hold) => hold.agentId === agentId);
+    if (matching.length === 0) return;
+    for (const hold of matching) {
+      yield* clearHold(hold.deliveryId);
+    }
+    deps.changed();
+    deps.scheduleDrain(agentId);
+  });
+
   const isEditing = (deliveryId: string, nowMs = clock.currentTimeMillisUnsafe()): boolean => {
     pruneExpiredHolds(nowMs);
     return editHolds.has(deliveryId);
   };
+
+  const resolveActiveTurnId = (agentId: string): string | null => {
+    const fromDep = deps.resolveActiveTurnId?.(agentId);
+    if (fromDep) return fromDep;
+    const running = deps.mailbox
+      .unfinished()
+      .find(
+        (ctx) =>
+          ctx.delivery.recipientAgentId === agentId &&
+          ctx.delivery.status === "running" &&
+          ctx.delivery.turnId !== null,
+      );
+    return running?.delivery.turnId ?? null;
+  };
+
+  const toQueueAttachment = (attachment: AttachmentSummary): OpenBotQueueAttachment => ({
+    id: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    size: attachment.size,
+    kind: attachment.kind === "image" ? "image" : "file",
+  });
 
   const toQueueItem = (ctx: DeliveryContext, nowMs: number): OpenBotQueueItem => ({
     deliveryId: ctx.delivery.id,
@@ -127,6 +191,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
     createdAt: ctx.delivery.createdAt,
     editing: isEditing(ctx.delivery.id, nowMs),
     attachmentCount: ctx.delivery.attachments.length,
+    attachments: ctx.delivery.attachments.map(toQueueAttachment),
   });
 
   const listQueue = (
@@ -137,36 +202,90 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
     const deliveries = [...deps.mailbox.unfinished(), ...deps.mailbox.queued()]
       .filter((ctx) => ctx.delivery.recipientAgentId === agentId)
       .map((ctx) => toQueueItem(ctx, nowMs));
-    return { agentId, deliveries };
+    return {
+      agentId,
+      activeTurnId: resolveActiveTurnId(agentId),
+      deliveries,
+    };
   };
 
-  const updateStoredDeliveryText = Effect.fn("BotQueueControls.updateStoredDeliveryText")(
-    function* (agentId: string, deliveryId: string, nextText: string) {
-      const ctx = deps.mailbox.getDelivery(deliveryId);
-      if (!ctx || ctx.delivery.recipientAgentId !== agentId) {
-        return yield* notFound(`Queued delivery ${deliveryId} was not found.`);
+  const updateStoredDelivery = Effect.fn("BotQueueControls.updateStoredDelivery")(
+    function* (input: {
+      readonly agentId: string;
+      readonly deliveryId: string;
+      readonly text: string;
+      readonly keepAttachmentIds?: readonly string[] | undefined;
+      readonly removeAttachmentIds?: readonly string[] | undefined;
+      readonly attachmentDraftIds?: readonly string[] | undefined;
+    }) {
+      const ctx = deps.mailbox.getDelivery(input.deliveryId);
+      if (!ctx || ctx.delivery.recipientAgentId !== input.agentId) {
+        return yield* notFound(`Queued delivery ${input.deliveryId} was not found.`);
       }
       if (ctx.delivery.status !== "queued") {
         return yield* refused("Only queued messages can be edited.");
       }
-      if (ctx.channelId || deps.isChannelDelivery(deliveryId)) {
+      if (ctx.channelId || deps.isChannelDelivery(input.deliveryId)) {
         return yield* refused("Use channel task controls for channel deliveries.");
       }
       yield* Effect.try({
         try: () => {
           const row = deps.database.connection
             .prepare("SELECT delivery_json FROM t3_mailbox_deliveries WHERE delivery_id = ?")
-            .get(deliveryId) as { delivery_json?: string } | undefined;
+            .get(input.deliveryId) as { delivery_json?: string } | undefined;
           if (!row?.delivery_json) {
-            throw new Error(`Queued delivery ${deliveryId} missing from mailbox.`);
+            throw new Error(`Queued delivery ${input.deliveryId} missing from mailbox.`);
           }
           const parsed = decodeUnknownJson(row.delivery_json) as {
-            context: { delivery: { text: string } };
+            context: {
+              delivery: { text: string; attachments?: AttachmentSummary[] };
+              managedAttachments?: Array<AttachmentSummary & { path: string }>;
+            };
           };
-          parsed.context.delivery.text = nextText;
+          parsed.context.delivery.text = input.text;
+
+          const hasAttachmentEdits =
+            input.keepAttachmentIds !== undefined ||
+            input.removeAttachmentIds !== undefined ||
+            input.attachmentDraftIds !== undefined;
+          if (hasAttachmentEdits) {
+            const keepSet = input.keepAttachmentIds ? new Set(input.keepAttachmentIds) : null;
+            const removeSet = input.removeAttachmentIds ? new Set(input.removeAttachmentIds) : null;
+            const retain = (id: string) =>
+              (keepSet === null || keepSet.has(id)) && (removeSet === null || !removeSet.has(id));
+
+            const existingAttachments = parsed.context.delivery.attachments ?? [];
+            const existingManaged = parsed.context.managedAttachments ?? [];
+            const nextAttachments = existingAttachments.filter((att) => retain(att.id));
+            const nextManaged = existingManaged.filter((att) => retain(att.id));
+            const presentIds = new Set(nextAttachments.map((att) => att.id));
+
+            if (input.attachmentDraftIds && input.attachmentDraftIds.length > 0) {
+              const draftStmt = deps.database.connection.prepare(
+                "SELECT path, summary_json FROM t3_channel_attachments WHERE attachment_id = ?",
+              );
+              for (const draftId of input.attachmentDraftIds) {
+                if (presentIds.has(draftId)) continue;
+                const draftRow = draftStmt.get(draftId) as
+                  | { path?: string; summary_json?: string }
+                  | undefined;
+                if (!draftRow?.summary_json) continue;
+                const summary = decodeUnknownJson(draftRow.summary_json) as AttachmentSummary;
+                nextAttachments.push(summary);
+                if (draftRow.path) {
+                  nextManaged.push({ ...summary, path: draftRow.path });
+                }
+                presentIds.add(summary.id);
+              }
+            }
+
+            parsed.context.delivery.attachments = nextAttachments;
+            parsed.context.managedAttachments = nextManaged;
+          }
+
           deps.database.connection
             .prepare("UPDATE t3_mailbox_deliveries SET delivery_json = ? WHERE delivery_id = ?")
-            .run(encodeUnknownJson(parsed), deliveryId);
+            .run(encodeUnknownJson(parsed), input.deliveryId);
         },
         catch: (cause) => failed(`Could not update queued message: ${String(cause)}`),
       });
@@ -175,6 +294,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
 
   const action = Effect.fn("BotQueueControls.action")(function* (
     input: OpenBotQueueAction,
+    context?: { readonly sessionId?: string | null | undefined },
   ): Effect.fn.Return<OpenBotQueueResult, OpenBotChannelError> {
     const nowMs = yield* Clock.currentTimeMillis;
     pruneExpiredHolds(nowMs);
@@ -198,6 +318,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
           agentId: input.agentId,
           deliveryId: input.deliveryId,
           editId: input.editId,
+          sessionId: context?.sessionId ?? null,
           expiresAt: nowMs + QUEUE_EDIT_HOLD_MS,
         });
         yield* scheduleHoldTimer(input.deliveryId, input.editId, input.agentId);
@@ -210,7 +331,14 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
         if (hold && hold.editId !== input.editId) {
           return yield* refused("Another edit session holds this queued message.");
         }
-        yield* updateStoredDeliveryText(input.agentId, input.deliveryId, input.text);
+        yield* updateStoredDelivery({
+          agentId: input.agentId,
+          deliveryId: input.deliveryId,
+          text: input.text,
+          keepAttachmentIds: input.keepAttachmentIds,
+          removeAttachmentIds: input.removeAttachmentIds,
+          attachmentDraftIds: input.attachmentDraftIds,
+        });
         yield* clearHold(input.deliveryId);
         deps.changed();
         deps.scheduleDrain(input.agentId);
@@ -219,7 +347,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
 
       case "cancelEdit": {
         const hold = editHolds.get(input.deliveryId);
-        if (hold && hold.editId === input.editId) {
+        if (hold && (input.editId === undefined || hold.editId === input.editId)) {
           yield* clearHold(input.deliveryId);
           deps.changed();
           deps.scheduleDrain(input.agentId);
@@ -228,7 +356,14 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
       }
 
       case "update": {
-        yield* updateStoredDeliveryText(input.agentId, input.deliveryId, input.text);
+        yield* updateStoredDelivery({
+          agentId: input.agentId,
+          deliveryId: input.deliveryId,
+          text: input.text,
+          keepAttachmentIds: input.keepAttachmentIds,
+          removeAttachmentIds: input.removeAttachmentIds,
+          attachmentDraftIds: input.attachmentDraftIds,
+        });
         yield* clearHold(input.deliveryId);
         deps.changed();
         deps.scheduleDrain(input.agentId);
@@ -264,17 +399,37 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
         if (!ctx || ctx.delivery.recipientAgentId !== input.agentId) {
           return yield* notFound(`Queued delivery ${input.deliveryId} was not found.`);
         }
-        if (ctx.delivery.status !== "queued") {
-          return yield* refused("Only queued messages can be steered into an active turn.");
-        }
         if (ctx.channelId || deps.isChannelDelivery(input.deliveryId)) {
           return yield* refused("Use channel task controls for channel deliveries.");
+        }
+        const quietRefusal = (refusalReason: OpenBotQueueSteerRefusalReason) => ({
+          _tag: "steered" as const,
+          outcome: "rejected" as const,
+          quiet: true,
+          refusalReason,
+          snapshot: listQueue(input.agentId, nowMs),
+        });
+        if (ctx.delivery.status !== "queued") {
+          return quietRefusal("queued-only");
+        }
+        const activeTurnId = resolveActiveTurnId(input.agentId);
+        if (!activeTurnId) {
+          return quietRefusal("not-running");
+        }
+        if (input.expectedTurnId !== undefined && input.expectedTurnId !== activeTurnId) {
+          return quietRefusal("turn-changed");
+        }
+        if (
+          ctx.delivery.sender.kind === "routine" ||
+          deps.isRoutineRunningTurn?.(input.agentId, activeTurnId) === true
+        ) {
+          return quietRefusal("routine-run");
         }
         const outcome = yield* deps.steerRunningTurn({
           agentId: input.agentId,
           deliveryId: input.deliveryId,
           text: ctx.delivery.text,
-          ...(input.expectedTurnId !== undefined ? { expectedTurnId: input.expectedTurnId } : {}),
+          expectedTurnId: input.expectedTurnId ?? activeTurnId,
         });
         if (outcome === "accepted") {
           yield* clearHold(input.deliveryId);
@@ -284,6 +439,61 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
         return {
           _tag: "steered" as const,
           outcome,
+          quiet: false,
+          refusalReason: outcome === "rejected" ? ("unsupported" as const) : null,
+          snapshot: listQueue(input.agentId, nowMs),
+        };
+      }
+
+      case "sendNow": {
+        const ctx = deps.mailbox.getDelivery(input.deliveryId);
+        if (!ctx || ctx.delivery.recipientAgentId !== input.agentId) {
+          return yield* notFound(`Queued delivery ${input.deliveryId} was not found.`);
+        }
+        if (ctx.delivery.status !== "queued") {
+          return yield* refused("Only queued messages can be sent now.");
+        }
+        if (ctx.channelId || deps.isChannelDelivery(input.deliveryId)) {
+          return yield* refused("Use channel task controls for channel deliveries.");
+        }
+        const queuedForAgent = deps.mailbox
+          .queued()
+          .filter(
+            (item) =>
+              item.delivery.recipientAgentId === input.agentId &&
+              !item.channelId &&
+              !deps.isChannelDelivery(item.delivery.id),
+          );
+        const head = queuedForAgent[0];
+        if (head && head.delivery.id !== input.deliveryId && isEditing(head.delivery.id, nowMs)) {
+          return yield* refused("Wait for the current queue edit to finish before sending now.");
+        }
+        yield* clearHold(input.deliveryId);
+        const reorderedIds = [
+          input.deliveryId,
+          ...queuedForAgent.map((item) => item.delivery.id).filter((id) => id !== input.deliveryId),
+        ];
+        if (queuedForAgent[0]?.delivery.id !== input.deliveryId) {
+          yield* deps.mailbox
+            .reorderQueue(input.agentId, reorderedIds)
+            .pipe(Effect.mapError((cause) => failed(`Could not reorder queue: ${String(cause)}`)));
+        }
+        const activeTurnId = resolveActiveTurnId(input.agentId);
+        let interrupted = false;
+        if (
+          activeTurnId &&
+          (input.expectedTurnId === undefined || input.expectedTurnId === activeTurnId) &&
+          deps.interruptRunningTurn
+        ) {
+          interrupted = yield* deps
+            .interruptRunningTurn({ agentId: input.agentId, turnId: activeTurnId })
+            .pipe(Effect.orElseSucceed(() => false));
+        }
+        deps.changed();
+        deps.scheduleDrain(input.agentId);
+        return {
+          _tag: "sentNow" as const,
+          interrupted,
           snapshot: listQueue(input.agentId, nowMs),
         };
       }
@@ -348,6 +558,8 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
   return {
     listQueue,
     isEditing,
+    clearHoldsForSession,
+    clearHoldsForAgent,
     action,
   };
 });

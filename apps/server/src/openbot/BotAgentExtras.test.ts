@@ -743,4 +743,136 @@ describe("BotAgentExtras", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "enumerates and removes OpenBot-managed runtimes while respecting inUse and clears logs/caches categories",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-storage-" });
+
+          const sunshineDir = path.join(stateDir, "remote-desktop-runtime");
+          const cuaDir = path.join(stateDir, "cua-driver");
+          const onePassDir = path.join(stateDir, "openbot-tools", "1password");
+          const protonDir = path.join(stateDir, "openbot-tools", "protonpass");
+          const voiceDir = path.join(stateDir, "models", "whisper");
+          const logsDir = path.join(stateDir, "logs");
+          const cacheDir = path.join(stateDir, "caches");
+
+          for (const dir of [
+            sunshineDir,
+            cuaDir,
+            onePassDir,
+            protonDir,
+            voiceDir,
+            logsDir,
+            cacheDir,
+          ]) {
+            yield* fs.makeDirectory(dir, { recursive: true });
+          }
+
+          yield* fs.writeFileString(path.join(sunshineDir, "sunshine.bin"), "x".repeat(400));
+          yield* fs.writeFileString(path.join(cuaDir, "cua-driver"), "y".repeat(300));
+          yield* fs.writeFileString(path.join(onePassDir, "op"), "z".repeat(200));
+          yield* fs.writeFileString(path.join(protonDir, "pass-cli"), "w".repeat(150));
+          yield* fs.writeFileString(path.join(voiceDir, "ggml-base.bin"), "v".repeat(500));
+          yield* fs.writeFileString(path.join(logsDir, "server.log"), "line1\n");
+          yield* fs.writeFileString(path.join(logsDir, "server.log.1"), "line0\n");
+          yield* fs.writeFileString(path.join(logsDir, "keep.txt"), "keep-me");
+          yield* fs.makeDirectory(path.join(cacheDir, "nested"), { recursive: true });
+          yield* fs.writeFileString(path.join(cacheDir, "nested", "blob.bin"), "c".repeat(120));
+
+          const extras = yield* makeBotAgentExtras({
+            stateDir,
+            isRuntimeInUse: (kind) => kind === "cua-driver",
+          });
+
+          try {
+            const inspected = yield* extras.action({ _tag: "storageGetRemovableRuntimes" });
+            expect(inspected._tag).toBe("removableRuntimes");
+            if (inspected._tag !== "removableRuntimes") return;
+            expect(inspected.runtimes.runtimes.map((entry) => entry.id)).toEqual([
+              "sunshine-moonlight",
+              "cua-driver",
+              "1password-cli",
+              "proton-pass-cli",
+              "voice-models",
+            ]);
+            // cua-driver is marked inUse, so it is excluded from removable providers & bytes.
+            expect(inspected.runtimes.providers).toEqual([
+              "sunshine-moonlight",
+              "1password-cli",
+              "proton-pass-cli",
+              "voice-models",
+            ]);
+            expect(inspected.runtimes.bytes).toBe(400 + 200 + 150 + 500);
+
+            // Non-admin viewer cannot mutate storage.
+            const nonAdmin = { id: "member-1", name: "Guest", admin: false };
+            const deniedRuntimeRemove = yield* extras
+              .action({ _tag: "storageRemoveRemovableRuntimes" }, nonAdmin)
+              .pipe(Effect.flip);
+            expect(deniedRuntimeRemove.reason).toBe("refused");
+            const deniedClear = yield* extras
+              .action({ _tag: "storageClear", category: "logs" }, nonAdmin)
+              .pipe(Effect.flip);
+            expect(deniedClear.reason).toBe("refused");
+
+            // Selective removal removes only the requested managed runtimes.
+            const afterSelective = yield* extras.action({
+              _tag: "storageRemoveRemovableRuntimes",
+              runtimeIds: ["1password-cli", "voice-models"],
+            });
+            expect(afterSelective._tag).toBe("removableRuntimes");
+            if (afterSelective._tag !== "removableRuntimes") return;
+            expect(afterSelective.runtimes.providers).toEqual([
+              "sunshine-moonlight",
+              "proton-pass-cli",
+            ]);
+            expect(afterSelective.runtimes.bytes).toBe(400 + 150);
+
+            // Full removal removes remaining removable runtimes but leaves in-use cua-driver intact.
+            const afterAll = yield* extras.action({ _tag: "storageRemoveRemovableRuntimes" });
+            expect(afterAll._tag).toBe("removableRuntimes");
+            if (afterAll._tag !== "removableRuntimes") return;
+            expect(afterAll.runtimes.providers).toEqual([]);
+            expect(afterAll.runtimes.bytes).toBe(0);
+            expect(afterAll.runtimes.runtimes).toEqual([
+              { id: "cua-driver", label: "CUA Driver", bytes: 300, inUse: true },
+            ]);
+            expect(yield* fs.exists(path.join(cuaDir, "cua-driver"))).toBe(true);
+
+            // Clearing logs removes *.log and *.log.<n> only, preserving non-log files.
+            const clearedLogs = yield* extras.action({
+              _tag: "storageClear",
+              category: "logs",
+            });
+            expect(clearedLogs._tag).toBe("storageCleared");
+            if (clearedLogs._tag !== "storageCleared") return;
+            expect(clearedLogs.result.category).toBe("logs");
+            expect(clearedLogs.result.removedEntries).toBe(2);
+            expect(clearedLogs.result.freedBytes).toBe(12);
+            expect(yield* fs.exists(path.join(logsDir, "server.log"))).toBe(false);
+            expect(yield* fs.exists(path.join(logsDir, "server.log.1"))).toBe(false);
+            expect(yield* fs.exists(path.join(logsDir, "keep.txt"))).toBe(true);
+
+            // Clearing caches removes children inside cache roots.
+            const clearedCaches = yield* extras.action({
+              _tag: "storageClear",
+              category: "caches",
+            });
+            expect(clearedCaches._tag).toBe("storageCleared");
+            if (clearedCaches._tag !== "storageCleared") return;
+            expect(clearedCaches.result.category).toBe("caches");
+            expect(clearedCaches.result.removedEntries).toBe(1);
+            expect(clearedCaches.result.freedBytes).toBe(120);
+            expect(yield* fs.exists(path.join(cacheDir, "nested"))).toBe(false);
+          } finally {
+            yield* extras.close();
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

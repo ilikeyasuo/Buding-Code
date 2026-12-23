@@ -4284,6 +4284,8 @@ const layerWsRpc = (
             withBotsMutation((bots) => bots.remove(input.botId), "manage").pipe(
               Effect.as({ botId: input.botId }),
             ),
+          [WS_METHODS.openbotBotsPurge]: (input) =>
+            withBotsMutation((bots) => bots.purge(input.botId), "manage"),
           [WS_METHODS.openbotBotsSetMuted]: ({ botId, muted, level }) =>
             withBotsMutation(
               (bots) =>
@@ -4514,6 +4516,12 @@ const layerWsRpc = (
             withChannels((api) => api.computerActivity(input)),
           [WS_METHODS.openbotWrappedSummary]: (input) =>
             withChannels((api) => api.wrappedSummary(input)),
+          [WS_METHODS.openbotAgentAnalytics]: (input) =>
+            withChannels((api) => api.agentAnalytics(input)),
+          [WS_METHODS.openbotHostAnalytics]: (input) =>
+            withChannels((api) => api.hostAnalytics(input)),
+          [WS_METHODS.openbotMemberMessageStats]: (input) =>
+            withChannels((api) => api.memberMessageStats(input)),
           [WS_METHODS.openbotExtensions]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.extensions
@@ -4549,12 +4557,14 @@ const layerWsRpc = (
               ? openbotChannels.value.agentExtras.pipe(withChannelViewer)
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAgentExtrasAction]: (input) =>
-            input._tag === "geminiLiveSessionStart" ||
-            input._tag === "geminiLiveSessionStop" ||
-            input._tag === "geminiLiveAsk" ||
-            input._tag === "screenAsk"
-              ? withChannelsMutation((api) => api.agentExtrasAction(input), "chat")
-              : withChannelsMutation((api) => api.agentExtrasAction(input), "manage"),
+            input._tag === "storageGetRemovableRuntimes"
+              ? withChannels((api) => api.agentExtrasAction(input))
+              : input._tag === "geminiLiveSessionStart" ||
+                  input._tag === "geminiLiveSessionStop" ||
+                  input._tag === "geminiLiveAsk" ||
+                  input._tag === "screenAsk"
+                ? withChannelsMutation((api) => api.agentExtrasAction(input), "chat")
+                : withChannelsMutation((api) => api.agentExtrasAction(input), "manage"),
           [WS_METHODS.openbotAskUi]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.askUi
@@ -4623,9 +4633,22 @@ const layerWsRpc = (
               ? openbotChannels.value.adminPolicies
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotAdminPoliciesAction]: (input) =>
-            input._tag === "listAudit" || input._tag === "usageLimitStatus"
+            input._tag === "listAudit" ||
+            input._tag === "usageLimitStatus" ||
+            input._tag === "getPlanCard" ||
+            input._tag === "getBrowserComputerSharing" ||
+            input._tag === "getAgentDefaults" ||
+            input._tag === "getClaudeCompactWindow" ||
+            input._tag === "getContextCompactionSizes" ||
+            input._tag === "getMediaApprovalCredits" ||
+            input._tag === "readCreditsAskMuted" ||
+            input._tag === "readMediaApproval"
               ? withChannels((api) => api.adminPoliciesAction(input))
-              : withChannelsMutation((api) => api.adminPoliciesAction(input), "manage"),
+              : input._tag === "setCreditsAskMuted" ||
+                  input._tag === "respondToMediaApproval" ||
+                  input._tag === "respondToCreditsHold"
+                ? withChannelsMutation((api) => api.adminPoliciesAction(input), "chat")
+                : withChannelsMutation((api) => api.adminPoliciesAction(input), "manage"),
           [WS_METHODS.openbotBrowserProfiles]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.browserProfiles.pipe(withChannelViewer)
@@ -4645,8 +4668,8 @@ const layerWsRpc = (
             withChannelsMutation((api) => api.sideQuestion(input), "chat"),
           [WS_METHODS.openbotQueueAction]: (input) =>
             input._tag === "list"
-              ? withChannels((api) => api.queueAction(input))
-              : withChannelsMutation((api) => api.queueAction(input), "chat"),
+              ? withChannels((api) => api.queueAction(input, currentSessionId))
+              : withChannelsMutation((api) => api.queueAction(input, currentSessionId), "chat"),
           [WS_METHODS.openbotApprovalAutomation]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.approvalAutomation
@@ -4668,6 +4691,25 @@ const layerWsRpc = (
             input._tag === "saveAccess"
               ? withChannelsMutation((api) => api.accessAction(input), "manage")
               : withChannels((api) => api.accessAction(input)),
+          [WS_METHODS.openbotNotificationRules]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.notificationRules.pipe(withChannelViewer)
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotNotificationRulesAction]: (input) =>
+            input._tag === "get" || input._tag === "recordComputerInput"
+              ? withChannels((api) => api.notificationRulesAction(input, currentSessionId))
+              : withChannelsMutation(
+                  (api) => api.notificationRulesAction(input, currentSessionId),
+                  "chat",
+                ),
+          [WS_METHODS.openbotAttention]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.attention.pipe(withChannelViewer)
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotAttentionAction]: (input) =>
+            input._tag === "list"
+              ? withChannels((api) => api.attentionAction(input))
+              : withChannelsMutation((api) => api.attentionAction(input), "chat"),
           [WS_METHODS.openbotClientBrowser]: () =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.clientBrowser.pipe(withChannelViewer)
@@ -4874,6 +4916,10 @@ const layerWsRpc = (
             withChannelsMutation((channels) => channels.read(input), "chat").pipe(
               Effect.as({ channelId: input.channelId }),
             ),
+          [WS_METHODS.openbotChannelMessageMarks]: (input) =>
+            withChannels((channels) => channels.channelMessageMarks(input.channelId)),
+          [WS_METHODS.openbotChannelMessageMark]: (input) =>
+            withChannelsMutation((channels) => channels.channelMessageMark(input), "chat"),
           [WS_METHODS.openbotChannelDeleteMessage]: (input) =>
             withChannelsMutation(
               (channels) => channels.deleteMessage(input.channelId, input.messageId),
@@ -6117,6 +6163,7 @@ export const makeWsRoute = <E, R>(
           }),
         ),
       );
+      const openbotState = yield* Effect.serviceOption(OpenBotChannels.OpenBotChannels);
       return yield* Effect.acquireUseRelease(
         sessions.markConnected(session.sessionId),
         () =>
@@ -6130,7 +6177,18 @@ export const makeWsRoute = <E, R>(
               }),
             ),
           ),
-        () => sessions.markDisconnected(session.sessionId),
+        () =>
+          sessions
+            .markDisconnected(session.sessionId)
+            .pipe(
+              Effect.andThen(
+                Option.isSome(openbotState)
+                  ? openbotState.value.queueControls
+                      .clearHoldsForSession(session.sessionId)
+                      .pipe(Effect.ignore)
+                  : Effect.void,
+              ),
+            ),
       );
     }).pipe(
       Effect.catchTags({

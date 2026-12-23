@@ -13,6 +13,7 @@ import {
   type OpenBotMarketplaceInput,
   type OpenBotMarketplaceResult,
   OpenBotBotError,
+  type OpenBotBotPurgeResult,
   OpenBotChannelError,
   type OpenBotBotList,
   type OpenBotNotificationLevel,
@@ -49,6 +50,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import type { makeBotImport } from "./BotImport.ts";
@@ -224,8 +226,10 @@ export class OpenBotBots extends Context.Service<
       botId: string,
       hidden: boolean,
     ) => Effect.Effect<OpenBotBot, OpenBotBotError>;
-    /** Sets the bot aside until restored. Its project, threads and files stay. */
+    /** Sets the bot aside until restored, stopping and cleaning up active runtime state. */
     readonly remove: (botId: string) => Effect.Effect<void, OpenBotBotError>;
+    /** Permanently deletes an already-removed bot, its project, workspace, and persisted data. */
+    readonly purge: (botId: string) => Effect.Effect<OpenBotBotPurgeResult, OpenBotBotError>;
     readonly restore: (botId: string) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     readonly readInstructions: (
       botId: string,
@@ -500,6 +504,303 @@ const make = Effect.gen(function* () {
 
   const ownerOf = (projectId: ProjectId) =>
     [...bots.all(), ...bots.removed()].find((bot) => bot.projectId == projectId);
+  const deleting = new Set<string>();
+  const duplicatingAgents = new Set<string>();
+  const duplicationLock = Semaphore.makeUnsafe(1);
+
+  const isWorkspaceHeld = (bot: Bot): boolean => {
+    const workspaceRoot = path.resolve(workspaceOf(bot));
+    return channels.extensions.listProcesses().some((proc) => {
+      if (proc.status !== "running") return false;
+      if (proc.botId === bot.id) return true;
+      if (!proc.cwd) return false;
+      const resolvedCwd = path.resolve(proc.cwd);
+      return resolvedCwd === workspaceRoot || folderInside(workspaceRoot, resolvedCwd);
+    });
+  };
+
+  const assertWorkspaceNotHeld = (bot: Bot): Effect.Effect<void, OpenBotBotError> =>
+    isWorkspaceHeld(bot)
+      ? Effect.fail(
+          failure(
+            "failed",
+            "Stop running processes using this bot's workspace before removing it.",
+          ),
+        )
+      : Effect.void;
+
+  const hasPendingAttention = Effect.fn("OpenBotBots.hasPendingAttention")(function* (
+    botId: string,
+  ) {
+    if (channels.askUi.snapshot().pendingRequests.some((req) => req.agentId === botId)) {
+      return true;
+    }
+    if (
+      channels.vault
+        .snapshot()
+        .pendingSecretRequests.some((req) => req.agentId === botId && req.status === "pending")
+    ) {
+      return true;
+    }
+    const emailSnapshot = yield* channels.email.snapshot().pipe(Effect.orElseSucceed(() => null));
+    if ((emailSnapshot?.pendingConfirmations ?? []).some((conf) => conf.agentId === botId)) {
+      return true;
+    }
+    if (
+      (channels.extensions.snapshot().pendingSiteApprovals ?? []).some((req) => req.botId === botId)
+    ) {
+      return true;
+    }
+    if (channels.mobileBridge.snapshot().pendingRequests.some((req) => req.agentId === botId)) {
+      return true;
+    }
+    return false;
+  });
+
+  const assertSourceQuiet = Effect.fn("OpenBotBots.assertSourceQuiet")(function* (
+    sourceBotId: string,
+  ) {
+    const inFlight = channels.mailbox
+      .unfinished()
+      .some((ctx) => ctx.delivery.recipientAgentId === sourceBotId);
+    if (inFlight || (yield* hasPendingAttention(sourceBotId))) {
+      return yield* failure(
+        "failed",
+        "Wait for this bot to finish its current work and resolve pending attention requests before duplicating it.",
+      );
+    }
+  });
+
+  const assertSourceDuplicable = Effect.fn("OpenBotBots.assertSourceDuplicable")(function* (
+    sourceBotId: string,
+  ) {
+    if (deleting.has(sourceBotId)) {
+      return yield* failure("failed", "Cannot duplicate a bot while it is being removed.");
+    }
+    if (duplicatingAgents.has(sourceBotId)) {
+      return yield* failure("failed", "This bot is already being duplicated.");
+    }
+    const hasQueued = channels.mailbox.queuedDeliveryIds(sourceBotId).length > 0;
+    if (hasQueued || channels.service.queueHold(sourceBotId) !== null) {
+      return yield* failure(
+        "failed",
+        "Wait for this bot to finish its current work and resolve pending attention requests before duplicating it.",
+      );
+    }
+    yield* assertSourceQuiet(sourceBotId);
+  });
+
+  const duplicationSignature = (sourceBotId: string): string => {
+    const profile = bots.profile(sourceBotId);
+    const stored = bots.get(sourceBotId);
+    return JSON.stringify({
+      profile: profile
+        ? {
+            name: profile.name,
+            title: profile.title,
+            avatarUrl: profile.avatarUrl,
+            avatarHue: profile.avatarHue,
+            avatarSeed: profile.avatarSeed ?? null,
+            avatarColor: profile.avatarColor ?? null,
+            chatColor: profile.chatColor ?? null,
+            liveVoice: profile.liveVoice ?? null,
+            spokenVoice: profile.spokenVoice ?? null,
+            access: profile.access ?? "full",
+            taskLimit: profile.taskLimit ?? null,
+            busyMessageMode: profile.busyMessageMode ?? null,
+            backupModels: profile.backupModels ?? null,
+            fastMode: profile.fastMode ?? null,
+            quickAcknowledgement: profile.quickAcknowledgement ?? null,
+            sessionSettingOverrides: profile.sessionSettingOverrides ?? null,
+            modelSelection: profile.modelSelection,
+            runtimeMode: profile.runtimeMode,
+            additionalFolders: stored?.additionalFolders ?? [],
+            excludedFolders: stored?.excludedFolders ?? [],
+          }
+        : null,
+      memories: channels.botMemories.listWithSelection(sourceBotId),
+      routines: channels.agentRoutines.listRecords(sourceBotId),
+      autoApprove: channels.approvalAutomation.snapshot().autoApproveOverrides[sourceBotId] ?? null,
+      adminOverrides: channels.adminPolicies.agentOverrides(sourceBotId),
+      notificationException:
+        channels.adminPolicies.policies().notificationExceptions[`agent:${sourceBotId}`] ?? null,
+      browserProfile: channels.browserProfiles.snapshot().agentProfiles[sourceBotId] ?? null,
+    });
+  };
+
+  const assertSourceUnchanged = Effect.fn("OpenBotBots.assertSourceUnchanged")(function* (
+    sourceBotId: string,
+    expectedSignature: string,
+  ) {
+    yield* assertSourceQuiet(sourceBotId);
+    if (duplicationSignature(sourceBotId) !== expectedSignature) {
+      return yield* failure("failed", "This bot changed while it was being duplicated. Try again.");
+    }
+  });
+
+  const revokePendingApprovals = Effect.fn("OpenBotBots.revokePendingApprovals")(function* (
+    botId: string,
+  ) {
+    for (const req of channels.askUi.snapshot().pendingRequests) {
+      if (req.agentId !== botId) continue;
+      yield* channels.askUi.action({ _tag: "skip", requestId: req.requestId }).pipe(Effect.ignore);
+    }
+    for (const req of channels.vault.snapshot().pendingSecretRequests) {
+      if (req.agentId !== botId || req.status !== "pending") continue;
+      yield* channels.vault
+        .action({ _tag: "dismissSecretRequest", requestId: req.id })
+        .pipe(Effect.ignore);
+    }
+    const emailSnapshot = yield* channels.email.snapshot().pipe(Effect.orElseSucceed(() => null));
+    for (const conf of emailSnapshot?.pendingConfirmations ?? []) {
+      if (conf.agentId !== botId) continue;
+      yield* channels.email
+        .respondSendConfirmation({ confirmationId: conf.id, decision: "cancel" })
+        .pipe(Effect.ignore);
+    }
+    for (const approval of channels.extensions.snapshot().pendingSiteApprovals ?? []) {
+      if (approval.botId !== botId) continue;
+      channels.extensions.respondHostedSiteApproval(approval.id, false);
+    }
+    for (const req of channels.mobileBridge.snapshot().pendingRequests) {
+      if (req.agentId !== botId) continue;
+      yield* channels.mobileBridge
+        .action({ _tag: "decline", requestId: req.requestId, reason: "Bot removed." })
+        .pipe(Effect.ignore);
+    }
+    yield* channels.approvalAutomation
+      .action({ _tag: "setAgent", agentId: botId, autoApprove: null })
+      .pipe(Effect.ignore);
+  });
+
+  const disconnectRoutineFlows = Effect.fn("OpenBotBots.disconnectRoutineFlows")(function* (
+    botId: string,
+  ) {
+    const canvas = yield* channels.flows.runtime
+      .canvas(botId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!canvas) return;
+    for (const item of canvas.routines) {
+      for (const run of item.recentRuns) {
+        if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled") {
+          continue;
+        }
+        yield* channels.flows.runtime
+          .stopRun({ routineId: item.routine.id, runId: run.id })
+          .pipe(Effect.ignore);
+      }
+    }
+    for (const link of canvas.links) {
+      if (link.fromAgentId !== botId && link.toAgentId !== botId) continue;
+      yield* channels.flows.runtime.disconnect({ linkId: link.id }).pipe(Effect.ignore);
+    }
+  });
+
+  const cleanupBotRuntime = Effect.fn("OpenBotBots.cleanupBotRuntime")(function* (
+    botId: string,
+    mode: "remove" | "purge",
+  ) {
+    yield* revokePendingApprovals(botId);
+
+    for (const deliveryId of channels.mailbox.queuedDeliveryIds(botId)) {
+      channels.mailbox.cancelNow(botId, deliveryId);
+    }
+    for (const ctx of channels.mailbox.unfinished()) {
+      if (ctx.delivery.recipientAgentId !== botId) continue;
+      if (ctx.delivery.sender.kind === "routine") {
+        yield* channels.flows.stopDelivery(botId, ctx.delivery.id).pipe(Effect.ignore);
+      }
+      const latest = channels.mailbox.getDelivery(ctx.delivery.id);
+      if (
+        latest &&
+        (latest.delivery.status === "queued" ||
+          latest.delivery.status === "starting" ||
+          latest.delivery.status === "running")
+      ) {
+        channels.mailbox.setStatus(ctx.delivery.id, "cancelled", { error: "Bot removed." });
+      }
+    }
+    yield* channels.service.settleAgentDeliveries(botId).pipe(Effect.ignore);
+
+    yield* disconnectRoutineFlows(botId);
+
+    for (const routine of channels.agentRoutines.listRecords(botId)) {
+      for (const run of channels.agentRoutines.activeRuns(botId, routine.id)) {
+        yield* channels.agentRoutines.stopRun(botId, routine.id, run.id).pipe(Effect.ignore);
+      }
+      if (mode === "purge") {
+        yield* channels.agentRoutines.deleteRoutine(botId, routine.id).pipe(Effect.ignore);
+      } else if (routine.trigger.kind !== "webhook" && routine.active) {
+        yield* Effect.try({
+          try: () =>
+            channels.agentRoutines.update({
+              agentId: botId,
+              routineId: routine.id,
+              active: false,
+            }),
+          catch: () => undefined,
+        }).pipe(Effect.ignore);
+      }
+    }
+    channels.agentRoutines.forgetAgent(botId);
+
+    // Removes webhook routines and deletes stored agent API keys.
+    yield* channels.webhooks.forget(botId).pipe(Effect.ignore);
+
+    for (const connection of channels.messaging.snapshot().connections) {
+      if (connection.botId !== botId) continue;
+      yield* channels.messaging
+        .action({ _tag: "update", id: connection.id, botId: null, enabled: false })
+        .pipe(Effect.ignore);
+    }
+
+    for (const site of channels.extensions.snapshot().sites) {
+      if (site.botId !== botId) continue;
+      yield* channels.extensions.deleteSite(site.slug).pipe(Effect.ignore);
+    }
+
+    const recentSteps = channels.browsingSteps.recent(botId);
+    if (recentSteps.length > 0) {
+      channels.browsingSteps.consume(botId, recentSteps);
+    }
+
+    yield* channels.browserProfiles.clearProfileData({ agentId: botId }).pipe(Effect.ignore);
+
+    const contextThreads = channels.service.store.contextThreadsForAgent(botId);
+    channels.service.store.clearAgentContexts(botId);
+    if (contextThreads.length > 0) {
+      channels.database.connection
+        .prepare("DELETE FROM projection_channel_contexts WHERE agent_id = ?")
+        .run(botId);
+      for (const threadId of contextThreads) {
+        channels.database.connection
+          .prepare("DELETE FROM projection_threads WHERE thread_id = ?")
+          .run(threadId);
+        channels.cancelCacheExpiryCompaction(threadId);
+        yield* channels.clearThreadHistory(threadId).pipe(Effect.ignore);
+        channels.retireThread(threadId);
+      }
+    }
+
+    channels.agentTasks.deleteForAgent(botId);
+
+    yield* channels.dashboard.service
+      .removeAgent(botId)
+      .pipe(Effect.mapError(failed("Could not remove this bot's dashboard cards")));
+    yield* channels.dashboardPages.removeAgent(botId).pipe(Effect.ignore);
+    yield* channels.widgets.removeAgent(botId).pipe(Effect.ignore);
+    yield* channels.library.removeAgent(botId).pipe(Effect.ignore);
+  });
+
+  const removalFsCode = (cause: unknown): string | undefined => {
+    let current = cause;
+    for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth += 1) {
+      const code = Reflect.get(current, "code");
+      if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/u.test(code)) return code;
+      current = Reflect.get(current, "cause");
+    }
+    return undefined;
+  };
   const syncMemberFolders = Effect.fn("OpenBotBots.syncMemberFolders")(function* (agentId: string) {
     // ChannelStore invokes memberFoldersChanged before updating projection_channels; yield so the
     // transaction commits before reading the new union of folders.
@@ -531,6 +832,7 @@ const make = Effect.gen(function* () {
       const bot = ownerOf(change.projectId);
       if (bot === undefined) return Effect.void;
       if (change.type == "deleted") {
+        if (deleting.has(bot.id)) return Effect.void;
         bots.forget(bot.id);
         return Effect.forEach(
           channels.agentRoutines.listRecords(bot.id),
@@ -645,174 +947,344 @@ const make = Effect.gen(function* () {
       yield* guardSafeMode("manage");
       yield* requireAdminViewer("create bots");
       const viewer = yield* ChannelViewer;
-      const maxAgents = channels.adminPolicies.effectiveMaxAgents();
-      if (bots.all().length >= maxAgents) {
-        return yield* failure(
-          "failed",
-          `Agent limit reached (max ${maxAgents} agents allowed by host policy).`,
-        );
-      }
-      const name = input.name.trim();
-      const source =
-        input.copyFromBotId === undefined ? undefined : yield* viewOf(input.copyFromBotId);
-      const rules = source
-        ? yield* readAgentInstructionsFile(source.workspacePath).pipe(
-            Effect.mapError(instructionsFailure),
-          )
-        : undefined;
-      const title = source ? source.title : (input.title?.trim() ?? "");
-      const id = yield* freeId(name);
-      return yield* withFolder(
-        input.sectionId,
-        id,
-        Effect.gen(function* () {
-          const workspacePath = path.join(config.stateDir, "bots", id);
-          // A failed create takes back what it made, so a retry starts clean.
-          const undo = <E>(what: string, cleanup: Effect.Effect<void, E>) =>
-            cleanup.pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning(`could not undo the bot's ${what}`, { botId: id, cause }),
-              ),
-            );
-          const removeWorkspace = undo("workspace", fs.remove(workspacePath, { recursive: true }));
-          const removePicture = removePictures(config.attachmentsDir, pictureKey(id));
-          const projectId = yield* Effect.gen(function* () {
-            if (
-              source &&
-              (yield* fs.exists(source.workspacePath).pipe(Effect.orElseSucceed(() => false)))
-            ) {
-              yield* copyBotWorkspace(source.workspacePath, workspacePath).pipe(
-                Effect.mapError(failed("Could not copy the bot's workspace")),
-              );
-            }
-            yield* seedBotWorkspace(
-              workspacePath,
-              { name, title },
-              input.duties,
-              rules?.exists ? rules.text : undefined,
-            ).pipe(
-              Effect.mapError(failed("Could not prepare the bot's workspace")),
-              Effect.provideService(FileSystem.FileSystem, fs),
-              Effect.provideService(Path.Path, path),
-            );
-            return yield* projects.create({ workspaceRoot: workspacePath, title: name });
-          }).pipe(Effect.onError(() => removeWorkspace));
-          const avatarUrl = source
-            ? yield* copyPicture(source.avatarUrl, id).pipe(
-                Effect.onError(() =>
-                  Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
-                    Effect.andThen(removePicture),
-                  ),
-                ),
-              )
-            : null;
-          const additionalFolders = yield* Effect.gen(function* () {
-            yield* channels
-              .placeProject(
-                projectId,
-                source
-                  ? {
-                      modelSelection: source.modelSelection ?? undefined,
-                      runtimeMode: source.runtimeMode,
-                    }
-                  : input,
-              )
-              .pipe(Effect.mapError(failed("Could not save the bot's settings")));
-            const original = source ? yield* known(source.id) : undefined;
-            const additionalFolders = original?.additionalFolders;
-            const excludedFolders = original?.excludedFolders?.map((folder) =>
-              folderInside(original.workspacePath, folder)
-                ? path.join(workspacePath, path.relative(original.workspacePath, folder))
-                : folder,
-            );
-            const profile = {
-              id,
-              name,
-              title,
-              avatarUrl,
-              additionalFolders,
-              excludedFolders,
-              access: (source ?? input).access,
-              avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
-              avatarSeed: (source ?? input).avatarSeed,
-              avatarColor: (source ?? input).avatarColor,
-              chatColor: (source ?? input).chatColor,
-              liveVoice: (source ?? input).liveVoice,
-              spokenVoice: (source ?? input).spokenVoice,
-              sessionSettingOverrides: (source ?? input).sessionSettingOverrides,
-              fastMode: (source ?? input).fastMode,
-              quickAcknowledgement: (source ?? input).quickAcknowledgement,
-              projectId,
-              workspacePath,
-              ...(source ? { backupModels: source.backupModels } : {}),
-              taskLimit: (source ?? input).taskLimit,
-              busyMessageMode: (source ?? input).busyMessageMode,
-            };
-            yield* Effect.try({
-              try: () => {
-                if (!original) return bots.upsert(profile);
-                // New routine IDs must be committed with the listing, or an upgrade could edit the source bot.
-                channels.database.dispatch("bot-copy:" + projectId, [], () => {
-                  channels.botMemories.duplicate(original.id, id);
-                  const copies = channels.agentRoutines.duplicate(original.id, id);
-                  const listing = original.marketplaceSource;
-                  bots.upsert({
-                    ...profile,
-                    ...(listing
-                      ? {
-                          marketplaceSource: {
-                            ...listing,
-                            routineIds: listing.routineIds.flatMap((key) => {
-                              const copy = copies.get(key);
-                              return copy ? [copy.id] : [];
-                            }),
-                          },
-                        }
-                      : {}),
-                  });
-                  return null;
-                });
-              },
-              catch: failed("Could not save the new bot"),
-            });
-            return additionalFolders;
-          }).pipe(
-            Effect.onError(() =>
-              Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
-                Effect.andThen(removePicture),
-              ),
-            ),
+      const runCreate = Effect.gen(function* () {
+        const maxAgents = channels.adminPolicies.effectiveMaxAgents();
+        if (bots.all().length >= maxAgents) {
+          return yield* failure(
+            "failed",
+            `Agent limit reached (max ${maxAgents} agents allowed by host policy).`,
           );
-          if (additionalFolders?.length) yield* syncMemberFolders(id);
-          if (source) {
-            yield* channels.agentAccess.copyAgent(LOCAL_ACCESS_SERVER_ID, source.id, id).pipe(
-              Effect.tap(() => PubSub.publish(channels.events, { type: "access" })),
-              Effect.ignore,
-            );
-          }
-          if (source && input.sectionId === undefined) {
-            yield* channels.sidebar
-              .placeDuplicateAfter(source.id, id, [...channels.sidebarChatIds()])
-              .pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("Could not place the duplicated bot.", error),
-                ),
+        }
+        const name = input.name.trim();
+        const source =
+          input.copyFromBotId === undefined ? undefined : yield* viewOf(input.copyFromBotId);
+        let sourceSignature: string | null = null;
+        if (source) {
+          yield* assertSourceDuplicable(source.id);
+          sourceSignature = duplicationSignature(source.id);
+          duplicatingAgents.add(source.id);
+        }
+        return yield* Effect.gen(function* () {
+          const rules = source
+            ? yield* readAgentInstructionsFile(source.workspacePath).pipe(
+                Effect.mapError(instructionsFailure),
+              )
+            : undefined;
+          const title = source ? source.title : (input.title?.trim() ?? "");
+          const id = yield* freeId(name);
+          return yield* withFolder(
+            input.sectionId,
+            id,
+            Effect.gen(function* () {
+              const workspacePath = path.join(config.stateDir, "bots", id);
+              // A failed create takes back what it made, so a retry starts clean.
+              const undo = <E>(what: string, cleanup: Effect.Effect<void, E>) =>
+                cleanup.pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning(`could not undo the bot's ${what}`, { botId: id, cause }),
+                  ),
+                );
+              const removeWorkspace = undo(
+                "workspace",
+                fs.remove(workspacePath, { recursive: true, force: true }),
               );
-          }
-          yield* syncCreator(id);
-          yield* channels.adminPolicies
-            .appendAudit({
-              actor: viewer.name,
-              action: "bot.create",
-              target: `agent:${id}`,
-              summary: `Created bot "${name}"`,
-              outcome: "succeeded",
-            })
-            .pipe(Effect.ignore);
-          yield* changed;
-          return yield* viewOf(id);
-        }),
-      );
+              const removePicture = removePictures(config.attachmentsDir, pictureKey(id));
+              let createdProjectId: ProjectId | null = null;
+              let savedInDb = false;
+              let copiedApprovalOverride = false;
+              let copiedAdminOverrides = false;
+              let copiedNotificationException = false;
+              let copiedBrowserProfile = false;
+              let placedInSidebar = false;
+
+              const rollbackAll = Effect.gen(function* () {
+                if (placedInSidebar) {
+                  yield* undo("sidebar placement", channels.sidebar.removeAgent(id));
+                }
+                if (copiedBrowserProfile) {
+                  yield* undo(
+                    "browser profile",
+                    channels.browserProfiles.clearProfileData({ agentId: id }).pipe(
+                      Effect.andThen(
+                        channels.browserProfiles.action({
+                          _tag: "setAgentProfile",
+                          agentId: id,
+                          profile: { kind: "shared" },
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (copiedNotificationException) {
+                  yield* undo(
+                    "notification policy",
+                    channels.adminPolicies.removeNotificationException(`agent:${id}`, viewer.name),
+                  );
+                }
+                if (copiedAdminOverrides) {
+                  yield* undo(
+                    "admin policy overrides",
+                    channels.adminPolicies.setAgentOverrides(id, null, viewer.name),
+                  );
+                }
+                if (copiedApprovalOverride) {
+                  yield* undo(
+                    "approval override",
+                    channels.approvalAutomation.action({
+                      _tag: "setAgent",
+                      agentId: id,
+                      autoApprove: null,
+                    }),
+                  );
+                }
+                if (savedInDb) {
+                  for (const routine of channels.agentRoutines.listRecords(id)) {
+                    yield* undo("routine", channels.agentRoutines.deleteRoutine(id, routine.id));
+                  }
+                  channels.botMemories.actions.clear(id);
+                  bots.forget(id);
+                }
+                if (createdProjectId !== null) {
+                  yield* undo("project", projects.remove(createdProjectId));
+                }
+                yield* removeWorkspace;
+                yield* removePicture;
+                if (savedInDb) {
+                  yield* channels.skills.refresh.pipe(Effect.ignore);
+                }
+              });
+
+              return yield* Effect.gen(function* () {
+                if (
+                  source &&
+                  (yield* fs.exists(source.workspacePath).pipe(Effect.orElseSucceed(() => false)))
+                ) {
+                  yield* copyBotWorkspace(source.workspacePath, workspacePath).pipe(
+                    Effect.mapError(failed("Could not copy the bot's workspace")),
+                  );
+                }
+                yield* seedBotWorkspace(
+                  workspacePath,
+                  { name, title },
+                  input.duties,
+                  rules?.exists ? rules.text : undefined,
+                ).pipe(
+                  Effect.mapError(failed("Could not prepare the bot's workspace")),
+                  Effect.provideService(FileSystem.FileSystem, fs),
+                  Effect.provideService(Path.Path, path),
+                );
+                const projectId = yield* projects.create({
+                  workspaceRoot: workspacePath,
+                  title: name,
+                });
+                createdProjectId = projectId;
+                const avatarUrl = source ? yield* copyPicture(source.avatarUrl, id) : null;
+                yield* channels
+                  .placeProject(
+                    projectId,
+                    source
+                      ? {
+                          modelSelection: source.modelSelection ?? undefined,
+                          runtimeMode: source.runtimeMode,
+                        }
+                      : input,
+                  )
+                  .pipe(Effect.mapError(failed("Could not save the bot's settings")));
+                const original = source ? yield* known(source.id) : undefined;
+                const additionalFolders = original?.additionalFolders;
+                const excludedFolders = original?.excludedFolders?.map((folder) =>
+                  folderInside(original.workspacePath, folder)
+                    ? path.join(workspacePath, path.relative(original.workspacePath, folder))
+                    : folder,
+                );
+                const profile = {
+                  id,
+                  name,
+                  title,
+                  avatarUrl,
+                  additionalFolders,
+                  excludedFolders,
+                  access: (source ?? input).access,
+                  avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
+                  avatarSeed: (source ?? input).avatarSeed,
+                  avatarColor: (source ?? input).avatarColor,
+                  chatColor: (source ?? input).chatColor,
+                  liveVoice: (source ?? input).liveVoice,
+                  spokenVoice: (source ?? input).spokenVoice,
+                  sessionSettingOverrides: (source ?? input).sessionSettingOverrides,
+                  fastMode: (source ?? input).fastMode,
+                  quickAcknowledgement: (source ?? input).quickAcknowledgement,
+                  projectId,
+                  workspacePath,
+                  ...(source ? { backupModels: source.backupModels } : {}),
+                  taskLimit: (source ?? input).taskLimit,
+                  busyMessageMode: (source ?? input).busyMessageMode,
+                };
+                if (source && sourceSignature !== null) {
+                  yield* assertSourceUnchanged(source.id, sourceSignature);
+                }
+                yield* Effect.try({
+                  try: () => {
+                    if (!original) return bots.upsert(profile);
+                    // New routine IDs must be committed with the listing, or an upgrade could edit the source bot.
+                    channels.database.dispatch("bot-copy:" + projectId, [], () => {
+                      channels.botMemories.duplicate(original.id, id);
+                      const copies = channels.agentRoutines.duplicate(original.id, id);
+                      const listing = original.marketplaceSource;
+                      bots.upsert({
+                        ...profile,
+                        ...(listing
+                          ? {
+                              marketplaceSource: {
+                                ...listing,
+                                routineIds: listing.routineIds.flatMap((key) => {
+                                  const copy = copies.get(key);
+                                  return copy ? [copy.id] : [];
+                                }),
+                              },
+                            }
+                          : {}),
+                      });
+                      return null;
+                    });
+                  },
+                  catch: failed("Could not save the new bot"),
+                });
+                savedInDb = true;
+                if (additionalFolders?.length) yield* syncMemberFolders(id);
+                if (source) {
+                  const sourceSkills = yield* channels.skills.market
+                    .listInstalled(source.id)
+                    .pipe(Effect.orElseSucceed(() => []));
+                  if (sourceSkills.length > 0) {
+                    const targetInstalled = new Map(
+                      (yield* channels.skills.market
+                        .listInstalled(id)
+                        .pipe(Effect.orElseSucceed(() => []))).map((skill) => [
+                        skill.skillId,
+                        skill,
+                      ]),
+                    );
+                    for (const skill of sourceSkills) {
+                      if (!targetInstalled.has(skill.skillId) && skill.origin === "local") {
+                        yield* channels.skills.market
+                          .installLocal({
+                            agentId: id,
+                            skillId: skill.skillId,
+                            revision: skill.installedVersion,
+                          })
+                          .pipe(
+                            Effect.mapError(failed("Could not copy the bot's installed skills")),
+                          );
+                      }
+                      if (skill.enabled === false) {
+                        yield* channels.skills.market
+                          .setEnabled({
+                            agentId: id,
+                            skillId: skill.skillId,
+                            enabled: false,
+                          })
+                          .pipe(Effect.mapError(failed("Could not copy the bot's skill state")));
+                      }
+                    }
+                    yield* channels.skills.refresh;
+                  }
+
+                  const sourceAutoApprove =
+                    channels.approvalAutomation.snapshot().autoApproveOverrides[source.id];
+                  if (sourceAutoApprove !== undefined) {
+                    yield* channels.approvalAutomation
+                      .action({ _tag: "setAgent", agentId: id, autoApprove: sourceAutoApprove })
+                      .pipe(Effect.mapError(failed("Could not copy the bot's approval settings")));
+                    copiedApprovalOverride = true;
+                  }
+
+                  const sourceAdminOverrides = channels.adminPolicies.agentOverrides(source.id);
+                  if (Object.keys(sourceAdminOverrides).length > 0) {
+                    yield* channels.adminPolicies
+                      .setAgentOverrides(id, sourceAdminOverrides, viewer.name)
+                      .pipe(
+                        Effect.mapError(failed("Could not copy the bot's admin policy overrides")),
+                      );
+                    copiedAdminOverrides = true;
+                  }
+
+                  const sourceNotifException =
+                    channels.adminPolicies.policies().notificationExceptions[`agent:${source.id}`];
+                  if (sourceNotifException !== undefined) {
+                    yield* channels.adminPolicies
+                      .setNotificationException(`agent:${id}`, sourceNotifException, viewer.name)
+                      .pipe(
+                        Effect.mapError(failed("Could not copy the bot's notification policy")),
+                      );
+                    copiedNotificationException = true;
+                  }
+
+                  const sourceBrowserProfile =
+                    channels.browserProfiles.snapshot().agentProfiles[source.id];
+                  if (sourceBrowserProfile !== undefined) {
+                    yield* channels.browserProfiles
+                      .action({
+                        _tag: "setAgentProfile",
+                        agentId: id,
+                        profile: sourceBrowserProfile,
+                      })
+                      .pipe(
+                        Effect.mapError(failed("Could not copy the bot's browser profile binding")),
+                      );
+                    copiedBrowserProfile = true;
+                  }
+
+                  yield* channels.agentAccess.copyAgent(LOCAL_ACCESS_SERVER_ID, source.id, id).pipe(
+                    Effect.tap(() => PubSub.publish(channels.events, { type: "access" })),
+                    Effect.ignore,
+                  );
+
+                  if (input.sectionId === undefined) {
+                    yield* channels.sidebar
+                      .placeDuplicateAfter(source.id, id, [...channels.sidebarChatIds()])
+                      .pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            placedInSidebar = true;
+                          }),
+                        ),
+                        Effect.catch((error) =>
+                          Effect.logWarning("Could not place the duplicated bot.", error),
+                        ),
+                      );
+                  }
+
+                  if (sourceSignature !== null) {
+                    yield* assertSourceUnchanged(source.id, sourceSignature);
+                  }
+                }
+                yield* syncCreator(id);
+                yield* channels.adminPolicies
+                  .appendAudit({
+                    actor: viewer.name,
+                    action: "bot.create",
+                    target: `agent:${id}`,
+                    summary: `Created bot "${name}"`,
+                    outcome: "succeeded",
+                  })
+                  .pipe(Effect.ignore);
+                yield* changed;
+                return yield* viewOf(id);
+              }).pipe(Effect.onError(() => rollbackAll));
+            }),
+          );
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (source) duplicatingAgents.delete(source.id);
+            }),
+          ),
+        );
+      });
+      return input.copyFromBotId !== undefined
+        ? yield* duplicationLock.withPermit(runCreate)
+        : yield* runCreate;
     }),
     update: Effect.fn("OpenBotBots.update")(function* (input) {
       yield* guardSafeMode("manage");
@@ -959,24 +1431,113 @@ const make = Effect.gen(function* () {
       yield* guardSafeMode("manage");
       yield* requireAdminViewer("remove bots");
       const viewer = yield* ChannelViewer;
+      if (deleting.has(botId)) {
+        return yield* failure("failed", "This bot is already being removed.");
+      }
+      if (duplicatingAgents.has(botId)) {
+        return yield* failure("failed", "Wait for bot duplication to finish before removing it.");
+      }
       const existing = yield* known(botId);
-      yield* channels.dashboard.service
-        .removeAgent(botId)
-        .pipe(Effect.mapError(failed("Could not remove this bot's dashboard cards")));
-      yield* channels.dashboardPages.removeAgent(botId).pipe(Effect.ignore);
-      yield* channels.widgets.removeAgent(botId).pipe(Effect.ignore);
-      yield* channels.library.removeAgent(botId).pipe(Effect.ignore);
-      bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
-      yield* channels.adminPolicies
-        .appendAudit({
-          actor: viewer.name,
-          action: "bot.remove",
-          target: `agent:${botId}`,
-          summary: `Removed bot "${existing.name}"`,
-          outcome: "succeeded",
-        })
-        .pipe(Effect.ignore);
-      yield* changed;
+      yield* assertWorkspaceNotHeld(existing);
+      deleting.add(botId);
+      yield* Effect.gen(function* () {
+        yield* cleanupBotRuntime(botId, "remove");
+        bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
+        channels.service.removeDeletedMembers(new Set(bots.all().map((candidate) => candidate.id)));
+        yield* channels.adminPolicies
+          .appendAudit({
+            actor: viewer.name,
+            action: "bot.remove",
+            target: `agent:${botId}`,
+            summary: `Removed bot "${existing.name}"`,
+            outcome: "succeeded",
+          })
+          .pipe(Effect.ignore);
+        yield* changed;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            deleting.delete(botId);
+          }),
+        ),
+      );
+    }),
+    purge: Effect.fn("OpenBotBots.purge")(function* (botId) {
+      yield* guardSafeMode("manage");
+      yield* requireAdminViewer("purge bots");
+      const viewer = yield* ChannelViewer;
+      if (deleting.has(botId)) {
+        return yield* failure("failed", "This bot is already being removed.");
+      }
+      if (duplicatingAgents.has(botId)) {
+        return yield* failure("failed", "Wait for bot duplication to finish before purging it.");
+      }
+      if (bots.get(botId) !== undefined) {
+        return yield* failure("failed", "Remove the bot before permanently purging it.");
+      }
+      const removed = bots.getRemoved(botId);
+      if (removed === undefined) {
+        return yield* failure("not-found", `No removed bot ${botId}.`);
+      }
+      yield* assertWorkspaceNotHeld(removed);
+      deleting.add(botId);
+      return yield* Effect.gen(function* () {
+        yield* cleanupBotRuntime(botId, "purge");
+        channels.botMemories.actions.clear(botId);
+        yield* channels.adminPolicies
+          .setAgentOverrides(botId, null, viewer.name)
+          .pipe(Effect.ignore);
+        yield* channels.adminPolicies
+          .removeNotificationException(`agent:${botId}`, viewer.name)
+          .pipe(Effect.ignore);
+        yield* loadNotifications.pipe(
+          Effect.andThen(
+            notifications.set(OWNER_NOTIFICATION_KEY, { agentId: botId, level: null }),
+          ),
+          Effect.ignore,
+        );
+        yield* channels.sidebar.removeAgent(botId).pipe(Effect.ignore);
+        yield* removePictures(config.attachmentsDir, pictureKey(botId));
+        yield* projects.remove(ProjectId.make(removed.projectId));
+        const workspacePath = workspaceOf(removed);
+        yield* fs.remove(workspacePath, { recursive: true, force: true }).pipe(
+          Effect.mapError((cause) => {
+            const code = removalFsCode(cause);
+            if (code === "EBUSY") {
+              return failure(
+                "failed",
+                "Could not delete the bot's workspace because it is currently in use.",
+              );
+            }
+            if (code === "EACCES" || code === "EPERM") {
+              return failure(
+                "failed",
+                "Could not delete the bot's workspace due to file permissions.",
+              );
+            }
+            return failed("Could not remove the bot's workspace")(cause);
+          }),
+        );
+        bots.forget(botId);
+        channels.service.removeDeletedMembers(new Set(bots.all().map((candidate) => candidate.id)));
+        yield* channels.adminPolicies
+          .appendAudit({
+            actor: viewer.name,
+            action: "bot.purge",
+            target: `agent:${botId}`,
+            summary: `Permanently purged bot "${removed.name}"`,
+            outcome: "succeeded",
+          })
+          .pipe(Effect.ignore);
+        yield* changed;
+        return { botId, purged: true as const };
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            deleting.delete(botId);
+          }),
+        ),
+      );
     }),
     restore: Effect.fn("OpenBotBots.restore")(function* (botId) {
       yield* guardSafeMode("manage");

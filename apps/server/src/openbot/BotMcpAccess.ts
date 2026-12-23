@@ -172,6 +172,19 @@ export type OpenBotMcpChannelStoreAdapter = Partial<
   >
 >;
 
+export type OpenBotMcpCallerRole = "owner" | "admin" | "member";
+
+export interface OpenBotMcpActorContext {
+  readonly id: string;
+  readonly name: string;
+  readonly role: OpenBotMcpCallerRole;
+}
+
+export type OpenBotMcpUpdateMemberHandler = (
+  input: Parameters<McpActionHost["team"]["updateMember"]>[0],
+  actor: OpenBotMcpActorContext,
+) => ReturnType<McpActionHost["team"]["updateMember"]>;
+
 export interface OpenBotMcpActionsHostOptions {
   readonly routines?: Partial<
     Pick<
@@ -215,7 +228,10 @@ export interface OpenBotMcpActionsHostOptions {
   readonly crm?: Partial<McpActionHost["crm"]>;
   readonly admin?: {
     readonly listMembers?: McpActionHost["team"]["listMembers"];
-    readonly updateMember?: McpActionHost["team"]["updateMember"];
+    readonly resolveActorRole?: (
+      actor: { readonly id: string; readonly name: string } | undefined,
+    ) => Effect.Effect<OpenBotMcpCallerRole, OpenBotChannelError> | OpenBotMcpCallerRole;
+    readonly updateMember?: OpenBotMcpUpdateMemberHandler;
     readonly update?: McpActionHost["update"];
     readonly releaseSnapshot?: McpActionHost["release"]["snapshot"];
     readonly releaseCheck?: McpActionHost["release"]["check"];
@@ -263,6 +279,41 @@ export const createOpenBotMcpActionsHost = (
         ...defaultChannelStore,
         ...providedStore,
       }) as unknown as McpActionHost["agents"]["channels"]["store"];
+  const listMembers: McpActionHost["team"]["listMembers"] =
+    options?.admin?.listMembers ?? (() => Effect.succeed([]));
+  const resolveActorRoleOption = options?.admin?.resolveActorRole;
+  const updateMemberHandler = options?.admin?.updateMember;
+  const resolveCallerRole = Effect.fn("OpenBot.mcpResolveCallerRole")(function* (
+    actor:
+      | {
+          readonly id: string;
+          readonly name: string;
+          readonly role?: OpenBotMcpCallerRole;
+        }
+      | undefined,
+  ): Effect.fn.Return<OpenBotMcpCallerRole, OpenBotChannelError> {
+    if (actor?.role === "owner" || actor?.role === "admin" || actor?.role === "member") {
+      return actor.role;
+    }
+    if (resolveActorRoleOption !== undefined) {
+      const resolved = resolveActorRoleOption(actor);
+      return Effect.isEffect(resolved) ? yield* resolved : resolved;
+    }
+    if (actor?.id) {
+      const members = yield* (
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Vendor HostService.listMembers returns Effect<TeamMemberSummary[], unknown>.
+        listMembers().pipe(Effect.mapError(mapMcpError("Failed to list team members.")))
+      );
+      const matched = members.find((member) => member.id === actor.id);
+      if (matched) {
+        if (matched.disabled) {
+          return yield* refused("Disabled team members cannot update member roles.");
+        }
+        return matched.role;
+      }
+    }
+    return "member" as const;
+  });
 
   return {
     agents: {
@@ -345,10 +396,28 @@ export const createOpenBotMcpActionsHost = (
       detail: options?.workflows?.detail ?? (() => null),
     },
     team: {
-      listMembers: options?.admin?.listMembers ?? (() => Effect.succeed([])),
-      updateMember:
-        options?.admin?.updateMember ??
-        (() => Effect.die(new Error("Team member updates are not configured on this host."))),
+      listMembers,
+      updateMember: updateMemberHandler
+        ? (input, actor) =>
+            resolveCallerRole(
+              actor as
+                | {
+                    readonly id: string;
+                    readonly name: string;
+                    readonly role?: OpenBotMcpCallerRole;
+                  }
+                | undefined,
+            ).pipe(
+              Effect.flatMap((role) =>
+                // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Vendor HostService.updateMember returns Effect<TeamMemberSummary, unknown>.
+                updateMemberHandler(input, {
+                  id: actor?.id ?? "",
+                  name: actor?.name ?? "",
+                  role,
+                }),
+              ),
+            )
+        : () => Effect.die(new Error("Team member updates are not configured on this host.")),
     },
     update:
       options?.admin?.update ??
@@ -381,7 +450,7 @@ export const createOpenBotMcpActionsHost = (
           mutate: () =>
             Effect.die(new Error("Dashboard mutations are not configured on this host.")),
           removeAgent: () =>
-            Effect.die(new Error("Dashboard mutations are not configured on this host.")),
+            Effect.die(new Error("Dashboard agent removal is not configured on this host.")),
           runRefresh: () =>
             Effect.die(new Error("Dashboard refresh is not configured on this host.")),
         })),

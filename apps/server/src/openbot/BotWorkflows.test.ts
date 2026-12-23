@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import type { OpenBotWorkflowGraph } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -470,22 +471,24 @@ describe("BotWorkflows (Batch 3 Stream A)", () => {
               expect(queueAfterDrain.page.total).toBe(1);
               expect(queueAfterDrain.page.items[0]?.item).toBe("dave: Third alert queued");
 
-              // Built-in fallback builder works when no custom runBuilderTurn is provided
-              // and emits valid condition.fields.rule (never fields.check).
-              const fb = yield* act({
+              // When runBuilderTurn is unbound, builderSend fails explicitly instead of synthesizing nodes.
+              const beforeUnbound = yield* workflows.detail(workflowId);
+              const fbExit = yield* act({
                 _tag: "builderSend",
                 workflowId,
                 text: "Add a condition branch to check status",
-              });
-              expect(fb._tag).toBe("builderState");
-              if (fb._tag === "builderState") {
-                expect(fb.messages.at(-1)?.appliedRevision).not.toBeNull();
+              }).pipe(Effect.exit);
+              expect(fbExit._tag).toBe("Failure");
+              if (fbExit._tag === "Failure") {
+                const failure = Cause.squash(fbExit.cause);
+                expect(failure).toMatchObject({
+                  _tag: "OpenBotChannelError",
+                  reason: "refused",
+                });
               }
               const afterFb = yield* workflows.detail(workflowId);
-              const conditionNode = afterFb.graph.nodes.find((n) => n.kind === "condition");
-              expect(conditionNode).toBeDefined();
-              expect(typeof conditionNode?.fields.rule).toBe("string");
-              expect(conditionNode?.fields.check).toBeUndefined();
+              expect(afterFb.revision).toBe(beforeUnbound.revision);
+              expect(afterFb.graph.nodes.find((n) => n.kind === "condition")).toBeUndefined();
             }
           }).pipe(Effect.scoped, Effect.provide(workflowDepsAt(baseDir)));
         }),

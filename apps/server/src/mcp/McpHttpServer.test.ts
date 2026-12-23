@@ -2260,7 +2260,10 @@ it.effect(
           });
 
           const serverLayer = McpHttpServer.layerMcpTransport(
-            McpHttpServer.toolkitRegistration(toolkit, handlers),
+            Layer.mergeAll(
+              McpHttpServer.toolkitRegistration(toolkit, handlers),
+              McpHttpServer.layerToolSearch,
+            ),
           ).pipe(
             Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
             Layer.provide(Layer.succeed(OpenBotChannels, channels)),
@@ -2346,6 +2349,344 @@ it.effect(
           expect(channelResult.scope.openbotBotId).toBe(designBot.id);
           expect(channelResult.scope.capabilities.has("preview")).toBe(false);
           expect(channelResult.toolNames).toContain("bot_only_tool");
+        }).pipe(Effect.provide(envLayer));
+      }),
+    ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+it.effect(
+  "resolves OpenBot legacy tool-name aliases and adapts consolidated arguments via tool_call",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
+        const echoTool = <Fields extends Schema.Struct.Fields>(name: string, fields: Fields) =>
+          Tool.make(name, {
+            description: `Stub for ${name}`,
+            parameters: Schema.Struct(fields),
+            success: Schema.Struct({ tool: Schema.String, input: Schema.Unknown }),
+          });
+        const toolkit = Toolkit.make(
+          echoTool("delete_bot", { botId: Schema.String }),
+          echoTool("interrupt_bot", { botId: Schema.String }),
+          echoTool("update_bot_profile", {
+            botId: Schema.String,
+            name: Schema.optional(Schema.String),
+            addFolders: Schema.optional(Schema.Array(Schema.String)),
+          }),
+          echoTool("agent_folders", {
+            action: Schema.String,
+            folderId: Schema.optional(Schema.String),
+            name: Schema.optional(Schema.String),
+            botId: Schema.optional(Schema.String),
+          }),
+          echoTool("library_folders", {
+            action: Schema.String,
+            path: Schema.optional(Schema.String),
+            name: Schema.optional(Schema.String),
+            parentId: Schema.optional(Schema.NullOr(Schema.String)),
+            fileIds: Schema.optional(Schema.Array(Schema.String)),
+          }),
+          echoTool("hosted_site_publish", {
+            slug: Schema.String,
+            title: Schema.String,
+            description: Schema.optional(Schema.String),
+            sourcePath: Schema.optional(Schema.String),
+          }),
+          echoTool("hosted_site_replace", {
+            slug: Schema.String,
+            sourcePath: Schema.optional(Schema.String),
+          }),
+          echoTool("hosted_site_delete", { slug: Schema.String }),
+          echoTool("hosted_site_list", { botId: Schema.optional(Schema.String) }),
+          echoTool("commit_co_author", { enabled: Schema.optional(Schema.Boolean) }),
+          echoTool("browser_profile", {
+            action: Schema.String,
+            agentIds: Schema.optional(Schema.Array(Schema.String)),
+            profile: Schema.optional(Schema.String),
+            profileName: Schema.optional(Schema.String),
+          }),
+          echoTool("openbot_show_setting", {
+            settingId: Schema.optional(Schema.String),
+            query: Schema.optional(Schema.String),
+          }),
+          echoTool("openbot_start_task", { title: Schema.String, brief: Schema.String }),
+          echoTool("openbot_message_task", { taskId: Schema.String, text: Schema.String }),
+          echoTool("openbot_close_task", { taskId: Schema.String }),
+        );
+        const makeHandler = (name: string) =>
+          McpToolAccess.reads((input: unknown) =>
+            Effect.sync(() => {
+              calls.push({ tool: name, input });
+              return { tool: name, input };
+            }),
+          );
+        const handlers = McpToolAccess.toLayer(toolkit, {
+          delete_bot: makeHandler("delete_bot"),
+          interrupt_bot: makeHandler("interrupt_bot"),
+          update_bot_profile: makeHandler("update_bot_profile"),
+          agent_folders: makeHandler("agent_folders"),
+          library_folders: makeHandler("library_folders"),
+          hosted_site_publish: makeHandler("hosted_site_publish"),
+          hosted_site_replace: makeHandler("hosted_site_replace"),
+          hosted_site_delete: makeHandler("hosted_site_delete"),
+          hosted_site_list: makeHandler("hosted_site_list"),
+          commit_co_author: makeHandler("commit_co_author"),
+          browser_profile: makeHandler("browser_profile"),
+          openbot_show_setting: makeHandler("openbot_show_setting"),
+          openbot_start_task: makeHandler("openbot_start_task"),
+          openbot_message_task: makeHandler("openbot_message_task"),
+          openbot_close_task: makeHandler("openbot_close_task"),
+        });
+
+        const baseLayer = McpToolkitSupport.makeMcpTestBaseLayer({
+          prefix: "t3-mcp-legacy-alias-base-",
+          name: "mcp-legacy-alias",
+          environmentDescriptor: descriptorOf(EnvironmentId.make("env-alias"), "Alias"),
+        });
+        const registryLayer = McpSessionRegistry.layer.pipe(
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-alias-reg-" })),
+          Layer.provide(NodeServices.layer),
+        );
+        const settingsLayer = ServerSettings.layerTest({});
+        const envLayer = Layer.mergeAll(registryLayer, settingsLayer).pipe(
+          Layer.provideMerge(baseLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* McpSessionRegistry.McpSessionRegistry;
+          const serverLayer = McpHttpServer.layerMcpTransport(
+            Layer.mergeAll(
+              McpHttpServer.toolkitRegistration(toolkit, handlers),
+              McpHttpServer.layerToolSearch,
+            ),
+          ).pipe(
+            Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+            Layer.provide(settingsLayer),
+            Layer.provide(ServerHttp.layerBrowserApiCors),
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-alias-srv-" }).pipe(
+                Layer.provide(NodeServices.layer),
+              ),
+            ),
+          );
+          yield* HttpRouter.serve(serverLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(Layer.build);
+          const httpClient = yield* HttpClient.HttpClient;
+
+          const issued = yield* registry.issue({
+            threadId: ThreadId.make("thread-legacy-alias"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            capabilities: new Set(),
+          });
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: issued.config.authorizationHeader,
+            "t3-tool-exposure": "deferred-proxy",
+          };
+          const init = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"alias-test","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const sessionHeaders = {
+            ...headers,
+            "mcp-session-id": init.headers["mcp-session-id"]!,
+            "mcp-protocol-version": "2025-06-18",
+          };
+
+          let nextId = 2;
+          const invokeAlias = (name: string, args: Record<string, unknown> = {}) =>
+            Effect.gen(function* () {
+              const id = nextId++;
+              const response = yield* httpClient.post("/mcp", {
+                headers: sessionHeaders,
+                body: HttpBody.text(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    id,
+                    method: "tools/call",
+                    params: { name: "tool_call", arguments: { name, arguments: args } },
+                  }),
+                  "application/json",
+                ),
+              });
+              const text = yield* response.text;
+              const message = text
+                .split("\n")
+                .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                .map(
+                  (line) =>
+                    JSON.parse(line.replace(/^data: /u, "")) as {
+                      id?: number;
+                      result?: { structuredContent?: Record<string, unknown>; isError?: boolean };
+                      error?: { message: string };
+                    },
+                )
+                .find((entry) => entry.id === id);
+              return message ?? {};
+            });
+
+          expect(
+            (yield* invokeAlias("delete_agent", { agentIds: ["bot-1"] })).result?.structuredContent,
+          ).toEqual({ tool: "delete_bot", input: { botId: "bot-1" } });
+          expect(
+            (yield* invokeAlias("delete_agent", { agentIds: ["bot-1", "bot-2"] })).error?.message,
+          ).toContain("one botId at a time");
+          expect(
+            (yield* invokeAlias("openbot.interrupt_agent", { agentId: "bot-1", reason: "stop" }))
+              .result?.structuredContent,
+          ).toEqual({ tool: "interrupt_bot", input: { botId: "bot-1" } });
+          expect(
+            (yield* invokeAlias("update_profile", { agentId: "bot-1", name: "Renamed" })).result
+              ?.structuredContent,
+          ).toEqual({ tool: "update_bot_profile", input: { botId: "bot-1", name: "Renamed" } });
+          expect((yield* invokeAlias("list_sections", {})).result?.structuredContent).toEqual({
+            tool: "agent_folders",
+            input: { action: "list" },
+          });
+          expect(
+            (yield* invokeAlias("create_section", { name: "Ops" })).result?.structuredContent,
+          ).toEqual({ tool: "agent_folders", input: { action: "create", name: "Ops" } });
+          expect(
+            (yield* invokeAlias("rename_section", { sectionId: "sec-1", name: "Core" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "agent_folders",
+            input: { action: "rename", folderId: "sec-1", name: "Core" },
+          });
+          expect(
+            (yield* invokeAlias("delete_section", { sectionId: "sec-1" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "agent_folders",
+            input: { action: "delete", folderId: "sec-1" },
+          });
+          expect(
+            (yield* invokeAlias("assign_agent_section", { agentId: "bot-1", sectionId: null }))
+              .result?.structuredContent,
+          ).toEqual({
+            tool: "agent_folders",
+            input: { action: "move", botId: "bot-1" },
+          });
+          expect(
+            (yield* invokeAlias("list_library_folders", { folder: "Reports/2026" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "library_folders",
+            input: { action: "list_files", path: "Reports/2026" },
+          });
+          expect(
+            (yield* invokeAlias("organize_library", {
+              action: "place",
+              to: "Reports",
+              files: ["file-1"],
+            })).result?.structuredContent,
+          ).toEqual({
+            tool: "library_folders",
+            input: { action: "place", path: "Reports", fileIds: ["file-1"] },
+          });
+          expect(
+            (yield* invokeAlias("publish_site", {
+              sourcePath: "dist",
+              title: "My Demo Site!",
+              description: "Demo",
+            })).result?.structuredContent,
+          ).toEqual({
+            tool: "hosted_site_publish",
+            input: {
+              sourcePath: "dist",
+              title: "My Demo Site!",
+              description: "Demo",
+              slug: "my-demo-site",
+            },
+          });
+          expect(
+            (yield* invokeAlias("replace_site", { siteId: "demo", sourcePath: "dist" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "hosted_site_replace",
+            input: { slug: "demo", sourcePath: "dist" },
+          });
+          expect(
+            (yield* invokeAlias("delete_site", { siteId: "demo" })).result?.structuredContent,
+          ).toEqual({ tool: "hosted_site_delete", input: { slug: "demo" } });
+          expect((yield* invokeAlias("list_sites", {})).result?.structuredContent).toEqual({
+            tool: "hosted_site_list",
+            input: {},
+          });
+          expect(
+            (yield* invokeAlias("set_commit_co_author", { enabled: false })).result
+              ?.structuredContent,
+          ).toEqual({ tool: "commit_co_author", input: { enabled: false } });
+          expect(
+            (yield* invokeAlias("set_browser_profile", {
+              agentIds: ["bot-1"],
+              profile: "named",
+              name: "Work",
+            })).result?.structuredContent,
+          ).toEqual({
+            tool: "browser_profile",
+            input: { action: "set", agentIds: ["bot-1"], profile: "named", profileName: "Work" },
+          });
+          expect(
+            (yield* invokeAlias("add_agent_folders", { agentId: "bot-1", folders: ["/tmp/work"] }))
+              .result?.structuredContent,
+          ).toEqual({
+            tool: "update_bot_profile",
+            input: { botId: "bot-1", addFolders: ["/tmp/work"] },
+          });
+          expect(
+            (yield* invokeAlias("show_setting", { setting: "appearance.chat-backdrop" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "openbot_show_setting",
+            input: { settingId: "appearance.chat-backdrop" },
+          });
+          expect(
+            (yield* invokeAlias("show_setting", { setting: "dark mode" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "openbot_show_setting",
+            input: { query: "dark mode" },
+          });
+          expect(
+            (yield* invokeAlias("start_task", { title: "Audit", brief: "Check logs" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "openbot_start_task",
+            input: { title: "Audit", brief: "Check logs" },
+          });
+          expect(
+            (yield* invokeAlias("message_task", { taskId: "t-1", text: "Update" })).result
+              ?.structuredContent,
+          ).toEqual({
+            tool: "openbot_message_task",
+            input: { taskId: "t-1", text: "Update" },
+          });
+          expect(
+            (yield* invokeAlias("close_task", { taskId: "t-1" })).result?.structuredContent,
+          ).toEqual({
+            tool: "openbot_close_task",
+            input: { taskId: "t-1" },
+          });
+
+          // tool_describe adapts names -> tool_search query (translating legacy names) while direct tool_search stays blocked.
+          const described = yield* invokeAlias("tool_describe", { names: ["delete_agent"] });
+          expect(described.error).toBeUndefined();
+          expect(
+            (
+              described.result?.structuredContent as { tools?: Array<{ name: string }> }
+            )?.tools?.map((t) => t.name),
+          ).toContain("delete_bot");
+          const directSearchBlocked = yield* invokeAlias("tool_search", { query: "delete_bot" });
+          expect(directSearchBlocked.error?.message).toContain("Cannot invoke 'tool_search'");
+          expect(calls.length).toBeGreaterThan(15);
         }).pipe(Effect.provide(envLayer));
       }),
     ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),

@@ -2,6 +2,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   type OpenBotBotList,
+  OpenBotBotPurgeInput,
+  OpenBotBotPurgeResult,
   ProjectSpaceId,
   ProviderInstanceId,
   type ServerSettingsPatch,
@@ -16,6 +18,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Queue from "effect/Queue";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -32,6 +35,9 @@ const until = (predicate: (list: OpenBotBotList) => boolean) =>
     const bots = yield* OpenBotBots;
     yield* bots.changes.pipe(Stream.filter(predicate), Stream.runHead);
   });
+
+const decodePurgeInput = Schema.decodeEffect(OpenBotBotPurgeInput);
+const decodePurgeResult = Schema.decodeEffect(OpenBotBotPurgeResult);
 
 const sonnet = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" };
 
@@ -1583,5 +1589,349 @@ describe("OpenBotBots", () => {
         expect(mgrRestore.message).toContain("Only administrators");
       }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cleans up runtime state on remove, refuses removal while workspace is held, and permanently deletes on purge",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped();
+        const projects = fakeProjects();
+
+        yield* Effect.gen(function* () {
+          const bots = yield* OpenBotBots;
+          const channels = yield* OpenBotChannels;
+
+          const alpha = yield* bots.create({ name: "AlphaBot", title: "Lead" });
+          const beta = yield* bots.create({ name: "BetaBot", title: "Helper" });
+
+          // Seed a channel with both bots and an active context thread for alpha.
+          const channel = yield* channels.service.agentSave(
+            {
+              channelId: "chan-ops",
+              operationId: "create-ops",
+              agentId: alpha.id,
+              create: true,
+            },
+            () => ({
+              name: "Ops",
+              title: "Ops",
+              instructions: "Team ops",
+              members: [
+                { agentId: alpha.id, role: "" },
+                { agentId: beta.id, role: "" },
+              ],
+              leadAgentId: alpha.id,
+              routing: "lead",
+              imageUrl: null,
+            }),
+          );
+          channels.service.store.context(channel.id, alpha.id);
+          expect(channels.service.store.contextThreadsForAgent(alpha.id)).toHaveLength(1);
+
+          // Seed an active scheduled routine and a routine flow link from alpha -> beta.
+          const routine = channels.agentRoutines.create({
+            agentId: alpha.id,
+            name: "Daily Digest",
+            instruction: "Send summary",
+            active: true,
+            schedule: { kind: "daily", time: "09:00" },
+            timezone: "UTC",
+          });
+          const activeRun = channels.agentRoutines.createRun(
+            routine,
+            null,
+            "test",
+            "2026-01-01T09:00:00.000Z",
+          );
+          const flowLink = yield* channels.flows.runtime.connect({
+            routineId: routine.id,
+            fromAgentId: alpha.id,
+            toAgentId: beta.id,
+            instruction: "Review summary",
+          });
+          expect(flowLink.fromAgentId).toBe(alpha.id);
+
+          // Seed a queued mailbox delivery for alpha.
+          const queued = yield* channels.mailbox.enqueue({
+            idempotencyKey: "remove-test-queued-1",
+            sender: { kind: "user" },
+            recipientAgentIds: [alpha.id],
+            text: "Queued task",
+          });
+          const queuedDeliveryId = queued.deliveries[0]!.id;
+          expect(channels.mailbox.queuedDeliveryIds(alpha.id)).toContain(queuedDeliveryId);
+
+          // Seed approval automation override, browsing step, hosted site, messaging binding, and pending AskUI request.
+          yield* channels.approvalAutomation.action({
+            _tag: "setAgent",
+            agentId: alpha.id,
+            autoApprove: true,
+          });
+          channels.browsingSteps.record(alpha.id, {
+            at: 1_000,
+            kind: "page",
+            host: "example.com",
+            path: "/docs",
+            title: "Docs",
+          });
+          expect(channels.browsingSteps.recent(alpha.id)).toHaveLength(1);
+
+          yield* channels.extensions.publishSite({
+            slug: "alpha-status",
+            title: "Alpha Status",
+            description: "Status page",
+            botId: alpha.id,
+            visibility: "public",
+            files: [{ path: "index.html", content: "<h1>Alpha</h1>" }],
+          });
+          expect(channels.extensions.snapshot().sites.some((s) => s.slug === "alpha-status")).toBe(
+            true,
+          );
+
+          yield* channels.messaging.action({
+            _tag: "connect",
+            platform: "whatsapp",
+            whatsappMode: "personal",
+            name: "Alpha WhatsApp",
+            botId: alpha.id,
+          });
+          const connectedMsg = channels.messaging
+            .snapshot()
+            .connections.find((c) => c.botId === alpha.id);
+          expect(connectedMsg).toBeDefined();
+
+          yield* channels.adminPolicies.setAgentOverrides(
+            alpha.id,
+            { accentColor: "215" },
+            "owner",
+          );
+
+          const askFiber = yield* channels.askUi
+            .requestInput({
+              kind: "ask_ui",
+              agentId: alpha.id,
+              agentName: alpha.name,
+              title: "Confirm",
+              message: "Proceed?",
+              actions: [{ id: "ok", label: "OK" }],
+            })
+            .pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          expect(
+            channels.askUi.snapshot().pendingRequests.some((req) => req.agentId === alpha.id),
+          ).toBe(true);
+
+          // Start a background process holding alpha's workspace -> remove must be refused.
+          const proc = yield* channels.extensions.startProcess({
+            name: "alpha-holder",
+            command: process.execPath,
+            args: ["-e", "setInterval(() => {}, 60_000)"],
+            cwd: alpha.workspacePath,
+            botId: alpha.id,
+          });
+          try {
+            const heldError = yield* bots.remove(alpha.id).pipe(Effect.flip);
+            expect(heldError.message).toContain("workspace");
+          } finally {
+            yield* channels.extensions.stopProcess(proc.id).pipe(Effect.ignore);
+          }
+
+          // Purging an active (not-yet-removed) bot is refused.
+          const activePurgeError = yield* bots.purge(alpha.id).pipe(Effect.flip);
+          expect(activePurgeError.message).toContain("Remove the bot before permanently purging");
+
+          // Remove alpha cleanly and verify full runtime cleanup.
+          yield* bots.remove(alpha.id);
+
+          const askOutcome = yield* Fiber.join(askFiber);
+          expect(askOutcome.status).toBe("skipped");
+          expect(channels.mailbox.queuedDeliveryIds(alpha.id)).toEqual([]);
+          expect(channels.agentRoutines.get(alpha.id, routine.id)?.active).toBe(false);
+          expect(channels.agentRoutines.run(activeRun.id)?.status).toBe("cancelled");
+          const alphaCanvas = yield* channels.flows.runtime.canvas(alpha.id);
+          expect(
+            alphaCanvas.links.filter(
+              (link) => link.fromAgentId === alpha.id || link.toAgentId === alpha.id,
+            ),
+          ).toEqual([]);
+          expect(channels.extensions.snapshot().sites.some((s) => s.slug === "alpha-status")).toBe(
+            false,
+          );
+          const afterMsg = channels.messaging
+            .snapshot()
+            .connections.find((c) => c.id === connectedMsg?.id);
+          expect(afterMsg?.botId).toBeNull();
+          expect(afterMsg?.enabled).toBe(false);
+          expect(channels.browsingSteps.recent(alpha.id)).toEqual([]);
+          expect(
+            channels.approvalAutomation.snapshot().autoApproveOverrides[alpha.id],
+          ).toBeUndefined();
+          expect(channels.service.store.contextThreadsForAgent(alpha.id)).toEqual([]);
+          expect(
+            channels.service.store
+              .get(channel.id)
+              .members.some((member) => member.agentId === alpha.id),
+          ).toBe(false);
+
+          // Workspace still exists after soft-remove until permanently purged.
+          expect(yield* fs.exists(alpha.workspacePath)).toBe(true);
+          expect(bots.list().removed.some((entry) => entry.id === alpha.id)).toBe(true);
+
+          // Permanently purge alpha and verify schemas + full deletion.
+          const purgePayload = yield* decodePurgeInput({ botId: alpha.id });
+          const purgeResult = yield* bots.purge(purgePayload.botId);
+          expect(yield* decodePurgeResult(purgeResult)).toEqual({
+            botId: alpha.id,
+            purged: true,
+          });
+          expect(bots.list().removed.some((entry) => entry.id === alpha.id)).toBe(false);
+          expect(yield* fs.exists(alpha.workspacePath)).toBe(false);
+          expect(channels.agentRoutines.listRecords(alpha.id)).toEqual([]);
+          expect(channels.adminPolicies.agentOverrides(alpha.id)).toEqual({});
+
+          // Purging a missing bot returns not-found.
+          const missingPurge = yield* bots.purge(alpha.id).pipe(Effect.flip);
+          expect(missingPurge.reason).toBe("not-found");
+        }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces duplication gate, copies skills/approvals/policies/browser profile, and rolls back on failure",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped();
+        const projects = fakeProjects();
+
+        yield* Effect.gen(function* () {
+          const bots = yield* OpenBotBots;
+          const channels = yield* OpenBotChannels;
+
+          const source = yield* bots.create({ name: "SourceBot", title: "Specialist" });
+
+          // Create & install a local skill on source, and disable it so we verify enabled=false is preserved.
+          yield* channels.skills.change({
+            botId: source.id,
+            change: {
+              _tag: "create",
+              name: "Release Checklist",
+              description: "Verify release artifacts",
+              instructions: "Check build and changelog.",
+            },
+          });
+          const sourceSkillsBefore = yield* channels.skills.read(source.id);
+          const createdSkill = sourceSkillsBefore.skills.find(
+            (skill) => skill.name === "Release Checklist",
+          );
+          expect(createdSkill?.installed).not.toBeNull();
+          if (createdSkill?.installed) {
+            yield* channels.skills.change({
+              botId: source.id,
+              change: {
+                _tag: "enable",
+                skillId: createdSkill.id,
+                enabled: false,
+              },
+            });
+          }
+
+          // Configure approval automation override, admin policy overrides, notification exception, and named browser profile.
+          yield* channels.approvalAutomation.action({
+            _tag: "setAgent",
+            agentId: source.id,
+            autoApprove: true,
+          });
+          yield* channels.adminPolicies.setAgentOverrides(
+            source.id,
+            { accentColor: "150", allowAutomation: false },
+            "owner",
+          );
+          yield* channels.adminPolicies.setNotificationException(
+            `agent:${source.id}`,
+            { mode: "mentions", sound: false },
+            "owner",
+          );
+          const profileResult = yield* channels.browserProfiles.setAgentProfiles({
+            agentIds: [source.id],
+            profile: "named",
+            name: "QA Profile",
+          });
+          expect(profileResult.status).toBe("changed");
+          const expectedProfile = channels.browserProfiles.snapshot().agentProfiles[source.id];
+          expect(expectedProfile?.kind).toBe("profile");
+
+          // Pending attention request blocks duplication.
+          const askFiber = yield* channels.askUi
+            .requestInput({
+              kind: "ask_ui",
+              agentId: source.id,
+              agentName: source.name,
+              title: "Hold",
+              message: "Waiting for user",
+              actions: [{ id: "done", label: "Done" }],
+            })
+            .pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          const blockedByAttention = yield* bots
+            .create({ name: "BlockedCopy", copyFromBotId: source.id })
+            .pipe(Effect.flip);
+          expect(blockedByAttention.message).toContain("pending attention");
+
+          const pendingReq = channels.askUi
+            .snapshot()
+            .pendingRequests.find((req) => req.agentId === source.id);
+          expect(pendingReq).toBeDefined();
+          if (pendingReq) {
+            yield* channels.askUi.action({ _tag: "skip", requestId: pendingReq.requestId });
+          }
+          yield* Fiber.join(askFiber);
+
+          // Duplicate now succeeds and copies skills, approval override, admin overrides, notification policy, and browser profile.
+          const [copyA, copyB] = yield* Effect.all(
+            [
+              bots.create({ name: "Copy One", copyFromBotId: source.id }),
+              bots.create({ name: "Copy Two", copyFromBotId: source.id }),
+            ],
+            { concurrency: 2 },
+          );
+          expect(copyA.id).not.toBe(copyB.id);
+
+          for (const copy of [copyA, copyB]) {
+            const copySkills = yield* channels.skills.read(copy.id);
+            const copiedSkill = copySkills.skills.find(
+              (skill) => skill.name === "Release Checklist",
+            );
+            expect(copiedSkill?.installed?.enabled).toBe(false);
+            expect(channels.approvalAutomation.snapshot().autoApproveOverrides[copy.id]).toBe(true);
+            expect(channels.adminPolicies.agentOverrides(copy.id)).toEqual({
+              accentColor: "150",
+              allowAutomation: false,
+            });
+            expect(
+              channels.adminPolicies.policies().notificationExceptions[`agent:${copy.id}`],
+            ).toEqual({ mode: "mentions", sound: false });
+            expect(channels.browserProfiles.snapshot().agentProfiles[copy.id]).toEqual(
+              expectedProfile,
+            );
+          }
+
+          // Rollback cleans up all state if a downstream step fails (invalid sectionId fails withFolder or placeProject).
+          const beforeBotIds = new Set(bots.list().bots.map((b) => b.id));
+          yield* channels.adminPolicies.updatePolicies({ maxAgents: bots.list().bots.length + 1 });
+          const missingSectionFailure = yield* bots
+            .create({
+              name: "RollbackBot",
+              copyFromBotId: source.id,
+              sectionId: "non-existent-folder-id",
+            })
+            .pipe(Effect.flip);
+          expect(missingSectionFailure._tag).toBe("OpenBotBotError");
+          const afterBotIds = new Set(bots.list().bots.map((b) => b.id));
+          expect([...afterBotIds]).toEqual([...beforeBotIds]);
+        }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

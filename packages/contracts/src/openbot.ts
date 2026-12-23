@@ -491,6 +491,15 @@ export type OpenBotSkillChange = typeof OpenBotSkillChange.Type;
 export const OpenBotBotRef = Schema.Struct({ botId: TrimmedNonEmptyString });
 export type OpenBotBotRef = typeof OpenBotBotRef.Type;
 
+export const OpenBotBotPurgeInput = Schema.Struct({ botId: TrimmedNonEmptyString });
+export type OpenBotBotPurgeInput = typeof OpenBotBotPurgeInput.Type;
+
+export const OpenBotBotPurgeResult = Schema.Struct({
+  botId: TrimmedNonEmptyString,
+  purged: Schema.Literal(true),
+});
+export type OpenBotBotPurgeResult = typeof OpenBotBotPurgeResult.Type;
+
 /** The bot's AGENTS.md (or CLAUDE.md when only that exists), as OpenBot's editor reads it. */
 export const OpenBotInstructions = Schema.Struct({
   fileName: Schema.Literals(["AGENTS.md", "CLAUDE.md"]),

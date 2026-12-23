@@ -1364,7 +1364,7 @@ describe("OpenBotChannels", () => {
         yield* Effect.gen(function* () {
           const channels = yield* OpenBotChannels;
           const applied = listAppliedOpenBotMigrations(channels.database.connection);
-          expect(applied.map((m) => m.version)).toEqual([1, 2, 3, 4]);
+          expect(applied.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6]);
           expect(runOpenBotMigrations(channels.database.connection)).toEqual([]);
 
           channels.setAgentMemorySetting("bot-design", { mode: "off" });
@@ -1463,6 +1463,38 @@ describe("OpenBotChannels", () => {
               yield* Deferred.succeed(compactedDone, undefined);
             }),
           );
+
+          // P0-1 guard: refuses to arm without >=60m promptCacheTtlMs or <100k usedTokens.
+          channels.armCacheExpiryCompaction({
+            agentId: "bot-cache",
+            threadId: "thread-cache-1",
+            delayMs: 20,
+          });
+          const skippedNoTtl = yield* channels.contextAction({
+            _tag: "status",
+            agentId: "bot-cache",
+            taskId: "thread-cache-1",
+          });
+          expect(skippedNoTtl.state.cacheExpiryAt).toBeNull();
+
+          channels.armCacheExpiryCompaction({
+            agentId: "bot-cache",
+            threadId: "thread-cache-1",
+            promptCacheTtlMs: 5 * 60_000,
+            delayMs: 20,
+          });
+          const skippedShortTtl = yield* channels.contextAction({
+            _tag: "status",
+            agentId: "bot-cache",
+            taskId: "thread-cache-1",
+          });
+          expect(skippedShortTtl.state.cacheExpiryAt).toBeNull();
+
+          // Arm with >=60m TTL and >=100k usedTokens -> triggers compaction.
+          channels.recordThreadContextUsage("thread-cache-1", {
+            usedTokens: 120_000,
+            promptCacheTtlMs: 60 * 60_000,
+          });
           channels.armCacheExpiryCompaction({
             agentId: "bot-cache",
             threadId: "thread-cache-1",

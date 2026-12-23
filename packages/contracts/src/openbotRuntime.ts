@@ -38,6 +38,15 @@ export const OpenBotQueueItemStatus = Schema.Literals([
 ]);
 export type OpenBotQueueItemStatus = typeof OpenBotQueueItemStatus.Type;
 
+export const OpenBotQueueAttachment = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  mimeType: Schema.String,
+  size: Schema.Int,
+  kind: Schema.Literals(["image", "file"]),
+});
+export type OpenBotQueueAttachment = typeof OpenBotQueueAttachment.Type;
+
 export const OpenBotQueueItem = Schema.Struct({
   deliveryId: Schema.String,
   agentId: Schema.String,
@@ -51,14 +60,25 @@ export const OpenBotQueueItem = Schema.Struct({
   createdAt: Schema.String,
   editing: Schema.Boolean,
   attachmentCount: Schema.Int,
+  attachments: Schema.optionalKey(Schema.Array(OpenBotQueueAttachment)),
 });
 export type OpenBotQueueItem = typeof OpenBotQueueItem.Type;
 
 export const OpenBotQueueSnapshot = Schema.Struct({
   agentId: Schema.String,
+  activeTurnId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   deliveries: Schema.Array(OpenBotQueueItem),
 });
 export type OpenBotQueueSnapshot = typeof OpenBotQueueSnapshot.Type;
+
+export const OpenBotQueueSteerRefusalReason = Schema.Literals([
+  "queued-only",
+  "routine-run",
+  "turn-changed",
+  "not-running",
+  "unsupported",
+]);
+export type OpenBotQueueSteerRefusalReason = typeof OpenBotQueueSteerRefusalReason.Type;
 
 export const OpenBotQueueAction = Schema.Union([
   Schema.TaggedStruct("list", {
@@ -74,16 +94,22 @@ export const OpenBotQueueAction = Schema.Union([
     deliveryId: TrimmedNonEmptyString,
     editId: TrimmedNonEmptyString,
     text: Schema.String.check(Schema.isMaxLength(64_000)),
+    keepAttachmentIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+    removeAttachmentIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+    attachmentDraftIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   }),
   Schema.TaggedStruct("cancelEdit", {
     agentId: TrimmedNonEmptyString,
     deliveryId: TrimmedNonEmptyString,
-    editId: TrimmedNonEmptyString,
+    editId: Schema.optionalKey(TrimmedNonEmptyString),
   }),
   Schema.TaggedStruct("update", {
     agentId: TrimmedNonEmptyString,
     deliveryId: TrimmedNonEmptyString,
     text: Schema.String.check(Schema.isMaxLength(64_000)),
+    keepAttachmentIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+    removeAttachmentIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+    attachmentDraftIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   }),
   Schema.TaggedStruct("reorder", {
     agentId: TrimmedNonEmptyString,
@@ -95,6 +121,11 @@ export const OpenBotQueueAction = Schema.Union([
     deliveryId: TrimmedNonEmptyString,
   }),
   Schema.TaggedStruct("steer", {
+    agentId: TrimmedNonEmptyString,
+    deliveryId: TrimmedNonEmptyString,
+    expectedTurnId: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("sendNow", {
     agentId: TrimmedNonEmptyString,
     deliveryId: TrimmedNonEmptyString,
     expectedTurnId: Schema.optionalKey(Schema.String),
@@ -118,6 +149,12 @@ export const OpenBotQueueResult = Schema.Union([
   }),
   Schema.TaggedStruct("steered", {
     outcome: Schema.Literals(["accepted", "rejected", "uncertain"]),
+    quiet: Schema.optionalKey(Schema.Boolean),
+    refusalReason: Schema.optionalKey(Schema.NullOr(OpenBotQueueSteerRefusalReason)),
+    snapshot: OpenBotQueueSnapshot,
+  }),
+  Schema.TaggedStruct("sentNow", {
+    interrupted: Schema.Boolean,
     snapshot: OpenBotQueueSnapshot,
   }),
 ]);
@@ -280,3 +317,139 @@ export const OpenBotAccessResult = Schema.Union([
   }),
 ]);
 export type OpenBotAccessResult = typeof OpenBotAccessResult.Type;
+
+// ── Notification Rules (Desktop Idle / Away Delay) ─────────────────────────────
+
+export const OpenBotNotificationKind = Schema.Literals([
+  "input",
+  "approval",
+  "sign-in",
+  "browser",
+  "reply",
+  "failed",
+  "workflow",
+  "channel",
+  "thread",
+]);
+export type OpenBotNotificationKind = typeof OpenBotNotificationKind.Type;
+
+export const OpenBotNotificationDevices = Schema.Struct({
+  computer: Schema.Boolean,
+  phone: Schema.Boolean,
+});
+export type OpenBotNotificationDevices = typeof OpenBotNotificationDevices.Type;
+
+export const OpenBotNotificationRuleLevel = Schema.Literals([
+  "default",
+  "all",
+  "needs-me",
+  "nothing",
+  "custom",
+]);
+export type OpenBotNotificationRuleLevel = typeof OpenBotNotificationRuleLevel.Type;
+
+export const OpenBotNotificationScope = Schema.Literals(["server", "agent", "channel"]);
+export type OpenBotNotificationScope = typeof OpenBotNotificationScope.Type;
+
+export const OpenBotNotificationMute = Schema.Struct({
+  until: Schema.NullOr(Schema.Int),
+});
+export type OpenBotNotificationMute = typeof OpenBotNotificationMute.Type;
+
+export const OpenBotNotificationException = Schema.Struct({
+  scope: OpenBotNotificationScope,
+  id: TrimmedNonEmptyString,
+  level: OpenBotNotificationRuleLevel,
+  kinds: Schema.Array(OpenBotNotificationKind),
+  devices: OpenBotNotificationDevices,
+  mute: Schema.NullOr(OpenBotNotificationMute),
+});
+export type OpenBotNotificationException = typeof OpenBotNotificationException.Type;
+
+export const OpenBotNotificationDefaults = Schema.Struct({
+  kinds: Schema.Array(OpenBotNotificationKind),
+  phoneOnlyWhenAway: Schema.Boolean,
+  awayAfterSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })),
+  updatedAt: Schema.Int,
+  onlyMyAgents: Schema.optionalKey(Schema.Boolean),
+});
+export type OpenBotNotificationDefaults = typeof OpenBotNotificationDefaults.Type;
+
+export const OpenBotNotificationRulesSnapshot = Schema.Struct({
+  saved: Schema.Boolean,
+  defaults: OpenBotNotificationDefaults,
+  exceptions: Schema.Array(OpenBotNotificationException),
+  otherMembersAgentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type OpenBotNotificationRulesSnapshot = typeof OpenBotNotificationRulesSnapshot.Type;
+
+export const OpenBotNotificationRulesAction = Schema.Union([
+  Schema.TaggedStruct("get", {}),
+  Schema.TaggedStruct("setDefaults", {
+    defaults: OpenBotNotificationDefaults,
+  }),
+  Schema.TaggedStruct("setException", {
+    exception: OpenBotNotificationException,
+  }),
+  Schema.TaggedStruct("removeException", {
+    scope: OpenBotNotificationScope,
+    id: TrimmedNonEmptyString,
+  }),
+  Schema.TaggedStruct("recordComputerInput", {
+    idleSeconds: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+]);
+export type OpenBotNotificationRulesAction = typeof OpenBotNotificationRulesAction.Type;
+
+export const OpenBotNotificationRulesResult = Schema.Union([
+  Schema.TaggedStruct("snapshot", {
+    snapshot: OpenBotNotificationRulesSnapshot,
+  }),
+  Schema.TaggedStruct("recorded", {
+    ok: Schema.Literal(true),
+  }),
+]);
+export type OpenBotNotificationRulesResult = typeof OpenBotNotificationRulesResult.Type;
+
+// ── Unified Attention Registry ─────────────────────────────────────────────────
+
+export const OpenBotAttentionEntry = Schema.Struct({
+  requestId: Schema.String,
+  source: Schema.String,
+  kind: Schema.String,
+  agentId: Schema.String,
+  threadId: Schema.NullOr(Schema.String),
+  turnId: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  summary: Schema.String,
+  createdAt: Schema.String,
+});
+export type OpenBotAttentionEntry = typeof OpenBotAttentionEntry.Type;
+
+export const OpenBotAttentionSnapshot = Schema.Struct({
+  entries: Schema.Array(OpenBotAttentionEntry),
+});
+export type OpenBotAttentionSnapshot = typeof OpenBotAttentionSnapshot.Type;
+
+export const OpenBotAttentionAction = Schema.Union([
+  Schema.TaggedStruct("list", {
+    agentId: Schema.optionalKey(TrimmedNonEmptyString),
+    threadId: Schema.optionalKey(TrimmedNonEmptyString),
+  }),
+  Schema.TaggedStruct("resolve", {
+    requestId: TrimmedNonEmptyString,
+    answer: Schema.Unknown,
+  }),
+]);
+export type OpenBotAttentionAction = typeof OpenBotAttentionAction.Type;
+
+export const OpenBotAttentionResult = Schema.Union([
+  Schema.TaggedStruct("snapshot", {
+    snapshot: OpenBotAttentionSnapshot,
+  }),
+  Schema.TaggedStruct("resolved", {
+    requestId: Schema.String,
+    snapshot: OpenBotAttentionSnapshot,
+  }),
+]);
+export type OpenBotAttentionResult = typeof OpenBotAttentionResult.Type;

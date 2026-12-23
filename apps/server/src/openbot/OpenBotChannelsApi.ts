@@ -9,6 +9,9 @@ import {
   OpenBotChannelError,
   type OpenBotChannelErrorReason,
   type OpenBotChannelList,
+  type OpenBotChannelMessageMarkInput,
+  type OpenBotChannelMessageMarks,
+  type OpenBotChannelPinnedMessage,
   type OpenBotChannelReadInput,
   MessageId,
   ThreadId,
@@ -72,12 +75,14 @@ import {
   type OpenBotComputerUseSnapshot,
   type OpenBotComputerActivityInput,
   type OpenBotComputerActivityReport,
-  type OpenBotWrappedBotMetric,
-  type OpenBotWrappedHeatmapDay,
-  type OpenBotWrappedModelMetric,
-  type OpenBotWrappedProfileKind,
   type OpenBotWrappedSummary,
   type OpenBotWrappedSummaryInput,
+  type OpenBotAgentAnalytics,
+  type OpenBotAgentAnalyticsInput,
+  type OpenBotHostAnalytics,
+  type OpenBotHostAnalyticsInput,
+  type OpenBotMemberMessageStats,
+  type OpenBotMemberMessageStatsInput,
   type OpenBotExtensionsAction,
   type OpenBotExtensionsResult,
   type OpenBotExtensionsSnapshot,
@@ -136,6 +141,12 @@ import {
   type OpenBotAccessAction,
   type OpenBotAccessResult,
   type OpenBotAccessSnapshot,
+  type OpenBotAttentionAction,
+  type OpenBotAttentionResult,
+  type OpenBotAttentionSnapshot,
+  type OpenBotNotificationRulesAction,
+  type OpenBotNotificationRulesResult,
+  type OpenBotNotificationRulesSnapshot,
   type OpenBotClientBrowserAction,
   type OpenBotClientBrowserResult,
   type OpenBotClientBrowserSnapshot,
@@ -222,6 +233,13 @@ import {
   decideChannelRoute,
   resolveDecisionModelFromSettings,
 } from "./ChannelDecisionRouter.ts";
+import {
+  type BotWrappedDeps,
+  computeAgentAnalytics,
+  computeHostAnalytics,
+  computeMemberMessageStats,
+  computeWrappedSummary,
+} from "./BotWrapped.ts";
 import { emailActionRequiredAccess } from "./BotEmail.ts";
 import { collectComputerActivityReport } from "./BotExtensions.ts";
 import { ChannelThreads } from "./ChannelThreads.ts";
@@ -391,6 +409,15 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly wrappedSummary: (
       input: OpenBotWrappedSummaryInput,
     ) => Effect.Effect<OpenBotWrappedSummary, OpenBotChannelError>;
+    readonly agentAnalytics: (
+      input: OpenBotAgentAnalyticsInput,
+    ) => Effect.Effect<OpenBotAgentAnalytics, OpenBotChannelError>;
+    readonly hostAnalytics: (
+      input: OpenBotHostAnalyticsInput,
+    ) => Effect.Effect<OpenBotHostAnalytics, OpenBotChannelError>;
+    readonly memberMessageStats: (
+      input: OpenBotMemberMessageStatsInput,
+    ) => Effect.Effect<OpenBotMemberMessageStats, OpenBotChannelError>;
     readonly extensions: Stream.Stream<OpenBotExtensionsSnapshot, OpenBotChannelError>;
     readonly extensionsAction: (
       input: OpenBotExtensionsAction,
@@ -457,6 +484,7 @@ export class OpenBotChannelsApi extends Context.Service<
     ) => Effect.Effect<OpenBotSideQuestionResult, OpenBotChannelError>;
     readonly queueAction: (
       input: OpenBotQueueAction,
+      sessionId?: string,
     ) => Effect.Effect<OpenBotQueueResult, OpenBotChannelError>;
     readonly approvalAutomation: Stream.Stream<
       OpenBotApprovalAutomationSnapshot,
@@ -472,6 +500,18 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly accessAction: (
       input: OpenBotAccessAction,
     ) => Effect.Effect<OpenBotAccessResult, OpenBotChannelError>;
+    readonly notificationRules: Stream.Stream<
+      OpenBotNotificationRulesSnapshot,
+      OpenBotChannelError
+    >;
+    readonly notificationRulesAction: (
+      input: OpenBotNotificationRulesAction,
+      sessionId?: string,
+    ) => Effect.Effect<OpenBotNotificationRulesResult, OpenBotChannelError>;
+    readonly attention: Stream.Stream<OpenBotAttentionSnapshot, OpenBotChannelError>;
+    readonly attentionAction: (
+      input: OpenBotAttentionAction,
+    ) => Effect.Effect<OpenBotAttentionResult, OpenBotChannelError>;
     readonly clientBrowser: Stream.Stream<OpenBotClientBrowserSnapshot, OpenBotChannelError>;
     readonly clientBrowserAction: (
       input: OpenBotClientBrowserAction,
@@ -576,6 +616,12 @@ export class OpenBotChannelsApi extends Context.Service<
       input: OpenBotChannelContextInput,
     ) => Effect.Effect<void, OpenBotChannelError>;
     readonly read: (input: OpenBotChannelReadInput) => Effect.Effect<void, OpenBotChannelError>;
+    readonly channelMessageMarks: (
+      channelId: string,
+    ) => Effect.Effect<OpenBotChannelMessageMarks, OpenBotChannelError>;
+    readonly channelMessageMark: (
+      input: OpenBotChannelMessageMarkInput,
+    ) => Effect.Effect<OpenBotChannelMessageMarks, OpenBotChannelError>;
     readonly deleteMessage: (
       channelId: string,
       messageId: string,
@@ -870,6 +916,75 @@ const make = Effect.gen(function* () {
     payload TEXT NOT NULL,
     PRIMARY KEY(channel_id, message_id)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_channel_message_pins (
+    channel_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    pinned_at TEXT NOT NULL,
+    pinned_by TEXT NOT NULL,
+    PRIMARY KEY (channel_id, message_id)
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_channel_message_reactions (
+    channel_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, message_id, member_id)
+  )`);
+
+  const readChannelMessageMarks = (
+    channelId: string,
+    viewerId: string,
+  ): OpenBotChannelMessageMarks => {
+    const pinRows = db
+      .prepare(
+        "SELECT message_id, author_name, text, pinned_at, pinned_by FROM t3_channel_message_pins WHERE channel_id = ? ORDER BY pinned_at DESC, rowid DESC",
+      )
+      .all(channelId) as Array<{
+      message_id: unknown;
+      author_name: unknown;
+      text: unknown;
+      pinned_at: unknown;
+      pinned_by: unknown;
+    }>;
+    const pins: OpenBotChannelPinnedMessage[] = pinRows.map((row) => ({
+      messageId: String(row.message_id),
+      authorName: String(row.author_name),
+      text: String(row.text),
+      pinnedAt: String(row.pinned_at),
+      pinnedBy: String(row.pinned_by),
+    }));
+    const reactionRows = db
+      .prepare(
+        "SELECT message_id, member_id, emoji FROM t3_channel_message_reactions WHERE channel_id = ? ORDER BY updated_at ASC, rowid ASC",
+      )
+      .all(channelId) as Array<{
+      message_id: unknown;
+      member_id: unknown;
+      emoji: unknown;
+    }>;
+    const reactions: Record<string, string> = {};
+    const reactionsByMessage: Record<string, Record<string, string[]>> = {};
+    for (const row of reactionRows) {
+      const msgId = String(row.message_id);
+      const memberId = String(row.member_id);
+      const emoji = String(row.emoji);
+      if (memberId === viewerId || reactions[msgId] === undefined) {
+        reactions[msgId] = emoji;
+      }
+      const byEmoji = (reactionsByMessage[msgId] ??= {});
+      const members = (byEmoji[emoji] ??= []);
+      if (!members.includes(memberId)) members.push(memberId);
+    }
+    return {
+      channelId,
+      pins,
+      reactions,
+      reactionsByMessage,
+    };
+  };
 
   const readDecisionRoutingEnabled = (channelId: string): boolean => {
     const row = db
@@ -957,6 +1072,7 @@ const make = Effect.gen(function* () {
     const messageIds = new Set(page.messages.map((entry) => entry.id));
     const routes = yield* attempt(() => readDecisionRoutesForChannel(channelId, messageIds));
     const decisionRoutes = routes.size > 0 ? Object.fromEntries(routes.entries()) : undefined;
+    const marks = yield* attempt(() => readChannelMessageMarks(channelId, viewer.id));
     const workingSteps = before === undefined ? channels.turns.channelSteps(channelId) : undefined;
     return {
       ...page,
@@ -975,6 +1091,11 @@ const make = Effect.gen(function* () {
       }),
       ...(workingSteps !== undefined && workingSteps.length > 0 ? { workingSteps } : {}),
       ...(decisionRoutes !== undefined ? { decisionRoutes } : {}),
+      ...(marks.pins.length > 0 ? { pins: marks.pins } : {}),
+      ...(Object.keys(marks.reactions).length > 0 ? { reactions: marks.reactions } : {}),
+      ...(marks.reactionsByMessage && Object.keys(marks.reactionsByMessage).length > 0
+        ? { reactionsByMessage: marks.reactionsByMessage }
+        : {}),
     };
   });
 
@@ -1676,517 +1797,75 @@ const make = Effect.gen(function* () {
     }),
     wrappedSummary: Effect.fn("OpenBotChannelsApi.wrappedSummary")(function* (input) {
       const viewer = yield* ChannelViewer;
-      const now = DateTime.nowUnsafe();
-      const nowMs = DateTime.toEpochMillis(now);
-      const generatedAt = DateTime.formatIso(now);
-
-      const resolveValidTimeZone = (candidate?: string): string => {
-        const trimmed = candidate?.trim();
-        if (!trimmed) return "UTC";
-        try {
-          new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).format(
-            DateTime.toDateUtc(DateTime.makeUnsafe(nowMs)),
-          );
-          return trimmed;
-        } catch {
-          return "UTC";
-        }
+      const deps: BotWrappedDeps = {
+        sqlClientOpt,
+        openbotDb: channels.database.connection,
+        viewer,
+        hiddenAgents: hiddenFlowAgentIds(viewer),
+        bots: channels.bots.all(),
+        channels: service.store.list(viewer.id),
+        listAgentRoutines: (botId) => channels.agentRoutines.listRecords(botId),
+        listAgentRoutineRuns: (botId, routineId, limit, withSkipped) =>
+          channels.agentRoutines.listRuns(botId, routineId, limit, withSkipped),
+        listChannelRoutines: (channelId) => channels.routines.list(channelId),
+        listChannelRoutineRuns: (channelId, routineId, limit, withSkipped) =>
+          channels.routines.listRuns(channelId, routineId, limit, withSkipped),
       };
-      const timeZone = resolveValidTimeZone(input.timeZone);
-      const dayHourFormatter = new Intl.DateTimeFormat("en-CA", {
-        timeZone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        hourCycle: "h23",
-      });
-      const formatDayHour = (
-        iso: string,
-      ): { readonly date: string; readonly hour: number; readonly dayOfWeek: number } | null => {
-        const parsed = Date.parse(iso);
-        if (!Number.isFinite(parsed)) return null;
-        const parts = dayHourFormatter.formatToParts(
-          DateTime.toDateUtc(DateTime.makeUnsafe(parsed)),
-        );
-        const part = (kind: string) => parts.find((item) => item.type === kind)?.value ?? "";
-        const date = `${part("year")}-${part("month")}-${part("day")}`;
-        const hour = Number(part("hour")) % 24;
-        const dayOfWeek = DateTime.toDateUtc(DateTime.makeUnsafe(`${date}T12:00:00Z`)).getUTCDay();
-        return { date, hour, dayOfWeek };
+      return yield* computeWrappedSummary(deps, input);
+    }),
+    agentAnalytics: Effect.fn("OpenBotChannelsApi.agentAnalytics")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const deps: BotWrappedDeps = {
+        sqlClientOpt,
+        openbotDb: channels.database.connection,
+        viewer,
+        hiddenAgents: hiddenFlowAgentIds(viewer),
+        bots: channels.bots.all(),
+        channels: service.store.list(viewer.id),
+        listAgentRoutines: (botId) => channels.agentRoutines.listRecords(botId),
+        listAgentRoutineRuns: (botId, routineId, limit, withSkipped) =>
+          channels.agentRoutines.listRuns(botId, routineId, limit, withSkipped),
+        listChannelRoutines: (channelId) => channels.routines.list(channelId),
+        listChannelRoutineRuns: (channelId, routineId, limit, withSkipped) =>
+          channels.routines.listRuns(channelId, routineId, limit, withSkipped),
       };
-      const todayKey = formatDayHour(generatedAt)?.date ?? generatedAt.slice(0, 10);
-      const targetYear =
-        input.year !== undefined && Number.isInteger(input.year)
-          ? input.year
-          : Number.parseInt(todayKey.slice(0, 4), 10);
-      const filterByYear = input.year !== undefined && Number.isInteger(input.year);
-      const yearPrefix = `${String(targetYear).padStart(4, "0")}-`;
-
-      const hiddenAgents = hiddenFlowAgentIds(viewer);
-      const allBots = channels.bots.all();
-      const visibleBots = allBots.filter((bot) => !hiddenAgents.has(bot.id));
-      const hiddenProjectIds = new Set(
-        allBots.filter((bot) => hiddenAgents.has(bot.id)).map((bot) => bot.projectId),
-      );
-      const visibleBotByProjectId = new Map(
-        visibleBots.map((bot) => [bot.projectId, bot] as const),
-      );
-
-      const visibleChannels = service.store
-        .list(viewer.id)
-        .filter(
-          (channel) =>
-            !channel.archived &&
-            (viewer.admin ||
-              channel.members.length === 0 ||
-              channel.members.some((member) => !hiddenAgents.has(member.agentId))),
-        );
-
-      const botStats = new Map<
-        string,
-        {
-          id: string;
-          name: string;
-          title: string;
-          avatarUrl: string | null;
-          avatarHue: OpenBotWrappedBotMetric["avatarHue"];
-          avatarSeed: string | undefined;
-          threads: number;
-          archivedThreads: number;
-          messages: number;
-          userMessages: number;
-          assistantMessages: number;
-          estimatedTokens: number;
-        }
-      >();
-      for (const bot of visibleBots) {
-        botStats.set(bot.id, {
-          id: bot.id,
-          name: bot.name,
-          title: bot.title,
-          avatarUrl: bot.avatarUrl,
-          avatarHue: bot.avatarHue,
-          avatarSeed: bot.avatarSeed,
-          threads: 0,
-          archivedThreads: 0,
-          messages: 0,
-          userMessages: 0,
-          assistantMessages: 0,
-          estimatedTokens: 0,
-        });
-      }
-
-      const dayBuckets = new Map<
-        string,
-        { messages: number; userMessages: number; assistantMessages: number; threads: number }
-      >();
-      const touchDay = (date: string) => {
-        let bucket = dayBuckets.get(date);
-        if (!bucket) {
-          bucket = { messages: 0, userMessages: 0, assistantMessages: 0, threads: 0 };
-          dayBuckets.set(date, bucket);
-        }
-        return bucket;
+      return yield* computeAgentAnalytics(deps, input);
+    }),
+    hostAnalytics: Effect.fn("OpenBotChannelsApi.hostAnalytics")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const deps: BotWrappedDeps = {
+        sqlClientOpt,
+        openbotDb: channels.database.connection,
+        viewer,
+        hiddenAgents: hiddenFlowAgentIds(viewer),
+        bots: channels.bots.all(),
+        channels: service.store.list(viewer.id),
+        listAgentRoutines: (botId) => channels.agentRoutines.listRecords(botId),
+        listAgentRoutineRuns: (botId, routineId, limit, withSkipped) =>
+          channels.agentRoutines.listRuns(botId, routineId, limit, withSkipped),
+        listChannelRoutines: (channelId) => channels.routines.list(channelId),
+        listChannelRoutineRuns: (channelId, routineId, limit, withSkipped) =>
+          channels.routines.listRuns(channelId, routineId, limit, withSkipped),
       };
-      const hourlyActivity = Array.from({ length: 24 }, () => 0);
-
-      const modelRatesPerMillion = (
-        model: string,
-      ): { readonly input: number; readonly output: number } => {
-        const lower = model.toLowerCase();
-        if (lower.includes("opus")) return { input: 15, output: 75 };
-        if (lower.includes("haiku") || lower.includes("mini") || lower.includes("flash")) {
-          return { input: 0.8, output: 4 };
-        }
-        if (lower.includes("gpt-5") || lower.includes("o3") || lower.includes("o1")) {
-          return { input: 5, output: 20 };
-        }
-        return { input: 3, output: 15 };
+      return yield* computeHostAnalytics(deps, input);
+    }),
+    memberMessageStats: Effect.fn("OpenBotChannelsApi.memberMessageStats")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const deps: BotWrappedDeps = {
+        sqlClientOpt,
+        openbotDb: channels.database.connection,
+        viewer,
+        hiddenAgents: hiddenFlowAgentIds(viewer),
+        bots: channels.bots.all(),
+        channels: service.store.list(viewer.id),
+        listAgentRoutines: (botId) => channels.agentRoutines.listRecords(botId),
+        listAgentRoutineRuns: (botId, routineId, limit, withSkipped) =>
+          channels.agentRoutines.listRuns(botId, routineId, limit, withSkipped),
+        listChannelRoutines: (channelId) => channels.routines.list(channelId),
+        listChannelRoutineRuns: (channelId, routineId, limit, withSkipped) =>
+          channels.routines.listRuns(channelId, routineId, limit, withSkipped),
       };
-
-      const modelMap = new Map<
-        string,
-        {
-          model: string;
-          provider: string;
-          threads: number;
-          turns: number;
-          inputTokens: number;
-          outputTokens: number;
-        }
-      >();
-      const touchModel = (providerRaw: string | null, modelRaw: string | null) => {
-        const provider = (providerRaw ?? "unknown").trim() || "unknown";
-        const model = (modelRaw ?? provider).trim() || provider;
-        const key = `${provider}::${model}`;
-        let entry = modelMap.get(key);
-        if (!entry) {
-          entry = { model, provider, threads: 0, turns: 0, inputTokens: 0, outputTokens: 0 };
-          modelMap.set(key, entry);
-        }
-        return entry;
-      };
-
-      let totalThreads = 0;
-      let archivedThreads = 0;
-      let totalUserMessages = 0;
-      let totalAssistantMessages = 0;
-      let estimatedInputTokens = 0;
-      let estimatedOutputTokens = 0;
-      let weekendEvents = 0;
-      let totalTimedEvents = 0;
-      let rangeStart: string | null = null;
-      let rangeEnd: string | null = null;
-
-      const noteDateRange = (date: string) => {
-        if (rangeStart === null || date < rangeStart) rangeStart = date;
-        if (rangeEnd === null || date > rangeEnd) rangeEnd = date;
-      };
-
-      if (Option.isSome(sqlClientOpt)) {
-        const sql = sqlClientOpt.value;
-        const threadRows = yield* sql<{
-          readonly threadId: string;
-          readonly projectId: string;
-          readonly defaultProvider: string;
-          readonly createdAt: string;
-          readonly updatedAt: string;
-          readonly archivedAt: string | null;
-          readonly model: string | null;
-          readonly provider: string | null;
-        }>`
-          SELECT
-            thread_id AS threadId,
-            project_id AS projectId,
-            default_provider AS defaultProvider,
-            created_at AS createdAt,
-            updated_at AS updatedAt,
-            archived_at AS archivedAt,
-            json_extract(payload_json, '$.modelSelection.model') AS model,
-            json_extract(payload_json, '$.modelSelection.provider') AS provider
-          FROM orchestration_v2_projection_threads
-          WHERE deleted_at IS NULL
-            AND thread_id NOT LIKE 'openbot:%'
-            AND thread_id NOT LIKE 'inbox-%'
-            AND thread_id NOT LIKE 'routine-%'
-            AND COALESCE(json_extract(payload_json, '$.lineage.workflowStep'), 0) != 1
-        `.pipe(Effect.orElseSucceed(() => []));
-
-        const includedThreadIds = new Set<string>();
-        const threadMetaById = new Map<
-          string,
-          {
-            readonly projectId: string;
-            readonly provider: string;
-            readonly model: string;
-          }
-        >();
-
-        for (const row of threadRows) {
-          if (hiddenProjectIds.has(row.projectId)) continue;
-          const stamp = formatDayHour(row.createdAt) ?? formatDayHour(row.updatedAt);
-          if (filterByYear && (!stamp || !stamp.date.startsWith(yearPrefix))) continue;
-          includedThreadIds.add(row.threadId);
-          totalThreads += 1;
-          const isArchived = row.archivedAt !== null && row.archivedAt.trim().length > 0;
-          if (isArchived) archivedThreads += 1;
-          const bot = visibleBotByProjectId.get(row.projectId);
-          const effectiveProvider = row.provider ?? row.defaultProvider ?? "unknown";
-          const effectiveModel = row.model ?? effectiveProvider ?? "unknown";
-          threadMetaById.set(row.threadId, {
-            projectId: row.projectId,
-            provider: effectiveProvider,
-            model: effectiveModel,
-          });
-          touchModel(effectiveProvider, effectiveModel).threads += 1;
-          if (bot) {
-            const stats = botStats.get(bot.id);
-            if (stats) {
-              stats.threads += 1;
-              if (isArchived) stats.archivedThreads += 1;
-            }
-          }
-          if (stamp) {
-            touchDay(stamp.date).threads += 1;
-            noteDateRange(stamp.date);
-          }
-        }
-
-        const messageRows = yield* sql<{
-          readonly threadId: string;
-          readonly projectId: string;
-          readonly role: string;
-          readonly createdAt: string;
-          readonly textLen: number | null;
-          readonly defaultProvider: string;
-          readonly model: string | null;
-          readonly provider: string | null;
-        }>`
-          SELECT
-            m.thread_id AS threadId,
-            t.project_id AS projectId,
-            m.role AS role,
-            m.created_at AS createdAt,
-            LENGTH(COALESCE(json_extract(m.payload_json, '$.text'), '')) AS textLen,
-            t.default_provider AS defaultProvider,
-            json_extract(t.payload_json, '$.modelSelection.model') AS model,
-            json_extract(t.payload_json, '$.modelSelection.provider') AS provider
-          FROM orchestration_v2_projection_messages AS m
-          JOIN orchestration_v2_projection_threads AS t ON t.thread_id = m.thread_id
-          WHERE t.deleted_at IS NULL
-            AND t.thread_id NOT LIKE 'openbot:%'
-            AND t.thread_id NOT LIKE 'inbox-%'
-            AND t.thread_id NOT LIKE 'routine-%'
-            AND COALESCE(json_extract(t.payload_json, '$.lineage.workflowStep'), 0) != 1
-            AND m.streaming = 0
-            AND m.role IN ('user', 'assistant')
-        `.pipe(Effect.orElseSucceed(() => []));
-
-        for (const row of messageRows) {
-          if (hiddenProjectIds.has(row.projectId)) continue;
-          const stamp = formatDayHour(row.createdAt);
-          if (filterByYear && (!stamp || !stamp.date.startsWith(yearPrefix))) continue;
-          const isUser = row.role === "user";
-          const isAssistant = row.role === "assistant";
-          if (!isUser && !isAssistant) continue;
-          if (isUser) totalUserMessages += 1;
-          else totalAssistantMessages += 1;
-
-          const charLen = Math.max(0, Number(row.textLen ?? 0));
-          const estTokens = charLen > 0 ? Math.max(1, Math.ceil(charLen / 4)) : 0;
-          if (isUser) estimatedInputTokens += estTokens;
-          else estimatedOutputTokens += estTokens;
-
-          const bot = visibleBotByProjectId.get(row.projectId);
-          if (bot) {
-            const stats = botStats.get(bot.id);
-            if (stats) {
-              stats.messages += 1;
-              if (isUser) stats.userMessages += 1;
-              else stats.assistantMessages += 1;
-              stats.estimatedTokens += estTokens;
-            }
-          }
-
-          const meta = threadMetaById.get(row.threadId);
-          const provider = meta?.provider ?? row.provider ?? row.defaultProvider ?? "unknown";
-          const model = meta?.model ?? row.model ?? provider;
-          const modelEntry = touchModel(provider, model);
-          if (isAssistant) {
-            modelEntry.turns += 1;
-            modelEntry.outputTokens += estTokens;
-          } else {
-            modelEntry.inputTokens += estTokens;
-          }
-
-          if (stamp) {
-            const bucket = touchDay(stamp.date);
-            bucket.messages += 1;
-            if (isUser) bucket.userMessages += 1;
-            else bucket.assistantMessages += 1;
-            hourlyActivity[stamp.hour] = (hourlyActivity[stamp.hour] ?? 0) + 1;
-            totalTimedEvents += 1;
-            if (stamp.dayOfWeek === 0 || stamp.dayOfWeek === 6) weekendEvents += 1;
-            noteDateRange(stamp.date);
-          }
-        }
-      }
-
-      // Count routines and routine runs across visible bots & channels.
-      let routineCount = 0;
-      let routineRuns = 0;
-      let scheduledRoutineRuns = 0;
-      for (const bot of visibleBots) {
-        const routines = yield* attempt(() => channels.agentRoutines.listRecords(bot.id)).pipe(
-          Effect.orElseSucceed(() => []),
-        );
-        routineCount += routines.length;
-        for (const routine of routines) {
-          const runs = yield* attempt(() =>
-            channels.agentRoutines.listRuns(bot.id, routine.id, 1_000, false),
-          ).pipe(Effect.orElseSucceed(() => []));
-          for (const run of runs) {
-            const stamp = formatDayHour(run.createdAt);
-            if (filterByYear && (!stamp || !stamp.date.startsWith(yearPrefix))) continue;
-            routineRuns += 1;
-            if (run.kind === "scheduled") scheduledRoutineRuns += 1;
-          }
-        }
-      }
-      for (const channel of visibleChannels) {
-        const routines = yield* attempt(() => channels.routines.list(channel.id)).pipe(
-          Effect.orElseSucceed(() => []),
-        );
-        routineCount += routines.length;
-        for (const routine of routines) {
-          const runs = yield* attempt(() =>
-            channels.routines.listRuns(channel.id, routine.id, 1_000, false),
-          ).pipe(Effect.orElseSucceed(() => []));
-          for (const run of runs) {
-            const stamp = formatDayHour(run.createdAt);
-            if (filterByYear && (!stamp || !stamp.date.startsWith(yearPrefix))) continue;
-            routineRuns += 1;
-            if (run.kind === "scheduled") scheduledRoutineRuns += 1;
-          }
-        }
-      }
-
-      const activeDayKeys = [...dayBuckets.entries()]
-        .filter(([, bucket]) => bucket.messages > 0 || bucket.threads > 0)
-        .map(([date]) => date)
-        .toSorted();
-
-      let longestStreak = 0;
-      if (activeDayKeys.length > 0) {
-        longestStreak = 1;
-        let current = 1;
-        for (let idx = 1; idx < activeDayKeys.length; idx += 1) {
-          const prev = Date.parse(`${activeDayKeys[idx - 1]}T00:00:00Z`);
-          const next = Date.parse(`${activeDayKeys[idx]}T00:00:00Z`);
-          if (next - prev === 86_400_000) {
-            current += 1;
-            if (current > longestStreak) longestStreak = current;
-          } else {
-            current = 1;
-          }
-        }
-      }
-
-      let busiestDay: string | null = null;
-      let busiestDayCount = 0;
-      for (const [date, bucket] of dayBuckets.entries()) {
-        const count = bucket.messages > 0 ? bucket.messages : bucket.threads;
-        if (count > busiestDayCount) {
-          busiestDay = date;
-          busiestDayCount = count;
-        }
-      }
-
-      const peakHour =
-        totalTimedEvents > 0
-          ? hourlyActivity.reduce(
-              (best, count, hour) => (count > (hourlyActivity[best] ?? 0) ? hour : best),
-              0,
-            )
-          : 10;
-
-      const todayUtcMs = Date.parse(`${todayKey}T00:00:00Z`);
-      const calendar42Days: OpenBotWrappedHeatmapDay[] = [];
-      for (let offset = 41; offset >= 0; offset -= 1) {
-        const date = DateTime.formatIso(
-          DateTime.makeUnsafe(todayUtcMs - offset * 86_400_000),
-        ).slice(0, 10);
-        const bucket = dayBuckets.get(date);
-        calendar42Days.push({
-          date,
-          messages: bucket?.messages ?? 0,
-          userMessages: bucket?.userMessages ?? 0,
-          assistantMessages: bucket?.assistantMessages ?? 0,
-          threads: bucket?.threads ?? 0,
-        });
-      }
-
-      const topBots: OpenBotWrappedBotMetric[] = [...botStats.values()]
-        .toSorted(
-          (left, right) =>
-            right.messages - left.messages ||
-            right.threads - left.threads ||
-            left.name.localeCompare(right.name),
-        )
-        .slice(0, 10)
-        .map(({ avatarSeed, ...rest }) => ({
-          ...rest,
-          ...(avatarSeed !== undefined ? { avatarSeed } : {}),
-        }));
-
-      const totalBotActivity = topBots.reduce(
-        (sum, bot) => sum + (bot.messages > 0 ? bot.messages : bot.threads),
-        0,
-      );
-      const leadBotActivity = topBots[0]
-        ? topBots[0].messages > 0
-          ? topBots[0].messages
-          : topBots[0].threads
-        : 0;
-      const leadBotShare = totalBotActivity > 0 ? leadBotActivity / totalBotActivity : 0;
-
-      let estimatedCostUsd = 0;
-      const topModels: OpenBotWrappedModelMetric[] = [...modelMap.values()]
-        .map((entry) => {
-          const rates = modelRatesPerMillion(entry.model);
-          const cost =
-            (entry.inputTokens / 1_000_000) * rates.input +
-            (entry.outputTokens / 1_000_000) * rates.output;
-          estimatedCostUsd += cost;
-          return {
-            model: entry.model,
-            provider: entry.provider,
-            threads: entry.threads,
-            turns: entry.turns,
-            estimatedTokens: entry.inputTokens + entry.outputTokens,
-            estimatedCostUsd: Math.round(cost * 10_000) / 10_000,
-          };
-        })
-        .toSorted(
-          (left, right) =>
-            right.turns - left.turns ||
-            right.threads - left.threads ||
-            right.estimatedTokens - left.estimatedTokens ||
-            left.model.localeCompare(right.model),
-        )
-        .slice(0, 10);
-
-      const weekendShare = totalTimedEvents > 0 ? weekendEvents / totalTimedEvents : 0;
-      const profile: OpenBotWrappedProfileKind =
-        routineRuns >= 10
-          ? "automator"
-          : visibleBots.length >= 4 && leadBotShare < 0.5
-            ? "teamCaptain"
-            : visibleBots.length >= 1 && leadBotShare >= 0.65
-              ? "dynamicDuo"
-              : weekendShare >= 0.35
-                ? "weekendBuilder"
-                : peakHour >= 22 || peakHour < 6
-                  ? "nightOwl"
-                  : peakHour >= 5 && peakHour < 10
-                    ? "earlyBird"
-                    : "regular";
-
-      return {
-        generatedAt,
-        year: targetYear,
-        timeZone,
-        rangeStart,
-        rangeEnd,
-        totalThreads,
-        archivedThreads,
-        activeThreads: Math.max(0, totalThreads - archivedThreads),
-        totalChannels: visibleChannels.length,
-        totalBots: visibleBots.length,
-        totalMessages: totalUserMessages + totalAssistantMessages,
-        totalUserMessages,
-        totalAssistantMessages,
-        activeDays: activeDayKeys.length,
-        longestStreak,
-        busiestDay,
-        busiestDayCount,
-        peakHour,
-        hourlyActivity,
-        weekendShare,
-        calendar42Days,
-        topBots,
-        topModels,
-        leadBotShare,
-        routineCount,
-        routineRuns,
-        scheduledRoutineRuns,
-        estimatedInputTokens,
-        estimatedOutputTokens,
-        estimatedTotalTokens: estimatedInputTokens + estimatedOutputTokens,
-        estimatedCostUsd: Math.round(estimatedCostUsd * 10_000) / 10_000,
-        profile,
-      };
+      return yield* computeMemberMessageStats(deps, input);
     }),
     extensions: changes(
       (event) => event.type == "extensions",
@@ -2267,6 +1946,9 @@ const make = Effect.gen(function* () {
     ),
     agentExtrasAction: Effect.fn("OpenBotChannelsApi.agentExtrasAction")(function* (input) {
       const viewer = yield* ChannelViewer;
+      if (input._tag === "storageGetRemovableRuntimes") {
+        return yield* channels.agentExtras.action(input, viewer);
+      }
       const isUserAction =
         input._tag === "geminiLiveSessionStart" ||
         input._tag === "geminiLiveSessionStop" ||
@@ -3122,8 +2804,23 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.adminPolicies.snapshot()),
     ),
     adminPoliciesAction: Effect.fn("OpenBotChannelsApi.adminPoliciesAction")(function* (input) {
-      if (input._tag !== "listAudit" && input._tag !== "usageLimitStatus") {
-        yield* guardSafeMode("manage");
+      const readOnly =
+        input._tag === "listAudit" ||
+        input._tag === "usageLimitStatus" ||
+        input._tag === "getPlanCard" ||
+        input._tag === "getBrowserComputerSharing" ||
+        input._tag === "getAgentDefaults" ||
+        input._tag === "getClaudeCompactWindow" ||
+        input._tag === "getContextCompactionSizes" ||
+        input._tag === "getMediaApprovalCredits" ||
+        input._tag === "readCreditsAskMuted" ||
+        input._tag === "readMediaApproval";
+      const chatLevel =
+        input._tag === "setCreditsAskMuted" ||
+        input._tag === "respondToMediaApproval" ||
+        input._tag === "respondToCreditsHold";
+      if (!readOnly) {
+        yield* guardSafeMode(chatLevel ? "chat" : "manage");
       }
       const viewer = yield* ChannelViewer;
       if (input._tag === "usageLimitStatus") {
@@ -3176,10 +2873,37 @@ const make = Effect.gen(function* () {
           failedModels: nextStatus.failedModels,
         };
       }
-      // Always derive audit actor from authenticated viewer; ignore client-supplied input.actor.
-      return yield* channels.adminPolicies.action(
-        input._tag === "listAudit" ? input : { ...input, actor: viewer.name },
-      );
+      if (!readOnly && !chatLevel && !viewer.admin) {
+        return yield* failure("refused", "Only administrators can change server admin policies.");
+      }
+      // Derive audit actor & member identity from authenticated viewer; never trust client claims.
+      const normalizedInput: OpenBotAdminPoliciesAction =
+        input._tag === "listAudit"
+          ? input
+          : input._tag === "readCreditsAskMuted" || input._tag === "setCreditsAskMuted"
+            ? {
+                ...input,
+                memberId: viewer.id,
+                canAdminister: viewer.admin,
+                actor: viewer.name,
+              }
+            : input._tag === "readMediaApproval"
+              ? {
+                  ...input,
+                  canAdminister: viewer.admin,
+                  owner: viewer.admin,
+                  actor: viewer.name,
+                }
+              : input._tag === "respondToCreditsHold"
+                ? {
+                    ...input,
+                    memberId: viewer.id,
+                    canAdminister: viewer.admin,
+                    owner: viewer.admin,
+                    actor: viewer.name,
+                  }
+                : { ...input, actor: viewer.name };
+      return yield* channels.adminPolicies.action(normalizedInput);
     }),
     browserProfiles: changes(
       (event) => event.type == "browserProfiles",
@@ -3246,7 +2970,7 @@ const make = Effect.gen(function* () {
       }
       return yield* channels.askSideQuestion(input);
     }),
-    queueAction: Effect.fn("OpenBotChannelsApi.queueAction")(function* (input) {
+    queueAction: Effect.fn("OpenBotChannelsApi.queueAction")(function* (input, sessionId) {
       if (input._tag !== "list") {
         yield* guardSafeMode("chat");
       }
@@ -3270,7 +2994,7 @@ const make = Effect.gen(function* () {
           });
         }
       }
-      return yield* channels.queueControls.action(input);
+      return yield* channels.queueControls.action(input, { sessionId });
     }),
     approvalAutomation: changes(
       (event) => event.type == "approvalAutomation",
@@ -3485,6 +3209,207 @@ const make = Effect.gen(function* () {
           ...(snap.roles !== undefined ? { roles: snap.roles } : {}),
           safeMode: channels.safeMode.status(),
         },
+      };
+    }),
+    notificationRules: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        const memberKey = viewer.admin ? "default" : viewer.id;
+        const readSnapshot = (): OpenBotNotificationRulesSnapshot => {
+          const rules = channels.notificationRules.get(memberKey);
+          return {
+            saved: rules.saved,
+            defaults: {
+              kinds: [...rules.defaults.kinds],
+              phoneOnlyWhenAway: rules.defaults.phoneOnlyWhenAway,
+              awayAfterSeconds: rules.defaults.awayAfterSeconds,
+              updatedAt: rules.defaults.updatedAt,
+              ...(rules.defaults.onlyMyAgents !== undefined
+                ? { onlyMyAgents: rules.defaults.onlyMyAgents }
+                : {}),
+            },
+            exceptions: rules.exceptions.map((ex) => ({
+              scope: ex.scope,
+              id: ex.id,
+              level: ex.level,
+              kinds: [...ex.kinds],
+              devices: { ...ex.devices },
+              mute: ex.mute ? { until: ex.mute.until } : null,
+            })),
+            ...(rules.otherMembersAgentIds !== undefined
+              ? { otherMembersAgentIds: [...rules.otherMembersAgentIds] }
+              : {}),
+          };
+        };
+        return Stream.concat(
+          Stream.succeed(readSnapshot()),
+          Stream.fromPubSub(channels.notificationRulesEvents).pipe(
+            Stream.map(() => readSnapshot()),
+          ),
+        );
+      }),
+    ),
+    notificationRulesAction: Effect.fn("OpenBotChannelsApi.notificationRulesAction")(
+      function* (input, sessionId) {
+        const viewer = yield* ChannelViewer;
+        const memberKey = viewer.admin ? "default" : viewer.id;
+        const toSnapshot = (
+          rules: ReturnType<typeof channels.notificationRules.get>,
+        ): OpenBotNotificationRulesSnapshot => ({
+          saved: rules.saved,
+          defaults: {
+            kinds: [...rules.defaults.kinds],
+            phoneOnlyWhenAway: rules.defaults.phoneOnlyWhenAway,
+            awayAfterSeconds: rules.defaults.awayAfterSeconds,
+            updatedAt: rules.defaults.updatedAt,
+            ...(rules.defaults.onlyMyAgents !== undefined
+              ? { onlyMyAgents: rules.defaults.onlyMyAgents }
+              : {}),
+          },
+          exceptions: rules.exceptions.map((ex) => ({
+            scope: ex.scope,
+            id: ex.id,
+            level: ex.level,
+            kinds: [...ex.kinds],
+            devices: { ...ex.devices },
+            mute: ex.mute ? { until: ex.mute.until } : null,
+          })),
+          ...(rules.otherMembersAgentIds !== undefined
+            ? { otherMembersAgentIds: [...rules.otherMembersAgentIds] }
+            : {}),
+        });
+        if (input._tag === "get") {
+          return {
+            _tag: "snapshot" as const,
+            snapshot: toSnapshot(channels.notificationRules.get(memberKey)),
+          };
+        }
+        if (input._tag === "recordComputerInput") {
+          channels.notificationRules.recordComputerInput(
+            sessionId ?? viewer.id,
+            memberKey,
+            input.idleSeconds,
+          );
+          return { _tag: "recorded" as const, ok: true as const };
+        }
+        yield* guardSafeMode("chat");
+        const mapRuleError = (error: { readonly message: string }) =>
+          new OpenBotChannelError({ reason: "failed", message: error.message });
+        if (input._tag === "setDefaults") {
+          const updated = yield* channels.notificationRules
+            .setDefaults(input.defaults, memberKey)
+            .pipe(Effect.mapError(mapRuleError));
+          return { _tag: "snapshot" as const, snapshot: toSnapshot(updated) };
+        }
+        if (input._tag === "setException") {
+          const updated = yield* channels.notificationRules
+            .setException(input.exception, memberKey)
+            .pipe(Effect.mapError(mapRuleError));
+          return { _tag: "snapshot" as const, snapshot: toSnapshot(updated) };
+        }
+        const updated = yield* channels.notificationRules
+          .removeException({ scope: input.scope, id: input.id }, memberKey)
+          .pipe(Effect.mapError(mapRuleError));
+        return { _tag: "snapshot" as const, snapshot: toSnapshot(updated) };
+      },
+    ),
+    attention: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        const readSnapshot = (): OpenBotAttentionSnapshot => {
+          const hidden = hiddenFlowAgentIds(viewer);
+          const entries = channels.attentionRegistry
+            .list()
+            .filter((entry) => viewer.admin || !hidden.has(entry.agentId))
+            .map((entry) => ({
+              requestId: entry.requestId,
+              source: entry.source,
+              kind: entry.kind,
+              agentId: entry.agentId,
+              threadId: entry.threadId,
+              turnId: entry.turnId,
+              title: entry.title,
+              summary: entry.summary,
+              createdAt: entry.createdAt,
+            }));
+          return { entries };
+        };
+        return Stream.concat(
+          Stream.succeed(readSnapshot()),
+          Stream.merge(
+            Stream.fromPubSub(channels.attentionEvents),
+            Stream.fromPubSub(channels.events).pipe(
+              Stream.filter(
+                (event) =>
+                  event.type === "askUi" ||
+                  event.type === "vault" ||
+                  event.type === "email" ||
+                  event.type === "mobileBridge" ||
+                  event.type === "extensions",
+              ),
+              Stream.as(undefined),
+            ),
+          ).pipe(Stream.map(() => readSnapshot())),
+        );
+      }),
+    ),
+    attentionAction: Effect.fn("OpenBotChannelsApi.attentionAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const hidden = hiddenFlowAgentIds(viewer);
+      const readSnapshot = (filter?: {
+        readonly agentId?: string;
+        readonly threadId?: string;
+      }): OpenBotAttentionSnapshot => ({
+        entries: channels.attentionRegistry
+          .list(filter)
+          .filter((entry) => viewer.admin || !hidden.has(entry.agentId))
+          .map((entry) => ({
+            requestId: entry.requestId,
+            source: entry.source,
+            kind: entry.kind,
+            agentId: entry.agentId,
+            threadId: entry.threadId,
+            turnId: entry.turnId,
+            title: entry.title,
+            summary: entry.summary,
+            createdAt: entry.createdAt,
+          })),
+      });
+      if (input._tag === "list") {
+        return {
+          _tag: "snapshot" as const,
+          snapshot: readSnapshot({
+            ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
+            ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          }),
+        };
+      }
+      yield* guardSafeMode("chat");
+      yield* channels.attentionRegistry
+        .resolve(input.requestId, input.answer, {
+          memberId: viewer.id,
+          owner: viewer.admin,
+          canAdminister: viewer.admin,
+          privileged: viewer.admin,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OpenBotChannelError({
+                reason:
+                  error._tag === "InactiveAttentionRequest"
+                    ? "not-found"
+                    : error._tag === "ForbiddenAttentionAnswer"
+                      ? "refused"
+                      : "failed",
+                message: error.message,
+              }),
+          ),
+        );
+      return {
+        _tag: "resolved" as const,
+        requestId: input.requestId,
+        snapshot: readSnapshot(),
       };
     }),
     clientBrowser: Stream.unwrap(
@@ -4697,9 +4622,11 @@ const make = Effect.gen(function* () {
               }),
           })
           .pipe(Effect.mapError(failed));
-        yield* attempt(() =>
-          db.prepare("DELETE FROM t3_channel_decision_routes WHERE channel_id=?").run(channelId),
-        );
+        yield* attempt(() => {
+          db.prepare("DELETE FROM t3_channel_decision_routes WHERE channel_id=?").run(channelId);
+          db.prepare("DELETE FROM t3_channel_message_pins WHERE channel_id=?").run(channelId);
+          db.prepare("DELETE FROM t3_channel_message_reactions WHERE channel_id=?").run(channelId);
+        });
         return;
       }
       const targets = memberThreads(
@@ -4752,6 +4679,101 @@ const make = Effect.gen(function* () {
       }
       yield* PubSub.publish(channels.events, { type: "channelUnread", key });
     }),
+    channelMessageMarks: Effect.fn("OpenBotChannelsApi.channelMessageMarks")(function* (channelId) {
+      yield* known(channelId);
+      const viewer = yield* ChannelViewer;
+      return yield* attempt(() => readChannelMessageMarks(channelId, viewer.id));
+    }),
+    channelMessageMark: Effect.fn("OpenBotChannelsApi.channelMessageMark")(function* (input) {
+      yield* guardSafeMode("chat");
+      yield* known(input.channelId);
+      const viewer = yield* ChannelViewer;
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      if (input.change._tag === "pin") {
+        if (input.change.pinned) {
+          const storedMsg = yield* attempt(() =>
+            service.store.message(input.channelId, input.messageId),
+          );
+          const authorName =
+            input.change.authorName?.trim() || storedMsg?.author.name || viewer.name || "Member";
+          const text = input.change.text ?? storedMsg?.message.text ?? "";
+          yield* attempt(() =>
+            db
+              .prepare(
+                `INSERT INTO t3_channel_message_pins (channel_id, message_id, author_name, text, pinned_at, pinned_by)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(channel_id, message_id) DO UPDATE SET
+                   author_name = excluded.author_name,
+                   text = excluded.text,
+                   pinned_at = excluded.pinned_at,
+                   pinned_by = excluded.pinned_by`,
+              )
+              .run(input.channelId, input.messageId, authorName, text, nowIso, viewer.id),
+          );
+        } else {
+          yield* attempt(() =>
+            db
+              .prepare(
+                "DELETE FROM t3_channel_message_pins WHERE channel_id = ? AND message_id = ?",
+              )
+              .run(input.channelId, input.messageId),
+          );
+        }
+      } else {
+        const emoji = input.change.emoji;
+        if (emoji === null) {
+          yield* attempt(() =>
+            db
+              .prepare(
+                "DELETE FROM t3_channel_message_reactions WHERE channel_id = ? AND message_id = ? AND member_id = ?",
+              )
+              .run(input.channelId, input.messageId, viewer.id),
+          );
+        } else {
+          const existing = yield* attempt(
+            () =>
+              db
+                .prepare(
+                  "SELECT emoji FROM t3_channel_message_reactions WHERE channel_id = ? AND message_id = ? AND member_id = ?",
+                )
+                .get(input.channelId, input.messageId, viewer.id) as
+                | { emoji?: unknown }
+                | undefined,
+          );
+          if (existing && String(existing.emoji) === emoji) {
+            yield* attempt(() =>
+              db
+                .prepare(
+                  "DELETE FROM t3_channel_message_reactions WHERE channel_id = ? AND message_id = ? AND member_id = ?",
+                )
+                .run(input.channelId, input.messageId, viewer.id),
+            );
+          } else {
+            yield* attempt(() =>
+              db
+                .prepare(
+                  `INSERT INTO t3_channel_message_reactions (channel_id, message_id, member_id, emoji, updated_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(channel_id, message_id, member_id) DO UPDATE SET
+                     emoji = excluded.emoji,
+                     updated_at = excluded.updated_at`,
+                )
+                .run(input.channelId, input.messageId, viewer.id, emoji, nowIso),
+            );
+          }
+        }
+      }
+      const revision = service.store.exists(input.channelId)
+        ? service.store.get(input.channelId).revision
+        : 0;
+      yield* PubSub.publish(channels.events, {
+        type: "changed",
+        channelId: input.channelId,
+        revision,
+        messagesOnly: true,
+      });
+      return yield* attempt(() => readChannelMessageMarks(input.channelId, viewer.id));
+    }),
     deleteMessage: Effect.fn("OpenBotChannelsApi.deleteMessage")(function* (channelId, messageId) {
       yield* guardSafeMode("chat");
       yield* known(channelId);
@@ -4770,11 +4792,18 @@ const make = Effect.gen(function* () {
               : failed(error),
           ),
         );
-      yield* attempt(() =>
-        db
-          .prepare("DELETE FROM t3_channel_decision_routes WHERE channel_id=? AND message_id=?")
-          .run(channelId, messageId),
-      );
+      yield* attempt(() => {
+        db.prepare(
+          "DELETE FROM t3_channel_decision_routes WHERE channel_id=? AND message_id=?",
+        ).run(channelId, messageId);
+        db.prepare("DELETE FROM t3_channel_message_pins WHERE channel_id=? AND message_id=?").run(
+          channelId,
+          messageId,
+        );
+        db.prepare(
+          "DELETE FROM t3_channel_message_reactions WHERE channel_id=? AND message_id=?",
+        ).run(channelId, messageId);
+      });
     }),
   });
 });

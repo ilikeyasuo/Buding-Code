@@ -35,8 +35,13 @@ import type {
   OpenBotAgentExtrasAction,
   OpenBotAgentExtrasResult,
   OpenBotAgentExtrasSnapshot,
+  OpenBotClearableStorageCategory,
   OpenBotGeminiLiveKeySource,
   OpenBotGeminiLiveToolResult,
+  OpenBotRemovableRuntimeEntry,
+  OpenBotRemovableRuntimeKind,
+  OpenBotRemovableRuntimes,
+  OpenBotStorageClearOutcome,
 } from "@t3tools/contracts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -96,6 +101,12 @@ export type GeminiLiveAgentDispatchOutcome =
       readonly reply?: GeminiLiveAgentReply;
     };
 
+export interface BotAgentExtrasStorageRoots {
+  readonly logs?: readonly string[];
+  readonly caches?: readonly string[];
+  readonly runtimes?: Readonly<Partial<Record<OpenBotRemovableRuntimeKind, readonly string[]>>>;
+}
+
 export interface BotAgentExtrasRuntimeHooks {
   readonly sendToAgent?: (
     input: GeminiLiveAgentDispatchInput,
@@ -114,6 +125,7 @@ export interface BotAgentExtrasRuntimeHooks {
     event: Parameters<GeminiLiveVoiceHooks["emit"]>[0],
     memberId: string | null,
   ) => void;
+  readonly isRuntimeInUse?: (kind: OpenBotRemovableRuntimeKind) => boolean;
 }
 
 export interface BotAgentExtrasOptions {
@@ -127,6 +139,8 @@ export interface BotAgentExtrasOptions {
   readonly onScreenAsk?: (
     input: ScreenAskRequest,
   ) => Effect.Effect<ScreenAskOutcome, OpenBotChannelError>;
+  readonly storageRoots?: BotAgentExtrasStorageRoots;
+  readonly isRuntimeInUse?: (kind: OpenBotRemovableRuntimeKind) => boolean;
   readonly changed?: () => void;
 }
 
@@ -194,6 +208,28 @@ const extrasFailure = (error: unknown, fallback: string): OpenBotChannelError =>
   });
 };
 
+const LOG_FILE_PATTERN = /\.log(\.\d+)?$/u;
+
+const MANAGED_RUNTIME_LABELS: Readonly<Record<OpenBotRemovableRuntimeKind, string>> = {
+  "sunshine-moonlight": "Sunshine / Moonlight",
+  "cua-driver": "CUA Driver",
+  "1password-cli": "1Password CLI",
+  "proton-pass-cli": "Proton Pass CLI",
+  "voice-models": "Voice Models",
+  "provider-runtimes": "Provider Runtimes",
+};
+
+const MANAGED_RUNTIME_ORDER: readonly OpenBotRemovableRuntimeKind[] = [
+  "sunshine-moonlight",
+  "cua-driver",
+  "1password-cli",
+  "proton-pass-cli",
+  "voice-models",
+  "provider-runtimes",
+];
+
+const STORAGE_WALK_ENTRY_LIMIT = 100_000;
+
 export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
   options: BotAgentExtrasOptions,
 ) {
@@ -202,6 +238,227 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
   const secretStoreOption = yield* Effect.serviceOption(ServerSecretStore);
   const serverSettingsOption = yield* Effect.serviceOption(ServerSettingsService);
   const persistLock = Semaphore.makeUnsafe(1);
+  const storageLock = Semaphore.makeUnsafe(1);
+
+  const defaultRuntimeRoots: Readonly<Record<OpenBotRemovableRuntimeKind, readonly string[]>> = {
+    "sunshine-moonlight": [
+      path.join(options.stateDir, "remote-desktop-runtime"),
+      path.join(options.stateDir, "openbot-extensions", "remote-desktop-runtime"),
+    ],
+    "cua-driver": [
+      path.join(options.stateDir, "cua-driver"),
+      path.join(options.stateDir, "build", "cua-driver"),
+    ],
+    "1password-cli": [path.join(options.stateDir, "openbot-tools", "1password")],
+    "proton-pass-cli": [path.join(options.stateDir, "openbot-tools", "protonpass")],
+    "voice-models": [
+      path.join(options.stateDir, "voice-models"),
+      path.join(options.stateDir, "openbot-voice-models"),
+      path.join(options.stateDir, "openbot-tools", "voice-models"),
+      path.join(options.stateDir, "models", "whisper"),
+      path.join(options.stateDir, "models", "kokoro"),
+    ],
+    "provider-runtimes": [
+      path.join(options.stateDir, "runtimes"),
+      path.join(options.stateDir, "provider-runtimes"),
+    ],
+  };
+
+  const runtimeRootsFor = (kind: OpenBotRemovableRuntimeKind): readonly string[] => {
+    const custom = options.storageRoots?.runtimes?.[kind];
+    return custom ?? defaultRuntimeRoots[kind];
+  };
+
+  const storageLogRoots = (): readonly string[] =>
+    options.storageRoots?.logs ?? [path.join(options.stateDir, "logs")];
+
+  const storageCacheRoots = (): readonly string[] =>
+    options.storageRoots?.caches ?? [
+      path.join(options.stateDir, "caches"),
+      path.join(options.stateDir, "cache"),
+      path.join(options.stateDir, "openbot-cache"),
+      path.join(options.stateDir, "tmp"),
+    ];
+
+  const runtimeInUse = (kind: OpenBotRemovableRuntimeKind): boolean =>
+    (boundHooks.isRuntimeInUse ?? options.isRuntimeInUse)?.(kind) ?? false;
+
+  const measurePathBytes = Effect.fn("OpenBot.agentExtrasMeasurePathBytes")(function* (
+    targetPath: string,
+  ): Effect.fn.Return<number> {
+    const exists = yield* fs.exists(targetPath).pipe(Effect.orElseSucceed(() => false));
+    if (!exists) return 0;
+    const isLink = yield* fs.readLink(targetPath).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (isLink) return 0;
+    const info = yield* fs.stat(targetPath).pipe(Effect.orElseSucceed(() => null));
+    if (!info) return 0;
+    if (info.type !== "Directory") {
+      return Number(info.size);
+    }
+    const pending: string[] = [targetPath];
+    let bytes = 0;
+    let entries = 0;
+    while (pending.length > 0 && entries < STORAGE_WALK_ENTRY_LIMIT) {
+      const current = pending.pop()!;
+      const children = yield* fs
+        .readDirectory(current)
+        .pipe(Effect.orElseSucceed(() => [] as string[]));
+      for (const name of children) {
+        if (++entries > STORAGE_WALK_ENTRY_LIMIT) break;
+        const childPath = path.join(current, name);
+        const childIsLink = yield* fs.readLink(childPath).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (childIsLink) continue;
+        const childInfo = yield* fs.stat(childPath).pipe(Effect.orElseSucceed(() => null));
+        if (!childInfo) continue;
+        if (childInfo.type === "Directory") {
+          pending.push(childPath);
+        } else {
+          bytes += Number(childInfo.size);
+        }
+      }
+    }
+    return bytes;
+  });
+
+  const getRemovableRuntimes = Effect.fn("OpenBot.agentExtrasGetRemovableRuntimes")(
+    function* (): Effect.fn.Return<OpenBotRemovableRuntimes, OpenBotChannelError> {
+      const runtimes: OpenBotRemovableRuntimeEntry[] = [];
+      const providers: string[] = [];
+      let totalBytes = 0;
+      for (const kind of MANAGED_RUNTIME_ORDER) {
+        const uniqueRoots = [...new Set(runtimeRootsFor(kind).map((dir) => path.resolve(dir)))];
+        let kindBytes = 0;
+        for (const root of uniqueRoots) {
+          kindBytes += yield* measurePathBytes(root);
+        }
+        if (kindBytes <= 0) continue;
+        const inUse = runtimeInUse(kind);
+        runtimes.push({
+          id: kind,
+          label: MANAGED_RUNTIME_LABELS[kind],
+          bytes: kindBytes,
+          inUse,
+        });
+        if (!inUse) {
+          totalBytes += kindBytes;
+          providers.push(kind);
+        }
+      }
+      return {
+        bytes: totalBytes,
+        providers,
+        runtimes,
+      };
+    },
+  );
+
+  const removeRemovableRuntimes = Effect.fn("OpenBot.agentExtrasRemoveRemovableRuntimes")(
+    function* (
+      runtimeIds?: readonly OpenBotRemovableRuntimeKind[],
+    ): Effect.fn.Return<OpenBotRemovableRuntimes, OpenBotChannelError> {
+      return yield* storageLock.withPermit(
+        Effect.gen(function* () {
+          const allowed = runtimeIds ? new Set(runtimeIds) : null;
+          const failedLabels: string[] = [];
+          for (const kind of MANAGED_RUNTIME_ORDER) {
+            if (allowed && !allowed.has(kind)) continue;
+            if (runtimeInUse(kind)) continue;
+            const uniqueRoots = [...new Set(runtimeRootsFor(kind).map((dir) => path.resolve(dir)))];
+            let kindFailed = false;
+            for (const root of uniqueRoots) {
+              const exists = yield* fs.exists(root).pipe(Effect.orElseSucceed(() => false));
+              if (!exists) continue;
+              const removed = yield* fs.remove(root, { recursive: true, force: true }).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+              if (!removed) kindFailed = true;
+            }
+            if (kindFailed) {
+              failedLabels.push(MANAGED_RUNTIME_LABELS[kind]);
+            }
+          }
+          if (failedLabels.length > 0) {
+            return yield* new OpenBotChannelError({
+              reason: "failed",
+              message: `Could not remove managed runtimes: ${failedLabels.join(", ")}.`,
+            });
+          }
+          options.changed?.();
+          return yield* getRemovableRuntimes();
+        }),
+      );
+    },
+  );
+
+  const clearStorage = Effect.fn("OpenBot.agentExtrasClearStorage")(function* (
+    category: OpenBotClearableStorageCategory,
+  ): Effect.fn.Return<OpenBotStorageClearOutcome, OpenBotChannelError> {
+    return yield* storageLock.withPermit(
+      Effect.gen(function* () {
+        let freedBytes = 0;
+        let removedEntries = 0;
+        if (category === "logs") {
+          const uniqueRoots = [...new Set(storageLogRoots().map((dir) => path.resolve(dir)))];
+          for (const directory of uniqueRoots) {
+            const exists = yield* fs.exists(directory).pipe(Effect.orElseSucceed(() => false));
+            if (!exists) continue;
+            const entries = yield* fs
+              .readDirectory(directory)
+              .pipe(Effect.orElseSucceed(() => [] as string[]));
+            for (const name of entries) {
+              if (!LOG_FILE_PATTERN.test(name)) continue;
+              const filePath = path.join(directory, name);
+              const bytes = yield* measurePathBytes(filePath);
+              yield* fs
+                .remove(filePath, { force: true })
+                .pipe(
+                  Effect.mapError((error) =>
+                    extrasFailure(error, `Could not remove log file "${name}".`),
+                  ),
+                );
+              freedBytes += bytes;
+              removedEntries += 1;
+            }
+          }
+        } else {
+          const uniqueRoots = [...new Set(storageCacheRoots().map((dir) => path.resolve(dir)))];
+          for (const directory of uniqueRoots) {
+            const exists = yield* fs.exists(directory).pipe(Effect.orElseSucceed(() => false));
+            if (!exists) continue;
+            const entries = yield* fs
+              .readDirectory(directory)
+              .pipe(Effect.orElseSucceed(() => [] as string[]));
+            for (const name of entries) {
+              const childPath = path.join(directory, name);
+              const bytes = yield* measurePathBytes(childPath);
+              yield* fs
+                .remove(childPath, { recursive: true, force: true })
+                .pipe(
+                  Effect.mapError((error) =>
+                    extrasFailure(error, `Could not remove cache entry "${name}".`),
+                  ),
+                );
+              freedBytes += bytes;
+              removedEntries += 1;
+            }
+          }
+        }
+        options.changed?.();
+        return {
+          category,
+          freedBytes,
+          removedEntries,
+        };
+      }),
+    );
+  });
 
   const redact = options.redact ?? ((text: string) => text);
   let boundHooks: BotAgentExtrasRuntimeHooks = {};
@@ -935,6 +1192,39 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
           ...(outcome.deliveryId === undefined ? {} : { deliveryId: outcome.deliveryId }),
         };
       }
+      case "storageGetRemovableRuntimes": {
+        const runtimes = yield* getRemovableRuntimes();
+        return {
+          _tag: "removableRuntimes",
+          runtimes,
+        };
+      }
+      case "storageRemoveRemovableRuntimes": {
+        if (viewer && !viewer.admin) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "Only administrators can remove managed runtimes.",
+          });
+        }
+        const runtimes = yield* removeRemovableRuntimes(input.runtimeIds);
+        return {
+          _tag: "removableRuntimes",
+          runtimes,
+        };
+      }
+      case "storageClear": {
+        if (viewer && !viewer.admin) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "Only administrators can clear host storage.",
+          });
+        }
+        const result = yield* clearStorage(input.category);
+        return {
+          _tag: "storageCleared",
+          result,
+        };
+      }
     }
   });
 
@@ -1075,6 +1365,9 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
     speechTextFromMarkdown,
     lookupApiReference,
     formatReferenceBlock: referenceBlock,
+    getRemovableRuntimes,
+    removeRemovableRuntimes,
+    clearStorage,
     close,
   };
 });

@@ -105,6 +105,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotBotsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsRemove]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotBotsPurge]: AuthAccessWriteScope,
   [WS_METHODS.openbotBotsSetMuted]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsSetHidden]: AuthAccessWriteScope,
   [WS_METHODS.openbotBotsRestore]: AuthOrchestrationOperateScope,
@@ -158,6 +159,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotApprovalAutomationAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotContextAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotAccessAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotNotificationRulesAction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotAttentionAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotClientBrowserAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotMobileBridgeAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotFollowUpsAction]: AuthOrchestrationOperateScope,
@@ -177,6 +180,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotSidebarChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotSidebarPinChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelRead]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotChannelMessageMark]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelDeleteMessage]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
   // An answer, a resume and a cancel each decide what a run's agents do next.
@@ -216,6 +220,56 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
+    method == WS_METHODS.openbotAdminPoliciesAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input
+  ) {
+    if (
+      input._tag === "listAudit" ||
+      input._tag === "usageLimitStatus" ||
+      input._tag === "getPlanCard" ||
+      input._tag === "getBrowserComputerSharing" ||
+      input._tag === "getAgentDefaults" ||
+      input._tag === "getClaudeCompactWindow" ||
+      input._tag === "getContextCompactionSizes" ||
+      input._tag === "getMediaApprovalCredits" ||
+      input._tag === "readCreditsAskMuted" ||
+      input._tag === "readMediaApproval"
+    ) {
+      return [AuthOrchestrationReadScope];
+    }
+    if (
+      input._tag === "setCreditsAskMuted" ||
+      input._tag === "respondToMediaApproval" ||
+      input._tag === "respondToCreditsHold"
+    ) {
+      return [AuthOrchestrationOperateScope];
+    }
+  }
+  if (
+    method == WS_METHODS.openbotContextAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input
+  ) {
+    if (input._tag === "status") {
+      return [AuthOrchestrationReadScope];
+    }
+    if (input._tag === "setCacheExpiry") {
+      return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+    }
+  }
+  if (
+    method == WS_METHODS.openbotQueueAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "list"
+  ) {
+    return [AuthOrchestrationReadScope];
+  }
+  if (
     method == WS_METHODS.openbotBotsMemory &&
     input != null &&
     typeof input == "object" &&
@@ -236,6 +290,33 @@ export function clientRpcRequiredScopes(
     input._tag !== "decline"
   ) {
     return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (
+    method == WS_METHODS.openbotNotificationRulesAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "get"
+  ) {
+    return [AuthOrchestrationReadScope];
+  }
+  if (
+    method == WS_METHODS.openbotAttentionAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "list"
+  ) {
+    return [AuthOrchestrationReadScope];
+  }
+  if (
+    method == WS_METHODS.openbotAgentExtrasAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag === "storageGetRemovableRuntimes"
+  ) {
+    return [AuthOrchestrationReadScope];
   }
   if (
     method == WS_METHODS.openbotAgentExtrasAction &&

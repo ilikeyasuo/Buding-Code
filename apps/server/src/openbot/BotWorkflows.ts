@@ -203,109 +203,6 @@ export interface BotWorkflowIntegrations {
   readonly isPaused?: () => boolean;
 }
 
-const buildFallbackBuilderResponse = (
-  graph: OpenBotWorkflowGraph,
-  prompt: string,
-  nextNodeId: string,
-  nextEdgeId: string,
-): { readonly reply: string; readonly graph?: OpenBotWorkflowGraph } => {
-  const lower = prompt.toLowerCase();
-  const maxX = graph.nodes.reduce((acc, node) => Math.max(acc, node.at.x), 0);
-  const lastExecNode = [...graph.nodes]
-    .reverse()
-    .find((node) => node.kind !== "note" && node.kind !== "shape");
-  const baseAt = { x: graph.nodes.length === 0 ? 100 : maxX + 280, y: lastExecNode?.at.y ?? 120 };
-
-  const appendNode = (
-    node: OpenBotWorkflowGraph["nodes"][number],
-    reply: string,
-    connectFromLast = true,
-  ) => {
-    const edges =
-      connectFromLast && lastExecNode
-        ? [
-            ...graph.edges,
-            { id: nextEdgeId, from: lastExecNode.id, to: node.id, type: "text" as const },
-          ]
-        : [...graph.edges];
-    return {
-      reply,
-      graph: {
-        ...graph,
-        nodes: [...graph.nodes, node],
-        edges,
-      },
-    };
-  };
-
-  if (/(approval|approve|审批|确认|人工审核)/iu.test(lower)) {
-    return appendNode(
-      {
-        id: nextNodeId,
-        kind: "approval",
-        at: baseAt,
-        fields: { question: "Approve and continue workflow?" },
-      },
-      "Added an approval step connected to the workflow.",
-    );
-  }
-  if (/(output|notify|通知|输出|汇报)/iu.test(lower)) {
-    return appendNode(
-      {
-        id: nextNodeId,
-        kind: "output",
-        at: baseAt,
-        fields: { target: "notify" },
-      },
-      "Added an output notification step connected to the workflow.",
-    );
-  }
-  if (/(condition|branch|条件|判断|分支)/iu.test(lower)) {
-    return appendNode(
-      {
-        id: nextNodeId,
-        kind: "condition",
-        at: baseAt,
-        fields: { rule: prompt.slice(0, 200) },
-      },
-      "Added a condition branch step connected to the workflow.",
-    );
-  }
-  if (/(trigger|触发器|webhook|github|定时)/iu.test(lower)) {
-    const triggerType = /github/iu.test(lower)
-      ? "github"
-      : /webhook/iu.test(lower)
-        ? "webhook"
-        : /(定时|schedule|cron)/iu.test(lower)
-          ? "schedule"
-          : "manual";
-    return appendNode(
-      {
-        id: nextNodeId,
-        kind: "trigger",
-        at: { x: 80, y: 120 },
-        fields: { trigger: triggerType },
-      },
-      `Added a ${triggerType} trigger node to the workflow.`,
-      false,
-    );
-  }
-  if (/(加步骤|add step|agent|prompt|步骤|节点)/iu.test(lower)) {
-    return appendNode(
-      {
-        id: nextNodeId,
-        kind: "prompt",
-        at: baseAt,
-        fields: { text: prompt.slice(0, 500) },
-      },
-      "Added a prompt step connected to the workflow.",
-    );
-  }
-  return {
-    reply: `Current workflow has ${graph.nodes.length} node(s) and ${graph.edges.length} connection(s). Tell me to add a trigger, step, condition, approval, or output node to update the graph.`,
-  };
-};
-
 export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   database: OpenBotDatabase,
   service: ChannelService,
@@ -1399,6 +1296,10 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
           const wfDetail = yield* runtime.get(input.workflowId).pipe(Effect.mapError(failure));
           const promptText = input.text.trim();
           if (!promptText) return yield* refused("Builder prompt cannot be empty.");
+          const runBuilderTurn = integrations?.runBuilderTurn;
+          if (!runBuilderTurn) {
+            return yield* refused("Workflow builder is not configured on this host.");
+          }
           if (builderRunning.has(input.workflowId)) {
             return yield* refused("The workflow builder is already responding.");
           }
@@ -1423,30 +1324,19 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
 
           const turnEffect = Effect.abortSignal.pipe(
             Effect.flatMap((signal) =>
-              integrations?.runBuilderTurn
-                ? integrations.runBuilderTurn({
-                    workflowId: input.workflowId,
-                    threadId: session.threadId,
-                    graph: wfDetail.graph,
-                    messages: priorMessages,
-                    prompt: promptText,
-                    ...(input.agentId ? { agentId: input.agentId } : {}),
-                    ...(input.attachmentDraftIds
-                      ? { attachmentDraftIds: input.attachmentDraftIds }
-                      : {}),
-                    runtime: session.runtime,
-                    signal,
-                  })
-                : Effect.gen(function* () {
-                    const nextNodeId = `node-${(yield* random.uuidV4()).slice(0, 8)}`;
-                    const nextEdgeId = `edge-${(yield* random.uuidV4()).slice(0, 8)}`;
-                    return buildFallbackBuilderResponse(
-                      wfDetail.graph,
-                      promptText,
-                      nextNodeId,
-                      nextEdgeId,
-                    );
-                  }),
+              runBuilderTurn({
+                workflowId: input.workflowId,
+                threadId: session.threadId,
+                graph: wfDetail.graph,
+                messages: priorMessages,
+                prompt: promptText,
+                ...(input.agentId ? { agentId: input.agentId } : {}),
+                ...(input.attachmentDraftIds
+                  ? { attachmentDraftIds: input.attachmentDraftIds }
+                  : {}),
+                runtime: session.runtime,
+                signal,
+              }),
             ),
             Effect.scoped,
           );

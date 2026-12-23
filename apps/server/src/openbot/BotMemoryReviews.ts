@@ -219,12 +219,19 @@ export function createBotBrowsingStore(
   return { record, recent, consume };
 }
 
+export interface BotMemoryReviewsOptions {
+  readonly safeModeActive?: () => boolean;
+}
+
 export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function* (
   channels: OpenBotChannels["Service"],
   threads: ChannelThreads["Service"],
+  options?: BotMemoryReviewsOptions,
 ) {
   const scope = yield* Effect.scope;
   const { bots, service, botMemories, skills } = channels;
+  const isSafeModeActive =
+    options?.safeModeActive ?? (() => channels.safeMode?.isActive() ?? false);
   const db = channels.database.connection;
   db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_review_cursors (
    thread_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, last_run TEXT NOT NULL,
@@ -248,6 +255,7 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
   const serial = Semaphore.makeUnsafe(1);
 
   const recordBrowsingStep = (agentId: string, step: BotMemoryBrowsingStep): void => {
+    if (isSafeModeActive()) return;
     browsingStore.record(agentId, step);
   };
 
@@ -286,7 +294,7 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
     runId: string,
     cursor: string | null,
   ) {
-    if (!channels.reviewInterval() || !current.get(threadId, runId)) return;
+    if (isSafeModeActive() || !channels.reviewInterval() || !current.get(threadId, runId)) return;
     const agent = service.hooks.agents().find((candidate) => candidate.id == botId);
     const bot = bots.get(botId);
     if (!agent || !bot || service.hooks.spareGeneration?.() == false) return;
@@ -355,8 +363,9 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
       catch: channelFailure,
     });
     const result = yield* decodeReview(parsed);
-    // A newer turn, removal or project move invalidates the review while the model is running.
+    // A newer turn, removal, safe mode entry, or project move invalidates the review while the model is running.
     if (
+      isSafeModeActive() ||
       !channels.reviewInterval() ||
       !current.get(threadId, runId) ||
       bots.get(botId)?.projectId != bot.projectId ||
@@ -399,6 +408,7 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
     },
     preCommitted?: ReadonlyMap<string, unknown>,
   ) {
+    if (isSafeModeActive()) return;
     const committed = preCommitted ?? botMemories.actions.finishTurn(run.id, run.status);
     const { threadId } = run;
     if (run.status != "completed" || isOpenBotWorkThreadId(threadId) || !anyBot.get()) return;
@@ -442,6 +452,7 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
   ) {
     const previous = timers.get(threadId);
     if (previous) yield* Fiber.interrupt(previous);
+    if (isSafeModeActive()) return;
     const row = db
       .prepare(
         "SELECT last_run, reviewed_run FROM t3_bot_review_cursors WHERE bot_id=? AND thread_id=? AND turns>0",

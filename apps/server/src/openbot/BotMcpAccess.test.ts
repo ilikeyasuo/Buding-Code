@@ -966,7 +966,120 @@ describe("OpenBot MCP Access", () => {
             reason: "refused",
           });
         }
+
+        // Unconfigured dashboard.forAgents().removeAgent fails explicitly (never a silent no-op).
+        const removeExit = yield* host.dashboard
+          .forAgents()
+          .removeAgent("bot-alpha")
+          .pipe(Effect.exit);
+        expect(removeExit._tag).toBe("Failure");
       }),
+  );
+
+  it.effect("propagates real caller role into admin.updateMember instead of hardcoding owner", () =>
+    Effect.gen(function* () {
+      const seenRoles: Array<{ readonly actorId: string; readonly role: string }> = [];
+      const baseMember = {
+        id: "member-target",
+        username: "target@example.com",
+        email: "target@example.com",
+        name: "Target",
+        role: "member" as const,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        disabled: false,
+      };
+      const host = createOpenBotMcpActionsHost({
+        admin: {
+          listMembers: () =>
+            Effect.succeed([
+              { ...baseMember, id: "member-admin", name: "Admin", role: "admin" as const },
+              {
+                ...baseMember,
+                id: "member-disabled",
+                name: "Disabled",
+                role: "admin" as const,
+                disabled: true,
+              },
+              baseMember,
+            ]),
+          updateMember: (input, actor) =>
+            Effect.sync(() => {
+              seenRoles.push({ actorId: actor.id, role: actor.role });
+              return {
+                ...baseMember,
+                id: input.memberId,
+                role: input.role === "admin" ? ("admin" as const) : ("member" as const),
+              };
+            }),
+        },
+      });
+
+      const runUpdate = (
+        targetHost: ReturnType<typeof createOpenBotMcpActionsHost>,
+        input: Parameters<
+          ReturnType<typeof createOpenBotMcpActionsHost>["team"]["updateMember"]
+        >[0],
+        actor: Parameters<
+          ReturnType<typeof createOpenBotMcpActionsHost>["team"]["updateMember"]
+        >[1],
+      ) =>
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Vendor HostService.updateMember returns Effect<TeamMemberSummary, unknown>.
+        targetHost.team.updateMember(input, actor).pipe(
+          Effect.map((value) => ({ ok: true as const, value })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
+
+      // Known org admin gets their real "admin" role.
+      const adminRes = yield* runUpdate(
+        host,
+        { memberId: "member-target", role: "admin" },
+        { id: "member-admin", name: "Admin" },
+      );
+      expect(adminRes.ok).toBe(true);
+      // Unknown actor defaults to least-privilege "member", never "owner".
+      const unknownRes = yield* runUpdate(
+        host,
+        { memberId: "member-target", role: "member" },
+        { id: "mcp:unknown", name: "MCP Client" },
+      );
+      expect(unknownRes.ok).toBe(true);
+      expect(seenRoles).toEqual([
+        { actorId: "member-admin", role: "admin" },
+        { actorId: "mcp:unknown", role: "member" },
+      ]);
+
+      // Disabled org member is refused.
+      const disabledRes = yield* runUpdate(
+        host,
+        { memberId: "member-target", role: "admin" },
+        { id: "member-disabled", name: "Disabled" },
+      );
+      expect(disabledRes.ok).toBe(false);
+
+      // Custom resolveActorRole overrides lookup cleanly.
+      const customSeen: string[] = [];
+      const customHost = createOpenBotMcpActionsHost({
+        admin: {
+          resolveActorRole: (actor) => (actor?.id.startsWith("mcp:") ? "admin" : "member"),
+          updateMember: (input, actor) =>
+            Effect.sync(() => {
+              customSeen.push(actor.role);
+              return {
+                ...baseMember,
+                id: input.memberId,
+                role: input.role === "admin" ? ("admin" as const) : ("member" as const),
+              };
+            }),
+        },
+      });
+      const customRes = yield* runUpdate(
+        customHost,
+        { memberId: "member-target", role: "admin" },
+        { id: "mcp:grant-hash", name: "Admin Grant" },
+      );
+      expect(customRes.ok).toBe(true);
+      expect(customSeen).toEqual(["admin"]);
+    }),
   );
 
   it.effect(

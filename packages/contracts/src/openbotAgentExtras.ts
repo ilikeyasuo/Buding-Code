@@ -61,6 +61,45 @@ export const OpenBotApiReferenceState = Schema.Struct({
 });
 export type OpenBotApiReferenceState = typeof OpenBotApiReferenceState.Type;
 
+export const OPENBOT_CLEARABLE_STORAGE_CATEGORIES = ["caches", "logs"] as const;
+export const OpenBotClearableStorageCategory = Schema.Literals(
+  OPENBOT_CLEARABLE_STORAGE_CATEGORIES,
+);
+export type OpenBotClearableStorageCategory = typeof OpenBotClearableStorageCategory.Type;
+
+export const OPENBOT_REMOVABLE_RUNTIME_KINDS = [
+  "sunshine-moonlight",
+  "cua-driver",
+  "1password-cli",
+  "proton-pass-cli",
+  "voice-models",
+  "provider-runtimes",
+] as const;
+export const OpenBotRemovableRuntimeKind = Schema.Literals(OPENBOT_REMOVABLE_RUNTIME_KINDS);
+export type OpenBotRemovableRuntimeKind = typeof OpenBotRemovableRuntimeKind.Type;
+
+export const OpenBotRemovableRuntimeEntry = Schema.Struct({
+  id: OpenBotRemovableRuntimeKind,
+  label: Schema.String,
+  bytes: Schema.Number,
+  inUse: Schema.Boolean,
+});
+export type OpenBotRemovableRuntimeEntry = typeof OpenBotRemovableRuntimeEntry.Type;
+
+export const OpenBotRemovableRuntimes = Schema.Struct({
+  bytes: Schema.Number,
+  providers: Schema.Array(Schema.String),
+  runtimes: Schema.Array(OpenBotRemovableRuntimeEntry),
+});
+export type OpenBotRemovableRuntimes = typeof OpenBotRemovableRuntimes.Type;
+
+export const OpenBotStorageClearOutcome = Schema.Struct({
+  category: OpenBotClearableStorageCategory,
+  freedBytes: Schema.Number,
+  removedEntries: Schema.Int,
+});
+export type OpenBotStorageClearOutcome = typeof OpenBotStorageClearOutcome.Type;
+
 export const OpenBotAgentExtrasSnapshot = Schema.Struct({
   backgroundCompaction: OpenBotBackgroundCompactionState,
   promptSuggestions: OpenBotPromptSuggestionsState,
@@ -109,6 +148,13 @@ export const OpenBotAgentExtrasAction = Schema.Union([
     mimeType: Schema.optionalKey(Schema.String),
     windowTitle: Schema.optionalKey(Schema.String),
   }),
+  Schema.TaggedStruct("storageGetRemovableRuntimes", {}),
+  Schema.TaggedStruct("storageRemoveRemovableRuntimes", {
+    runtimeIds: Schema.optionalKey(Schema.Array(OpenBotRemovableRuntimeKind)),
+  }),
+  Schema.TaggedStruct("storageClear", {
+    category: OpenBotClearableStorageCategory,
+  }),
 ]);
 export type OpenBotAgentExtrasAction = typeof OpenBotAgentExtrasAction.Type;
 
@@ -125,6 +171,12 @@ export const OpenBotAgentExtrasResult = Schema.Union([
     agentId: Id,
     prompt: Schema.String,
     deliveryId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("removableRuntimes", {
+    runtimes: OpenBotRemovableRuntimes,
+  }),
+  Schema.TaggedStruct("storageCleared", {
+    result: OpenBotStorageClearOutcome,
   }),
 ]);
 export type OpenBotAgentExtrasResult = typeof OpenBotAgentExtrasResult.Type;

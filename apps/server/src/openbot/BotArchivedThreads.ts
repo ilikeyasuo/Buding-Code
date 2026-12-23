@@ -46,6 +46,7 @@ export interface BotArchivedThreadsHooks {
   readonly isThreadBusy?: (threadId: string, taskId: string) => boolean;
   readonly now?: () => number;
   readonly disableBackgroundSweep?: boolean;
+  readonly safeModeActive?: () => boolean;
 }
 
 const isoFromMs = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms));
@@ -80,6 +81,7 @@ export const makeBotArchivedThreads = Effect.fn("OpenBot.archivedThreads")(funct
   db.exec(SCHEMA);
   const lock = Semaphore.makeUnsafe(1);
   const scope = yield* Effect.scope;
+  const isSafeModeActive = hooks.safeModeActive ?? (() => false);
 
   const nowMs = (): Effect.Effect<number> =>
     hooks.now ? Effect.sync(hooks.now) : Clock.currentTimeMillis;
@@ -281,8 +283,10 @@ export const makeBotArchivedThreads = Effect.fn("OpenBot.archivedThreads")(funct
     agentId: string,
     excludeThreadId?: string,
   ): Effect.fn.Return<readonly string[], OpenBotChannelError> {
+    if (isSafeModeActive()) return [];
     return yield* lock.withPermit(
       Effect.gen(function* () {
+        if (isSafeModeActive()) return [];
         const { policy } = readPolicyRow();
         if (!policy.enabled || !tableExists()) return [];
         const openRows = db
@@ -311,8 +315,10 @@ export const makeBotArchivedThreads = Effect.fn("OpenBot.archivedThreads")(funct
   });
 
   const runSweep = Effect.fn("OpenBot.archivedThreadsSweep")(function* (overrideNowIso?: string) {
+    if (isSafeModeActive()) return [];
     return yield* lock.withPermit(
       Effect.gen(function* () {
+        if (isSafeModeActive()) return [];
         const parsed = overrideNowIso ? Date.parse(overrideNowIso) : Number.NaN;
         const epochMs = Number.isFinite(parsed) ? parsed : yield* nowMs();
         const archivedIds = runIdleSweepLocked(epochMs);
@@ -343,7 +349,7 @@ export const makeBotArchivedThreads = Effect.fn("OpenBot.archivedThreads")(funct
               orElse: () => Effect.succeed(true as const),
             }),
           );
-          if (slept) {
+          if (slept && !isSafeModeActive()) {
             yield* runSweep().pipe(Effect.ignore);
           }
         }),

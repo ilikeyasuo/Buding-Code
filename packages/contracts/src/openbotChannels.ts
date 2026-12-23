@@ -424,6 +424,44 @@ export const OpenBotChannelWorkStep = Schema.Struct({
 });
 export type OpenBotChannelWorkStep = typeof OpenBotChannelWorkStep.Type;
 
+export const OpenBotChannelPinnedMessage = Schema.Struct({
+  messageId: Schema.String,
+  authorName: Schema.String,
+  text: Schema.String,
+  pinnedAt: Schema.String,
+  pinnedBy: Schema.String,
+});
+export type OpenBotChannelPinnedMessage = typeof OpenBotChannelPinnedMessage.Type;
+
+export const OpenBotChannelMessageMarks = Schema.Struct({
+  channelId: Schema.String,
+  pins: Schema.Array(OpenBotChannelPinnedMessage),
+  /** Viewer's (or latest) reaction emoji keyed by messageId. */
+  reactions: Schema.Record(Schema.String, Schema.String),
+  /** Aggregated reactions keyed by messageId -> emoji -> memberIds. */
+  reactionsByMessage: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Array(Schema.String))),
+  ),
+});
+export type OpenBotChannelMessageMarks = typeof OpenBotChannelMessageMarks.Type;
+
+export const OpenBotChannelMessageMarkInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  messageId: TrimmedNonEmptyString,
+  change: Schema.Union([
+    Schema.TaggedStruct("pin", {
+      pinned: Schema.Boolean,
+      authorName: Schema.optionalKey(Schema.String),
+      text: Schema.optionalKey(Schema.String),
+    }),
+    Schema.TaggedStruct("reaction", {
+      /** Null clears the viewer's reaction on this message. */
+      emoji: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(32))),
+    }),
+  ]),
+});
+export type OpenBotChannelMessageMarkInput = typeof OpenBotChannelMessageMarkInput.Type;
+
 export const OpenBotChannelPage = Schema.Struct({
   channel: OpenBotChannel,
   messages: Schema.Array(OpenBotChannelMessage),
@@ -438,6 +476,14 @@ export const OpenBotChannelPage = Schema.Struct({
   workingSteps: Schema.optional(Schema.Array(OpenBotChannelWorkStep)),
   /** Optional message-id keyed map of decision routes for snapshot consumers. */
   decisionRoutes: Schema.optional(Schema.Record(Schema.String, OpenBotChannelDecisionRoute)),
+  /** Persisted pinned messages in this channel (cross-device sync). */
+  pins: Schema.optional(Schema.Array(OpenBotChannelPinnedMessage)),
+  /** Persisted viewer emoji reactions keyed by messageId (cross-device sync). */
+  reactions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** Aggregated emoji reactions keyed by messageId -> emoji -> memberIds. */
+  reactionsByMessage: Schema.optional(
+    Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Array(Schema.String))),
+  ),
 });
 export type OpenBotChannelPage = typeof OpenBotChannelPage.Type;
 

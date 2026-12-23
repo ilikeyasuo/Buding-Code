@@ -59,13 +59,67 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { OpenBotBots } from "../openbot/OpenBotBots.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import type { ChannelEvent } from "../openbot/channelHooks.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
+
+export interface OpenBotAwarenessApproval {
+  readonly kind: "askUi" | "vault" | "email" | "near";
+  readonly requestId: string;
+  readonly agentId: string | null;
+  readonly channelId?: string | null;
+  readonly title: string;
+  readonly detail?: string | null;
+  readonly createdAt?: string | null;
+}
+
+export interface OpenBotAwarenessChannelSnapshot {
+  readonly channelId: string;
+  readonly title: string;
+  readonly activeTaskCount: number;
+  readonly activeAgentId: string | null;
+  readonly activeAgentName: string | null;
+  readonly activeProgress: string | null;
+  readonly attentionTask: {
+    readonly id: string;
+    readonly state: "paused" | "failed";
+    readonly agentId: string | null;
+    readonly agentName: string | null;
+    readonly error: string | null;
+    readonly updatedAt: string;
+  } | null;
+  readonly latestAssistantMessage: {
+    readonly id: string;
+    readonly agentId: string;
+    readonly agentName: string;
+    readonly text: string;
+    readonly createdAt: string;
+    readonly isMention: boolean;
+    readonly isRoutine: boolean;
+  } | null;
+}
+
+export interface OpenBotAwarenessSource {
+  readonly events: Stream.Stream<ChannelEvent>;
+  readonly listChannelIds: () => readonly string[];
+  readonly snapshotChannel: (channelId: string) => OpenBotAwarenessChannelSnapshot | null;
+  readonly pendingApprovals: () => Effect.Effect<readonly OpenBotAwarenessApproval[]>;
+  readonly resolveAgentProjectId: (agentId: string) => ProjectId | null;
+  readonly shouldPush?: (input: {
+    readonly kind: "channel_message" | "mention" | "routine" | "approval";
+    readonly agentId: string | null;
+    readonly channelId: string | null;
+    readonly nowMs: number;
+  }) => { readonly allow: boolean; readonly delayMs?: number };
+}
 
 export class AgentAwarenessRelay extends Context.Service<
   AgentAwarenessRelay,
   {
     readonly publishThread: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly publishOpenBotChannel: (channelId: string) => Effect.Effect<void>;
+    readonly syncOpenBotApprovals: () => Effect.Effect<void>;
     readonly drain: Effect.Effect<void>;
     readonly requestCatchUp: () => Effect.Effect<void>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
@@ -469,6 +523,7 @@ export interface AgentAwarenessSource {
   >;
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
   readonly bots?: BotNotifications;
+  readonly openbot?: OpenBotAwarenessSource;
 }
 
 /** @public */
@@ -476,9 +531,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   threads,
   projects,
   bots = defaultBotNotifications,
+  openbot,
 }: AgentAwarenessSource) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+  const httpClient = yield* HttpClient.HttpClient;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
@@ -1029,6 +1086,337 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const publishThread: AgentAwarenessRelay["Service"]["publishThread"] = (threadId) =>
     enqueueThreadPublish(threadId).pipe(Effect.andThen(worker.drain));
 
+  const publishedOpenBotIdentities = new Map<string, string>();
+  const activeOpenBotApprovalKeys = new Set<string>();
+  const delayedOpenBotTimers = new Map<string, Fiber.Fiber<void, never>>();
+
+  const publishSyntheticActivityUnsafe = Effect.fn("AgentAwarenessRelay.publishSyntheticActivity")(
+    function* (input: {
+      readonly key: ThreadId;
+      readonly state: RelayAgentActivityState | null;
+      readonly identityExtra?: string | null;
+      readonly reason: string;
+    }) {
+      const publishAgentActivity = yield* readPublishAgentActivityEnabled.pipe(
+        Effect.orElseSucceed(() => false),
+      );
+      if (!publishAgentActivity) return;
+      const relayConfig = yield* readRelayConfig.pipe(Effect.orElseSucceed(() => null));
+      if (!relayConfig || relayConfig.environmentCredential === rejectedEnvironmentCredential) {
+        return;
+      }
+      if (
+        publishedRelayConfig?.url !== relayConfig.url ||
+        publishedRelayConfig.issuer !== relayConfig.issuer ||
+        publishedRelayConfig.environmentCredential !== relayConfig.environmentCredential
+      ) {
+        yield* resetPublishedConnection;
+        publishedRelayConfig = relayConfig;
+        publishedOpenBotIdentities.clear();
+      }
+      const sanitized = sanitizeRelayAgentActivityState(input.state);
+      const identity = agentAwarenessPublishIdentity(sanitized, input.identityExtra ?? null, null);
+      if (publishedOpenBotIdentities.get(input.key) === identity) {
+        return;
+      }
+      if (sanitized === null && !publishedOpenBotIdentities.has(input.key)) {
+        return;
+      }
+      const environmentId = yield* serverEnvironment.getEnvironmentId;
+      if (cachedRelayClient === undefined) {
+        cachedRelayClient = yield* makeRelayClient(relayConfig);
+      }
+      const proof = yield* makePublishProof({
+        relayIssuer: relayConfig.issuer,
+        environmentId,
+        threadId: input.key,
+        state: sanitized,
+        jti: yield* random.uuidV4(),
+      }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
+      yield* cachedRelayClient.server
+        .publishAgentActivity({
+          params: {
+            environmentId,
+            threadId: input.key,
+          },
+          payload: {
+            state: sanitized,
+            proof,
+          },
+        })
+        .pipe(Effect.timeout("10 seconds"), withRelayClientTracing);
+      if (sanitized === null) {
+        publishedOpenBotIdentities.delete(input.key);
+      } else {
+        publishedOpenBotIdentities.set(input.key, identity);
+      }
+    },
+  );
+
+  const scheduleDelayedOpenBotSync = Effect.fn("AgentAwarenessRelay.scheduleDelayedOpenBotSync")(
+    function* (timerKey: string, delayMs: number, run: () => Effect.Effect<void>) {
+      const existing = delayedOpenBotTimers.get(timerKey);
+      if (existing) {
+        yield* Fiber.interrupt(existing).pipe(Effect.ignore);
+      }
+      const fiber = yield* Effect.sleep(Math.max(50, delayMs)).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            delayedOpenBotTimers.delete(timerKey);
+            return run();
+          }),
+        ),
+        Effect.ignoreCause,
+        Effect.forkIn(scope),
+      );
+      delayedOpenBotTimers.set(timerKey, fiber);
+    },
+  );
+
+  const publishSyntheticActivity = (input: {
+    readonly key: ThreadId;
+    readonly state: RelayAgentActivityState | null;
+    readonly identityExtra?: string | null;
+    readonly reason: string;
+  }): Effect.Effect<void> =>
+    publishSyntheticActivityUnsafe(input).pipe(
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.ignore,
+    );
+
+  const publishOpenBotChannel: AgentAwarenessRelay["Service"]["publishOpenBotChannel"] = Effect.fn(
+    "AgentAwarenessRelay.publishOpenBotChannel",
+  )(function* (channelId: string) {
+    if (!openbot) return;
+    const environmentId = yield* serverEnvironment.getEnvironmentId;
+    const key = ThreadId.make(`openbot-channel:${channelId}`);
+    const snap = openbot.snapshotChannel(channelId);
+    if (!snap) {
+      yield* publishSyntheticActivity({
+        key,
+        state: null,
+        reason: "openbot-channel-gone",
+      });
+      return;
+    }
+
+    const resolveLevel = (agentId: string | null): Effect.Effect<OpenBotNotificationLevel> => {
+      if (!agentId) return Effect.succeed("all");
+      const projectId = openbot.resolveAgentProjectId(agentId);
+      return projectId
+        ? bots.ownerNotificationLevel(projectId).pipe(Effect.orElseSucceed(() => "all" as const))
+        : Effect.succeed("all");
+    };
+
+    const deepLink = `openbot://channels/${encodeURIComponent(environmentId)}/${encodeURIComponent(channelId)}`;
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const nowMs = (yield* DateTime.now).epochMilliseconds;
+
+    if (snap.activeTaskCount > 0) {
+      const level = yield* resolveLevel(snap.activeAgentId);
+      if (level === "nothing") {
+        yield* publishSyntheticActivity({
+          key,
+          state: null,
+          reason: "openbot-channel-muted",
+        });
+        return;
+      }
+      const actor = snap.activeAgentName?.trim() || "Bot";
+      yield* publishSyntheticActivity({
+        key,
+        state: {
+          environmentId,
+          threadId: key,
+          projectTitle: `#${snap.title}`,
+          threadTitle: snap.title,
+          phase: "running",
+          headline: `${actor} working in #${snap.title}`,
+          ...(snap.activeProgress?.trim() ? { detail: snap.activeProgress.trim() } : {}),
+          modelTitle: actor,
+          updatedAt: nowIso,
+          deepLink,
+        },
+        reason: "openbot-channel-running",
+      });
+      return;
+    }
+
+    if (snap.attentionTask !== null) {
+      const level = yield* resolveLevel(snap.attentionTask.agentId);
+      if (level === "nothing" || (level === "needs-me" && snap.attentionTask.state === "failed")) {
+        yield* publishSyntheticActivity({
+          key,
+          state: null,
+          reason: "openbot-channel-attention-muted",
+        });
+        return;
+      }
+      const actor = snap.attentionTask.agentName?.trim() || "Bot";
+      const phase = snap.attentionTask.state === "failed" ? "failed" : "waiting_for_input";
+      yield* publishSyntheticActivity({
+        key,
+        state: {
+          environmentId,
+          threadId: key,
+          projectTitle: `#${snap.title}`,
+          threadTitle: snap.title,
+          phase,
+          headline:
+            phase === "failed"
+              ? `${actor} failed in #${snap.title}`
+              : `${actor} needs input in #${snap.title}`,
+          ...(snap.attentionTask.error?.trim() ? { detail: snap.attentionTask.error.trim() } : {}),
+          modelTitle: actor,
+          updatedAt: snap.attentionTask.updatedAt || nowIso,
+          deepLink,
+        },
+        identityExtra: snap.attentionTask.id,
+        reason: "openbot-channel-attention",
+      });
+      return;
+    }
+
+    const latest = snap.latestAssistantMessage;
+    const latestMs = latest ? Date.parse(latest.createdAt) : Number.NaN;
+    if (latest && Number.isFinite(latestMs) && latestMs >= startedAt) {
+      const level = yield* resolveLevel(latest.agentId);
+      const suppressedByLevel = level === "nothing" || (level === "needs-me" && !latest.isMention);
+      if (suppressedByLevel) {
+        yield* publishSyntheticActivity({
+          key,
+          state: null,
+          reason: "openbot-channel-reply-muted",
+        });
+        return;
+      }
+      const pushKind = latest.isMention
+        ? ("mention" as const)
+        : latest.isRoutine
+          ? ("routine" as const)
+          : ("channel_message" as const);
+      const decision = openbot.shouldPush?.({
+        kind: pushKind,
+        agentId: latest.agentId,
+        channelId,
+        nowMs,
+      });
+      if (decision && !decision.allow) {
+        if (decision.delayMs && decision.delayMs > 0) {
+          yield* scheduleDelayedOpenBotSync(`channel:${channelId}`, decision.delayMs, () =>
+            publishOpenBotChannel(channelId),
+          );
+        }
+        return;
+      }
+      const actor = latest.agentName.trim() || "Bot";
+      const headline = latest.isMention
+        ? `${actor} mentioned you in #${snap.title}`
+        : latest.isRoutine
+          ? `Routine update in #${snap.title}`
+          : `${actor} replied in #${snap.title}`;
+      yield* publishSyntheticActivity({
+        key,
+        state: {
+          environmentId,
+          threadId: key,
+          projectTitle: `#${snap.title}`,
+          threadTitle: snap.title,
+          phase: "completed",
+          headline,
+          ...(latest.text.trim() ? { detail: latest.text.trim().slice(0, 160) } : {}),
+          modelTitle: actor,
+          updatedAt: latest.createdAt,
+          deepLink,
+        },
+        identityExtra: latest.id,
+        reason: `openbot-${pushKind}`,
+      });
+      return;
+    }
+
+    yield* publishSyntheticActivity({
+      key,
+      state: null,
+      reason: "openbot-channel-idle",
+    });
+  });
+
+  const syncOpenBotApprovals: AgentAwarenessRelay["Service"]["syncOpenBotApprovals"] = Effect.fn(
+    "AgentAwarenessRelay.syncOpenBotApprovals",
+  )(function* () {
+    if (!openbot) return;
+    const environmentId = yield* serverEnvironment.getEnvironmentId;
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const nowMs = (yield* DateTime.now).epochMilliseconds;
+    const approvals = yield* openbot.pendingApprovals();
+    const nextKeys = new Set<string>();
+
+    for (const approval of approvals) {
+      const key = ThreadId.make(`openbot-approval:${approval.kind}:${approval.requestId}`);
+      nextKeys.add(key);
+      const projectId = approval.agentId ? openbot.resolveAgentProjectId(approval.agentId) : null;
+      const level = projectId
+        ? yield* bots
+            .ownerNotificationLevel(projectId)
+            .pipe(Effect.orElseSucceed(() => "all" as const))
+        : ("all" as const);
+      if (level === "nothing") continue;
+
+      const decision = openbot.shouldPush?.({
+        kind: "approval",
+        agentId: approval.agentId,
+        channelId: approval.channelId ?? null,
+        nowMs,
+      });
+      if (decision && !decision.allow) {
+        if (decision.delayMs && decision.delayMs > 0) {
+          yield* scheduleDelayedOpenBotSync(`approval:${key}`, decision.delayMs, () =>
+            syncOpenBotApprovals(),
+          );
+        }
+        continue;
+      }
+
+      const deepLink = approval.channelId
+        ? `openbot://channels/${encodeURIComponent(environmentId)}/${encodeURIComponent(approval.channelId)}`
+        : approval.kind === "vault" || approval.kind === "near"
+          ? `openbot://sections/${encodeURIComponent(environmentId)}/vault`
+          : approval.agentId
+            ? `openbot://bots/${encodeURIComponent(environmentId)}/${encodeURIComponent(approval.agentId)}`
+            : `openbot://sections/${encodeURIComponent(environmentId)}/tasks`;
+
+      activeOpenBotApprovalKeys.add(key);
+      yield* publishSyntheticActivity({
+        key,
+        state: {
+          environmentId,
+          threadId: key,
+          projectTitle: "OpenBot",
+          threadTitle: approval.title.trim() || "Approval required",
+          phase: "waiting_for_approval",
+          headline: approval.title.trim() || "Approval required",
+          ...(approval.detail?.trim() ? { detail: approval.detail.trim().slice(0, 160) } : {}),
+          modelTitle: approval.kind.toUpperCase(),
+          updatedAt: approval.createdAt || nowIso,
+          deepLink,
+        },
+        identityExtra: approval.requestId,
+        reason: `openbot-approval-${approval.kind}`,
+      });
+    }
+
+    for (const staleKey of activeOpenBotApprovalKeys) {
+      if (nextKeys.has(staleKey)) continue;
+      activeOpenBotApprovalKeys.delete(staleKey);
+      yield* publishSyntheticActivity({
+        key: ThreadId.make(staleKey),
+        state: null,
+        reason: "openbot-approval-resolved",
+      });
+    }
+  });
+
   schedulePublishRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
     const attempts = publishRetries.get(threadId)?.attempts ?? 0;
     const delayMs =
@@ -1240,11 +1628,45 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           }).pipe(Effect.andThen(enqueueThreadPublish(threadId)));
         }),
       );
+      if (openbot) {
+        yield* forkParked(
+          Stream.runForEach(openbot.events, (event) => {
+            if (event.type === "changed") {
+              if ("channelId" in event && typeof event.channelId === "string") {
+                return publishOpenBotChannel(event.channelId);
+              }
+              return Effect.forEach(openbot.listChannelIds(), publishOpenBotChannel, {
+                discard: true,
+              });
+            }
+            if (
+              event.type === "routines" ||
+              event.type === "botRoutines" ||
+              event.type === "routineResults"
+            ) {
+              return Effect.forEach(openbot.listChannelIds(), publishOpenBotChannel, {
+                discard: true,
+              });
+            }
+            if (
+              event.type === "askUi" ||
+              event.type === "vault" ||
+              event.type === "email" ||
+              event.type === "extensions"
+            ) {
+              return syncOpenBotApprovals();
+            }
+            return Effect.void;
+          }),
+        );
+      }
     },
   );
 
   return AgentAwarenessRelay.of({
     publishThread,
+    publishOpenBotChannel,
+    syncOpenBotApprovals,
     drain: catchUpIdle.await.pipe(Effect.andThen(worker.drain)),
     requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(function () {
       return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);
@@ -1252,6 +1674,172 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     start,
   });
 });
+
+function buildOpenBotAwarenessSource(channels: OpenBotChannels["Service"]): OpenBotAwarenessSource {
+  return {
+    events: Stream.fromPubSub(channels.events),
+    listChannelIds: () => {
+      try {
+        return channels.service.store
+          .ids()
+          .filter(
+            (id) => channels.service.store.exists(id) && !channels.service.store.get(id).archived,
+          );
+      } catch {
+        return [];
+      }
+    },
+    snapshotChannel: (channelId) => {
+      try {
+        if (!channels.service.store.exists(channelId)) return null;
+        const page = channels.service.store.page(channelId, undefined, 20);
+        if (page.channel.archived) return null;
+        const activeTasks = page.tasks.filter(
+          (task) => task.state === "running" || task.state === "queued" || task.state === "waiting",
+        );
+        const activeTask = activeTasks[0];
+        const activeBot = activeTask?.ownerAgentId
+          ? channels.bots.profile(activeTask.ownerAgentId)
+          : null;
+        const attention =
+          page.tasks.find(
+            (task) => (task.state === "paused" || task.state === "failed") && Boolean(task.error),
+          ) ?? null;
+        const attentionBot = attention?.ownerAgentId
+          ? channels.bots.profile(attention.ownerAgentId)
+          : null;
+        const latestAssistant = [...page.messages]
+          .reverse()
+          .find(
+            (entry) =>
+              !entry.superseded &&
+              entry.author.kind === "agent" &&
+              entry.message.author === "assistant" &&
+              entry.message.status === "completed" &&
+              entry.message.text.trim().length > 0,
+          );
+        const text = latestAssistant?.message.text ?? "";
+        const isMention = /(?:^|\s)@(?:everyone|all|here|you|owner)\b/iu.test(text);
+        const isRoutine =
+          latestAssistant !== undefined &&
+          latestAssistant.message.itemType === "routine_quiet_answer";
+        return {
+          channelId,
+          title: page.channel.name || channelId,
+          activeTaskCount: activeTasks.length,
+          activeAgentId: activeTask?.ownerAgentId ?? null,
+          activeAgentName: activeBot?.name ?? activeTask?.ownerAgentId ?? null,
+          activeProgress: activeTask?.instruction ?? null,
+          attentionTask: attention
+            ? {
+                id: attention.id,
+                state: attention.state as "paused" | "failed",
+                agentId: attention.ownerAgentId,
+                agentName: attentionBot?.name ?? attention.ownerAgentId,
+                error: attention.error,
+                updatedAt: DateTime.formatIso(DateTime.nowUnsafe()),
+              }
+            : null,
+          latestAssistantMessage: latestAssistant
+            ? {
+                id: latestAssistant.id,
+                agentId: latestAssistant.author.id,
+                agentName: latestAssistant.author.name,
+                text,
+                createdAt: latestAssistant.message.createdAt,
+                isMention,
+                isRoutine,
+              }
+            : null,
+        };
+      } catch {
+        return null;
+      }
+    },
+    pendingApprovals: Effect.fn("AgentAwarenessRelay.openbotPendingApprovals")(function* () {
+      const result: OpenBotAwarenessApproval[] = [];
+      for (const req of channels.askUi.snapshot().pendingRequests) {
+        if (req.status !== "pending") continue;
+        result.push({
+          kind: "askUi",
+          requestId: req.requestId,
+          agentId: req.agentId,
+          channelId: null,
+          title: req.title,
+          detail: req.message,
+          createdAt: req.createdAt,
+        });
+      }
+      for (const req of channels.vault.snapshot().pendingSecretRequests) {
+        result.push({
+          kind: "vault",
+          requestId: req.id,
+          agentId: req.agentId,
+          channelId: null,
+          title: `Approve vault secret: ${req.label}`,
+          detail: req.reason,
+          createdAt: req.createdAt,
+        });
+      }
+      const emailSnap = yield* channels.email.snapshot().pipe(Effect.orElseSucceed(() => null));
+      for (const req of emailSnap?.pendingConfirmations ?? []) {
+        result.push({
+          kind: "email",
+          requestId: req.id,
+          agentId: req.agentId,
+          channelId: null,
+          title: `Send email: ${req.subject || "(no subject)"}`,
+          detail: `To: ${req.to.join(", ")}`,
+          createdAt: req.createdAt,
+        });
+      }
+      for (const req of channels.extensions.snapshot().nearWallet.pendingRequests) {
+        if (req.status !== "pending") continue;
+        result.push({
+          kind: "near",
+          requestId: req.id,
+          agentId: req.botId ?? null,
+          channelId: null,
+          title: `Approve NEAR ${req.kind}`,
+          detail: req.reason,
+          createdAt: req.createdAt,
+        });
+      }
+      return result;
+    }),
+    resolveAgentProjectId: (agentId) => {
+      const bot = channels.bots.profile(agentId);
+      return bot ? (bot.projectId as ProjectId) : null;
+    },
+    shouldPush: ({ kind, agentId, channelId, nowMs }) => {
+      const mappedKind =
+        kind === "approval"
+          ? ("approval" as const)
+          : kind === "mention"
+            ? ("channel" as const)
+            : kind === "routine"
+              ? ("workflow" as const)
+              : ("reply" as const);
+      const decision = channels.notificationRules.evaluatePush({
+        target: {
+          kind: mappedKind,
+          agentId,
+          channelId,
+        },
+        device: "phone",
+        nowMs,
+      });
+      return decision.allowed
+        ? { allow: true }
+        : {
+            allow: false,
+            ...(decision.reason === "desktop-active" && decision.awayAfterMs !== null
+              ? { delayMs: decision.awayAfterMs }
+              : {}),
+          };
+    },
+  };
+}
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -1261,7 +1849,16 @@ export const make = Effect.gen(function* () {
     yield* Effect.serviceOption(OpenBotBots),
     () => defaultBotNotifications,
   );
-  return yield* makeWithSource({ threads, projects, bots });
+  const channelsOpt = yield* Effect.serviceOption(OpenBotChannels);
+  const openbot = Option.isSome(channelsOpt)
+    ? buildOpenBotAwarenessSource(channelsOpt.value)
+    : undefined;
+  return yield* makeWithSource({
+    threads,
+    projects,
+    bots,
+    ...(openbot ? { openbot } : {}),
+  });
 });
 
 export const layer = Layer.effect(AgentAwarenessRelay, make);

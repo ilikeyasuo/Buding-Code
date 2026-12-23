@@ -25,6 +25,7 @@ import {
   AuthSessionId,
   DeviceToolError,
   managedCapabilityDenial,
+  OpenBotSettingLinkIdSchema,
   OrchestratorMcpFailure,
   PreviewAutomationError,
   ProviderInteractionMode,
@@ -1878,28 +1879,325 @@ const withoutUndeclaredToolSummary = (
   return rest;
 };
 
+const isOpenBotSettingLinkId = Schema.is(OpenBotSettingLinkIdSchema);
+
+const OPENBOT_LEGACY_TOOL_NAME_MAP: Readonly<Record<string, string>> = {
+  delete_agent: "delete_bot",
+  interrupt_agent: "interrupt_bot",
+  update_profile: "update_bot_profile",
+  list_sections: "agent_folders",
+  create_section: "agent_folders",
+  rename_section: "agent_folders",
+  delete_section: "agent_folders",
+  assign_agent_section: "agent_folders",
+  list_library_folders: "library_folders",
+  organize_library: "library_folders",
+  publish_site: "hosted_site_publish",
+  replace_site: "hosted_site_replace",
+  delete_site: "hosted_site_delete",
+  list_sites: "hosted_site_list",
+  set_commit_co_author: "commit_co_author",
+  set_browser_profile: "browser_profile",
+  add_agent_folders: "update_bot_profile",
+  show_setting: "openbot_show_setting",
+  start_task: "openbot_start_task",
+  message_task: "openbot_message_task",
+  close_task: "openbot_close_task",
+  tool_describe: McpToolExposure.TOOL_SEARCH,
+};
+
+const deriveHostedSiteSlug = (title: unknown): string => {
+  if (typeof title !== "string") return "site";
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 64);
+  return slug || "site";
+};
+
+const stripOpenBotAliasPrefix = (rawName: string): string => {
+  const openbotMatch = /^openbot(?:\.|__)(.+)$/u.exec(rawName);
+  if (openbotMatch?.[1]) return openbotMatch[1];
+  const browserMatch = /^openbot_browser(?:\.|__)(.+)$/u.exec(rawName);
+  if (browserMatch?.[1]) return browserMatch[1];
+  return rawName;
+};
+
+interface ResolvedToolCallAlias {
+  readonly name: string;
+  readonly args: Record<string, unknown>;
+  readonly allowMetaTool: boolean;
+  readonly errorMessage?: string;
+}
+
+const adaptOpenBotLegacyToolArgs = (
+  legacyName: string,
+  rawArgs: Record<string, unknown>,
+  callerBotId: string | undefined,
+): { readonly args: Record<string, unknown>; readonly errorMessage?: string } => {
+  switch (legacyName) {
+    case "delete_agent": {
+      if (typeof rawArgs.botId === "string" && rawArgs.botId.trim().length > 0) {
+        return { args: { botId: rawArgs.botId } };
+      }
+      if (typeof rawArgs.agentId === "string" && rawArgs.agentId.trim().length > 0) {
+        return { args: { botId: rawArgs.agentId } };
+      }
+      if (Array.isArray(rawArgs.agentIds)) {
+        const ids = rawArgs.agentIds.filter((id): id is string => typeof id === "string");
+        if (ids.length > 1) {
+          return {
+            args: rawArgs,
+            errorMessage: "delete_bot accepts one botId at a time; pass a single agent id.",
+          };
+        }
+        if (ids.length === 1) {
+          return { args: { botId: ids[0] } };
+        }
+      }
+      return { args: rawArgs };
+    }
+    case "interrupt_agent": {
+      const { agentId, reason: _reason, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          ...(rest.botId === undefined && typeof agentId === "string" ? { botId: agentId } : {}),
+        },
+      };
+    }
+    case "update_profile": {
+      const { agentId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          ...(rest.botId === undefined && typeof agentId === "string" ? { botId: agentId } : {}),
+        },
+      };
+    }
+    case "list_sections":
+      return { args: { action: "list" } };
+    case "create_section": {
+      const { agentId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          action: "create",
+          ...(rest.botId === undefined && typeof agentId === "string" ? { botId: agentId } : {}),
+        },
+      };
+    }
+    case "rename_section": {
+      const { sectionId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          action: "rename",
+          ...(rest.folderId === undefined && typeof sectionId === "string"
+            ? { folderId: sectionId }
+            : {}),
+        },
+      };
+    }
+    case "delete_section": {
+      const { sectionId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          action: "delete",
+          ...(rest.folderId === undefined && typeof sectionId === "string"
+            ? { folderId: sectionId }
+            : {}),
+        },
+      };
+    }
+    case "assign_agent_section": {
+      const { agentId, sectionId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          action: "move",
+          ...(rest.botId === undefined && typeof agentId === "string" ? { botId: agentId } : {}),
+          ...(rest.folderId === undefined &&
+          typeof sectionId === "string" &&
+          sectionId.trim().length > 0
+            ? { folderId: sectionId }
+            : {}),
+        },
+      };
+    }
+    case "list_library_folders": {
+      const { folder, ...rest } = rawArgs;
+      if (typeof folder === "string" && folder.trim().length > 0) {
+        return { args: { ...rest, action: "list_files", path: folder.trim() } };
+      }
+      return { args: { ...rest, action: "list" } };
+    }
+    case "organize_library": {
+      const { folder, to, files, ...rest } = rawArgs;
+      const action = typeof rest.action === "string" ? rest.action : undefined;
+      const adapted: Record<string, unknown> = { ...rest };
+      if (adapted.fileIds === undefined && Array.isArray(files)) {
+        adapted.fileIds = files;
+      }
+      if (action === "place") {
+        if (adapted.path === undefined && typeof to === "string" && to.trim().length > 0) {
+          adapted.path = to.trim();
+        }
+      } else {
+        if (adapted.path === undefined && typeof folder === "string" && folder.trim().length > 0) {
+          adapted.path = folder.trim();
+        }
+        if (action === "move" && adapted.parentId === undefined) {
+          adapted.parentId = typeof to === "string" && to.trim().length > 0 ? to.trim() : null;
+        }
+      }
+      return { args: adapted };
+    }
+    case "publish_site": {
+      const slug =
+        typeof rawArgs.slug === "string" && rawArgs.slug.trim().length > 0
+          ? rawArgs.slug
+          : deriveHostedSiteSlug(rawArgs.title);
+      return { args: { ...rawArgs, slug } };
+    }
+    case "replace_site":
+    case "delete_site": {
+      const { siteId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          ...(rest.slug === undefined && typeof siteId === "string" ? { slug: siteId } : {}),
+        },
+      };
+    }
+    case "list_sites":
+    case "set_commit_co_author": {
+      const { agentId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          ...(rest.botId === undefined && typeof agentId === "string" ? { botId: agentId } : {}),
+        },
+      };
+    }
+    case "set_browser_profile": {
+      const { name, agentId, ...rest } = rawArgs;
+      return {
+        args: {
+          ...rest,
+          action: "set",
+          ...(rest.profileName === undefined && typeof name === "string"
+            ? { profileName: name }
+            : {}),
+          ...(rest.botId === undefined && typeof agentId === "string" ? { botId: agentId } : {}),
+        },
+      };
+    }
+    case "add_agent_folders": {
+      const { agentId, folders, ...rest } = rawArgs;
+      const targetBotId =
+        typeof rest.botId === "string"
+          ? rest.botId
+          : typeof agentId === "string"
+            ? agentId
+            : callerBotId;
+      return {
+        args: {
+          ...rest,
+          ...(targetBotId !== undefined ? { botId: targetBotId } : {}),
+          ...(rest.addFolders === undefined && Array.isArray(folders)
+            ? { addFolders: folders }
+            : {}),
+        },
+      };
+    }
+    case "show_setting": {
+      const { setting, ...rest } = rawArgs;
+      if (
+        typeof setting === "string" &&
+        setting.trim().length > 0 &&
+        rest.settingId === undefined &&
+        rest.query === undefined
+      ) {
+        const trimmed = setting.trim();
+        return {
+          args: isOpenBotSettingLinkId(trimmed)
+            ? { ...rest, settingId: trimmed }
+            : { ...rest, query: trimmed },
+        };
+      }
+      return { args: rest };
+    }
+    case "tool_describe": {
+      const { names, name, ...rest } = rawArgs;
+      const requested: string[] = [];
+      if (Array.isArray(names)) {
+        for (const item of names) {
+          if (typeof item === "string" && item.trim().length > 0) requested.push(item.trim());
+        }
+      }
+      if (typeof name === "string" && name.trim().length > 0) {
+        requested.push(name.trim());
+      }
+      if (requested.length > 0 && rest.query === undefined) {
+        const mapped = requested.map((entry) => {
+          const bare = stripOpenBotAliasPrefix(entry);
+          return OPENBOT_LEGACY_TOOL_NAME_MAP[bare] ?? bare;
+        });
+        return { args: { ...rest, query: mapped.join(" ") } };
+      }
+      return { args: rest };
+    }
+    default:
+      return { args: rawArgs };
+  }
+};
+
 /**
  * Runs a deferred T3 MCP tool by name for ACP harnesses that freeze their tool list
  * per turn. Registered directly on `McpServer` so image results pass through intact.
  */
 const resolveToolCallAlias = (
   rawName: string,
+  rawArgs: Record<string, unknown>,
   tools: ReadonlyArray<{ readonly tool: McpSchema.Tool }>,
-): string => {
-  if (tools.some((candidate) => candidate.tool.name === rawName)) return rawName;
+  callerBotId: string | undefined,
+): ResolvedToolCallAlias => {
+  if (tools.some((candidate) => candidate.tool.name === rawName)) {
+    return { name: rawName, args: rawArgs, allowMetaTool: false };
+  }
   const openbotMatch = /^openbot(?:\.|__)(.+)$/u.exec(rawName);
   if (openbotMatch?.[1]) {
     const bare = openbotMatch[1];
-    if (tools.some((candidate) => candidate.tool.name === bare)) return bare;
+    if (tools.some((candidate) => candidate.tool.name === bare)) {
+      return { name: bare, args: rawArgs, allowMetaTool: false };
+    }
     const prefixed = `openbot_${bare}`;
-    if (tools.some((candidate) => candidate.tool.name === prefixed)) return prefixed;
+    if (tools.some((candidate) => candidate.tool.name === prefixed)) {
+      return { name: prefixed, args: rawArgs, allowMetaTool: false };
+    }
   }
   const browserMatch = /^openbot_browser(?:\.|__)(.+)$/u.exec(rawName);
   if (browserMatch?.[1]) {
     const bare = browserMatch[1];
-    if (tools.some((candidate) => candidate.tool.name === bare)) return bare;
+    if (tools.some((candidate) => candidate.tool.name === bare)) {
+      return { name: bare, args: rawArgs, allowMetaTool: false };
+    }
   }
-  return rawName;
+  const bareLegacy = stripOpenBotAliasPrefix(rawName);
+  const legacyTarget = OPENBOT_LEGACY_TOOL_NAME_MAP[bareLegacy];
+  if (legacyTarget && tools.some((candidate) => candidate.tool.name === legacyTarget)) {
+    const adapted = adaptOpenBotLegacyToolArgs(bareLegacy, rawArgs, callerBotId);
+    return {
+      name: legacyTarget,
+      args: adapted.args,
+      allowMetaTool: bareLegacy === "tool_describe",
+      ...(adapted.errorMessage !== undefined ? { errorMessage: adapted.errorMessage } : {}),
+    };
+  }
+  return { name: rawName, args: rawArgs, allowMetaTool: false };
 };
 
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
@@ -1948,12 +2246,6 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (rawName.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
-        const name = resolveToolCallAlias(rawName, server.tools);
-        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
-          return Effect.fail(
-            new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
-          );
-        }
         const rawArgs = record?.arguments;
         if (
           rawArgs !== undefined &&
@@ -1961,6 +2253,24 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         ) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: "arguments must be a JSON object." }),
+          );
+        }
+        const resolved = resolveToolCallAlias(
+          rawName,
+          (rawArgs as Record<string, unknown> | undefined) ?? {},
+          server.tools,
+          invocation.openbotBotId,
+        );
+        if (resolved.errorMessage !== undefined) {
+          return Effect.fail(new McpSchema.InvalidParams({ message: resolved.errorMessage }));
+        }
+        const name = resolved.name;
+        if (
+          name === McpToolExposure.TOOL_CALL ||
+          (name === McpToolExposure.TOOL_SEARCH && !resolved.allowMetaTool)
+        ) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );
         }
         const requestContext = Context.getOrUndefined(fiber.context, McpSchema.McpRequestContext);
@@ -1982,7 +2292,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           .callTool({
             name,
             arguments: withoutUndeclaredToolSummary(
-              (rawArgs as Record<string, unknown> | undefined) ?? {},
+              resolved.args,
               server.tools.find((candidate) => candidate.tool.name === name)?.tool.inputSchema,
             ),
           })

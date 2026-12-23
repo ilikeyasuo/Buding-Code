@@ -8,13 +8,19 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import type { BotRegistry } from "./BotRegistry.ts";
 
+export interface BotDashboardOptions {
+  readonly safeModeActive?: () => boolean;
+}
+
 export const makeBotDashboard = Effect.fn("OpenBot.dashboard")(function* (
   file: string,
   bots: BotRegistry,
   fullAccessAllowed: () => boolean,
   changed: () => void,
   codeWorkspace?: string,
+  options?: BotDashboardOptions,
 ) {
+  const isSafeModeActive = options?.safeModeActive ?? (() => false);
   const envOpt = yield* Effect.serviceOption(HostProcess.Environment);
   const launchPath = envOpt._tag === "Some" ? (envOpt.value.PATH ?? null) : null;
   const store = new DashboardStore(file);
@@ -24,7 +30,7 @@ export const makeBotDashboard = Effect.fn("OpenBot.dashboard")(function* (
 
   // The upstream refresher launches a host shell without a provider's sandbox or approval prompt.
   const workspace = (id: string) => {
-    if (!fullAccessAllowed()) return;
+    if (isSafeModeActive() || !fullAccessAllowed()) return;
     if (id === "code") return codeWorkspace || undefined;
     const bot = bots.profile(id);
     if (
@@ -55,6 +61,9 @@ export const makeBotDashboard = Effect.fn("OpenBot.dashboard")(function* (
     },
     context: (id) =>
       Effect.sync(() => {
+        if (isSafeModeActive()) {
+          throw new Error("Dashboard refresh is disabled while server safe mode is active.");
+        }
         const cwd = workspace(id);
         if (!cwd) throw new Error("Dashboard refresh permission was revoked.");
         return { cwd, env: dashboardCommandEnvironment(launchPath) };

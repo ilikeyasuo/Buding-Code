@@ -9,6 +9,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
+import { recordItemSkillLoads } from "./SkillLoads.ts";
 import type { BotProfile } from "./BotRegistry.ts";
 import {
   classifyProviderFailureClass,
@@ -400,7 +401,9 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     }
   });
 
-  const reviews = yield* makeBotMemoryReviews(channels, threads);
+  const reviews = yield* makeBotMemoryReviews(channels, threads, {
+    safeModeActive: () => channels.safeMode.isActive(),
+  });
   yield* threads.finishedRuns.pipe(
     Stream.runForEach((run) =>
       Effect.gen(function* () {
@@ -611,6 +614,24 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             failed: item.status === "failed",
             ...(item.output ? { result: item.output } : {}),
           });
+          if (item.status === "completed") {
+            const bot = bots.profile(running.agentId);
+            const instanceId = bot?.modelSelection?.instanceId;
+            const provider = instanceId ? (bots.driverOf(instanceId) ?? instanceId) : "codex";
+            const model = bot?.modelSelection?.model ?? "unknown";
+            yield* recordItemSkillLoads({
+              db: channels.database.connection,
+              item: { command: item.input },
+              agentId: running.agentId,
+              sessionId: item.threadId,
+              turnId: running.turnId,
+              itemId: item.id,
+              provider,
+              model,
+              cwd: bot?.workspacePath ?? null,
+              workspace: bot?.workspacePath ?? null,
+            }).pipe(Effect.ignore);
+          }
         } else if (item.type === "file_change") {
           running.toolSteps.set(item.id, {
             kind: "tool",
@@ -618,6 +639,25 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             text: item.fileName,
             failed: item.status === "failed",
           });
+          if (item.status === "completed" && item.fileName) {
+            const bot = bots.profile(running.agentId);
+            const instanceId = bot?.modelSelection?.instanceId;
+            const provider = instanceId ? (bots.driverOf(instanceId) ?? instanceId) : "codex";
+            const model = bot?.modelSelection?.model ?? "unknown";
+            yield* recordItemSkillLoads({
+              db: channels.database.connection,
+              item: {},
+              filePaths: [item.fileName],
+              agentId: running.agentId,
+              sessionId: item.threadId,
+              turnId: running.turnId,
+              itemId: item.id,
+              provider,
+              model,
+              cwd: bot?.workspacePath ?? null,
+              workspace: bot?.workspacePath ?? null,
+            }).pipe(Effect.ignore);
+          }
         } else if (item.type === "file_search" || item.type === "web_search") {
           running.toolSteps.set(item.id, {
             kind: "tool",
@@ -2336,6 +2376,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (channels.queueControls.isEditing(context.delivery.id)) return Effect.void;
     if (channels.agentRoutines.startRetry.waiting(context.delivery.id)) return Effect.void;
     const agentId = context.delivery.recipientAgentId;
+    if (context.delivery.status == "queued" && !channels.memoryHold.mayDrain(agentId)) {
+      channels.memoryHold.held(agentId);
+      return Effect.void;
+    }
     const sender = context.delivery.sender;
     const runIn =
       sender.kind == "routine"
@@ -2357,7 +2401,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (context.delivery.status === "queued") mailbox.setStatus(context.delivery.id, "starting");
     const done = Deferred.makeUnsafe<void>();
     starts.set(context.delivery.id, { agentId: context.delivery.recipientAgentId, done });
-    return Effect.forkIn(run(context, done, runIn), scope).pipe(Effect.asVoid);
+    const releaseMemoryReservation = channels.memoryHold.reserveTurn();
+    return Effect.forkIn(
+      run(context, done, runIn).pipe(Effect.ensuring(Effect.sync(releaseMemoryReservation))),
+      scope,
+    ).pipe(Effect.asVoid);
   });
 
   const scan: Effect.Effect<void> = taking.withPermits(1)(
@@ -2368,6 +2416,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
 
   const recover = Effect.fn("DeliveryRunner.recover")(function* () {
     if (isSafeModeActive()) return;
+    yield* channels.bootRecovery.runBootRecovery().pipe(Effect.ignore);
     yield* taking.withPermits(1)(
       Effect.gen(function* () {
         for (const link of links.all()) {
@@ -2383,6 +2432,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     );
     for (const bot of bots.all()) channels.agentRoutines.reconcile(bot.id);
     yield* channels.flows.sweep();
+    yield* channels.bootRecovery.startPeriodicMaintenance().pipe(Effect.ignore);
     yield* channels.workflows.sweep();
     yield* scan;
   });
