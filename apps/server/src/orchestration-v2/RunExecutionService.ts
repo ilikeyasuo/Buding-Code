@@ -6,6 +6,7 @@ import {
   type FinishCheckStep,
 } from "../openbot/BotApprovalAutomation.ts";
 import type { FollowUpCompletedMessage } from "../openbot/BotFollowUps.ts";
+import { classifyProviderFailureClass, parseUsageLimitResetAt } from "../openbot/BotUsageLimits.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -1269,6 +1270,33 @@ export const layer: Layer.Layer<
           completedAt,
           childrenRunning: hasOpenSubagentProjection && cascadedSubagentEvents.length === 0,
         });
+        if (openbot._tag === "Some") {
+          const channels = openbot.value;
+          yield* (
+            channels.mobileBridge?.cancelForTurn(input.run.id).pipe(Effect.ignore) ?? Effect.void
+          );
+          if (input.terminal.status === "failed") {
+            const failure = input.terminal.failure;
+            const failureClass = classifyProviderFailureClass(failure?.message, failure?.class);
+            if (failureClass !== null) {
+              const resetAt = failure?.resetAt ?? parseUsageLimitResetAt(failure?.message);
+              const nowMs = DateTime.toEpochMillis(completedAt);
+              const parsedReset = resetAt ? Date.parse(resetAt) : Number.NaN;
+              const resetDelayMs =
+                Number.isFinite(parsedReset) && parsedReset > nowMs ? parsedReset - nowMs : null;
+              if (failureClass === "usage_limit") {
+                channels.limits.recordUsageLimit(input.run.modelSelection, resetAt);
+              }
+              channels.limits.recordFailure(input.run.modelSelection, {
+                failureClass,
+                resetDelayMs,
+                reason: failure?.message ?? null,
+              });
+            }
+          } else if (input.terminal.status === "completed") {
+            channels.limits.completed(input.run.modelSelection);
+          }
+        }
         yield* input.refreshAfterTurn;
         return true;
       },

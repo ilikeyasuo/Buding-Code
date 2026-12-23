@@ -25,6 +25,8 @@ export { AGENT_QUEUE_LIMIT, AUTHOR_QUEUE_LIMIT, CANCEL_TEXT, isQuietAnswer, QUIE
 const STATUS_EDIT_MIN_INTERVAL_MS = 1_500;
 const STATUS_PREVIEW_MAX_CHARS = 320;
 const APPROVAL_PROMPT_MAX_CHARS = 1_500;
+const APPROVAL_ACCEPT_TEXT = /^(?:approve|approved|yes|y|allow|accept|ok|confirm)[.!]*$/iu;
+const APPROVAL_DECLINE_TEXT = /^(?:deny|denied|no|n|decline|reject|refuse)[.!]*$/iu;
 export const FINAL_POST_ATTEMPTS = 5;
 const DEFAULT_FINAL_RETRY_DELAY_MS = 250;
 const EMPTY_MESSAGE_TEXT = "(The message has no text.)";
@@ -1368,6 +1370,75 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
     return entryId ? (queueEntries.get(entryId) ?? null) : null;
   };
 
+  const interceptApprovalReply = Effect.fn("ExternalImBridge.interceptApprovalReply")(
+    function* (input: {
+      readonly connectionId: string;
+      readonly chatId: string;
+      readonly bindingKey?: string | null;
+      readonly authorId: string;
+      readonly text: string;
+      readonly attachmentsCount?: number;
+      readonly messaging?: ExternalImMessagingPort;
+    }): Effect.fn.Return<{
+      readonly handled: boolean;
+      readonly decision?: "accept" | "decline" | null;
+    }> {
+      if ((input.attachmentsCount ?? 0) > 0) return { handled: false };
+      const trimmed = input.text.trim();
+      const decision: "accept" | "decline" | null = APPROVAL_ACCEPT_TEXT.test(trimmed)
+        ? "accept"
+        : APPROVAL_DECLINE_TEXT.test(trimmed)
+          ? "decline"
+          : null;
+      if (decision === null) return { handled: false };
+
+      let matched: PendingExternalApproval | null = null;
+      for (const candidate of approvalsByRequestKey.values()) {
+        if (candidate.resolved) continue;
+        if (input.bindingKey && candidate.bindingKey === input.bindingKey) {
+          matched = candidate;
+          break;
+        }
+        if (candidate.connectionId === input.connectionId) {
+          const route = candidate.messaging.getInboundRoute?.(candidate.bindingKey);
+          if (!route || route.chatId === input.chatId) {
+            matched = candidate;
+          }
+        }
+      }
+      if (!matched) return { handled: false };
+
+      if (matched.requesterId && matched.requesterId !== input.authorId) {
+        yield* matched.messaging
+          .postPrivateReply(
+            matched.bindingKey,
+            input.authorId,
+            "Only the person who sent the original request can approve or deny this.",
+          )
+          .pipe(Effect.ignore);
+        return { handled: true, decision: null };
+      }
+
+      matched.resolved = true;
+      approvalsByToken.delete(matched.acceptToken);
+      approvalsByToken.delete(matched.declineToken);
+      const key = requestKey(matched.kind, matched.requestId);
+      approvalsByRequestKey.delete(key);
+      deletePersistedApproval(key);
+      yield* matched.resolve(decision).pipe(Effect.ignore);
+      if (matched.promptMessageId) {
+        const suffix = decision === "accept" ? "✅ Approved" : "❌ Denied";
+        yield* matched.messaging
+          .editStatusMessage(matched.bindingKey, matched.promptMessageId, {
+            text: `${matched.promptText}\n\n${suffix}`,
+            buttons: [],
+          })
+          .pipe(Effect.ignore);
+      }
+      return { handled: true, decision };
+    },
+  );
+
   const interceptCancelMessage = Effect.fn("ExternalImBridge.interceptCancelMessage")(
     function* (input: {
       readonly connectionId: string;
@@ -1470,7 +1541,10 @@ export const makeExternalImBridge = Effect.fn("OpenBot.makeExternalImBridge")(fu
     markQueuedDeliveryFinished,
     getQueuedEntry,
     getQueuedEntryForDelivery,
+    interceptApprovalReply,
     interceptCancelMessage,
+    listPendingApprovals: () =>
+      [...approvalsByRequestKey.values()].filter((approval) => !approval.resolved),
     recordReceivedReaction,
     clearReceivedReaction,
     clearConnectionReactions,

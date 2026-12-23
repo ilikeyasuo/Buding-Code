@@ -16,6 +16,7 @@ import {
   ThreadId,
   ProjectId,
   RunId,
+  RuntimeRequestId,
   TurnItemId,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
@@ -3488,6 +3489,336 @@ describe("DeliveryRunner", () => {
               expect(channels.externalImBridge.findActiveRun(designBot.id, extTurn.threadId)).toBe(
                 null,
               );
+            }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                Layer.mergeAll(
+                  channelsAt(baseDir),
+                  ServerSecretStore.layer.pipe(
+                    Layer.provideMerge(
+                      ServerConfig.layerTest(baseDir, baseDir).pipe(
+                        Layer.provideMerge(
+                          Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          } finally {
+            globalThis.fetch = originalFetch;
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "BE-13/BE-40/BE-43: runs persistent workflow builder thread, records classified provider failures, and forwards approval_request to External IM",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-runner-d1s1-" });
+          const threads = fakeThreads();
+          const startCalls: Array<{
+            readonly thread: string | undefined;
+            readonly prompt: string;
+            readonly attachmentsCount: number;
+          }> = [];
+          const approvalResponses: Array<{
+            readonly requestId: string;
+            readonly decision: string;
+          }> = [];
+          const wrappedThreads: typeof threads.service = {
+            ...threads.service,
+            start: (input) => {
+              startCalls.push({
+                thread: input.thread,
+                prompt: input.prompt,
+                attachmentsCount: input.attachments.length,
+              });
+              return threads.service.start(input);
+            },
+            localAttention: () =>
+              Effect.succeed([
+                {
+                  kind: "approval" as const,
+                  id: RuntimeRequestId.make("req-ext-im-1"),
+                  threadId: ThreadId.make("thread-ext-im-placeholder"),
+                  approval: {
+                    kind: "command",
+                    turnId: "turn-ext-1",
+                    command: "npm run build",
+                    cwd: "/tmp",
+                    reason: "Run build",
+                    grantRoot: null,
+                    permissions: null,
+                  },
+                  respond: (decision) =>
+                    Effect.sync(() => {
+                      approvalResponses.push({ requestId: "req-ext-im-1", decision });
+                    }),
+                },
+              ]),
+          };
+
+          const postedMessages: Array<{ readonly text: string; readonly replyMarkup?: unknown }> =
+            [];
+          const editedMessages: Array<{ readonly text: string }> = [];
+          const originalFetch = globalThis.fetch;
+          let telegramMsgSeq = 200;
+          globalThis.fetch = (async (input, init) => {
+            const url = typeof input === "string" ? input : input.toString();
+            const parsedBody =
+              typeof init?.body === "string"
+                ? (JSON.parse(init.body) as Record<string, unknown>)
+                : {};
+            if (url.includes("/getMe")) {
+              return new Response(
+                JSON.stringify({ ok: true, result: { id: 77, username: "d1bot" } }),
+                { status: 200 },
+              );
+            }
+            if (url.includes("/sendMessage")) {
+              telegramMsgSeq += 1;
+              postedMessages.push({
+                text: String(parsedBody.text ?? ""),
+                ...(parsedBody.reply_markup ? { replyMarkup: parsedBody.reply_markup } : {}),
+              });
+              return new Response(
+                JSON.stringify({ ok: true, result: { message_id: telegramMsgSeq } }),
+                { status: 200 },
+              );
+            }
+            if (url.includes("/editMessageText")) {
+              editedMessages.push({ text: String(parsedBody.text ?? "") });
+              return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+          }) as typeof fetch;
+
+          try {
+            yield* Effect.gen(function* () {
+              const channels = yield* OpenBotChannels;
+              channels.bots.upsert(designBot);
+              let activeExternalThreadId: ThreadId = ThreadId.make("thread-ext-im-placeholder");
+              const runnerThreads: typeof threads.service = {
+                ...wrappedThreads,
+                localAttention: () =>
+                  Effect.succeed([
+                    {
+                      kind: "approval" as const,
+                      id: RuntimeRequestId.make("req-ext-im-1"),
+                      threadId: activeExternalThreadId,
+                      approval: {
+                        kind: "command",
+                        turnId: "turn-ext-1",
+                        command: "npm run build",
+                        cwd: "/tmp",
+                        reason: "Run build",
+                        grantRoot: null,
+                        permissions: null,
+                      },
+                      respond: (decision) =>
+                        Effect.sync(() => {
+                          approvalResponses.push({ requestId: "req-ext-im-1", decision });
+                        }),
+                    },
+                  ]),
+              };
+              yield* makeDeliveryRunner(channels, runnerThreads);
+
+              // 1. [BE-13] Workflow AI Builder dispatches through persistent thread and reuses it across turns.
+              const wfAct = channels.workflows.action(channels.webhooks);
+              const createdWf = yield* wfAct({
+                _tag: "create",
+                title: "Persistent Builder Flow",
+                graph: {
+                  nodes: [
+                    {
+                      id: "trig-1",
+                      kind: "trigger",
+                      at: { x: 0, y: 0 },
+                      fields: { trigger: "manual" },
+                    },
+                  ],
+                  edges: [],
+                  strokes: [],
+                },
+              });
+              expect(createdWf._tag).toBe("created");
+              if (createdWf._tag !== "created") return;
+
+              const turn1Fiber = yield* wfAct({
+                _tag: "builderSend",
+                workflowId: createdWf.workflowId,
+                text: "Add a summary output step",
+              }).pipe(Effect.forkChild);
+              const builderTurn1 = yield* Queue.take(threads.startedTurns);
+              expect(startCalls.at(-1)?.thread).toBeUndefined();
+              threads.finish(
+                builderTurn1.turnId,
+                JSON.stringify({
+                  reply: "Added output node.",
+                  graph: {
+                    nodes: [
+                      {
+                        id: "trig-1",
+                        kind: "trigger",
+                        at: { x: 0, y: 0 },
+                        fields: { trigger: "manual" },
+                      },
+                      {
+                        id: "out-1",
+                        kind: "output",
+                        at: { x: 240, y: 0 },
+                        fields: { target: "notify" },
+                      },
+                    ],
+                    edges: [{ id: "e-1", from: "trig-1", to: "out-1", type: "text" }],
+                    strokes: [],
+                  },
+                }),
+              );
+              const state1 = yield* Fiber.join(turn1Fiber);
+              expect(state1._tag).toBe("builderState");
+
+              const turn2Fiber = yield* wfAct({
+                _tag: "builderSend",
+                workflowId: createdWf.workflowId,
+                text: "Rename it to final report",
+              }).pipe(Effect.forkChild);
+              const builderTurn2 = yield* Queue.take(threads.startedTurns);
+              expect(startCalls.at(-1)?.thread).toBe(builderTurn1.threadId);
+              threads.finish(builderTurn2.turnId, JSON.stringify({ reply: "Kept graph as is." }));
+              const state2 = yield* Fiber.join(turn2Fiber);
+              expect(state2._tag).toBe("builderState");
+
+              // Invalid builderRuntime provider is rejected instead of silently ignored.
+              yield* wfAct({
+                _tag: "builderRuntime",
+                workflowId: createdWf.workflowId,
+                provider: "nonexistent-provider",
+                model: "bogus-model",
+                reasoningEffort: null,
+              });
+              const invalidRuntimeRes = yield* wfAct({
+                _tag: "builderSend",
+                workflowId: createdWf.workflowId,
+                text: "Should refuse invalid provider",
+              });
+              expect(invalidRuntimeRes._tag).toBe("builderState");
+              if (invalidRuntimeRes._tag === "builderState") {
+                expect(invalidRuntimeRes.error).toContain("Unknown workflow builder provider");
+              }
+
+              // 2. [BE-40] Provider failure records classified hold in BotUsageLimits.recordFailure().
+              yield* channels.mailbox.enqueue({
+                sender: { kind: "user" },
+                recipientAgentIds: [designBot.id],
+                text: "Trigger auth failure",
+              });
+              channels.service.hooks.schedule(designBot.id);
+              const failTurn = yield* Queue.take(threads.startedTurns);
+              threads.lose(failTurn.turnId, "HTTP 401 unauthorized invalid api key");
+              yield* TestClock.adjust("50 millis");
+              const statusAfterFail = channels.limits.status();
+              expect(statusAfterFail.failedModels.some((m) => m.failureClass === "refused")).toBe(
+                true,
+              );
+              const designModel = channels.bots.profile(designBot.id)?.modelSelection;
+              if (designModel) {
+                channels.limits.credentialChanged(designModel.instanceId);
+              }
+
+              // 3. [BE-43] Provider approval_request forwards to active External IM thread and resolves on user reply.
+              yield* channels.approvalAutomation.action({
+                _tag: "setAgent",
+                agentId: designBot.id,
+                autoApprove: false,
+              });
+              yield* channels.messaging.action({
+                _tag: "connect",
+                platform: "telegram",
+                name: "Approval Telegram",
+                token: "123:approval-test",
+                signingSecret: "approval-secret",
+                botId: designBot.id,
+              });
+              const connId = channels.messaging.snapshot().connections[0]!.id;
+              expect(
+                (yield* channels.messaging.receiveTelegramWebhook(
+                  connId,
+                  new TextEncoder().encode(
+                    JSON.stringify({
+                      message: {
+                        message_id: 701,
+                        chat: { id: 9999 },
+                        from: { id: 42, username: "alice" },
+                        text: "Deploy release",
+                      },
+                    }),
+                  ),
+                  "approval-secret",
+                )).status,
+              ).toBe(200);
+              const extTurn = yield* Queue.take(threads.startedTurns);
+              activeExternalThreadId = ThreadId.make(extTurn.threadId);
+              yield* TestClock.adjust("50 millis");
+              const nowDt = yield* DateTime.now;
+              yield* Queue.offer(threads.updates, {
+                id: TurnItemId.make("item-approval-ext-1"),
+                threadId: activeExternalThreadId,
+                runId: RunId.make(extTurn.turnId),
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "pending",
+                title: "rm -rf build && npm run build",
+                startedAt: nowDt,
+                completedAt: null,
+                updatedAt: nowDt,
+                type: "approval_request",
+                requestId: RuntimeRequestId.make("req-ext-im-1"),
+                requestKind: "command",
+                prompt: "Run build command?",
+              });
+              yield* TestClock.adjust("50 millis");
+              expect(
+                postedMessages.some((msg) => msg.text.includes("Approval needed (Run command)")),
+              ).toBe(true);
+              expect(channels.externalImBridge.listPendingApprovals()).toHaveLength(1);
+
+              // User replies "approve" in External IM chat -> resolves provider approval!
+              expect(
+                (yield* channels.messaging.receiveTelegramWebhook(
+                  connId,
+                  new TextEncoder().encode(
+                    JSON.stringify({
+                      message: {
+                        message_id: 702,
+                        chat: { id: 9999 },
+                        from: { id: 42, username: "alice" },
+                        text: "approve",
+                      },
+                    }),
+                  ),
+                  "approval-secret",
+                )).status,
+              ).toBe(200);
+              yield* TestClock.adjust("50 millis");
+              expect(approvalResponses).toEqual([
+                { requestId: "req-ext-im-1", decision: "accept" },
+              ]);
+              expect(channels.externalImBridge.listPendingApprovals()).toHaveLength(0);
+              expect(editedMessages.some((m) => m.text.includes("Approved"))).toBe(true);
+
+              threads.finish(extTurn.turnId, "Deployed!");
+              yield* TestClock.adjust("50 millis");
             }).pipe(
               Effect.scoped,
               Effect.provide(

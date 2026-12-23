@@ -27,6 +27,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -2043,5 +2044,226 @@ describe("OpenBotChannels", () => {
         expect(capturedUrl).toBe("https://api.hindsight.vectorize.io/mcp/");
         expect(capturedAuth).toBe("Bearer oauth-mem-token-123");
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "BE-9/BE-37/BE-38/BE-40: cleans up geminiLiveChannelOps, injects siteMemoriesForHost, wires watchGitHub + stopRoutineRun, and gates voiceAudioControl",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-d1s1-" });
+          const originalFetch = globalThis.fetch;
+          globalThis.fetch = (async () =>
+            new Response(JSON.stringify({ name: "auth_tokens/fake-gemini-token" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })) as typeof fetch;
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              globalThis.fetch = originalFetch;
+            }),
+          );
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            channels.bots.upsert(designBot);
+
+            // [BE-9] geminiLiveChannelOps settles & cleans up on failed, suppressed, interrupted, and archived channel turns.
+            const channelId = "voice-ops-test";
+            yield* openChannel(channelId);
+            yield* channels.agentExtras.action({
+              _tag: "setGeminiLiveKey",
+              apiKey: "test-gemini-key-1234",
+            });
+            const voiceSession = yield* channels.agentExtras.action({
+              _tag: "geminiLiveSessionStart",
+              agentId: channelId,
+            });
+            expect(voiceSession._tag).toBe("geminiLiveSession");
+            if (voiceSession._tag === "geminiLiveSession") {
+              yield* channels.agentExtras.action({
+                _tag: "geminiLiveAsk",
+                sessionId: voiceSession.session.sessionId,
+                callId: "call-suppress-1",
+                request: "Check status silently",
+              });
+              expect(channels.pendingGeminiLiveChannelOpCount()).toBe(1);
+              // Cancel any queued delivery so no active deliveries remain, then settle with suppressed [[no-update]].
+              for (const ctx of [...channels.mailbox.unfinished(), ...channels.mailbox.queued()]) {
+                if (ctx.channelId === channelId) {
+                  channels.mailbox.setStatus(ctx.delivery.id, "completed", {
+                    turnId: "turn-suppressed-1",
+                  });
+                  channels.recordDeliveryAnswer({
+                    agentId: designBot.id,
+                    deliveryId: ctx.delivery.id,
+                    turnId: "turn-suppressed-1",
+                    text: "[[no-update]]",
+                    status: "completed",
+                  });
+                }
+              }
+              expect(channels.pendingGeminiLiveChannelOpCount()).toBe(0);
+
+              // Timeout also cleans up stale geminiLiveChannelOps entry.
+              yield* channels.agentExtras.action({
+                _tag: "geminiLiveAsk",
+                sessionId: voiceSession.session.sessionId,
+                callId: "call-timeout-1",
+                request: "Never answered",
+              });
+              expect(channels.pendingGeminiLiveChannelOpCount()).toBe(1);
+              yield* TestClock.adjust("5 minutes");
+              expect(channels.pendingGeminiLiveChannelOpCount()).toBe(0);
+            }
+
+            // [BE-37] BotMemories.siteMemoriesForHost injects matching site memories into turn context from prompt URLs & active browser tabs.
+            channels.botMemories.actions.applyReview(
+              designBot.id,
+              channels.botMemories.actions.reviewBase(designBot.id),
+              [
+                {
+                  type: "add",
+                  text: "Always check PR labels on GitHub before merging",
+                  inclusion: "searchable",
+                  site: "github.com",
+                },
+                {
+                  type: "add",
+                  text: "Linear workspace uses ENG prefix",
+                  inclusion: "searchable",
+                  site: "linear.app",
+                },
+              ],
+              "turn-site-1",
+            );
+            const promptBlocks = yield* channels.buildTurnContext({
+              threadKey: "thread-site-1",
+              agentId: designBot.id,
+              messageText: "Please inspect https://github.com/acme/repo/pull/42",
+            });
+            const joinedBlocks = promptBlocks.join("\n");
+            expect(joinedBlocks).toContain("<openbot_site_memories>");
+            expect(joinedBlocks).toContain("Always check PR labels on GitHub before merging");
+            expect(joinedBlocks).not.toContain("Linear workspace uses ENG prefix");
+
+            // Active browser tab URL also triggers siteMemoriesForHost.
+            yield* channels.clientBrowser.action({
+              _tag: "setPresence",
+              memberId: "local",
+              sessionId: "chrome-tab-test",
+              sharing: true,
+              tabs: [
+                {
+                  id: "1",
+                  title: "ENG-123",
+                  url: "https://linear.app/acme/issue/ENG-123",
+                  active: true,
+                },
+              ],
+            });
+            const tabBlock = yield* channels.siteMemoriesBlockForTurn({
+              agentId: designBot.id,
+              threadKey: "thread-site-2",
+              messageText: "What prefix should I use?",
+              memberId: "local",
+            });
+            expect(tabBlock).toContain("Linear workspace uses ENG prefix");
+
+            // [BE-38] External MCP stopRoutineRun routes through agentRoutines.stopRun() (clears startRetry & emits botRoutines).
+            const routine = channels.agentRoutines.create({
+              agentId: designBot.id,
+              name: "MCP Stop Test",
+              instruction: "Run check",
+              active: true,
+              timezone: "UTC",
+              schedule: {
+                kind: "interval",
+                amount: 60,
+                unit: "minutes",
+                anchorAt: "2026-12-23T00:00:00.000Z",
+              },
+            });
+            const startedRun = yield* channels.agentRoutines.test(designBot.id, routine.id);
+            expect(startedRun).not.toBeNull();
+            if (startedRun?.deliveryId) {
+              channels.agentRoutines.startRetry.schedule(
+                startedRun.deliveryId,
+                designBot.id,
+                "codex",
+              );
+              expect(channels.agentRoutines.startRetry.waiting(startedRun.deliveryId)).toBe(true);
+            }
+            const routineEvents: string[] = [];
+            const sub = yield* PubSub.subscribe(channels.events);
+            yield* Stream.fromSubscription(sub).pipe(
+              Stream.runForEach((ev) =>
+                Effect.sync(() => {
+                  if (ev.type === "botRoutines") routineEvents.push(ev.botId);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            yield* Effect.yieldNow;
+            yield* channels.agentRoutines.stopRun(designBot.id, routine.id, startedRun!.id);
+            yield* Effect.yieldNow;
+            expect(channels.agentRoutines.run(startedRun!.id)?.status).toBe("cancelled");
+            if (startedRun?.deliveryId) {
+              expect(channels.agentRoutines.startRetry.waiting(startedRun.deliveryId)).toBe(false);
+            }
+            expect(routineEvents).toContain(designBot.id);
+
+            // [BE-38] watchGitHub tracks repos on GitHub-triggered workflow creation.
+            const wfAct = channels.workflows.action(channels.webhooks);
+            const ghWf = yield* wfAct({
+              _tag: "create",
+              title: "Watch Repo",
+              graph: {
+                nodes: [
+                  {
+                    id: "gh-trig-1",
+                    kind: "trigger",
+                    at: { x: 0, y: 0 },
+                    fields: {
+                      trigger: "github",
+                      repository: "acme/widgets",
+                      event: "issue.opened",
+                    },
+                  },
+                ],
+                edges: [],
+                strokes: [],
+              },
+            });
+            expect(ghWf._tag).toBe("created");
+            expect(channels.watchedGitHubRepositories().has("acme/widgets")).toBe(true);
+
+            // [BE-40] voiceAudioControl.gate gates hearsAudio in production model paths.
+            yield* channels.placeProject(ProjectId.make(designBot.projectId), {
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "codex-default",
+              },
+            });
+            const modelsBefore = channels.gatedVoiceModels();
+            expect(modelsBefore.every((m) => m.hearsAudio === false)).toBe(true);
+            expect(channels.canAgentHearAudio(designBot.id)).toBe(false);
+            yield* channels.agentExtras.action({
+              _tag: "setVoiceAudio",
+              provider: "codex",
+              enabled: true,
+            });
+            const modelsAfter = channels.gatedVoiceModels();
+            expect(modelsAfter.some((m) => m.provider === "codex" && m.hearsAudio === true)).toBe(
+              true,
+            );
+            expect(channels.canAgentHearAudio(designBot.id)).toBe(true);
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(channelsAt(baseDir, {}, [provider("codex", "ready")])),
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

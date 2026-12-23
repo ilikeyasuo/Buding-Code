@@ -1946,6 +1946,17 @@ export const layer: Layer.Layer<
         if (openbot.value.isOpenBotMemoryActive(memoryAgentId)) {
           const memories = openbot.value.botMemories.essentialBlock(memoryAgentId);
           if (memories) openbotPrefixParts.push(memories);
+          if (!bot) {
+            const siteMemories = yield* openbot.value
+              .siteMemoriesBlockForTurn({
+                agentId: memoryAgentId,
+                threadKey: projection.thread.id,
+                messageText: promptText,
+                memberId: viewer.id,
+              })
+              .pipe(Effect.orElseSucceed(() => null));
+            if (siteMemories) openbotPrefixParts.push(siteMemories);
+          }
         }
         const spokenPrefix = openbot.value.agentExtras.getSpokenReplyPromptPrefix();
         if (spokenPrefix) openbotPrefixParts.push(spokenPrefix);

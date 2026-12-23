@@ -32,6 +32,7 @@ import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -109,12 +110,13 @@ import { makeBotDashboard } from "./BotDashboard.ts";
 import { makeBotFolders } from "./BotFolders.ts";
 import { makeBotSkills } from "./BotSkills.ts";
 import { makeBotMessages, toChatAttachment } from "./BotMessages.ts";
-import { BotMemoryStore } from "./BotMemories.ts";
+import { BotMemoryStore, extractHostnamesFromText } from "./BotMemories.ts";
 import { type BotBrowsingStore, createBotBrowsingStore } from "./BotMemoryReviews.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { BotUsageLimits, isUsageLimitError, parseUsageLimitResetAt } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
-import { makeBotWorkflows } from "./BotWorkflows.ts";
+import { makeBotWorkflows, type WorkflowBuilderMessage } from "./BotWorkflows.ts";
+import type { WorkflowCreditMediaBridge } from "./WorkflowServices.ts";
 import { makeBotVault } from "./BotVault.ts";
 import { makeBotCrm } from "./BotCrm.ts";
 import { makeBotGitHub } from "./BotGitHub.ts";
@@ -367,6 +369,50 @@ export class OpenBotChannels extends Context.Service<
         readonly request: string;
       }) => Effect.Effect<string, OpenBotChannelError>,
     ) => void;
+    readonly bindWorkflowBuilderRunner: (
+      runner:
+        | ((input: {
+            readonly workflowId: string;
+            readonly threadId: string;
+            readonly botId: string;
+            readonly modelSelection: ModelSelection;
+            readonly graph: OpenBotWorkflowGraph;
+            readonly messages: ReadonlyArray<WorkflowBuilderMessage>;
+            readonly prompt: string;
+            readonly fullPrompt: string;
+            readonly attachments: ReadonlyArray<AttachmentSummary>;
+            readonly resetThread: boolean;
+            readonly signal?: AbortSignal | undefined;
+          }) => Effect.Effect<{ readonly text: string }, OpenBotChannelError>)
+        | null,
+    ) => void;
+    readonly settleGeminiLiveChannelOps: (
+      channelId: string,
+      detail?: {
+        readonly status?: string;
+        readonly text?: string | null;
+        readonly turnId?: string;
+      },
+    ) => void;
+    readonly pendingGeminiLiveChannelOpCount: () => number;
+    readonly siteMemoriesBlockForTurn: (input: {
+      readonly agentId: string;
+      readonly threadKey: string;
+      readonly messageText?: string;
+      readonly memberId?: string;
+    }) => Effect.Effect<string | null>;
+    readonly watchedGitHubRepositories: () => ReadonlySet<string>;
+    readonly syncWatchedGitHubRepositories: () => Effect.Effect<{
+      readonly synced: number;
+      readonly dispatched: number;
+    }>;
+    readonly gatedVoiceModels: () => ReadonlyArray<{
+      readonly provider: AgentProviderId;
+      readonly id: string;
+      readonly name: string;
+      readonly hearsAudio: boolean;
+    }>;
+    readonly canAgentHearAudio: (agentId: string) => boolean;
     readonly bindContextCompactor: (
       compactor: (threadId: string, key: string) => Effect.Effect<void>,
     ) => void;
@@ -533,6 +579,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
 
   const database = yield* Effect.acquireRelease(
     Effect.sync(() => new OpenBotDatabase(config.stateDir)),
@@ -1205,6 +1252,16 @@ const make = Effect.gen(function* () {
       if (safeMode.isActive()) return;
       const authorId = msg.senderId ?? msg.senderName;
       if (externalImBridgeHandle) {
+        const approvalCheck = yield* externalImBridgeHandle
+          .interceptApprovalReply({
+            connectionId: msg.connectionId,
+            chatId: msg.chatId,
+            authorId,
+            text: msg.text,
+            attachmentsCount: msg.attachmentDraftIds?.length ?? 0,
+          })
+          .pipe(Effect.orElseSucceed(() => ({ handled: false })));
+        if (approvalCheck.handled) return;
         const cancelCheck = yield* externalImBridgeHandle
           .interceptCancelMessage({
             connectionId: msg.connectionId,
@@ -1439,6 +1496,529 @@ const make = Effect.gen(function* () {
     ),
   );
   const watchedGitHubRepositories = new Set<string>();
+  const watchedGitHubSince = new Map<string, number>();
+  const seenGitHubWatchEventIds = new Map<string, Set<string>>();
+  let workflowBuilderRunner:
+    | ((input: {
+        readonly workflowId: string;
+        readonly threadId: string;
+        readonly botId: string;
+        readonly modelSelection: ModelSelection;
+        readonly graph: OpenBotWorkflowGraph;
+        readonly messages: ReadonlyArray<WorkflowBuilderMessage>;
+        readonly prompt: string;
+        readonly fullPrompt: string;
+        readonly attachments: ReadonlyArray<AttachmentSummary>;
+        readonly resetThread: boolean;
+        readonly signal?: AbortSignal | undefined;
+      }) => Effect.Effect<{ readonly text: string }, OpenBotChannelError>)
+    | null = null;
+
+  const mapGitHubRestEventToWebhook = (
+    repoFullName: string,
+    raw: unknown,
+  ): { readonly event: string; readonly deliveryId: string; readonly body: unknown } | null => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    const id = typeof rec.id === "string" && rec.id.length > 0 ? rec.id : null;
+    const type = typeof rec.type === "string" ? rec.type : null;
+    if (!id || !type) return null;
+    const payload =
+      rec.payload && typeof rec.payload === "object" && !Array.isArray(rec.payload)
+        ? (rec.payload as Record<string, unknown>)
+        : {};
+    const eventMap: Record<string, string> = {
+      IssuesEvent: "issues",
+      PullRequestEvent: "pull_request",
+      IssueCommentEvent: "issue_comment",
+      PullRequestReviewEvent: "pull_request_review",
+      PullRequestReviewCommentEvent: "pull_request_review_comment",
+      CheckSuiteEvent: "check_suite",
+      CheckRunEvent: "check_run",
+    };
+    const webhookEvent = eventMap[type];
+    if (!webhookEvent) return null;
+    const actor =
+      rec.actor && typeof rec.actor === "object" && !Array.isArray(rec.actor)
+        ? (rec.actor as Record<string, unknown>)
+        : {};
+    const repoObj =
+      rec.repo && typeof rec.repo === "object" && !Array.isArray(rec.repo)
+        ? (rec.repo as Record<string, unknown>)
+        : {};
+    return {
+      event: webhookEvent,
+      deliveryId: `gh-watch:${id}`,
+      body: {
+        ...payload,
+        repository: {
+          ...repoObj,
+          full_name: repoFullName,
+        },
+        sender:
+          payload.sender && typeof payload.sender === "object"
+            ? payload.sender
+            : {
+                login: typeof actor.login === "string" ? actor.login : "unknown",
+                type: typeof actor.type === "string" ? actor.type : "User",
+              },
+      },
+    };
+  };
+
+  const syncWatchedGitHubRepositories = Effect.fn("OpenBot.syncWatchedGitHubRepositories")(
+    function* () {
+      if (
+        safeMode.isActive() ||
+        watchedGitHubRepositories.size === 0 ||
+        !github.snapshot().connected ||
+        !workflowsHandle
+      ) {
+        return { synced: 0, dispatched: 0 };
+      }
+      let synced = 0;
+      let dispatched = 0;
+      for (const repo of watchedGitHubRepositories) {
+        const [owner, name] = repo.split("/");
+        if (!owner || !name) continue;
+        const response = yield* github
+          .restRequest({
+            repo,
+            method: "GET",
+            apiPath: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/events?per_page=20`,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!Array.isArray(response)) continue;
+        synced += 1;
+        const repoKey = repo.toLowerCase();
+        const watchedSince = watchedGitHubSince.get(repoKey) ?? 0;
+        let seen = seenGitHubWatchEventIds.get(repoKey);
+        if (!seen) {
+          seen = new Set<string>();
+          seenGitHubWatchEventIds.set(repoKey, seen);
+        }
+        const ordered = [...response].reverse();
+        for (const item of ordered) {
+          const itemId =
+            item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string"
+              ? (item as { id: string }).id
+              : null;
+          if (!itemId || seen.has(itemId)) continue;
+          const createdAtRaw =
+            item &&
+            typeof item === "object" &&
+            typeof (item as { created_at?: unknown }).created_at === "string"
+              ? (item as { created_at: string }).created_at
+              : null;
+          const createdAtMs = createdAtRaw ? Date.parse(createdAtRaw) : Number.NaN;
+          seen.add(itemId);
+          if (seen.size > 500) {
+            const oldest = seen.values().next().value;
+            if (oldest !== undefined) seen.delete(oldest);
+          }
+          if (
+            Number.isFinite(createdAtMs) &&
+            watchedSince > 0 &&
+            createdAtMs < watchedSince - 5_000
+          ) {
+            continue;
+          }
+          const mapped = mapGitHubRestEventToWebhook(repo, item);
+          if (!mapped) continue;
+          const res = yield* workflowsHandle.runtime
+            .receiveGitHub(mapped)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (res?.kind === "saved") {
+            dispatched += 1;
+          }
+        }
+      }
+      return { synced, dispatched };
+    },
+  );
+
+  let openbotCreditSignedIn = false;
+  let openbotCreditCatalogCache: {
+    readonly fetchedAt: number;
+    readonly models: Array<
+      Effect.Success<
+        ReturnType<NonNullable<WorkflowCreditMediaBridge["catalog"]>>
+      >["models"][number]
+    >;
+    readonly pricing: Map<string, Record<string, unknown>>;
+  } | null = null;
+  const OPENBOT_CREDIT_CATALOG_TTL_MS = 10 * 60_000;
+  const OPENBOT_CREDIT_MODEL_PREFIX = "openbot/";
+
+  const refreshOpenBotCreditAccountState = () =>
+    skills.marketplace.account({ _tag: "account" }).pipe(
+      Effect.map((res) => {
+        const signedIn = res._tag === "account" && res.email !== null;
+        openbotCreditSignedIn = signedIn;
+        return signedIn;
+      }),
+      Effect.orElseSucceed(() => {
+        openbotCreditSignedIn = false;
+        return false;
+      }),
+    );
+  yield* refreshOpenBotCreditAccountState();
+
+  const normalizeOpenBotCreditModel = (
+    raw: unknown,
+  ): {
+    readonly model: Effect.Success<
+      ReturnType<NonNullable<WorkflowCreditMediaBridge["catalog"]>>
+    >["models"][number];
+    readonly rawPricing: Record<string, unknown>;
+  } | null => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    const rawId = typeof rec.id === "string" && rec.id.trim().length > 0 ? rec.id.trim() : null;
+    if (!rawId) return null;
+    const prefixedId = rawId.startsWith(OPENBOT_CREDIT_MODEL_PREFIX)
+      ? rawId
+      : `${OPENBOT_CREDIT_MODEL_PREFIX}${rawId}`;
+    const providerModel = rawId.startsWith(OPENBOT_CREDIT_MODEL_PREFIX)
+      ? rawId.slice(OPENBOT_CREDIT_MODEL_PREFIX.length)
+      : rawId;
+    const kinds = Array.isArray(rec.kinds)
+      ? rec.kinds.filter((k): k is "image" | "video" => k === "image" || k === "video")
+      : rec.kind === "video"
+        ? (["video"] as const)
+        : (["image"] as const);
+    const aspects = Array.isArray(rec.aspects)
+      ? rec.aspects.filter((a): a is string => typeof a === "string")
+      : ["1:1"];
+    const durations = Array.isArray(rec.durations)
+      ? rec.durations.filter((d): d is number => typeof d === "number" && Number.isFinite(d))
+      : [];
+    const resolutions = Array.isArray(rec.resolutions)
+      ? rec.resolutions.filter((r): r is string => typeof r === "string")
+      : [];
+    return {
+      model: {
+        id: prefixedId,
+        provider: "openbot",
+        providerModel,
+        name:
+          typeof rec.name === "string" && rec.name.trim().length > 0
+            ? rec.name.trim()
+            : providerModel,
+        maker:
+          typeof rec.maker === "string" && rec.maker.trim().length > 0
+            ? rec.maker.trim()
+            : "OpenBot",
+        kinds: kinds.length > 0 ? [...kinds] : ["image"],
+        aspects: aspects.length > 0 ? aspects : ["1:1"],
+        durations,
+        resolutions,
+        transparent: rec.transparent === true,
+      } as Effect.Success<
+        ReturnType<NonNullable<WorkflowCreditMediaBridge["catalog"]>>
+      >["models"][number],
+      rawPricing: rec,
+    };
+  };
+
+  const openbotCreditMedia: WorkflowCreditMediaBridge = {
+    available: () => openbotCreditSignedIn,
+    catalog: Effect.fn("OpenBot.creditMediaCatalog")(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (
+        openbotCreditCatalogCache !== null &&
+        now - openbotCreditCatalogCache.fetchedAt < OPENBOT_CREDIT_CATALOG_TTL_MS
+      ) {
+        return { models: openbotCreditCatalogCache.models };
+      }
+      if (!(yield* refreshOpenBotCreditAccountState())) {
+        return { models: [] };
+      }
+      const fetched = yield* skills.marketplace.api
+        .requestAuthorized("/v1/media/models", { method: "GET" }, (data) => data)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!fetched || typeof fetched !== "object" || Array.isArray(fetched)) {
+        return { models: openbotCreditCatalogCache?.models ?? [] };
+      }
+      const rawModels = Array.isArray((fetched as { models?: unknown }).models)
+        ? (fetched as { models: unknown[] }).models
+        : [];
+      const models: Array<
+        Effect.Success<
+          ReturnType<NonNullable<WorkflowCreditMediaBridge["catalog"]>>
+        >["models"][number]
+      > = [];
+      const pricing = new Map<string, Record<string, unknown>>();
+      for (const entry of rawModels) {
+        const normalized = normalizeOpenBotCreditModel(entry);
+        if (!normalized) continue;
+        models.push(normalized.model);
+        pricing.set(normalized.model.id, normalized.rawPricing);
+        pricing.set(normalized.model.providerModel, normalized.rawPricing);
+      }
+      openbotCreditCatalogCache = { fetchedAt: now, models, pricing };
+      return { models };
+    }),
+    credits: Effect.fn("OpenBot.creditMediaCredits")(function* () {
+      if (!(yield* refreshOpenBotCreditAccountState())) return null;
+      const fetched = yield* skills.marketplace.api
+        .requestAuthorized("/v1/media/balance", { method: "GET" }, (data) => data)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!fetched || typeof fetched !== "object" || Array.isArray(fetched)) return null;
+      const rec = fetched as Record<string, unknown>;
+      const available =
+        typeof rec.available === "number" && Number.isFinite(rec.available)
+          ? rec.available
+          : typeof rec.credits === "number" && Number.isFinite(rec.credits)
+            ? rec.credits
+            : null;
+      const quota = typeof rec.quota === "number" && Number.isFinite(rec.quota) ? rec.quota : null;
+      return { available, quota };
+    }),
+    price: Effect.fn("OpenBot.creditMediaPrice")(function* (request) {
+      if (!openbotCreditCatalogCache && openbotCreditSignedIn) {
+        yield* openbotCreditMedia.catalog!().pipe(Effect.ignore);
+      }
+      const raw = openbotCreditCatalogCache?.pricing.get(request.model);
+      if (!raw) return { credits: null };
+      if (typeof raw.credits === "number" && Number.isFinite(raw.credits)) {
+        return { credits: raw.credits };
+      }
+      const pricing =
+        raw.pricing && typeof raw.pricing === "object" && !Array.isArray(raw.pricing)
+          ? (raw.pricing as Record<string, unknown>)
+          : null;
+      if (pricing) {
+        const resKey = request.resolution || "default";
+        const byRes =
+          pricing.byResolution &&
+          typeof pricing.byResolution === "object" &&
+          !Array.isArray(pricing.byResolution)
+            ? (pricing.byResolution as Record<string, unknown>)[resKey]
+            : undefined;
+        const unit =
+          typeof byRes === "number" && Number.isFinite(byRes)
+            ? byRes
+            : typeof pricing.perSecond === "number" && Number.isFinite(pricing.perSecond)
+              ? pricing.perSecond
+              : typeof pricing.base === "number" && Number.isFinite(pricing.base)
+                ? pricing.base
+                : null;
+        if (unit !== null) {
+          const multiplier =
+            request.kind === "video" &&
+            request.duration > 0 &&
+            typeof pricing.perSecond === "number"
+              ? request.duration
+              : 1;
+          return { credits: Math.max(0, Math.ceil(unit * multiplier)) };
+        }
+      }
+      return { credits: null };
+    }),
+    generate: Effect.fn("OpenBot.creditMediaGenerate")(function* (request) {
+      if (!(yield* refreshOpenBotCreditAccountState())) {
+        return yield* Effect.fail({ message: "Sign in to OpenBot to use OpenBot credits." });
+      }
+      const encodedRequest = yield* encodeUnknownJson({
+        jobId: request.jobId,
+        model: request.catalogId || request.model.replace(/^openbot\//u, ""),
+        kind: request.kind,
+        prompt: request.prompt,
+        aspect: request.specs.aspect,
+        duration: request.specs.duration,
+        resolution: request.specs.resolution,
+        transparent: request.specs.transparent,
+      }).pipe(Effect.mapError(() => ({ message: "Could not encode OpenBot media request." })));
+      const form = new FormData();
+      form.set("request", encodedRequest);
+      for (const img of request.images) {
+        const resolved = yield* mailbox
+          .resolveAttachment(img.attachmentId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!resolved) continue;
+        const bytes = yield* fs.readFile(resolved.path).pipe(Effect.orElseSucceed(() => null));
+        if (!bytes) continue;
+        form.append(
+          img.role,
+          new Blob([Uint8Array.from(bytes)], { type: resolved.mimeType }),
+          resolved.name || img.role,
+        );
+      }
+      const submitted = yield* skills.marketplace.api
+        .requestAuthorized(
+          "/v1/media/jobs/",
+          { method: "POST", body: form },
+          (data) => data as Record<string, unknown>,
+          120_000,
+        )
+        .pipe(
+          Effect.mapError((err) => ({
+            message:
+              err.cause instanceof Error ? err.cause.message : "OpenBot media submission failed.",
+          })),
+        );
+      const jobId =
+        typeof submitted.jobId === "string"
+          ? submitted.jobId
+          : typeof submitted.id === "string"
+            ? submitted.id
+            : request.jobId;
+      let status = typeof submitted.status === "string" ? submitted.status : "queued";
+      let mimeType =
+        typeof submitted.mimeType === "string"
+          ? submitted.mimeType
+          : request.kind === "video"
+            ? "video/mp4"
+            : "image/png";
+      for (let poll = 0; poll < 60 && status !== "succeeded" && status !== "completed"; poll += 1) {
+        if (status === "failed" || status === "cancelled") {
+          const errMsg =
+            typeof submitted.error === "string" ? submitted.error : "OpenBot media job failed.";
+          return yield* Effect.fail({ message: errMsg });
+        }
+        yield* Effect.sleep(Duration.seconds(2));
+        const polled = yield* skills.marketplace.api
+          .requestAuthorized(
+            `/v1/media/jobs/${encodeURIComponent(jobId)}/`,
+            { method: "GET" },
+            (data) => data as Record<string, unknown>,
+          )
+          .pipe(
+            Effect.mapError((err) => ({
+              message:
+                err.cause instanceof Error ? err.cause.message : "OpenBot media poll failed.",
+            })),
+          );
+        status = typeof polled.status === "string" ? polled.status : status;
+        if (typeof polled.mimeType === "string") mimeType = polled.mimeType;
+        if (status === "failed" || status === "cancelled") {
+          return yield* Effect.fail({
+            message: typeof polled.error === "string" ? polled.error : "OpenBot media job failed.",
+          });
+        }
+      }
+      if (status !== "succeeded" && status !== "completed") {
+        return yield* Effect.fail({ message: "OpenBot media generation timed out." });
+      }
+      const bytes = yield* skills.marketplace.api
+        .downloadAuthorized(`/v1/media/jobs/${encodeURIComponent(jobId)}/outputs/0`, 300_000)
+        .pipe(
+          Effect.mapError((err) => ({
+            message:
+              err.cause instanceof Error ? err.cause.message : "OpenBot media download failed.",
+          })),
+        );
+      const ext = mimeType.includes("mp4")
+        ? ".mp4"
+        : mimeType.includes("webm")
+          ? ".webm"
+          : mimeType.includes("jpeg")
+            ? ".jpg"
+            : mimeType.includes("webp")
+              ? ".webp"
+              : ".png";
+      const stored = yield* mailbox
+        .prepareImportedAttachments(
+          [],
+          [{ name: `${jobId}${ext}`, mimeType, bytes: Buffer.from(bytes) }],
+        )
+        .pipe(
+          Effect.mapError((err) => ({
+            message:
+              err.cause instanceof Error ? err.cause.message : "Could not store generated media.",
+          })),
+        );
+      const first = stored[0];
+      if (!first) {
+        return yield* Effect.fail({ message: "Could not store generated media." });
+      }
+      return first.id;
+    }),
+  };
+
+  const normalizeBuilderProvider = (raw: string | null | undefined): AgentProviderId | null => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return null;
+    if (trimmed === "claudeAgent") return "claude";
+    const known: ReadonlySet<string> = new Set([
+      "codex",
+      "claude",
+      "grok",
+      "antigravity",
+      "opencode",
+      "cursor",
+      "kiro",
+      "pi",
+      "museCode",
+      "fx",
+    ]);
+    return known.has(trimmed) ? (trimmed as AgentProviderId) : null;
+  };
+
+  const extractBuilderResponse = Effect.fn("OpenBot.extractBuilderResponse")(function* (
+    rawText: string,
+  ) {
+    const extracted = yield* Effect.try({
+      try: () => extractJsonObject(rawText),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (extracted && typeof extracted === "object" && !Array.isArray(extracted)) {
+      const record = extracted as { reply?: unknown; graph?: unknown };
+      const reply =
+        typeof record.reply === "string" && record.reply.trim().length > 0
+          ? record.reply.trim()
+          : "Updated the workflow.";
+      let nextGraph: OpenBotWorkflowGraph | undefined;
+      if (record.graph && typeof record.graph === "object" && !Array.isArray(record.graph)) {
+        const rawGraph = record.graph as {
+          nodes?: unknown;
+          edges?: unknown;
+          strokes?: unknown;
+        };
+        if (Array.isArray(rawGraph.nodes) && Array.isArray(rawGraph.edges)) {
+          const normalizedNodes = rawGraph.nodes.map((node) => {
+            if (
+              node &&
+              typeof node === "object" &&
+              (node as { kind?: unknown }).kind === "condition"
+            ) {
+              const fields = ((node as { fields?: Record<string, unknown> }).fields ??
+                {}) as Record<string, unknown>;
+              if (typeof fields.rule !== "string" && typeof fields.check === "string") {
+                const { check, ...rest } = fields;
+                return {
+                  ...(node as Record<string, unknown>),
+                  fields: { ...rest, rule: check },
+                };
+              }
+            }
+            return node;
+          });
+          const normalizedEdges = rawGraph.edges.map((edge) => {
+            if (edge && typeof edge === "object") {
+              const rec = edge as Record<string, unknown>;
+              if (rec.type === "yes" || rec.type === "no") {
+                return { ...rec, type: "text", branch: rec.type };
+              }
+            }
+            return edge;
+          });
+          nextGraph = {
+            nodes: normalizedNodes,
+            edges: normalizedEdges,
+            strokes: Array.isArray(rawGraph.strokes) ? rawGraph.strokes : [],
+          } as OpenBotWorkflowGraph;
+        }
+      }
+      return nextGraph ? { reply, graph: nextGraph } : { reply };
+    }
+    const plain = rawText.trim();
+    return {
+      reply: plain.length > 0 ? plain : "Could not produce a workflow update from the model.",
+    };
+  });
+
   const workflows = yield* makeBotWorkflows(
     database,
     service,
@@ -1451,9 +2031,32 @@ const make = Effect.gen(function* () {
     () => settings.mcpServers,
     {
       githubApp: github.login,
+      creditMedia: openbotCreditMedia,
       watchGitHub: (repositories) => {
+        const nowMs = runSync(Clock.currentTimeMillis);
+        const nextSet = new Set(repositories.map((repo) => repo.trim()).filter(Boolean));
         watchedGitHubRepositories.clear();
-        for (const repo of repositories) watchedGitHubRepositories.add(repo);
+        for (const repo of nextSet) {
+          watchedGitHubRepositories.add(repo);
+          const key = repo.toLowerCase();
+          if (!watchedGitHubSince.has(key)) {
+            watchedGitHubSince.set(key, nowMs);
+          }
+        }
+        for (const key of watchedGitHubSince.keys()) {
+          if (![...nextSet].some((repo) => repo.toLowerCase() === key)) {
+            watchedGitHubSince.delete(key);
+            seenGitHubWatchEventIds.delete(key);
+          }
+        }
+        if (watchedGitHubRepositories.size > 0 && github.snapshot().connected) {
+          runFork(
+            Effect.forkIn(
+              syncWatchedGitHubRepositories().pipe(Effect.asVoid, Effect.ignore),
+              scope,
+            ),
+          );
+        }
       },
       runEnded: () => {
         libraryHandle?.invalidateCache();
@@ -1471,16 +2074,32 @@ const make = Effect.gen(function* () {
       },
       runBuilderTurn: Effect.fn("OpenBot.workflowBuilderTurn")(function* (builderInput) {
         let selectedModel: ModelSelection | null = null;
-        if (builderInput.runtime?.provider || builderInput.runtime?.model) {
+        const hasExplicitRuntime = Boolean(
+          builderInput.runtime?.provider ||
+          builderInput.runtime?.model ||
+          builderInput.runtime?.reasoningEffort,
+        );
+        if (hasExplicitRuntime) {
+          const normalizedProvider = normalizeBuilderProvider(builderInput.runtime?.provider);
+          if (builderInput.runtime?.provider && normalizedProvider === null) {
+            return yield* new OpenBotChannelError({
+              reason: "refused",
+              message: `Unknown workflow builder provider "${builderInput.runtime.provider}".`,
+            });
+          }
           const matched = bots.workflowSelection({
-            provider: (builderInput.runtime.provider ?? null) as Parameters<
-              BotRegistry["workflowSelection"]
-            >[0]["provider"],
-            model: builderInput.runtime.model ?? null,
-            effort: builderInput.runtime.reasoningEffort ?? null,
+            provider: normalizedProvider,
+            model: builderInput.runtime?.model ?? null,
+            effort: builderInput.runtime?.reasoningEffort ?? null,
           });
           if (matched) {
             selectedModel = matched;
+          } else if (providers.some((provider) => provider.models.length > 0)) {
+            return yield* new OpenBotChannelError({
+              reason: "refused",
+              message:
+                "The selected workflow builder model or reasoning effort is not available for the selected provider.",
+            });
           }
         }
         const pickModelForBotId = (botId: string | undefined): ModelSelection | null => {
@@ -1530,6 +2149,9 @@ const make = Effect.gen(function* () {
               mailbox.resolveAttachment(draftId).pipe(Effect.orElseSucceed(() => null)),
             )).filter((item): item is NonNullable<typeof item> => item !== null)
           : [];
+        const allAttachmentSummaries = mailbox.attachmentsForPaths(
+          resolvedAttachments.map((item) => item.path),
+        );
         const imageAttachments = mailbox
           .attachmentsForPaths(
             resolvedAttachments
@@ -1537,14 +2159,31 @@ const make = Effect.gen(function* () {
               .map((item) => item.path),
           )
           .map(toChatAttachment);
-        const attachmentNotes = resolvedAttachments
-          .filter((item) => !item.mimeType.startsWith("image/"))
-          .map((item) => `- ${item.name} (${item.mimeType})`);
+        const attachmentNotes = yield* Effect.forEach(
+          resolvedAttachments.filter((item) => !item.mimeType.startsWith("image/")),
+          (item) =>
+            Effect.gen(function* () {
+              const isReadableText =
+                item.mimeType.startsWith("text/") ||
+                item.mimeType === "application/json" ||
+                item.mimeType === "application/xml" ||
+                item.mimeType === "application/yaml" ||
+                item.mimeType === "application/x-yaml";
+              if (!isReadableText) return `- ${item.name} (${item.mimeType})`;
+              const content = yield* fs
+                .readFileString(item.path)
+                .pipe(Effect.orElseSucceed(() => ""));
+              const trimmed = content.trim();
+              if (!trimmed) return `- ${item.name} (${item.mimeType})`;
+              const bounded =
+                trimmed.length > 32_000 ? `${trimmed.slice(0, 32_000)}\n...(truncated)` : trimmed;
+              return `--- Attachment: ${item.name} (${item.mimeType}) ---\n${bounded}\n--- End attachment ---`;
+            }),
+        );
         const availableBots = bots
           .all()
           .map((bot) => ({ id: bot.id, name: bot.name, title: bot.title }));
         const historyTranscript = builderInput.messages
-          .slice(-12)
           .map((msg) => `${msg.role.toUpperCase()}: ${msg.text}`)
           .join("\n");
         const availableBotsJson = yield* encodeUnknownJson(availableBots).pipe(
@@ -1556,24 +2195,73 @@ const make = Effect.gen(function* () {
         const builderPrompt =
           ANSWER_FRAME +
           [
+            `<workflow id="${builderInput.workflowId}" />`,
             "You are the OpenBot Visual Workflow AI Builder.",
             `Builder session thread: ${builderInput.threadId}`,
-            "Given the current workflow graph JSON, conversation history, available bots, and the user's request, compose a JSON object:",
+            "Your job is to read and change the workflow that the person has open on the workflow canvas.",
+            "If you have workflow MCP tools available, you may read it with openbot.read_workflow and edit it with openbot.edit_workflow using the workflow id above; otherwise return a JSON object:",
             '{"reply": "<concise explanation of what you changed or answered>", "graph": <optional full updated workflow graph object>}',
-            "Rules for the optional `graph` object (only omit `graph` if the user only asked a question):",
+            "Rules for the optional `graph` object (only omit `graph` if you already edited via openbot.edit_workflow or the user only asked a question):",
             "- Shape: { nodes: WorkflowNode[], edges: WorkflowEdge[], strokes: [] }",
             "- Each node has { id: string, kind, at: { x: number, y: number }, fields: Record<string, unknown> }",
             '- Allowed node kinds and required fields: "trigger" (fields.trigger: manual|schedule|webhook|github|slack|telegram|discord|email), "prompt" (fields.text), "agent" (fields.agentId, fields.task), "condition" (fields.rule: non-empty string; never use fields.check), "approval" (fields.question), "output" (fields.target: notify|channel|telegram|slack|discord|email|github), "note" (fields.text).',
             '- Each edge has { id: string, from: string, to: string, type: "text", branch?: "yes" | "no" } (condition branches set branch: "yes" or "no").',
-            "- Preserve existing nodes/edges unless the user asked to modify or remove them. Express your entire answer as that JSON object (no extra commentary around it).",
+            "- Preserve existing nodes/edges unless the user asked to modify or remove them. Keep your reply concise.",
             `Available bots: ${availableBotsJson}`,
             `Current workflow graph: ${currentGraphJson}`,
             ...(attachmentNotes.length > 0
-              ? [`Attached files:\n${attachmentNotes.join("\n")}`]
+              ? [`Attached files:\n${attachmentNotes.join("\n\n")}`]
               : []),
-            ...(historyTranscript ? [`Recent conversation:\n${historyTranscript}`] : []),
+            ...(historyTranscript ? [`Conversation history:\n${historyTranscript}`] : []),
             `User request: ${builderInput.prompt}`,
           ].join("\n\n");
+
+        if (workflowBuilderRunner !== null) {
+          const targetBotId =
+            (builderInput.agentId && bots.profile(builderInput.agentId)
+              ? builderInput.agentId
+              : undefined) ??
+            builderInput.graph.nodes
+              .filter((node) => node.kind === "agent" && typeof node.fields.agentId === "string")
+              .map((node) => String(node.fields.agentId))
+              .find((id) => bots.profile(id) !== undefined) ??
+            bots.all()[0]?.id;
+          if (targetBotId) {
+            const beforeDetail = workflowsHandle
+              ? yield* workflowsHandle
+                  .detail(builderInput.workflowId)
+                  .pipe(Effect.orElseSucceed(() => null))
+              : null;
+            const turnResult = yield* workflowBuilderRunner({
+              workflowId: builderInput.workflowId,
+              threadId: builderInput.threadId,
+              botId: targetBotId,
+              modelSelection: selectedModel,
+              graph: builderInput.graph,
+              messages: builderInput.messages,
+              prompt: builderInput.prompt,
+              fullPrompt: builderPrompt,
+              attachments: allAttachmentSummaries,
+              resetThread: builderInput.messages.length === 0,
+              signal: builderInput.signal,
+            });
+            const afterDetail = workflowsHandle
+              ? yield* workflowsHandle
+                  .detail(builderInput.workflowId)
+                  .pipe(Effect.orElseSucceed(() => null))
+              : null;
+            if (
+              beforeDetail !== null &&
+              afterDetail !== null &&
+              afterDetail.revision > beforeDetail.revision
+            ) {
+              const parsed = yield* extractBuilderResponse(turnResult.text);
+              return { reply: parsed.reply };
+            }
+            return yield* extractBuilderResponse(turnResult.text);
+          }
+        }
+
         const generated = yield* textGeneration
           .generateTranscriptionPostProcessing({
             cwd: config.cwd,
@@ -1594,64 +2282,7 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
-        const extracted = yield* Effect.try({
-          try: () => extractJsonObject(generated.transcription),
-          catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null));
-        if (extracted && typeof extracted === "object" && !Array.isArray(extracted)) {
-          const record = extracted as { reply?: unknown; graph?: unknown };
-          const reply =
-            typeof record.reply === "string" && record.reply.trim().length > 0
-              ? record.reply.trim()
-              : "Updated the workflow.";
-          let nextGraph: OpenBotWorkflowGraph | undefined;
-          if (record.graph && typeof record.graph === "object" && !Array.isArray(record.graph)) {
-            const rawGraph = record.graph as {
-              nodes?: unknown;
-              edges?: unknown;
-              strokes?: unknown;
-            };
-            if (Array.isArray(rawGraph.nodes) && Array.isArray(rawGraph.edges)) {
-              const normalizedNodes = rawGraph.nodes.map((node) => {
-                if (
-                  node &&
-                  typeof node === "object" &&
-                  (node as { kind?: unknown }).kind === "condition"
-                ) {
-                  const fields = ((node as { fields?: Record<string, unknown> }).fields ??
-                    {}) as Record<string, unknown>;
-                  if (typeof fields.rule !== "string" && typeof fields.check === "string") {
-                    const { check, ...rest } = fields;
-                    return {
-                      ...(node as Record<string, unknown>),
-                      fields: { ...rest, rule: check },
-                    };
-                  }
-                }
-                return node;
-              });
-              const normalizedEdges = rawGraph.edges.map((edge) => {
-                if (edge && typeof edge === "object") {
-                  const rec = edge as Record<string, unknown>;
-                  if (rec.type === "yes" || rec.type === "no") {
-                    return { ...rec, type: "text", branch: rec.type };
-                  }
-                }
-                return edge;
-              });
-              nextGraph = {
-                nodes: normalizedNodes,
-                edges: normalizedEdges,
-                strokes: Array.isArray(rawGraph.strokes) ? rawGraph.strokes : [],
-              } as OpenBotWorkflowGraph;
-            }
-          }
-          return nextGraph ? { reply, graph: nextGraph } : { reply };
-        }
-        const plain = generated.transcription.trim();
-        return {
-          reply: plain.length > 0 ? plain : "Could not produce a workflow update from the model.",
-        };
+        return yield* extractBuilderResponse(generated.transcription);
       }),
       connectionOn: messaging.connectionOn,
       post: messaging.post,
@@ -1941,10 +2572,24 @@ const make = Effect.gen(function* () {
         readonly request: string;
       }) => Effect.Effect<string, OpenBotChannelError>)
     | null = null;
+  const GEMINI_LIVE_CHANNEL_OP_TIMEOUT_MS = 5 * 60_000;
   const geminiLiveChannelOps = new Map<
     string,
-    { readonly channelId: string; readonly afterSequence: number }
+    {
+      readonly channelId: string;
+      readonly afterSequence: number;
+      readonly createdAtMs: number;
+      readonly timeoutFiber: Fiber.Fiber<void, never> | null;
+    }
   >();
+  const deleteGeminiLiveChannelOp = (opId: string): void => {
+    const existing = geminiLiveChannelOps.get(opId);
+    if (!existing) return;
+    geminiLiveChannelOps.delete(opId);
+    if (existing.timeoutFiber) {
+      runFork(Fiber.interrupt(existing.timeoutFiber).pipe(Effect.ignore));
+    }
+  };
   const findChannelReplyAfter = (
     channelId: string,
     afterSequence: number,
@@ -1966,14 +2611,108 @@ const make = Effect.gen(function* () {
       ...(match.message.turnId ? { turnId: match.message.turnId } : {}),
     };
   };
-  const settleGeminiLiveChannelOps = (channelId: string): void => {
+  const findTerminalChannelFailureAfter = (
+    channelId: string,
+    afterSequence: number,
+  ): { readonly text: string; readonly turnId?: string } | null => {
+    if (!channelService || !channelService.store.exists(channelId)) return null;
+    const messages = channelService.store.messages(channelId);
+    const failed = messages.find(
+      (msg) =>
+        msg.sequence > afterSequence &&
+        !msg.superseded &&
+        msg.author.kind === "agent" &&
+        (msg.message.status === "failed" || msg.message.status === "interrupted"),
+    );
+    if (!failed) return null;
+    return {
+      text:
+        failed.message.text.trim().length > 0
+          ? failed.message.text
+          : `The channel turn ${failed.message.status} without a reply.`,
+      ...(failed.message.turnId ? { turnId: failed.message.turnId } : {}),
+    };
+  };
+  const hasActiveChannelDelivery = (channelId: string): boolean =>
+    [...mailbox.unfinished(), ...mailbox.queued()].some(
+      (ctx) =>
+        ctx.channelId === channelId &&
+        (ctx.delivery.status === "queued" ||
+          ctx.delivery.status === "starting" ||
+          ctx.delivery.status === "running"),
+    );
+  const settleGeminiLiveChannelOps = (
+    channelId: string,
+    detail?: {
+      readonly status?: string;
+      readonly text?: string | null;
+      readonly turnId?: string;
+    },
+  ): void => {
     if (geminiLiveChannelOps.size === 0) return;
+    const exists = Boolean(channelService && channelService.store.exists(channelId));
+    const archived = exists ? channelService.store.get(channelId).archived : false;
+    const activeDeliveries = exists ? hasActiveChannelDelivery(channelId) : false;
+    const tasks = exists ? channelService.store.tasks(channelId) : [];
+    const hasOpenTask = tasks.some(
+      (task) => task.state === "running" || task.state === "queued" || task.state === "waiting",
+    );
     for (const [opId, pending] of Array.from(geminiLiveChannelOps.entries())) {
       if (pending.channelId !== channelId) continue;
+      if (!exists || archived) {
+        deleteGeminiLiveChannelOp(opId);
+        agentExtras.recordGeminiLiveReply(channelId, opId, {
+          success: false,
+          text: "The channel is no longer available.",
+          ...(detail?.turnId ? { turnId: detail.turnId } : {}),
+        });
+        continue;
+      }
       const reply = findChannelReplyAfter(channelId, pending.afterSequence);
-      if (!reply) continue;
-      geminiLiveChannelOps.delete(opId);
-      agentExtras.recordGeminiLiveReply(channelId, opId, reply);
+      if (reply) {
+        deleteGeminiLiveChannelOp(opId);
+        agentExtras.recordGeminiLiveReply(channelId, opId, reply);
+        continue;
+      }
+      const terminalFailure = findTerminalChannelFailureAfter(channelId, pending.afterSequence);
+      if (terminalFailure) {
+        deleteGeminiLiveChannelOp(opId);
+        agentExtras.recordGeminiLiveReply(channelId, opId, {
+          success: false,
+          text: terminalFailure.text,
+          ...(terminalFailure.turnId ? { turnId: terminalFailure.turnId } : {}),
+        });
+        continue;
+      }
+      if (!activeDeliveries) {
+        const hasLaterMessage = channelService.store
+          .messages(channelId)
+          .some((msg) => msg.sequence > pending.afterSequence);
+        const terminalDeliveryEnded =
+          detail?.status === "failed" ||
+          detail?.status === "interrupted" ||
+          detail?.status === "cancelled" ||
+          (detail?.status === "completed" &&
+            (detail.text === null ||
+              detail.text === undefined ||
+              detail.text.trim().length === 0 ||
+              detail.text.trim() === "[[no-update]]" ||
+              detail.text.trim().toLowerCase() === "[silent]"));
+        if (terminalDeliveryEnded || (!hasOpenTask && hasLaterMessage && tasks.length > 0)) {
+          deleteGeminiLiveChannelOp(opId);
+          agentExtras.recordGeminiLiveReply(channelId, opId, {
+            success: false,
+            text:
+              detail?.text &&
+              detail.text.trim().length > 0 &&
+              detail.text.trim() !== "[[no-update]]" &&
+              detail.text.trim().toLowerCase() !== "[silent]"
+                ? detail.text
+                : "The channel turn ended without a reply.",
+            ...(detail?.turnId ? { turnId: detail.turnId } : {}),
+          });
+        }
+      }
     }
   };
   let codeScreenAskHandler:
@@ -2120,6 +2859,18 @@ const make = Effect.gen(function* () {
   });
   github.onDisconnect(() => {
     githubMcpProxy.clearPages();
+    seenGitHubWatchEventIds.clear();
+  });
+  github.onAccessChange((event) => {
+    if (event.kind === "disconnected") {
+      seenGitHubWatchEventIds.clear();
+      return;
+    }
+    if (watchedGitHubRepositories.size > 0 && github.snapshot().connected) {
+      runFork(
+        Effect.forkIn(syncWatchedGitHubRepositories().pipe(Effect.asVoid, Effect.ignore), scope),
+      );
+    }
   });
   const agentTasks = yield* makeBotAgentTasks(database, {
     changed: () => runSync(PubSub.publish(events, { type: "agentTasks" })),
@@ -2439,7 +3190,28 @@ const make = Effect.gen(function* () {
         const opId = yield* random.uuidV4();
         const existingMessages = service.store.messages(input.agentId);
         const afterSequence = existingMessages.at(-1)?.sequence ?? 0;
-        geminiLiveChannelOps.set(opId, { channelId: input.agentId, afterSequence });
+        const createdAtMs = yield* Clock.currentTimeMillis;
+        const timeoutFiber = yield* Effect.sleep(
+          Duration.millis(GEMINI_LIVE_CHANNEL_OP_TIMEOUT_MS),
+        ).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              if (!geminiLiveChannelOps.has(opId)) return;
+              geminiLiveChannelOps.delete(opId);
+              agentExtras.recordGeminiLiveReply(input.agentId, opId, {
+                success: false,
+                text: "The channel turn timed out without a reply.",
+              });
+            }),
+          ),
+          Effect.forkIn(scope),
+        );
+        geminiLiveChannelOps.set(opId, {
+          channelId: input.agentId,
+          afterSequence,
+          createdAtMs,
+          timeoutFiber,
+        });
         yield* service
           .command(
             {
@@ -2454,7 +3226,7 @@ const make = Effect.gen(function* () {
             input.sender ?? { id: "local", name: "Voice" },
           )
           .pipe(
-            Effect.tapError(() => Effect.sync(() => geminiLiveChannelOps.delete(opId))),
+            Effect.onError(() => Effect.sync(() => deleteGeminiLiveChannelOp(opId))),
             Effect.mapError(
               (error) =>
                 new OpenBotChannelError({
@@ -2476,7 +3248,7 @@ const make = Effect.gen(function* () {
       if (pending && pending.channelId === agentId) {
         const reply = findChannelReplyAfter(agentId, pending.afterSequence);
         if (reply) {
-          geminiLiveChannelOps.delete(deliveryId);
+          deleteGeminiLiveChannelOp(deliveryId);
           return reply;
         }
       }
@@ -3094,15 +3866,18 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => ({ cause: error })));
       }),
       agentModels: () =>
-        bots.workflowModels().map((model) => ({
-          provider: model.provider,
-          id: model.id,
-          name: model.name,
-          description: "",
-          defaultReasoningEffort: model.efforts[0] ?? "medium",
-          supportedReasoningEfforts: model.efforts.length > 0 ? [...model.efforts] : ["medium"],
-          reasoningEffortConfigurable: model.efforts.length > 0,
-        })),
+        agentExtras.voiceAudioControl.gate(
+          bots.workflowModels().map((model) => ({
+            provider: model.provider,
+            id: model.id,
+            name: model.name,
+            description: "",
+            hearsAudio: AUDIO_HEARING_PROVIDERS.has(model.provider),
+            defaultReasoningEffort: model.efforts[0] ?? "medium",
+            supportedReasoningEfforts: model.efforts.length > 0 ? [...model.efforts] : ["medium"],
+            reasoningEffortConfigurable: model.efforts.length > 0,
+          })),
+        ),
       readInstructions: (agentId) => {
         const bot = bots.get(agentId);
         if (!bot?.workspacePath) {
@@ -3137,16 +3912,7 @@ const make = Effect.gen(function* () {
         return run;
       }),
       stopRoutineRun: Effect.fn("OpenBot.mcpStopRoutineRun")(function* (input) {
-        const run = agentRoutines
-          .activeRuns(input.agentId, input.routineId)
-          .find((row) => row.id === input.runId);
-        if (!run) return;
-        agentRoutines.updateRunStatus(input.runId, "cancelled");
-        if (run.deliveryId) {
-          yield* flows
-            .stopDelivery(input.agentId, run.deliveryId)
-            .pipe(Effect.mapError((error) => ({ cause: error.cause })));
-        }
+        yield* agentRoutines.stopRun(input.agentId, input.routineId, input.runId);
       }),
       updateRoutine: (input) => {
         const updated = agentRoutines.update(input);
@@ -4071,7 +4837,12 @@ const make = Effect.gen(function* () {
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
+      for (const opId of geminiLiveChannelOps.keys()) {
+        deleteGeminiLiveChannelOp(opId);
+      }
       watchedGitHubRepositories.clear();
+      watchedGitHubSince.clear();
+      seenGitHubWatchEventIds.clear();
       agentRoutines.holdOverRestart(DateTime.toDateUtc(DateTime.nowUnsafe()));
       agentRoutines.dispose();
     }),
@@ -4095,6 +4866,7 @@ const make = Effect.gen(function* () {
         }
         yield* agentRoutines.processDue(now);
         yield* workflows.triggers.processDue(now, () => !safeMode.isActive());
+        yield* syncWatchedGitHubRepositories().pipe(Effect.asVoid, Effect.ignore);
         yield* routineResults.sweep();
         if (webhooks.routines.routes.pendingRevocations().length) {
           yield* webhooks.open.pipe(
@@ -5090,6 +5862,53 @@ const make = Effect.gen(function* () {
       ]),
   });
 
+  let clientBrowserHandle: Effect.Success<ReturnType<typeof makeBotClientBrowser>> | null = null;
+  const siteMemoriesBlockForTurn = Effect.fn("OpenBotChannels.siteMemoriesBlockForTurn")(
+    function* (input: {
+      readonly agentId: string;
+      readonly threadKey: string;
+      readonly messageText?: string;
+      readonly memberId?: string;
+    }): Effect.fn.Return<string | null> {
+      if (!isOpenBotMemoryActive(input.agentId)) return null;
+      const hostnames = new Set<string>();
+      for (const host of extractHostnamesFromText(input.messageText ?? "")) {
+        hostnames.add(host);
+      }
+      if (Option.isSome(previewManagerOptForProfiles)) {
+        const threadCandidates = new Set<string>([input.threadKey]);
+        const linkedT3 = links.get(input.threadKey)?.t3ThreadId;
+        if (linkedT3) threadCandidates.add(linkedT3);
+        for (const candidateThreadId of threadCandidates) {
+          const listed = yield* previewManagerOptForProfiles.value
+            .list({ threadId: ThreadId.make(candidateThreadId) })
+            .pipe(Effect.orElseSucceed(() => null));
+          for (const session of listed?.sessions ?? []) {
+            const sessionUrl = "url" in session.navStatus ? session.navStatus.url : null;
+            if (!sessionUrl) continue;
+            const parsed = URL.parse(sessionUrl);
+            const host = parsed?.hostname?.trim().toLowerCase();
+            if (host) hostnames.add(host);
+          }
+        }
+      }
+      if (clientBrowserHandle) {
+        const browserSnap = clientBrowserHandle.snapshot(input.memberId);
+        const prioritizedTabs = browserSnap.sessions.flatMap((session) => [
+          ...session.tabs.filter((tab) => tab.active),
+          ...session.tabs.filter((tab) => !tab.active),
+        ]);
+        for (const tab of prioritizedTabs) {
+          const parsed = URL.parse(tab.url);
+          const host = parsed?.hostname?.trim().toLowerCase();
+          if (host) hostnames.add(host);
+        }
+      }
+      if (hostnames.size === 0) return null;
+      return botMemories.siteMemoriesBlock(input.agentId, [...hostnames]);
+    },
+  );
+
   const buildTurnContext = Effect.fn("OpenBotChannels.buildTurnContext")(function* (input: {
     readonly threadKey: string;
     readonly agentId: string;
@@ -5170,6 +5989,13 @@ const make = Effect.gen(function* () {
     }
     const savedMeet = meetHandle?.savedMeetingContext(input.threadKey, input.messageText ?? "");
     if (savedMeet) extraBlocks.push(savedMeet);
+    const siteMemoriesBlock = yield* siteMemoriesBlockForTurn({
+      agentId: bot.id,
+      threadKey: input.threadKey,
+      ...(input.messageText !== undefined ? { messageText: input.messageText } : {}),
+      ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+    });
+    if (siteMemoriesBlock) extraBlocks.push(siteMemoriesBlock);
     return extraBlocks.length > 0 ? [...blocks, ...extraBlocks] : blocks;
   });
   const outlook = yield* makeBotOutlook(
@@ -5466,6 +6292,7 @@ const make = Effect.gen(function* () {
     }),
     (created) => created.close(),
   );
+  clientBrowserHandle = clientBrowser;
   const mobileBridge = yield* Effect.acquireRelease(
     makeBotMobileDeviceBridge(() => runSync(PubSub.publish(events, { type: "mobileBridge" })), {
       resolveInstallBaseUrl: () => resolveLiveOrigin(false),
@@ -6332,6 +7159,38 @@ const make = Effect.gen(function* () {
     bindCodeVoice: (handler) => {
       codeVoiceHandler = handler;
     },
+    bindWorkflowBuilderRunner: (runner) => {
+      workflowBuilderRunner = runner;
+    },
+    settleGeminiLiveChannelOps,
+    pendingGeminiLiveChannelOpCount: () => geminiLiveChannelOps.size,
+    siteMemoriesBlockForTurn,
+    watchedGitHubRepositories: () => new Set(watchedGitHubRepositories),
+    syncWatchedGitHubRepositories,
+    gatedVoiceModels: () =>
+      agentExtras.voiceAudioControl.gate(
+        bots.workflowModels().map((model) => ({
+          provider: model.provider,
+          id: model.id,
+          name: model.name,
+          hearsAudio: AUDIO_HEARING_PROVIDERS.has(model.provider),
+        })),
+      ),
+    canAgentHearAudio: (agentId) => {
+      const profile = bots.profile(agentId);
+      const driver = profile?.modelSelection
+        ? (bots.driverOf(profile.modelSelection.instanceId) ?? profile.modelSelection.instanceId)
+        : undefined;
+      const provider = driver === "claudeAgent" ? "claude" : driver;
+      if (!provider) return false;
+      const gated = agentExtras.voiceAudioControl.gate([
+        {
+          provider,
+          hearsAudio: AUDIO_HEARING_PROVIDERS.has(provider as AgentProviderId),
+        },
+      ]);
+      return gated[0]?.hearsAudio === true;
+    },
     bindContextCompactor: (compactor) => {
       contextCompactor = compactor;
     },
@@ -6394,6 +7253,10 @@ const make = Effect.gen(function* () {
             text !== null && text.trim().length > 0 ? text : "The agent did not finish an answer.",
           turnId,
         });
+      }
+      const deliveryChannelId = mailbox.getDelivery(deliveryId)?.channelId;
+      if (deliveryChannelId !== undefined) {
+        settleGeminiLiveChannelOps(deliveryChannelId, { status, text, turnId });
       }
       const linkedTaskId = mailbox.taskIdForDelivery(deliveryId);
       const existingTask = linkedTaskId ? agentTasks.get(linkedTaskId) : null;
